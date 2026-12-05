@@ -1566,6 +1566,8 @@ fn lower_graph(
     let mut completed_calls = classes.nonreturning_functions.clone();
     let mut body_checks = Some(&checked_bodies);
     let mut zip_sums = Vec::new();
+    #[cfg(feature = "managed-dotnet")]
+    let mut declaration_ranges = Vec::new();
     let mut owners = Vec::new();
     let mut call_graph = Vec::new();
     let mut class_reads = Vec::new();
@@ -2032,6 +2034,8 @@ fn lower_graph(
             zip_sums.push((completed.functions.len(), sums));
         }
         owners.push(*module_id);
+        #[cfg(feature = "managed-dotnet")]
+        declaration_ranges.push(definition.range());
         completed.functions.push(function);
         call_graph.push(calls);
         class_reads.push(reads);
@@ -2473,6 +2477,8 @@ fn lower_graph(
             ir: lowered,
             callables: callable_targets,
             frame_sources: completed.frames,
+            #[cfg(feature = "managed-dotnet")]
+            declaration_ranges,
             uses_builtin_module_names,
         },
     ))))

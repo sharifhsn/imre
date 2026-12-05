@@ -1153,6 +1153,8 @@ pub(crate) struct FixedProgram {
     callables: callables::TargetCollector,
     /// Original binder and operation sites indexed by checked function ID.
     frame_sources: FixedFrameSources,
+    #[cfg(feature = "managed-dotnet")]
+    declaration_ranges: Vec<ruff_text_size::TextRange>,
     uses_builtin_module_names: bool,
 }
 
@@ -3223,3 +3225,6 @@ def invalid(values: list[int]) -> str:
         );
     }
 }
+
+#[cfg(feature = "managed-dotnet")]
+pub mod managed_graph;

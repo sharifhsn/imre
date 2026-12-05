@@ -9,8 +9,10 @@ license.workspace = true
 [features]
 # Keep pass-boundary verification enabled in release differential tests.
 verify-ir = []
+managed-dotnet = ["dep:cilly"]
 
 [dependencies]
+cilly = { git = "https://github.com/sharifhsn/cilly", rev = "b05b4e21779b806f2d7a312ddc6c52391e3dca51", optional = true }
 imre-ast = { path = "../imre-ast" }
 imre-regex = { path = "../imre-regex" }
 blake3 = "1"

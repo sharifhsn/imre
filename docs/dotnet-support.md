@@ -1,0 +1,117 @@
+# Experimental .NET support ledger
+
+This ledger describes the local .NET fork against native Imre
+`c5e6864ecae47d18ca3159eaf44efbc90569741b` and CPython 3.14.5. The
+managed package uses cilly `b05b4e2` and was exercised on Linux x86-64
+with .NET 10.0.15. Record new observations and changes here with the exact
+workload or probe, the compared engines and versions, and the observed
+result. Keep build rejections, managed runtime differences, shared Imre
+frontend restrictions, and untested behavior distinct.
+
+## Where the backend plugs in
+
+Ruff produces Python syntax trees. Imre resolves imports and layouts,
+uses ty for semantic queries, and lowers to its own checked IR. The native
+backend uses that IR to emit LLVM IR and links a native executable with
+Imre’s Rust runtime. The experimental backend takes the fixed checked
+graph from the same front end, translates it to cilly IR, and uses cilly’s
+verifier and PE writer to emit a managed assembly. Its runtime services
+come from `Imre.Managed.dll`.
+[Imre compiler design](design.md) · [Checked lowering](../crates/imre-compiler/src/lib.rs#L1240) · [Managed entry](../crates/imre-compiler/src/managed_graph.rs#L19)
+
+## Design assumptions to review
+
+| Area | Current design | What to keep or change |
+| --- | --- | --- |
+| Checked graph and binding | The managed adapter accepts Imre’s fixed graph, predeclares methods, and uses checked slot and field metadata. It evaluates arguments in source order before arranging them in formal parameter order. | Keep the shared checking boundary and evaluation order. Give rejected graph shapes and argument binding patterns source-located diagnostics. Audit closure and dynamic call shapes separately. [Python evaluation order](https://docs.python.org/3.14/reference/expressions.html#evaluation-order) |
+| Value representation | Methods and locals mostly carry `object`. The runtime uses boxed `BigInteger` and `bool`, strings, and `null` for `None`. It distinguishes a `Failure` object from an exception object held as an ordinary value. | Keep arbitrary-precision semantics and the distinction between falsehood, absence and failure. Treat boxing as a prototype ABI. Profile before choosing typed scalar slots or optimizing hot operations. [Python data model](https://docs.python.org/3.14/reference/datamodel.html) · [.NET boxing](https://learn.microsoft.com/en-us/dotnet/csharp/programming-guide/types/boxing-and-unboxing) |
+| Numeric operations and conversion | Signed floor division adjusts .NET’s truncating quotient. The runtime uses `BigInteger.TryParse` for the general string-to-int conversion. Telemetry independently validates an ASCII decimal protocol. | Keep the floor-division and remainder rule. Define Python decimal conversion around the documented signs, separators, Unicode decimal digits and configured length limit. Verify formatting and error behavior separately. [Python `int`](https://docs.python.org/3.14/library/functions.html#int) · [Conversion limits](https://docs.python.org/3.14/library/stdtypes.html#integer-string-conversion-length-limitation) · [.NET parser](https://learn.microsoft.com/en-us/dotnet/api/system.numerics.biginteger.tryparse?view=net-10.0) |
+| Records, lists and strings | Records store a class name and dictionary of fields. Lists use managed lists, and covered string helpers enumerate Unicode scalar values. Truth and equality dispatch through runtime helpers for their supported values. | Retain the field layout only as an internal representation. Expand observable equality, identity, aliasing and text semantics with separate probes. A Unicode helper existing in C# is weaker evidence than a checked IR operation reaching it. [Python data model](https://docs.python.org/3.14/reference/datamodel.html) · [.NET Rune](https://learn.microsoft.com/en-us/dotnet/api/system.text.rune?view=net-10.0) |
+| Iteration and cleanup | The adapter emits the checked loop forms and short-circuit branches needed by telemetry and Luhn. The telemetry code explicitly exhausts strict zip before running a query. | Preserve when the mismatch is raised and which inputs have already been consumed. Add independent coverage before claiming general iterator, generator, mutation or context-manager behavior. [PEP 618](https://peps.python.org/pep-0618/) |
+| Exceptions | The runtime returns `Failure` and the emitted flow selects handlers and cleanup blocks. Current handler matching checks category names and a small set of special cases. | Keep explicit failure flow while it serves the fixed graph. Use a checked exception hierarchy rather than name shortcuts, including the distinction between `Exception` and `BaseException`. Record implicit context, explicit cause, suppression and finally behavior separately. Changing the implementation to CLR exception regions is a separate design decision. [Python exception hierarchy and context](https://docs.python.org/3.14/library/exceptions.html) |
+| Streams and process boundary | The helper exposes `argv`, UTF-8 text and byte I/O, and maps selected .NET errors. An emitted CLR entry point initializes arguments, runs the module and maps unhandled failures to an exit code. | Keep the standalone process boundary. Specify supported codecs, error policies, newline behavior, I/O ownership and platform differences as coverage grows. [Python text I/O](https://docs.python.org/3.14/library/io.html#io.TextIOWrapper) |
+
+## Compatibility ledger
+
+| Status | Scope | Observation |
+| --- | --- | --- |
+| Matched | Packaged telemetry CLI | Native Imre, CPython and .NET agreed on all four modes across 258 cases plus Linux `/dev/full`. Checks include status, stdout, stderr, report bytes and filesystem effects. The workload covers alignment after an early breach, strict zip, invalid UTF-8 and wide integer results. [Package verification](dotnet.md) |
+| Matched in earlier adapter trial | In-memory telemetry and Luhn | C# matched CPython on 28 in-memory calls, including empty input, negative timestamps and wide values. The Luhn trial passed ten upstream tests, five doctests and 1,064 file-protocol cases on that run’s CPython 3.13.5. These were trial probes. The current packaged acceptance run covers telemetry. |
+| Matched in small probe | Signed `//` and `%` | All three engines agreed on `(-7, 3)` and `(7, -3)`, including the signs of each remainder. |
+| Managed runtime difference | General decimal conversion | CPython and native Imre accept `int("1_000")` and `int("１２３")`. Managed Imre raised `ValueError` for both. Plain `123` matched. Telemetry deliberately rejects both extended token forms before invoking conversion. |
+| Managed runtime difference | Exception subclasses | For `a // b` with `b = 0` inside `try/except ArithmeticError`, CPython and native Imre printed `caught`. .NET emitted an uncaught `ZeroDivisionError`. Telemetry’s tested handlers use supported categories. |
+| Managed lowering rejected | Unicode indexing via `text[0]` | With `text = sys.argv[1]` and input `😀x`, CPython and native Imre printed `2` and `😀` for `len(text)` and `text[0]`. The managed build refused an unsupported builtin in the combined probe. This does not establish a standalone `len` failure. |
+| Managed lowering rejected | Floating-point expressions | The packaging probe rejected `print(1.5)` and left no output directory. CPython accepts it. The managed result makes no claim about other floating-point forms. |
+| Shared Imre frontend restriction | Comparing booleans and integers | With `True == int(sys.argv[1])`, CPython returns `True` for input `1`. Both Imre targets rejected the checked comparison with `expected bool, got int`. |
+| Outside current managed scope or unverified | General Python and native Imre coverage | General dynamic imports and native extension interop are outside this fixed-graph target. General object protocols, container and iterator edge cases, Python frame and traceback fidelity, typed C# record interop, and hosts beyond the demonstrated Linux x86-64 run lack parity evidence. |
+
+## Native reference points for managed runtime work
+
+The native LLVM emitter calls `imre_int_parse` for the ordinary decimal
+string conversion. Imre’s Rust runtime first tries short ASCII integers. For
+the general path it trims the input, normalizes non-ASCII decimal digits,
+validates sign and underscore placement, checks the configured digit limit,
+and parses the result into Imre’s arbitrary-precision integer representation.
+That code and its tests provide the reference for replacing the managed
+runtime’s narrower `BigInteger.TryParse` behavior.
+[LLVM emission](../crates/imre-compiler/src/llvm.rs#L7394) · [Native parser](../crates/imre-runtime/src/lib.rs#L1815)
+
+Python’s `ZeroDivisionError` derives from `ArithmeticError`. .NET has the
+analogous `DivideByZeroException : ArithmeticException`. A C# probe confirmed
+that a native CLR catch for `ArithmeticException` catches
+`BigInteger.Divide(1, 0)`. Imre's managed backend currently returns
+a `Failure` value with the Python exception category, so its explicit
+dispatcher must perform the Python subclass matching. The native compiler
+and runtime share the existing `Kind::matches` rules. Reuse those as the
+reference for the managed dispatcher.
+[Imre exception matching](../crates/imre-ast/src/exceptions.rs#L168) ·
+[Python exceptions](https://docs.python.org/3.14/library/exceptions.html#ZeroDivisionError) ·
+[.NET DivideByZeroException](https://learn.microsoft.com/en-us/dotnet/api/system.dividebyzeroexception?view=net-10.0)
+
+## Packaged telemetry benchmark
+
+Imre’s native benchmark suite includes inventory reconciliation, Base45,
+Luhn, telemetry and offline conformance workloads. The telemetry comparison
+below uses the original sample and the upstream suite’s mixed trace with
+4,096 aligned pairs and 81 complete reports per process. Both inputs are
+read once per process. Every timed run used the same source program and
+checked stdout, stderr, status and report bytes against the upstream oracle.
+[Original suite](../benchmarks/runtime-suite.md)
+
+| Report workload | CPython | Native Imre | Packaged .NET |
+| --- | ---: | ---: | ---: |
+| Five pairs, one report | 14.93 ms | 3.07 ms | 50.35 ms |
+| 4,096 pairs, 81 reports | 86.05 ms | 30.65 ms | 644.66 ms |
+
+These are medians of 12 process runs per engine after two warmup rounds on
+logical CPU 0 of a Ryzen 5 5600X on Linux x86-64. Engine order rotates
+through all six permutations. Each invocation starts a new process on a
+warm filesystem cache. The timer includes startup, I/O and execution. Native
+Imre used Clang 19.1.7 at `-O2`. On the larger workload the managed package
+took 7.5 times as long as CPython and 21 times as long as native Imre.
+Treat startup, per-operation calls and boxing, and field lookups as profiling
+questions. This measurement does not isolate their costs.
+
+Use the managed and native build commands in [the target guide](dotnet.md),
+then run on Linux:
+
+```console
+python3.14 -B benchmarks/telemetry_dotnet_benchmark.py target/telemetry/telemetry.dll --native target/native-telemetry --output target/telemetry-dotnet-benchmark.json
+```
+
+The script records the engine versions, artifact hashes and individual
+times. The local run is in `target/verification/telemetry-dotnet-benchmark.json`.
+
+## Dependency review
+
+The fork uses cilly as an optional Git library dependency at the exact
+revision `b05b4e2` from the standalone repository. The public branch
+contains no copied cilly source. Cargo may fetch this Git dependency while
+resolving the native workspace lockfile even with the managed feature
+disabled. Compilation still selects cilly only when the feature is active.
+
+The intended registry dependency is `cilly-net` once that release exists.
+It keeps `cilly` as the Rust import name and preserves attribution to Michał
+Kostrubiec (FractalFir) and the upstream contributors.
+[Standalone cilly](https://github.com/sharifhsn/cilly) ·
+[Cargo feature resolution](https://doc.rust-lang.org/cargo/reference/resolver.html#features)

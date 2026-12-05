@@ -1,0 +1,99 @@
+using System.Globalization;
+using System.Numerics;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Imre.Managed;
+public static partial class Runtime
+{
+    // Host startup supplies the Python argv, including the logical entry filename.
+    public static List<object?> Arguments { get; set; } = new();
+    public static object Argv() => Arguments;
+    public static void StartProgram()
+    {
+        Arguments = Environment.GetCommandLineArgs().Cast<object?>().ToList();
+    }
+    public static int FinishProgram(object? result)
+    {
+        if (result is Failure failure)
+        {
+            Console.Error.WriteLine($"{failure.Error.Kind}: {failure.Error.Message}");
+            return 1;
+        }
+        return 0;
+    }
+    public static object? Print(object? value) { Console.WriteLine(Stringify(value)); return null; }
+    public static object Split(object text) => Regex.Split(((string)text).Trim(Whitespace), @"[\s\u001c-\u001f]+")
+        .Where(s=>s.Length>0).Cast<object?>().ToList();
+    private static readonly char[] Whitespace = Enumerable.Range(0,char.MaxValue+1)
+        .Select(i=>(char)i).Where(c=>char.IsWhiteSpace(c)||c is >= '\u001c' and <= '\u001f').ToArray();
+    public static object SplitLines(object text) {
+        string s=(string)text;
+        var parts=Regex.Split(s,"\r\n|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]").ToList();
+        if(parts[^1].Length==0) parts.RemoveAt(parts.Count-1);
+        return parts;
+    }
+    private static readonly UTF8Encoding Utf8 = new(false,true);
+    private static object? Io(Func<object?> action) {
+        try { return action(); }
+        catch(DecoderFallbackException e) { return Fail("UnicodeDecodeError",e.Message); }
+        catch(IOException e) { return Fail("OSError",e.Message); }
+        catch(UnauthorizedAccessException e) { return Fail("OSError",e.Message); }
+        catch(ArgumentException e) { return Fail("ValueError",e.Message); }
+    }
+    private static object Open(object path, object encoding, bool write) => Io(()=>{
+        if (!string.Equals((string)encoding,"utf-8",StringComparison.OrdinalIgnoreCase))
+            return Fail("LookupError","unsupported encoding");
+        if ((string)path == "") return Fail("OSError","empty file name");
+        return write ? (object)new StreamWriter((string)path,false,Utf8) :
+            new StreamReader((string)path,Utf8,detectEncodingFromByteOrderMarks:false);
+    })!;
+    public static object? OpenBytesRead(object path) => Io(()=>File.OpenRead((string)path));
+    public static object? OpenBytesWrite(object path) => Io(()=>File.Create((string)path));
+    public static object? ReadBytes(object stream) => Io(()=>{
+        using var data = new MemoryStream();
+        ((Stream)stream).CopyTo(data);
+        return data.ToArray();
+    });
+    public static object? WriteBytes(object stream, object payload) => Io(()=>{
+        var data=(byte[])payload;
+        ((Stream)stream).Write(data);
+        return new BigInteger(data.Length);
+    });
+    public static object Encode(object text) => Utf8.GetBytes((string)text);
+    public static object Decode(object payload) {
+        var bytes=(byte[])payload;
+        try { return Utf8.GetString(bytes); }
+        catch (DecoderFallbackException) {
+            // Locate the first invalid scalar and its valid prefix, as Python's strict decoder does.
+            int start=0;
+            while (start < bytes.Length) {
+                if (Rune.DecodeFromUtf8(bytes.AsSpan(start),out _,out int consumed) == System.Buffers.OperationStatus.Done) {
+                    start += consumed;
+                    continue;
+                }
+                int lead=bytes[start], count=1;
+                int width=lead switch { >=0xc2 and <=0xdf=>2, >=0xe0 and <=0xef=>3, >=0xf0 and <=0xf4=>4, _=>0 };
+                string reason="invalid start byte";
+                if(width!=0) {
+                    while(count<width && start+count<bytes.Length) {
+                        int b=bytes[start+count];
+                        if(b<0x80 || b>0xbf || count==1 && (lead==0xe0 && b<0xa0 || lead==0xed && b>=0xa0 || lead==0xf0 && b<0x90 || lead==0xf4 && b>=0x90)) break;
+                        count++;
+                    }
+                    reason=start+count==bytes.Length ? "unexpected end of data" : "invalid continuation byte";
+                }
+                string where=count==1 ? $"byte 0x{lead:x2} in position {start}" : $"bytes in position {start}-{start+count-1}";
+                return Fail("UnicodeDecodeError",$"'utf-8' codec can't decode {where}: {reason}");
+            }
+            throw;
+        }
+    }
+    public static object OpenRead(object path,object encoding) => Open(path,encoding,false);
+    public static object OpenWrite(object path,object encoding) => Open(path,encoding,true);
+    public static object? Enter(object stream) => null;
+    public static object? Close(object stream) => Io(()=>{ ((IDisposable)stream).Dispose(); return null; });
+    public static object? Flush(object stream) => Io(()=>{ ((StreamWriter)stream).Flush(); return null; });
+    public static object? Read(object stream) => Io(()=>((StreamReader)stream).ReadToEnd().Replace("\r\n","\n").Replace('\r','\n'));
+    public static object? Write(object stream, object text) => Io(()=>{((StreamWriter)stream).Write((string)text);return Len(text);});
+}

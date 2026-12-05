@@ -30,6 +30,9 @@ enum Allocator {
 const JEMALLOC_RUNTIME: &str = "libimre_runtime_jemalloc.a";
 const PYTHON_HEADER: &str = include_str!("../../imre-runtime/include/Python.h");
 
+#[cfg(feature = "managed-dotnet")]
+mod dotnet_target;
+
 const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--extension-path DIRECTORY] [--site-packages DIRECTORY] [--include-module MODULE] [--reachable-only] [--entry-profile FILE] [--watch | -w]
        imre [--include-module MODULE] [-I] [-E] [-P] [-s] [-S] [-B] [-O] [-u] [-W OPTION] [-X frozen_modules[=on|off]] [-X faulthandler] [-X tracemalloc[=NFRAME]] [-X utf8[=0|1]] [-X warn_default_encoding] [-X context_aware_warnings=0|1] (-c CODE | -m MODULE | SCRIPT) [PROGRAM_ARGUMENTS...]
        On Linux, -X cpu_count=N|default sets the number of logical CPUs.
@@ -37,6 +40,7 @@ const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--ex
        imre build-target [--output-dir DIRECTORY]
        imre wheel PROJECT [--out-dir DIR] [--overlay DIR] [--python PYTHON]
        imre build (SOURCE.py | -m MODULE) [-o OUTPUT] [BUILD OPTIONS]
+       imre build SOURCE.py --target dotnet -o DIRECTORY [--module-root DIRECTORY]
        imre run SOURCE.py [BUILD OPTIONS] [-- PROGRAM_ARGUMENTS...]
 
 Build options:
@@ -242,6 +246,31 @@ fn run() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let source_path = source_path.ok_or(USAGE)?;
+    if target.as_deref() == Some(OsStr::new("dotnet")) {
+        if command != "build" || options.module_entry.is_some() {
+            return Err("the experimental .NET target requires imre build SOURCE.py".to_owned());
+        }
+        #[cfg(not(feature = "managed-dotnet"))]
+        return Err("the .NET target requires the managed-dotnet Cargo feature".to_owned());
+        #[cfg(feature = "managed-dotnet")]
+        {
+            if runtime.is_some()
+                || llvm_path.is_some()
+                || lto_linker.is_some()
+                || allocator.is_some()
+                || options.address_sanitizer
+                || !link.args.is_empty()
+                || link.keep_dead_code
+            {
+                return Err(
+                    "native code generation and linker options are unavailable for .NET".to_owned(),
+                );
+            }
+            let output = output.ok_or("the .NET target requires -o DIRECTORY")?;
+            dotnet_target::package(&source_path, module_root.as_deref(), &output, &options)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
     let target_os = target_os(target.as_deref());
     options.target_os = Some(target_os);
     if command == "check" {

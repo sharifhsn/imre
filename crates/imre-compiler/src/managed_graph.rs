@@ -1,0 +1,932 @@
+//! Emit Imre's fixed, checked module graph through the standalone cilly library.
+use crate::ir::{self, Builtin, Expr, ExprKind as E, Statement as S};
+use cilly::{
+    Access, Assembly, BasicBlock, BranchCond, CILNode, CILRoot, ClassRef, Const, DotnetRuntime,
+    Interned, MethodDef, MethodImpl, MethodRef, StaticFieldDesc, Type, cilnode::MethodKind,
+    pe_exporter::export::ExportOptions,
+};
+use ruff_python_ast::{self as ast, Stmt};
+use ruff_text_size::Ranged;
+use std::path::Path;
+
+type Result<T> = std::result::Result<T, String>;
+type Node = Interned<CILNode>;
+type Root = Interned<CILRoot>;
+type Slot = u32;
+const OBJ: Type = Type::PlatformObject;
+
+/// Compile a checked file graph to a .NET application image.
+pub fn compile_application(
+    entry: &Path,
+    root: Option<&Path>,
+    name: &str,
+    options: &crate::CompileOptions,
+) -> Result<Vec<u8>> {
+    let mut image = None;
+    crate::object_fallback(
+        None,
+        crate::ProgramEntry::File(entry, root),
+        options,
+        Default::default(),
+        None,
+        |graph, cache, err| {
+            graph.session.explicit_check = true;
+            let mut program = crate::checked_lower_with(graph, cache, err)?;
+            if let crate::CheckedProgram::Native(fixed) = &mut program {
+                fixed.prepare_native_sources(graph);
+                image = Some(emit(graph, fixed, name)?);
+            }
+            Ok(program)
+        },
+    )?;
+    image.ok_or_else(|| "a fixed checked graph is required".into())
+}
+
+fn emit(
+    graph: &crate::modules::SourceGraph,
+    fixed: &crate::FixedProgram,
+    name: &str,
+) -> Result<Vec<u8>> {
+    let (module, owners) = &fixed.ir;
+    let mut asm = Assembly::default();
+    let owner = asm.main_module();
+    let support = asm.alloc_string("Imre.Managed");
+    let runtime_name = asm.alloc_string("Imre.Managed.Runtime");
+    let runtime = asm.alloc_class_ref(ClassRef::new(runtime_name, Some(support), false, [].into()));
+    let globals: Vec<_> = (0..module.globals.len())
+        .map(|i| asm.add_static(OBJ, format!("_global_{i}"), false, owner, None, false))
+        .collect();
+    let mut declarations = Vec::new();
+    let mut refs = Vec::new();
+    for (i, f) in module.functions.iter().chain([&module.entry]).enumerate() {
+        let def = fixed.declaration_ranges.get(i).and_then(|range| {
+            let source = &graph.modules[owners[i]];
+            source.parsed.suite().iter().find_map(|s| match s {
+                Stmt::FunctionDef(d) if d.range() == *range => Some(d),
+                _ => None,
+            })
+        });
+        let (name, params, access) = if i == module.functions.len() {
+            ("__module_entry".to_owned(), vec![], Access::Public)
+        } else if let Some(d) = def.filter(|_| owners[i] == graph.entry) {
+            let n = d.name.to_string();
+            if matches!(n.as_str(), "entrypoint" | "__module_entry") || n.starts_with("__imre_") {
+                return Err(format!("reserved export name {n}"));
+            }
+            let params = d
+                .parameters
+                .posonlyargs
+                .iter()
+                .chain(&d.parameters.args)
+                .map(|p| Some(asm.alloc_string(p.name().to_string())))
+                .collect::<Vec<_>>();
+            if params.len() != f.params.len() {
+                return Err(format!("unsupported public signature {n}"));
+            }
+            (n, params, Access::Public)
+        } else {
+            (
+                format!("__imre_{i}"),
+                vec![None; f.params.len()],
+                Access::Private,
+            )
+        };
+        refs.push(asm.static_mref(&name, vec![OBJ; f.params.len()], OBJ));
+        declarations.push((params, access, name));
+    }
+    for (i, ((params, access, name), f)) in declarations
+        .into_iter()
+        .zip(module.functions.iter().chain([&module.entry]))
+        .enumerate()
+    {
+        let body = Body::new(&mut asm, module, runtime, &refs, &globals, f)
+            .finish(f)
+            .map_err(|e| format!("{name}: {e}"))?;
+        let reference = &asm[refs[i]];
+        asm.new_method(MethodDef::new(
+            access,
+            owner,
+            reference.name(),
+            reference.sig(),
+            MethodKind::Static,
+            body,
+            params,
+        ));
+    }
+    let setup_sig = asm.sig([], Type::Void);
+    let setup = asm.new_methodref(runtime, "StartProgram", setup_sig, MethodKind::Static, []);
+    let int32 = Type::Int(cilly::Int::I32);
+    let finish_sig = asm.sig([OBJ], int32);
+    let finish = asm.new_methodref(runtime, "FinishProgram", finish_sig, MethodKind::Static, []);
+    let setup = asm.alloc_root(CILRoot::call(setup, []));
+    let entry = asm.alloc_node(CILNode::call(refs[module.functions.len()], []));
+    let status = asm.alloc_node(CILNode::call(finish, [entry]));
+    let ret = asm.alloc_root(CILRoot::Ret(status));
+    let main_sig = asm.sig([], int32);
+    let main = MethodDef::from_blocks(
+        Access::Private,
+        owner,
+        "entrypoint",
+        main_sig,
+        MethodKind::Static,
+        vec![BasicBlock::new(vec![setup, ret], 0, None)],
+        vec![],
+        vec![],
+        &mut asm,
+    );
+    asm.new_method(main);
+
+    let options = ExportOptions {
+        runtime: DotnetRuntime::Net10,
+        is_dll: false,
+        assembly_name: name.into(),
+        module_name: format!("{name}.dll"),
+        public_module_full_name: Some("PythonModule".into()),
+        pdb_file_name: String::new(),
+    };
+    let (image, _) = asm
+        .verify_for_export()
+        .map_err(|e| e.to_string())?
+        .try_render_pe(&options)
+        .map_err(|e| e.to_string())?;
+    Ok(image)
+}
+
+#[derive(Clone, Copy)]
+struct Flow {
+    fail: u32,
+    ret: u32,
+    loop_targets: Option<(u32, u32, u32)>,
+    caught: Option<Slot>,
+}
+struct Body<'a> {
+    asm: &'a mut Assembly,
+    module: &'a ir::Module,
+    runtime: Interned<ClassRef>,
+    methods: &'a [Interned<MethodRef>],
+    globals: &'a [Interned<StaticFieldDesc>],
+    slots: u32,
+    result: Slot,
+    error: Slot,
+    blocks: Vec<Vec<Root>>,
+    current: Option<u32>,
+}
+impl<'a> Body<'a> {
+    fn new(
+        asm: &'a mut Assembly,
+        module: &'a ir::Module,
+        runtime: Interned<ClassRef>,
+        methods: &'a [Interned<MethodRef>],
+        globals: &'a [Interned<StaticFieldDesc>],
+        f: &ir::Function,
+    ) -> Self {
+        let n = f.locals.len() as u32;
+        Self {
+            asm,
+            module,
+            runtime,
+            methods,
+            globals,
+            slots: n + 2,
+            result: n,
+            error: n + 1,
+            blocks: vec![vec![]],
+            current: Some(0),
+        }
+    }
+    fn finish(mut self, f: &ir::Function) -> Result<MethodImpl> {
+        let flow = Flow {
+            fail: self.block(),
+            ret: self.block(),
+            loop_targets: None,
+            caught: None,
+        };
+        for (i, slot) in f.params.iter().enumerate() {
+            let arg = self.asm.alloc_node(CILNode::LdArg(i as u32));
+            self.store(*slot as u32, arg);
+        }
+        self.suite(&f.body, flow)?;
+        if self.current.is_some() {
+            let none = self.none();
+            self.store(self.result, none);
+            self.jump(flow.ret);
+        }
+        for (block, slot) in [(flow.fail, self.error), (flow.ret, self.result)] {
+            self.current = Some(block);
+            let node = self.asm.ld_loc(slot);
+            let ret = self.asm.alloc_root(CILRoot::Ret(node));
+            self.push(ret);
+        }
+        let ty = self.asm.alloc_type(OBJ);
+        Ok(MethodImpl::MethodBody {
+            blocks: self
+                .blocks
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| BasicBlock::new(r, i as u32, None))
+                .collect(),
+            locals: vec![(None, ty); self.slots as usize],
+        })
+    }
+    fn slot(&mut self) -> Slot {
+        let s = self.slots;
+        self.slots += 1;
+        s
+    }
+    fn block(&mut self) -> u32 {
+        let id = self.blocks.len() as u32;
+        self.blocks.push(vec![]);
+        id
+    }
+    fn push(&mut self, r: Root) {
+        self.blocks[self.current.expect("open block") as usize].push(r)
+    }
+    fn store(&mut self, s: Slot, n: Node) {
+        let r = self.asm.st_loc(s, n);
+        self.push(r)
+    }
+    fn save(&mut self, n: Node) -> Slot {
+        let s = self.slot();
+        self.store(s, n);
+        s
+    }
+    fn copy(&mut self, dst: Slot, src: Slot) {
+        let n = self.asm.ld_loc(src);
+        self.store(dst, n)
+    }
+    fn jump(&mut self, b: u32) {
+        if self.current.is_some() {
+            let r = self.asm.branch(b, 0, None);
+            self.push(r);
+            self.current = None;
+        }
+    }
+    fn branch(&mut self, cond: Node, yes: u32, no: u32) {
+        let r = self.asm.branch(yes, 0, Some(BranchCond::True(cond)));
+        self.push(r);
+        self.jump(no)
+    }
+    fn raw(&mut self, name: &str, types: &[Type], out: Type, args: Vec<Node>) -> Node {
+        let sig = self.asm.sig(types, out);
+        let r = self
+            .asm
+            .new_methodref(self.runtime, name, sig, MethodKind::Static, []);
+        self.asm.alloc_node(CILNode::call(r, args))
+    }
+    fn text(&mut self, s: &str) -> Node {
+        let n = self.asm.ldstr(s);
+        self.asm.alloc_node(n)
+    }
+    fn none(&mut self) -> Node {
+        self.raw("None", &[], OBJ, vec![])
+    }
+    fn nodes(&mut self, args: &[Slot]) -> Vec<Node> {
+        args.iter().map(|s| self.asm.ld_loc(*s)).collect()
+    }
+    fn primitive(&mut self, name: &str, args: &[Slot], out: Type) -> Node {
+        let nodes = self.nodes(args);
+        self.raw(name, &vec![OBJ; args.len()], out, nodes)
+    }
+    fn checked(&mut self, n: Node, flow: Flow) -> Slot {
+        let s = self.save(n);
+        let test = self.primitive("IsFailure", &[s], Type::Bool);
+        let bad = self.block();
+        let ok = self.block();
+        self.branch(test, bad, ok);
+        self.current = Some(bad);
+        self.copy(self.error, s);
+        self.jump(flow.fail);
+        self.current = Some(ok);
+        s
+    }
+    fn op(&mut self, name: &str, args: &[Slot], flow: Flow) -> Slot {
+        let n = self.primitive(name, args, OBJ);
+        self.checked(n, flow)
+    }
+    fn constant(&mut self, name: &str, value: &str) -> Slot {
+        let t = self.text(value);
+        let n = self.raw(name, &[Type::PlatformString], OBJ, vec![t]);
+        self.save(n)
+    }
+    fn test(&mut self, s: Slot, yes: u32, no: u32) {
+        let t = self.primitive("Truth", &[s], Type::Bool);
+        self.branch(t, yes, no)
+    }
+    fn field_name(&self, object: &Expr, i: usize) -> Result<String> {
+        let ir::Type::Class(c) = object.ty else {
+            return Err(format!("field on {:?}", object.ty));
+        };
+        Ok(self.module.class_metadata[c].fields[i].name.clone())
+    }
+    fn call(&mut self, index: usize, values: &[Slot], flow: Flow) -> Slot {
+        let args = self.nodes(values);
+        let n = self
+            .asm
+            .alloc_node(CILNode::call(self.methods[index], args));
+        self.checked(n, flow)
+    }
+    fn arguments(&mut self, args: &ir::CallArgs, flow: Flow) -> Result<Vec<Slot>> {
+        let vals = self.operands(&args.values, flow)?;
+        if args.order.len() != vals.len() {
+            return Err("unsupported argument binding".into());
+        }
+        Ok(args.order.iter().map(|i| vals[*i]).collect())
+    }
+    fn operands(&mut self, values: &[Expr], flow: Flow) -> Result<Vec<Slot>> {
+        values.iter().map(|v| self.expr(v, flow)).collect()
+    }
+    fn list(&mut self, args: &[Slot], flow: Flow) -> Slot {
+        let n = self.raw("NewList", &[], OBJ, vec![]);
+        let list = self.save(n);
+        for &s in args {
+            self.op("Append", &[list, s], flow);
+        }
+        list
+    }
+    fn expr(&mut self, v: &Expr, flow: Flow) -> Result<Slot> {
+        self.expr_inner(v.without_location(), flow).map_err(|e| {
+            if let Some(range) = v.written_range() {
+                format!("{e} at {range:?}")
+            } else {
+                e
+            }
+        })
+    }
+    fn expr_inner(&mut self, v: &Expr, flow: Flow) -> Result<Slot> {
+        Ok(match &v.kind {
+            E::Local(i) => {
+                let n = self.asm.ld_loc(*i as u32);
+                self.save(n)
+            }
+            E::Int(n) => self.constant("Integer", n),
+            E::Str(t) => self.constant("Text", t),
+            E::Bool(b) => {
+                let i = self.asm.alloc_node(Const::Bool(*b));
+                let n = self.raw("Boolean", &[Type::Bool], OBJ, vec![i]);
+                self.save(n)
+            }
+            E::None => {
+                let n = self.none();
+                self.save(n)
+            }
+            E::Binary(op, a, b) => {
+                let a = self.expr(a, flow)?;
+                let b = self.expr(b, flow)?;
+                let name = match op {
+                    ir::Binary::Add => "Add",
+                    ir::Binary::Subtract => "Sub",
+                    ir::Binary::Multiply => "Mul",
+                    ir::Binary::Modulo => "Mod",
+                    ir::Binary::FloorDivide => "FloorDiv",
+                    _ => return Err("unsupported binary op".into()),
+                };
+                self.op(name, &[a, b], flow)
+            }
+            E::Unary(op, x) => {
+                let x = self.expr(x, flow)?;
+                self.op(
+                    match op {
+                        ast::UnaryOp::Not => "Not",
+                        ast::UnaryOp::USub => "Neg",
+                        _ => return Err("unsupported unary op".into()),
+                    },
+                    &[x],
+                    flow,
+                )
+            }
+            E::Compare(args, ops) => {
+                let [op] = ops.as_slice() else {
+                    return Err("unsupported comparison chain".into());
+                };
+                let name = match op {
+                    ast::CmpOp::Eq => "Eq",
+                    ast::CmpOp::NotEq => "Ne",
+                    ast::CmpOp::Lt => "Lt",
+                    ast::CmpOp::LtE => "Le",
+                    ast::CmpOp::Gt => "Gt",
+                    ast::CmpOp::GtE => "Ge",
+                    _ => return Err(format!("unsupported comparison {op:?}")),
+                };
+                let args = self.operands(args, flow)?;
+                self.op(name, &args, flow)
+            }
+            E::Boolean(and, values) => {
+                let out = self.slot();
+                let done = self.block();
+                for (i, v) in values.iter().enumerate() {
+                    let s = self.expr(v, flow)?;
+                    self.copy(out, s);
+                    if i + 1 < values.len() {
+                        let next = self.block();
+                        if *and {
+                            self.test(s, next, done)
+                        } else {
+                            self.test(s, done, next)
+                        };
+                        self.current = Some(next);
+                    }
+                }
+                self.jump(done);
+                self.current = Some(done);
+                out
+            }
+            E::Conditional(cond, a, b) => {
+                let s = self.expr(cond, flow)?;
+                let yes = self.block();
+                let no = self.block();
+                let done = self.block();
+                let out = self.slot();
+                self.test(s, yes, no);
+                for (blk, expr) in [(yes, a), (no, b)] {
+                    self.current = Some(blk);
+                    let x = self.expr(expr, flow)?;
+                    self.copy(out, x);
+                    self.jump(done);
+                }
+                self.current = Some(done);
+                out
+            }
+            E::Scope { body, value, clear } => {
+                self.suite(body, flow)?;
+                let result = self.expr(value, flow)?;
+                self.clear(clear);
+                result
+            }
+            E::Present(x) | E::Unwrap(x) => self.expr(x, flow)?,
+            E::Absent(x) => {
+                self.expr(x, flow)?;
+                let none = self.none();
+                self.save(none)
+            }
+            E::Call(i, args) => {
+                let a = self.arguments(args, flow)?;
+                self.call(*i, &a, flow)
+            }
+            E::Construct { initializer, args } => {
+                let mut a = self.arguments(args, flow)?;
+                let ir::Type::Class(c) = v.ty else {
+                    return Err("constructor without class type".into());
+                };
+                let name = self.module.class_metadata[c].qualified_name.clone();
+                let record = self.constant("Record", &name);
+                a.insert(0, record);
+                self.call(*initializer, &a, flow);
+                record
+            }
+            E::Field(obj, idx) if matches!(obj.ty, ir::Type::Tuple(_)) => {
+                let o = self.expr(obj, flow)?;
+                let i = self.constant("Integer", &idx.to_string());
+                self.op("Get", &[o, i], flow)
+            }
+            E::Field(obj, idx) => {
+                let field = self.field_name(obj, *idx)?;
+                let o = self.expr(obj, flow)?;
+                let k = self.constant("Text", &field);
+                self.op("Field", &[o, k], flow)
+            }
+            E::List(xs) | E::Tuple(xs) => {
+                let args = self.operands(xs, flow)?;
+                self.list(&args, flow)
+            }
+            E::Exception { kind, message } => {
+                let k = self.constant("Text", exception_name(*kind)?);
+                let msg = if let Some(m) = message {
+                    self.expr(m, flow)?
+                } else {
+                    self.constant("Text", "")
+                };
+                let n = self.primitive("Exception", &[k, msg], OBJ);
+                self.save(n)
+            }
+            E::Builtin(b, args) => self.builtin(b, args, flow)?,
+            _ => {
+                return Err(format!(
+                    "unsupported expression {:?} ({:?})",
+                    std::mem::discriminant(&v.kind),
+                    v.ty
+                ));
+            }
+        })
+    }
+    fn builtin(&mut self, b: &Builtin, args: &[Expr], flow: Flow) -> Result<Slot> {
+        let a = self.operands(args, flow)?;
+        Ok(match b {
+            Builtin::ActiveException if a.len() == 0 => {
+                flow.caught.ok_or("active exception outside handler")?
+            }
+            Builtin::GlobalSet(i) if a.len() == 1 => {
+                let n = self.asm.ld_loc(a[0]);
+                let r = self.asm.set_static_field(self.globals[*i], n);
+                self.push(r);
+                let none = self.none();
+                self.save(none)
+            }
+            Builtin::GlobalGet(i) if a.len() == 0 => {
+                let n = self
+                    .asm
+                    .alloc_node(CILNode::LdStaticField(self.globals[*i]));
+                self.save(n)
+            }
+            Builtin::IsInstance(kinds) if a.len() == 1 => {
+                let [ir::InstanceType::Exception(k)] = kinds.as_slice() else {
+                    return Err(
+                        "only a single builtin exception class is supported by isinstance".into(),
+                    );
+                };
+                let kind = self.constant("Text", exception_name(*k)?);
+                self.op("IsException", &[a[0], kind], flow)
+            }
+            Builtin::ExceptionCause if a.len() == 1 => self.op("Cause", &a, flow),
+            Builtin::ExceptionSuppressContext if a.len() == 1 => self.op("Suppressed", &a, flow),
+            Builtin::BinaryOpen(mode @ (0 | 1)) if a.len() == 1 => self.op(
+                if *mode == 0 {
+                    "OpenBytesRead"
+                } else {
+                    "OpenBytesWrite"
+                },
+                &a,
+                flow,
+            ),
+            Builtin::BinaryRead if a.len() == 1 => self.op("ReadBytes", &a, flow),
+            Builtin::BinaryWrite if a.len() == 2 => self.op("WriteBytes", &a, flow),
+            Builtin::Encode if a.len() == 1 => self.op("Encode", &a, flow),
+            Builtin::Decode if a.len() == 1 => self.op("Decode", &a, flow),
+            Builtin::Append if a.len() == 2 => self.op("Append", &a, flow),
+            Builtin::Str if a.len() == 1 => self.op("Stringify", &a, flow),
+            Builtin::Bool if a.len() == 1 => self.op("ToBool", &a, flow),
+            Builtin::Int(_) if a.len() == 1 => self.op("ToInt", &a, flow),
+            Builtin::IsNone if a.len() == 1 => self.op("IsNone", &a, flow),
+            Builtin::FormatField(_) if a.len() == 1 => self.op("Stringify", &a, flow),
+            Builtin::FormatJoin => {
+                let list = self.list(&a, flow);
+                self.op("JoinText", &[list], flow)
+            }
+            Builtin::Slice if a.len() == 4 => self.op("Slice", &a, flow),
+            Builtin::ListSliceSum if a.len() == 4 => self.op("SliceSum", &a, flow),
+            Builtin::StringIntList(_) if a.len() == 1 => self.op("DigitList", &a, flow),
+            Builtin::SysArgv if a.len() == 0 => self.op("Argv", &a, flow),
+            Builtin::Print if a.len() == 1 => self.op("Print", &a, flow),
+            Builtin::Text(ir::TextOperation::StartsWith) if a.len() == 2 => {
+                self.op("StartsWith", &a, flow)
+            }
+            Builtin::StringIter if a.len() == 1 => self.op("StringIter", &a, flow),
+            Builtin::TextOpen(mode @ (0 | 1)) if a.len() == 2 => {
+                self.op(if *mode == 0 { "OpenRead" } else { "OpenWrite" }, &a, flow)
+            }
+            Builtin::TextEnter if a.len() == 1 => self.op("Enter", &a, flow),
+            Builtin::TextRead if a.len() == 1 => self.op("Read", &a, flow),
+            Builtin::TextWrite if a.len() == 2 => self.op("Write", &a, flow),
+            Builtin::TextFlush if a.len() == 1 => self.op("Flush", &a, flow),
+            Builtin::TextClose if a.len() == 1 => self.op("Close", &a, flow),
+            Builtin::Split if a.len() == 1 => self.op("Split", &a, flow),
+            Builtin::SplitLines if a.len() == 1 => self.op("SplitLines", &a, flow),
+            Builtin::Len if a.len() == 1 => self.op("Len", &a, flow),
+            Builtin::SequenceGetInBounds | Builtin::ListGet(_) if a.len() == 2 => {
+                self.op("Get", &a, flow)
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported builtin {:?}, {} operands",
+                    std::mem::discriminant(b),
+                    a.len()
+                ));
+            }
+        })
+    }
+    fn clear(&mut self, slots: &[usize]) {
+        for &i in slots {
+            let n = self.none();
+            self.store(i as u32, n)
+        }
+    }
+    fn suite(&mut self, ss: &[S], flow: Flow) -> Result<()> {
+        for s in ss {
+            if self.current.is_none() {
+                break;
+            }
+            self.stmt(s, flow)?;
+        }
+        Ok(())
+    }
+    fn stmt(&mut self, s: &S, flow: Flow) -> Result<()> {
+        match s {
+            S::Position(..) => {}
+            S::Clear(i) => self.clear(&[*i]),
+            S::Move(to, from) => {
+                self.copy(*to as u32, *from as u32);
+                if to != from {
+                    self.clear(&[*from])
+                }
+            }
+            S::Assign(i, x) => {
+                let v = self.expr(x, flow)?;
+                self.copy(*i as u32, v)
+            }
+            S::Scope { body, clear } => {
+                self.suite(body, flow)?;
+                if self.current.is_some() {
+                    self.clear(clear)
+                }
+            }
+            S::SetField(obj, f, value) => {
+                let name = self.field_name(obj, f.slot())?;
+                let v = self.expr(value, flow)?;
+                let o = self.expr(obj, flow)?;
+                let k = self.constant("Text", &name);
+                self.op("SetField", &[o, k, v], flow);
+            }
+            S::Return(x) => {
+                let s = self.expr(x, flow)?;
+                self.copy(self.result, s);
+                self.jump(flow.ret);
+            }
+            S::Expr(x) => {
+                self.expr(x, flow)?;
+            }
+            S::If(cond, yes, no) => {
+                let s = self.expr(cond, flow)?;
+                let a = self.block();
+                let b = self.block();
+                let done = self.block();
+                self.test(s, a, b);
+                for (id, ss) in [(a, yes), (b, no)] {
+                    self.current = Some(id);
+                    self.suite(ss, flow)?;
+                    self.jump(done)
+                }
+                self.current = Some(done);
+            }
+            S::For {
+                target,
+                cursor,
+                stop,
+                step,
+                args,
+                body,
+                orelse,
+            } => {
+                let mut a = self.operands(args, flow)?;
+                if a.len() == 1 {
+                    a.insert(0, self.constant("Integer", "0"));
+                }
+                if a.len() == 2 {
+                    a.push(self.constant("Integer", "1"));
+                }
+                let [start, limit, increment] = a.as_slice() else {
+                    return Err("invalid range arity".into());
+                };
+                for (dst, src) in [(*cursor, *start), (*stop, *limit), (*step, *increment)] {
+                    self.copy(dst as u32, src);
+                }
+                let head = self.block();
+                let iteration = self.block();
+                let bump = self.block();
+                let exhausted = self.block();
+                let end = self.block();
+                self.jump(head);
+                self.current = Some(head);
+                let c = self.op(
+                    "RangeContains",
+                    &[*cursor as u32, *stop as u32, *step as u32],
+                    flow,
+                );
+                self.test(c, iteration, exhausted);
+                self.current = Some(iteration);
+                self.copy(*target as u32, *cursor as u32);
+                self.suite(
+                    body,
+                    Flow {
+                        loop_targets: Some((end, bump, exhausted)),
+                        ..flow
+                    },
+                )?;
+                self.jump(bump);
+                self.current = Some(bump);
+                let sum = self.op("Add", &[*cursor as u32, *step as u32], flow);
+                self.copy(*cursor as u32, sum);
+                self.jump(head);
+                self.current = Some(exhausted);
+                self.suite(orelse, flow)?;
+                self.jump(end);
+                self.current = Some(end);
+            }
+            S::IterNext {
+                kind: ir::IterNextKind::Utf8Byte,
+                iterator,
+                key,
+                value: None,
+                ready,
+            } => {
+                let next = self.op("NextByte", &[*iterator as u32], flow);
+                let ok = self.op("IsPresent", &[next], flow);
+                self.copy(*ready as u32, ok);
+                let write = self.block();
+                let done = self.block();
+                self.test(ok, write, done);
+                self.current = Some(write);
+                self.copy(*key as u32, next);
+                self.jump(done);
+                self.current = Some(done);
+            }
+            S::While(cond, body, otherwise) => {
+                let head = self.block();
+                let body_id = self.block();
+                let other = self.block();
+                let end = self.block();
+                self.jump(head);
+                self.current = Some(head);
+                let s = self.expr(cond, flow)?;
+                self.test(s, body_id, other);
+                self.current = Some(body_id);
+                self.suite(
+                    body,
+                    Flow {
+                        loop_targets: Some((end, head, other)),
+                        ..flow
+                    },
+                )?;
+                self.jump(head);
+                self.current = Some(other);
+                self.suite(otherwise, flow)?;
+                self.jump(end);
+                self.current = Some(end);
+            }
+            S::Break(_) | S::Continue(_) | S::Exhaust => {
+                let (br, cont, ex) = flow.loop_targets.ok_or("loop transfer outside loop")?;
+                self.jump(match s {
+                    S::Break(_) => br,
+                    S::Continue(_) => cont,
+                    _ => ex,
+                });
+            }
+            S::Raise(payload) => {
+                let v = if let Some(r) = payload {
+                    let e = self.expr(&r.exception, flow)?;
+                    let cause = if let Some(c) = &r.cause {
+                        self.expr(c, flow)?
+                    } else {
+                        let n = self.none();
+                        self.save(n)
+                    };
+                    let n = self.primitive(
+                        if r.cause.is_some() {
+                            "RaiseFrom"
+                        } else {
+                            "Raise"
+                        },
+                        &[e, cause],
+                        OBJ,
+                    );
+                    self.save(n)
+                } else {
+                    let e = flow.caught.ok_or("bare raise outside handler")?;
+                    let n = self.primitive("Reraise", &[e], OBJ);
+                    self.save(n)
+                };
+                self.copy(self.error, v);
+                self.jump(flow.fail);
+            }
+            S::Try {
+                body,
+                handlers,
+                orelse,
+                finalbody,
+            } => {
+                if !finalbody.is_empty() {
+                    // Route every exit from the protected suite through its cleanup.
+                    let normal = self.block();
+                    let end = self.block();
+                    let fail = self.block();
+                    let ret = self.block();
+                    let mut exits = vec![(normal, end), (fail, flow.fail), (ret, flow.ret)];
+                    let loop_targets = flow.loop_targets.map(|(br, ct, ex)| {
+                        let targets = (self.block(), self.block(), self.block());
+                        exits.extend([(targets.0, br), (targets.1, ct), (targets.2, ex)]);
+                        targets
+                    });
+                    self.try_except(
+                        body,
+                        handlers,
+                        orelse,
+                        Flow {
+                            fail,
+                            ret,
+                            loop_targets,
+                            ..flow
+                        },
+                    )?;
+                    self.jump(normal);
+                    for (from, to) in exits {
+                        self.current = Some(from);
+                        let pending = if from == fail {
+                            Some(self.error)
+                        } else if from == ret {
+                            Some(self.result)
+                        } else {
+                            None
+                        };
+                        let saved = pending.map(|s| {
+                            let n = self.asm.ld_loc(s);
+                            self.save(n)
+                        });
+                        let caught = if from == fail {
+                            let n = self.primitive("ErrorOf", &[saved.unwrap()], OBJ);
+                            Some(self.save(n))
+                        } else {
+                            flow.caught
+                        };
+                        self.suite(finalbody, Flow { caught, ..flow })?;
+                        if self.current.is_some() {
+                            if let Some((to, from)) = pending.zip(saved) {
+                                self.copy(to, from);
+                            }
+                            self.jump(to);
+                        }
+                    }
+                    self.current = Some(end);
+                } else {
+                    self.try_except(body, handlers, orelse, flow)?;
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported checked statement {:?}",
+                    std::mem::discriminant(s)
+                ));
+            }
+        }
+        Ok(())
+    }
+    fn try_except(
+        &mut self,
+        body: &[S],
+        handlers: &[ir::ExceptHandler],
+        orelse: &[S],
+        flow: Flow,
+    ) -> Result<()> {
+        if handlers.is_empty() {
+            self.suite(body, flow)?;
+            return self.suite(orelse, flow);
+        }
+        let dispatch = self.block();
+        let done = self.block();
+        self.suite(
+            body,
+            Flow {
+                fail: dispatch,
+                ..flow
+            },
+        )?;
+        self.suite(orelse, flow)?;
+        self.jump(done);
+        self.current = Some(dispatch);
+        let failure = self.asm.ld_loc(self.error);
+        let saved = self.save(failure);
+        let n = self.primitive("ErrorOf", &[saved], OBJ);
+        let error = self.save(n);
+        for h in handlers {
+            let handler = self.block();
+            let next = self.block();
+            let kinds = match &h.matcher {
+                ir::ExceptionMatcher::Any => vec![],
+                ir::ExceptionMatcher::Categories(v) => v.clone(),
+                ir::ExceptionMatcher::WrittenCategory(i, ..) => vec![*i],
+                _ => return Err("unsupported exception matcher".into()),
+            };
+            for k in kinds {
+                let kind = self.constant("Text", exception_name(k)?);
+                let mismatch = self.block();
+                let cond = self.primitive("Matches", &[error, kind], Type::Bool);
+                self.branch(cond, handler, mismatch);
+                self.current = Some(mismatch);
+            }
+            if matches!(h.matcher, ir::ExceptionMatcher::Any) {
+                self.jump(handler)
+            } else {
+                self.jump(next)
+            }
+            self.current = Some(handler);
+            if let Some(i) = h.name {
+                self.copy(i as u32, error)
+            }
+            self.suite(
+                &h.body,
+                Flow {
+                    caught: Some(error),
+                    ..flow
+                },
+            )?;
+            self.jump(done);
+            self.current = Some(next);
+        }
+        self.copy(self.error, saved);
+        self.jump(flow.fail);
+        self.current = Some(done);
+        Ok(())
+    }
+}
+fn exception_name(k: u32) -> Result<&'static str> {
+    imre_ast::exceptions::Kind::try_from_raw(k)
+        .map(|v| v.name())
+        .ok_or_else(|| format!("unknown exception category {k}"))
+}

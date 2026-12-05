@@ -1,0 +1,102 @@
+use imre_compiler::CompileOptions;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+const RUNTIME: &[(&str, &str)] = &[
+    (
+        "Imre.Managed.csproj",
+        include_str!("../dotnet-runtime/Imre.Managed.csproj"),
+    ),
+    ("Files.cs", include_str!("../dotnet-runtime/Files.cs")),
+    ("Runtime.cs", include_str!("../dotnet-runtime/Runtime.cs")),
+    (
+        "Sequences.cs",
+        include_str!("../dotnet-runtime/Sequences.cs"),
+    ),
+];
+
+const CONFIG: &str = r#"{
+  "runtimeOptions": {
+    "tfm": "net10.0",
+    "framework": { "name": "Microsoft.NETCore.App", "version": "10.0.0" }
+  }
+}
+"#;
+
+pub(crate) fn package(
+    entry: &Path,
+    root: Option<&Path>,
+    output: &Path,
+    options: &CompileOptions,
+) -> Result<(), String> {
+    let name = output
+        .file_name()
+        .and_then(|part| part.to_str())
+        .filter(|name| {
+            !name.eq_ignore_ascii_case("Imre.Managed")
+                && name
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        })
+        .ok_or("use a simple .NET output directory name such as telemetry")?;
+    if output.exists() {
+        return Err(format!(
+            "output directory already exists: {}",
+            output.display()
+        ));
+    }
+    let image = imre_compiler::managed_graph::compile_application(entry, root, name, options)
+        .map_err(|error| format!("{}: {error}", entry.display()))?;
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let stage = tempfile::tempdir_in(parent).map_err(|error| error.to_string())?;
+    let runtime_source = stage.path().join("runtime");
+    let runtime_output = stage.path().join("runtime-build");
+    let bundle = stage.path().join("bundle");
+    for dir in [&runtime_source, &bundle] {
+        fs::create_dir(dir).map_err(|error| error.to_string())?;
+    }
+    for (file, text) in RUNTIME {
+        fs::write(runtime_source.join(file), text).map_err(|error| error.to_string())?;
+    }
+
+    let dotnet = std::env::var_os("DOTNET").unwrap_or_else(|| "dotnet".into());
+    let build = Command::new(dotnet)
+        .args([
+            "build",
+            "--configuration",
+            "Release",
+            "--disable-build-servers",
+        ])
+        .arg(runtime_source.join("Imre.Managed.csproj"))
+        .arg("--output")
+        .arg(&runtime_output)
+        .output()
+        .map_err(|error| format!("could not start the .NET 10 SDK: {error}"))?;
+    if !build.status.success() {
+        return Err(format!(
+            ".NET runtime build failed ({}):\n{}{}",
+            build.status,
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        ));
+    }
+    fs::copy(
+        runtime_output.join("Imre.Managed.dll"),
+        bundle.join("Imre.Managed.dll"),
+    )
+    .map_err(|error| error.to_string())?;
+    fs::write(bundle.join(format!("{name}.dll")), image).map_err(|error| error.to_string())?;
+    fs::write(bundle.join(format!("{name}.runtimeconfig.json")), CONFIG)
+        .map_err(|error| error.to_string())?;
+    fs::rename(bundle, output)
+        .map_err(|error| format!("could not publish {}: {error}", output.display()))?;
+    Ok(())
+}

@@ -74,11 +74,13 @@ public static partial class Runtime
     public static object Le(object a, object b) => Boolean((BigInteger)a <= (BigInteger)b);
     public static object Gt(object a, object b) => Boolean((BigInteger)a > (BigInteger)b);
     public static object Ge(object a, object b) => Boolean((BigInteger)a >= (BigInteger)b);
-    public static object Len(object seq) => new BigInteger(seq is string s ? s.EnumerateRunes().Count() : ((ICollection)seq).Count);
+    private static int Length(object seq) =>
+        seq is string s ? s.EnumerateRunes().Count() : ((ICollection)seq).Count;
+    public static object Len(object seq) => new BigInteger(Length(seq));
     public static object? Get(object seq, object index)
     {
         var i = (BigInteger)index;
-        var length = (BigInteger)Len(seq);
+        int length = Length(seq);
         if (i.Sign < 0) i += length;
         if (i.Sign < 0 || i >= length) return Fail("IndexError", seq is string ? "string index out of range" : "list index out of range");
         return seq is string s ? s.EnumerateRunes().ElementAt((int)i).ToString() : ((IList)seq)[(int)i];

@@ -155,9 +155,26 @@ versus 47.95 ms and 48.57 versus 48.67 ms. A separate run measured the
 candidate at 606.54 ms versus CPython at 85.18 ms on the mixed report.
 The 258-case differential and the Linux `/dev/full` check passed.
 
-The next candidate is to avoid repeated boxing or parsing of integer
-constants in the generated summary. BigInteger allocations remained the
-largest sampled category after the boolean change.
+The next iteration emits each distinct integer literal into a readonly
+static field initialized by the CLR. It reuses the existing Cilly type
+initializer and preserves the arbitrary-precision parser for both large and
+small constants. Python's runtime string-to-integer conversion uses the same
+path as before.
+
+Compared with the boxed-boolean package, mixed-report medians moved from
+607.59 to 279.02 ms and from 634.47 to 283.13 ms. The candidate won 23 of 24
+pairs. Sample medians moved from 50.85 to 49.11 ms and from 48.92 to
+49.04 ms. A separate comparison measured 295.81 ms for the candidate,
+89.40 ms for CPython and 32.39 ms for native Imre on the mixed report.
+All 258 differential cases and `/dev/full` passed. A separate probe
+matched CPython on duplicate and signed literals wider than 64 bits, both
+through the .NET process entry point and through a C# reflection caller
+that called the exported methods without running the entry point.
+
+The allocation trace dropped from about 239 to 181 MiB of sampled
+allocation intervals. The largest remaining sampled source was boxing
+sequence lengths. The checked index helper calls the boxed length helper
+even though the underlying CLR count is an `int`.
 
 ## Dependency review
 

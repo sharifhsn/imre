@@ -87,7 +87,8 @@ internal sealed class StringCursor
 public static partial class Runtime
 {
     private static readonly string[] AsciiChars = CreateAsciiChars();
-    private static readonly object StopSentinel = new();
+    internal static readonly object StopSentinel = new();
+    private const int DefaultIntMaxStrDigits = 4300;
 
     private static string[] CreateAsciiChars()
     {
@@ -116,19 +117,110 @@ public static partial class Runtime
     {
         if (value is string text)
         {
-            if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long small))
-                return new PyInt(small);
-            return ParseBigOrFail(text);
+            int len = text.Length;
+            if (len > 0 && len <= 18)
+            {
+                int i = 0;
+                bool negative = false;
+                char first = text[0];
+                if (first == '-') { negative = true; i = 1; }
+                else if (first == '+') { i = 1; }
+                if (i < len)
+                {
+                    long acc = 0;
+                    bool clean = true;
+                    for (; i < len; i++)
+                    {
+                        uint d = (uint)(text[i] - '0');
+                        if (d > 9) { clean = false; break; }
+                        acc = acc * 10 + d;
+                    }
+                    if (clean)
+                        return PyInt.Box(negative ? -acc : acc);
+                }
+            }
+            return ParseIntSlow(text);
         }
         if (value is PyInt) return value;
-        if (value is bool flag) return new PyInt(flag ? 1L : 0L);
+        if (value is bool flag) return PyInt.Box(flag ? 1L : 0L);
         return PyInt.FromObject(value);
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static object ParseBigOrFail(string text)
+    private static object ParseIntSlow(string text)
     {
-        if (BigInteger.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer))
-            return PyInt.FromBigInteger(integer);
+        int nul = text.IndexOf('\0');
+        ReadOnlySpan<char> span = nul >= 0 ? text.AsSpan(0, nul) : text.AsSpan();
+        int start = 0, end = span.Length;
+        while (start < end && IsSplitSpace(span[start])) start++;
+        while (end > start && IsSplitSpace(span[end - 1])) end--;
+        span = span[start..end];
+        if (span.IsEmpty)
+            return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(text)}");
+
+        bool negative = false;
+        if (span[0] == '-')
+        {
+            negative = true;
+            span = span[1..];
+        }
+        else if (span[0] == '+')
+        {
+            span = span[1..];
+        }
+        if (span.IsEmpty)
+            return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(text)}");
+
+        var digits = new StringBuilder(span.Length + 1);
+        if (negative)
+            digits.Append('-');
+        int digitCount = 0;
+        bool prevDigit = false;
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            char ch = span[pos];
+            if (ch is >= '0' and <= '9')
+            {
+                digits.Append(ch);
+                digitCount++;
+                prevDigit = true;
+                pos++;
+            }
+            else if (ch == '_')
+            {
+                if (!prevDigit)
+                    return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(text)}");
+                prevDigit = false;
+                pos++;
+            }
+            else if (ch < 128)
+            {
+                return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(text)}");
+            }
+            else
+            {
+                if (Rune.DecodeFromUtf16(span[pos..], out Rune rune, out int consumed) != System.Buffers.OperationStatus.Done
+                    || Rune.GetUnicodeCategory(rune) != UnicodeCategory.DecimalDigitNumber)
+                    return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(text)}");
+                int d = (int)Rune.GetNumericValue(rune);
+                digits.Append((char)('0' + d));
+                digitCount++;
+                prevDigit = true;
+                pos += consumed;
+            }
+        }
+        if (!prevDigit || digitCount == 0)
+            return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(text)}");
+        if (digitCount > DefaultIntMaxStrDigits)
+            return Fail("ValueError", $"Exceeds the limit ({DefaultIntMaxStrDigits} digits) for integer string conversion: value has {digitCount} digits; use sys.set_int_max_str_digits() to increase the limit");
+        if (nul >= 0)
+            return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(text)}");
+
+        string normalized = digits.ToString();
+        if (long.TryParse(normalized, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long small))
+            return PyInt.Box(small);
+        if (BigInteger.TryParse(normalized, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer))
+            return PyInt.Box(PyInt.FromBigInteger(integer));
         return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(text)}");
     }
     public static object DigitList(object value)
@@ -374,6 +466,10 @@ public static partial class Runtime
     public static int NextCodePointValue(object iterator) => ((StringCursor)iterator).NextCodePoint();
     public static object? NextItem(object iterator)
     {
+        if (iterator is PyDictIterator dictIter)
+            return dictIter.NextKey();
+        if (iterator is PySetIterator setIter)
+            return setIter.NextKey();
         if (iterator is StringCursor cursor)
             return cursor.NextString() ?? StopSentinel;
         var enumerator = (IEnumerator)iterator;

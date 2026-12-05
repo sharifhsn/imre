@@ -55,12 +55,12 @@ public static partial class Runtime
         }
         return fields;
     }
-    private static bool IsSplitSpace(char ch) => char.IsWhiteSpace(ch) || ch is >= '\u001c' and <= '\u001f';
+    internal static bool IsSplitSpace(char ch) => char.IsWhiteSpace(ch) || ch is >= '\u001c' and <= '\u001f';
 
     public static object SplitLines(object text)
     {
         var input = (string)text;
-        var lines = new List<string>();
+        var lines = new List<object?>();
         int start = 0;
         for (int end = 0; end < input.Length; end++)
         {

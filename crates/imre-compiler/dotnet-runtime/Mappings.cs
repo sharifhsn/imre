@@ -8,6 +8,13 @@ namespace Imre.Managed;
 internal sealed class PyKeyComparer : IEqualityComparer<object>
 {
     public static readonly PyKeyComparer Instance = new();
+    internal static readonly object NullKey = new();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static object Normalize(object? key) => key ?? NullKey;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static object? Denormalize(object key) => ReferenceEquals(key, NullKey) ? null : key;
 
     public new bool Equals(object? x, object? y)
     {
@@ -48,17 +55,18 @@ internal sealed class PyKeyComparer : IEqualityComparer<object>
 
 public sealed class PyDict : IDictionary, ICollection, IEnumerable
 {
-    private static readonly object NullKey = new();
     private readonly OrderedDictionary<object, object?> entries = new(PyKeyComparer.Instance);
     private object?[]? asciiIntCache;
+    private int sizeVersion;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static object NormalizeKey(object? key) => key ?? NullKey;
+    private static object NormalizeKey(object? key) => PyKeyComparer.Normalize(key);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static object? DenormalizeKey(object key) => ReferenceEquals(key, NullKey) ? null : key;
+    private static object? DenormalizeKey(object key) => PyKeyComparer.Denormalize(key);
 
     public int Count => entries.Count;
+    internal int SizeVersion => sizeVersion;
     public bool IsFixedSize => false;
     public bool IsReadOnly => false;
     public bool IsSynchronized => false;
@@ -72,17 +80,70 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
         entries.TryGetValue(NormalizeKey(key), out value);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool ContainsKey(object? key) =>
+        entries.ContainsKey(NormalizeKey(key));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Set(object? key, object? value)
     {
         asciiIntCache = null;
+        int before = entries.Count;
         entries[NormalizeKey(key)] = value;
+        if (entries.Count != before)
+            sizeVersion++;
+    }
+
+    public object? SetDefault(object? key, object? defaultValue)
+    {
+        object normalized = NormalizeKey(key);
+        if (entries.TryGetValue(normalized, out object? existing))
+            return existing;
+        asciiIntCache = null;
+        entries[normalized] = defaultValue;
+        sizeVersion++;
+        return defaultValue;
+    }
+
+    public bool TryPop(object? key, out object? value)
+    {
+        object normalized = NormalizeKey(key);
+        if (!entries.Remove(normalized, out value))
+            return false;
+        asciiIntCache = null;
+        sizeVersion++;
+        return true;
+    }
+
+    public PyDict Copy()
+    {
+        var copy = new PyDict();
+        foreach (var kv in entries)
+            copy.entries.Add(kv.Key, kv.Value);
+        return copy;
+    }
+
+    public bool DictEquals(PyDict other)
+    {
+        if (ReferenceEquals(this, other)) return true;
+        if (entries.Count != other.entries.Count) return false;
+        foreach (var kv in entries)
+        {
+            if (!other.entries.TryGetValue(kv.Key, out object? otherVal))
+                return false;
+            if (!Runtime.EqValue(kv.Value, otherVal))
+                return false;
+        }
+        return true;
     }
 
     public void UpdateFrom(PyDict other)
     {
         asciiIntCache = null;
+        int before = entries.Count;
         foreach (var kv in other.entries)
             entries[kv.Key] = kv.Value;
+        if (entries.Count != before)
+            sizeVersion++;
     }
 
     public void UpdateFrom(IDictionary other)
@@ -93,14 +154,19 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
             return;
         }
         asciiIntCache = null;
+        int before = entries.Count;
         foreach (DictionaryEntry entry in other)
             entries[NormalizeKey(entry.Key)] = entry.Value;
+        if (entries.Count != before)
+            sizeVersion++;
     }
 
     public void Clear()
     {
+        if (entries.Count == 0) return;
         asciiIntCache = null;
         entries.Clear();
+        sizeVersion++;
     }
 
     public bool Contains(object key) => entries.ContainsKey(NormalizeKey(key));
@@ -109,13 +175,29 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
     {
         asciiIntCache = null;
         entries.Add(NormalizeKey(key), value);
+        sizeVersion++;
     }
 
     public void Remove(object key)
     {
-        asciiIntCache = null;
-        entries.Remove(NormalizeKey(key));
+        if (entries.Remove(NormalizeKey(key)))
+        {
+            asciiIntCache = null;
+            sizeVersion++;
+        }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal KeyValuePair<object, object?> GetRawAt(int index) => entries.GetAt(index);
+
+    internal void CopyKeysTo(PySet target)
+    {
+        int count = entries.Count;
+        for (int i = 0; i < count; i++)
+            target.AddNormalized(entries.GetAt(i).Key);
+    }
+
+    internal bool ContainsNormalized(object key) => entries.ContainsKey(key);
 
     public object? this[object key]
     {
@@ -145,6 +227,182 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
         }
         asciiIntCache = table;
         return table;
+    }
+}
+
+public sealed class PySet : ICollection, IEnumerable
+{
+    private readonly HashSet<object> items;
+    private int version;
+
+    public PySet() => items = new HashSet<object>(PyKeyComparer.Instance);
+    public PySet(int capacity) => items = new HashSet<object>(capacity, PyKeyComparer.Instance);
+
+    public int Count => items.Count;
+    internal int Version => version;
+    public bool IsSynchronized => false;
+    public object SyncRoot => ((ICollection)items).SyncRoot;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Add(object? item) => AddNormalized(PyKeyComparer.Normalize(item));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool AddNormalized(object normalized)
+    {
+        if (!items.Add(normalized))
+            return false;
+        version++;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Discard(object? item)
+    {
+        if (!items.Remove(PyKeyComparer.Normalize(item)))
+            return false;
+        version++;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Contains(object? item) => items.Contains(PyKeyComparer.Normalize(item));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool ContainsNormalized(object normalized) => items.Contains(normalized);
+
+    public void Clear()
+    {
+        if (items.Count == 0) return;
+        items.Clear();
+        version++;
+    }
+
+    public void UpdateFrom(object source)
+    {
+        if (source is PySet other)
+        {
+            if (ReferenceEquals(this, other)) return;
+            foreach (object item in other.items)
+                AddNormalized(item);
+            return;
+        }
+        if (source is PyDict dict)
+        {
+            dict.CopyKeysTo(this);
+            return;
+        }
+        if (source is string text)
+        {
+            foreach (Rune rune in text.EnumerateRunes())
+                Add(rune.Value < 128 ? Runtime.AsciiCharString((char)rune.Value) : rune.ToString());
+            return;
+        }
+        foreach (object? item in (IEnumerable)source)
+            Add(item);
+    }
+
+    public bool SetEquals(PySet other) =>
+        ReferenceEquals(this, other) || (items.Count == other.items.Count && items.SetEquals(other.items));
+
+    internal HashSet<object>.Enumerator GetRawEnumerator() => items.GetEnumerator();
+
+    public void CopyTo(Array array, int index)
+    {
+        foreach (object item in items)
+            array.SetValue(PyKeyComparer.Denormalize(item), index++);
+    }
+
+    public IEnumerator GetEnumerator()
+    {
+        foreach (object item in items)
+            yield return PyKeyComparer.Denormalize(item);
+    }
+}
+
+internal sealed class PyDictIterator
+{
+    private readonly PyDict dict;
+    private readonly int expectedVersion;
+    private int index;
+    private bool exhausted;
+
+    public object? CurrentKey;
+    public object? CurrentValue;
+
+    public PyDictIterator(PyDict dict)
+    {
+        this.dict = dict;
+        expectedVersion = dict.SizeVersion;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public object? NextKey()
+    {
+        if (exhausted) return Runtime.StopSentinel;
+        if (dict.SizeVersion != expectedVersion)
+        {
+            exhausted = true;
+            return Runtime.DictSizeChanged();
+        }
+        if (index >= dict.Count)
+        {
+            exhausted = true;
+            return Runtime.StopSentinel;
+        }
+        var entry = dict.GetRawAt(index++);
+        return PyKeyComparer.Denormalize(entry.Key);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public object? NextPair()
+    {
+        if (exhausted) return null;
+        if (dict.SizeVersion != expectedVersion)
+        {
+            exhausted = true;
+            return Runtime.DictSizeChanged();
+        }
+        if (index >= dict.Count)
+        {
+            exhausted = true;
+            return null;
+        }
+        var entry = dict.GetRawAt(index++);
+        CurrentKey = PyKeyComparer.Denormalize(entry.Key);
+        CurrentValue = entry.Value;
+        return this;
+    }
+}
+
+internal sealed class PySetIterator
+{
+    private readonly PySet set;
+    private readonly int expectedVersion;
+    private HashSet<object>.Enumerator enumerator;
+    private bool exhausted;
+
+    public PySetIterator(PySet set)
+    {
+        this.set = set;
+        expectedVersion = set.Version;
+        enumerator = set.GetRawEnumerator();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public object? NextKey()
+    {
+        if (exhausted) return Runtime.StopSentinel;
+        if (set.Version != expectedVersion)
+        {
+            exhausted = true;
+            return Runtime.SetSizeChanged();
+        }
+        if (!enumerator.MoveNext())
+        {
+            exhausted = true;
+            return Runtime.StopSentinel;
+        }
+        return PyKeyComparer.Denormalize(enumerator.Current);
     }
 }
 
@@ -187,6 +445,191 @@ public static partial class Runtime
             return table[key!];
         return Fail("KeyError", KeyRepr(key));
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? DictTryGet(object mapping, object? key)
+    {
+        if (mapping is PyDict dict)
+            return dict.TryGet(key, out object? value) ? value : null;
+        var table = (IDictionary)mapping;
+        return table.Contains(key!) ? table[key!] : null;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? DictGetDefault(object mapping, object? key, object? defaultValue)
+    {
+        if (mapping is PyDict dict)
+            return dict.TryGet(key, out object? value) ? value : defaultValue;
+        var table = (IDictionary)mapping;
+        return table.Contains(key!) ? table[key!] : defaultValue;
+    }
+
+    public static object? DictSetDefault(object mapping, object? key, object? defaultValue)
+    {
+        if (mapping is PyDict dict)
+            return dict.SetDefault(key, defaultValue);
+        var table = (IDictionary)mapping;
+        if (table.Contains(key!))
+            return table[key!];
+        table[key!] = defaultValue;
+        return defaultValue;
+    }
+
+    public static object? DictPop(object mapping, object? key)
+    {
+        if (mapping is PyDict dict)
+        {
+            if (dict.TryPop(key, out object? value))
+                return value;
+            return Fail("KeyError", KeyRepr(key));
+        }
+        var table = (IDictionary)mapping;
+        if (!table.Contains(key!))
+            return Fail("KeyError", KeyRepr(key));
+        object? existing = table[key!];
+        table.Remove(key!);
+        return existing;
+    }
+
+    public static object? DictPopDefault(object mapping, object? key, object? defaultValue)
+    {
+        if (mapping is PyDict dict)
+            return dict.TryPop(key, out object? value) ? value : defaultValue;
+        var table = (IDictionary)mapping;
+        if (!table.Contains(key!))
+            return defaultValue;
+        object? existing = table[key!];
+        table.Remove(key!);
+        return existing;
+    }
+
+    public static object DictCopy(object mapping)
+    {
+        if (mapping is PyDict dict)
+            return dict.Copy();
+        var copy = new PyDict();
+        copy.UpdateFrom((IDictionary)mapping);
+        return copy;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool DictContainsValue(object? key, object mapping)
+    {
+        if (mapping is PyDict dict)
+            return dict.ContainsKey(key);
+        return ((IDictionary)mapping).Contains(key!);
+    }
+
+    public static object? DictClear(object mapping)
+    {
+        if (mapping is PyDict dict)
+            dict.Clear();
+        else
+            ((IDictionary)mapping).Clear();
+        return null;
+    }
+
+    public static object DictKeysIter(object mapping) => new PyDictIterator((PyDict)mapping);
+    public static object DictItemsIter(object mapping) => new PyDictIterator((PyDict)mapping);
+    public static object? IterAdvancePair(object iterator) => ((PyDictIterator)iterator).NextPair();
+    public static object? IterCurrentKey(object iterator) => ((PyDictIterator)iterator).CurrentKey;
+    public static object? IterCurrentValue(object iterator) => ((PyDictIterator)iterator).CurrentValue;
+
+    public static object NewSet() => new PySet();
+    public static object? SetAdd(object set, object? item) { ((PySet)set).Add(item); return null; }
+    public static object? SetDiscard(object set, object? item) { ((PySet)set).Discard(item); return null; }
+    public static object? SetUpdate(object set, object source) { ((PySet)set).UpdateFrom(source); return null; }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool SetContainsValue(object? key, object set) => ((PySet)set).Contains(key);
+    public static object SetIter(object set) => new PySetIterator((PySet)set);
+
+    public static object KeySet(object source)
+    {
+        if (source is PyDict dict)
+        {
+            var result = new PySet(dict.Count);
+            dict.CopyKeysTo(result);
+            return result;
+        }
+        if (source is PySet set)
+        {
+            var result = new PySet(set.Count);
+            result.UpdateFrom(set);
+            return result;
+        }
+        var fallback = new PySet();
+        fallback.UpdateFrom(source);
+        return fallback;
+    }
+
+    public static object KeyUnion(object left, object right)
+    {
+        var result = (PySet)KeySet(left);
+        if (!ReferenceEquals(left, right))
+            result.UpdateFrom(right);
+        return result;
+    }
+
+    public static object KeyIntersection(object left, object right)
+    {
+        var result = new PySet();
+        if (left is PyDict leftDict)
+        {
+            int count = leftDict.Count;
+            for (int i = 0; i < count; i++)
+            {
+                object key = leftDict.GetRawAt(i).Key;
+                if (ContainsNormalizedKey(right, key))
+                    result.AddNormalized(key);
+            }
+        }
+        else if (left is PySet leftSet)
+        {
+            var en = leftSet.GetRawEnumerator();
+            while (en.MoveNext())
+            {
+                if (ContainsNormalizedKey(right, en.Current))
+                    result.AddNormalized(en.Current);
+            }
+        }
+        return result;
+    }
+
+    public static object KeyDifference(object left, object right)
+    {
+        var result = new PySet();
+        if (left is PyDict leftDict)
+        {
+            int count = leftDict.Count;
+            for (int i = 0; i < count; i++)
+            {
+                object key = leftDict.GetRawAt(i).Key;
+                if (!ContainsNormalizedKey(right, key))
+                    result.AddNormalized(key);
+            }
+        }
+        else if (left is PySet leftSet)
+        {
+            var en = leftSet.GetRawEnumerator();
+            while (en.MoveNext())
+            {
+                if (!ContainsNormalizedKey(right, en.Current))
+                    result.AddNormalized(en.Current);
+            }
+        }
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ContainsNormalizedKey(object container, object normalizedKey) => container switch
+    {
+        PyDict dict => dict.ContainsNormalized(normalizedKey),
+        PySet set => set.ContainsNormalized(normalizedKey),
+        _ => false
+    };
+
+    internal static Failure DictSizeChanged() => Fail("RuntimeError", "dictionary changed size during iteration");
+    internal static Failure SetSizeChanged() => Fail("RuntimeError", "Set changed size during iteration");
 
     public static object DictGatherStrInt(object textObj, object dictObj)
     {

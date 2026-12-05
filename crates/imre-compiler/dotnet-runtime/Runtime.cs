@@ -200,6 +200,7 @@ public static partial class Runtime
     public static bool IsNoneValue(object? value) => value is null;
     public static bool IsListValue(object? value) => value is List<object?>;
     public static bool IsDictValue(object? value) => value is PyDict or IDictionary;
+    public static bool IsSetValue(object? value) => value is PySet;
     public static object Reraise(object error) => new Failure((ExceptionValue)error);
     public static object ErrorOf(object failure) => ((Failure)failure).Error;
     public static bool Matches(object error, object kind)
@@ -234,8 +235,8 @@ public static partial class Runtime
     private static Failure Fail(string kind, string message) => new(new ExceptionValue(kind,message));
     public static bool Truth(object? x) => x switch {
         null => false, bool b => b, PyInt i => i.IsNonZero, string s => s.Length != 0,
-        byte[] bytes => bytes.Length != 0, PyDict dict => dict.Count != 0, PyByteArray ba => ba.Count != 0,
-        ICollection a => a.Count != 0, _ => TruthOther(x)
+        byte[] bytes => bytes.Length != 0, PyDict dict => dict.Count != 0, PySet set => set.Count != 0,
+        PyByteArray ba => ba.Count != 0, ICollection a => a.Count != 0, _ => TruthOther(x)
     };
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool TruthOther(object x) => x is BigInteger bi ? !bi.IsZero : true;
@@ -428,6 +429,10 @@ public static partial class Runtime
             if (b is byte[] bytesB) return pbaA.AsSpan().SequenceEqual(bytesB);
             return false;
         }
+        if (a is PySet setA)
+            return b is PySet setB && setA.SetEquals(setB);
+        if (a is PyDict dictA)
+            return b is PyDict dictB && dictA.DictEquals(dictB);
         return a.Equals(b);
     }
     public static object Eq(object? a, object? b) => Boolean(EqValue(a, b));
@@ -443,6 +448,7 @@ public static partial class Runtime
         if (seq is string text)
             return Ascii.IsValid(text) ? text.Length : text.EnumerateRunes().Count();
         if (seq is PyDict dict) return dict.Count;
+        if (seq is PySet set) return set.Count;
         if (seq is PyByteArray ba) return ba.Count;
         return ((ICollection)seq).Count;
     }

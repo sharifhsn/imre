@@ -61,7 +61,7 @@ fn emit(
     let globals: Vec<_> = (0..module.globals.len())
         .map(|i| asm.add_static(OBJ, format!("_global_{i}"), false, owner, None, false))
         .collect();
-    let mut integers = HashMap::new();
+    let mut statics = StaticValues::default();
     let mut declarations = Vec::new();
     let mut refs = Vec::new();
     for (i, f) in module.functions.iter().chain([&module.entry]).enumerate() {
@@ -105,7 +105,7 @@ fn emit(
         .zip(module.functions.iter().chain([&module.entry]))
         .enumerate()
     {
-        let body = Body::new(&mut asm, module, runtime, &refs, &globals, &mut integers, f)
+        let body = Body::new(&mut asm, module, runtime, &refs, &globals, &mut statics, f)
             .finish(f)
             .map_err(|e| format!("{name}: {e}"))?;
         let reference = &asm[refs[i]];
@@ -166,13 +166,19 @@ struct Flow {
     loop_targets: Option<(u32, u32, u32)>,
     caught: Option<Slot>,
 }
+#[derive(Default)]
+struct StaticValues {
+    integers: HashMap<String, Interned<StaticFieldDesc>>,
+    layouts: HashMap<usize, Interned<StaticFieldDesc>>,
+}
+
 struct Body<'a> {
     asm: &'a mut Assembly,
     module: &'a ir::Module,
     runtime: Interned<ClassRef>,
     methods: &'a [Interned<MethodRef>],
     globals: &'a [Interned<StaticFieldDesc>],
-    integers: &'a mut HashMap<String, Interned<StaticFieldDesc>>,
+    statics: &'a mut StaticValues,
     big_integer: Interned<ClassRef>,
     ranges: crate::ranges::RangeFacts<'a>,
     locals: Vec<Type>,
@@ -188,7 +194,7 @@ impl<'a> Body<'a> {
         runtime: Interned<ClassRef>,
         methods: &'a [Interned<MethodRef>],
         globals: &'a [Interned<StaticFieldDesc>],
-        integers: &'a mut HashMap<String, Interned<StaticFieldDesc>>,
+        statics: &'a mut StaticValues,
         f: &'a ir::Function,
     ) -> Self {
         let name = asm.alloc_string("System.Numerics.BigInteger");
@@ -214,7 +220,7 @@ impl<'a> Body<'a> {
             runtime,
             methods,
             globals,
-            integers,
+            statics,
             big_integer,
             ranges,
             locals,
@@ -398,11 +404,11 @@ impl<'a> Body<'a> {
             return self.save_as(constant, I64);
         }
         let ty = self.big_int_type();
-        let field = if let Some(&field) = self.integers.get(value) {
+        let field = if let Some(&field) = self.statics.integers.get(value) {
             field
         } else {
             // A CLR type initializer also covers callers of exported Python methods.
-            let name = format!("_integer_{}", self.integers.len());
+            let name = format!("_integer_{}", self.statics.integers.len());
             let owner = self.asm.main_module();
             let field = self.asm.add_static(ty, name, false, owner, None, true);
             let text = self.text(value);
@@ -410,7 +416,7 @@ impl<'a> Body<'a> {
             let unboxed = self.asm.unbox_any(integer, ty);
             let init = self.asm.set_static_field(field, unboxed);
             self.asm.add_cctor(&[init]);
-            self.integers.insert(value.to_owned(), field);
+            self.statics.integers.insert(value.to_owned(), field);
             field
         };
         let node = self.asm.alloc_node(CILNode::LdStaticField(field));
@@ -496,11 +502,49 @@ impl<'a> Body<'a> {
         }
         Ok(())
     }
-    fn field_name(&self, object: &Expr, i: usize) -> Result<String> {
-        let ir::Type::Class(c) = object.ty else {
-            return Err(format!("field on {:?}", object.ty));
+    fn record_layout(&mut self, class: usize) -> Node {
+        let field = if let Some(&field) = self.statics.layouts.get(&class) {
+            field
+        } else {
+            let owner = self.asm.main_module();
+            let field = self.asm.add_static(
+                OBJ,
+                format!("_record_layout_{class}"),
+                false,
+                owner,
+                None,
+                true,
+            );
+            let metadata = &self.module.class_metadata[class];
+            // Checked field names are identifiers, so they cannot contain a null character.
+            let joined = metadata
+                .fields
+                .iter()
+                .map(|field| field.name.as_str())
+                .collect::<Vec<_>>()
+                .join("\0");
+            let name = self.text(&metadata.qualified_name);
+            let fields = self.text(&joined);
+            let layout = self.raw(
+                "RecordLayout",
+                &[Type::PlatformString; 2],
+                OBJ,
+                vec![name, fields],
+            );
+            let init = self.asm.set_static_field(field, layout);
+            self.asm.add_cctor(&[init]);
+            self.statics.layouts.insert(class, field);
+            field
         };
-        Ok(self.module.class_metadata[c].fields[i].name.clone())
+        self.asm.alloc_node(CILNode::LdStaticField(field))
+    }
+    fn class_field(&mut self, ty: ir::Type, index: usize) -> Result<(Node, Node)> {
+        let ir::Type::Class(class) = ty else {
+            return Err(format!("field on {ty:?}"));
+        };
+        let slot = i32::try_from(index).map_err(|_| "record layout is too large")?;
+        let slot = self.asm.alloc_node(Const::I32(slot));
+        Ok((self.record_layout(class), slot))
     }
     fn call(&mut self, index: usize, values: &[Slot], flow: Flow) -> Slot {
         let args = self.nodes(values);
@@ -680,8 +724,9 @@ impl<'a> Body<'a> {
                 let ir::Type::Class(c) = v.ty else {
                     return Err("constructor without class type".into());
                 };
-                let name = self.module.class_metadata[c].qualified_name.clone();
-                let record = self.constant("Record", &name);
+                let layout = self.record_layout(c);
+                let record = self.raw("RecordWithLayout", &[OBJ], OBJ, vec![layout]);
+                let record = self.save(record);
                 a.insert(0, record);
                 self.call(*initializer, &a, flow);
                 record
@@ -692,10 +737,17 @@ impl<'a> Body<'a> {
                 self.get(o, i, flow)
             }
             E::Field(obj, idx) => {
-                let field = self.field_name(obj, *idx)?;
+                let (layout, slot) = self.class_field(obj.ty, *idx)?;
                 let o = self.expr(obj, flow)?;
-                let k = self.constant("Text", &field);
-                self.op("Field", &[o, k], flow)
+                let object = self.load_as(o, OBJ);
+                let i32_type = Type::Int(cilly::Int::I32);
+                let value = self.raw(
+                    "FieldAt",
+                    &[OBJ, OBJ, i32_type],
+                    OBJ,
+                    vec![object, layout, slot],
+                );
+                self.checked(value, flow)
             }
             E::List(xs) | E::Tuple(xs) => {
                 let args = self.operands(xs, flow)?;
@@ -863,11 +915,19 @@ impl<'a> Body<'a> {
                 }
             }
             S::SetField(obj, f, value) => {
-                let name = self.field_name(obj, f.slot())?;
+                let (layout, slot) = self.class_field(obj.ty, f.slot())?;
                 let v = self.expr(value, flow)?;
                 let o = self.expr(obj, flow)?;
-                let k = self.constant("Text", &name);
-                self.op("SetField", &[o, k, v], flow);
+                let object = self.load_as(o, OBJ);
+                let value = self.load_as(v, OBJ);
+                let i32_type = Type::Int(cilly::Int::I32);
+                let result = self.raw(
+                    "SetFieldAt",
+                    &[OBJ, OBJ, i32_type, OBJ],
+                    OBJ,
+                    vec![object, layout, slot, value],
+                );
+                self.checked(result, flow);
             }
             S::Return(x) => {
                 let s = self.expr(x, flow)?;

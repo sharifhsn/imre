@@ -101,6 +101,80 @@ public static partial class Runtime
     }
     public static object NewList() => new List<object?>();
     public static object? Append(object list, object? item) { ((IList)list).Add(item); return null; }
+    public static object? Pop(object list)
+    {
+        if (list is List<object?> concrete)
+        {
+            if (concrete.Count == 0) return Fail("IndexError", "pop from empty list");
+            int last = concrete.Count - 1;
+            object? item = concrete[last];
+            concrete.RemoveAt(last);
+            return item;
+        }
+        var ilist = (IList)list;
+        if (ilist.Count == 0) return Fail("IndexError", "pop from empty list");
+        int idx = ilist.Count - 1;
+        object? value = ilist[idx];
+        ilist.RemoveAt(idx);
+        return value;
+    }
+    public static object? PopAt(object list, object index)
+    {
+        PyInt pi = PyInt.FromObject(index);
+        if (!pi.TryGetInt64(out long idx))
+            return Fail("IndexError", "pop index out of range");
+        var ilist = (IList)list;
+        int count = ilist.Count;
+        if (idx < 0) idx += count;
+        if ((ulong)idx >= (ulong)count)
+            return Fail("IndexError", "pop index out of range");
+        object? value = ilist[(int)idx];
+        ilist.RemoveAt((int)idx);
+        return value;
+    }
+    public static object? SetItem(object receiver, object key, object? value)
+    {
+        if (receiver is List<object?> concrete)
+        {
+            PyInt pi = PyInt.FromObject(key);
+            if (!pi.TryGetInt64(out long idx))
+                return Fail("IndexError", "list assignment index out of range");
+            int count = concrete.Count;
+            if (idx < 0) idx += count;
+            if ((ulong)idx >= (ulong)count)
+                return Fail("IndexError", "list assignment index out of range");
+            concrete[(int)idx] = value;
+            return null;
+        }
+        if (receiver is IDictionary dict)
+        {
+            dict[key] = value;
+            return null;
+        }
+        var ilist = (IList)receiver;
+        PyInt lpi = PyInt.FromObject(key);
+        if (!lpi.TryGetInt64(out long lidx))
+            return Fail("IndexError", "list assignment index out of range");
+        int lcount = ilist.Count;
+        if (lidx < 0) lidx += lcount;
+        if ((ulong)lidx >= (ulong)lcount)
+            return Fail("IndexError", "list assignment index out of range");
+        ilist[(int)lidx] = value;
+        return null;
+    }
+    public static object Repeat(object item, object times)
+    {
+        PyInt count = PyInt.FromObject(times);
+        if (!count.TryGetInt64(out long n))
+            return count.IsPositive ? Fail("OverflowError", "cannot fit 'int' into an index-sized integer") : new List<object?>();
+        if (n <= 0) return new List<object?>();
+        if (n > int.MaxValue) return Fail("OverflowError", "cannot fit 'int' into an index-sized integer");
+        int len = (int)n;
+        var result = new List<object?>(len);
+        for (int i = 0; i < len; i++)
+            result.Add(item);
+        return result;
+    }
 
     public static bool IsFailure(object? value) => value is Failure;
     public static object Exception(object kind, object message) => new ExceptionValue((string)kind,(string)message);
@@ -131,7 +205,47 @@ public static partial class Runtime
     public static object Neg(object x) => PyInt.Neg(PyInt.FromObject(x));
     public static object Add(object a, object b) => a is string s ? s + (string)b : PyInt.Add(PyInt.FromObject(a), PyInt.FromObject(b));
     public static object Sub(object a, object b) => PyInt.Sub(PyInt.FromObject(a), PyInt.FromObject(b));
-    public static object Mul(object a, object b) => PyInt.Mul(PyInt.FromObject(a), PyInt.FromObject(b));
+    public static object Mul(object a, object b)
+    {
+        if (a is IList la) return RepeatList(la, PyInt.FromObject(b));
+        if (b is IList lb) return RepeatList(lb, PyInt.FromObject(a));
+        if (a is string sa) return RepeatString(sa, PyInt.FromObject(b));
+        if (b is string sb) return RepeatString(sb, PyInt.FromObject(a));
+        return PyInt.Mul(PyInt.FromObject(a), PyInt.FromObject(b));
+    }
+    private static object RepeatList(IList source, PyInt times)
+    {
+        if (!times.TryGetInt64(out long n))
+            return times.IsPositive ? Fail("OverflowError", "cannot fit 'int' into an index-sized integer") : new List<object?>();
+        if (n <= 0 || source.Count == 0) return new List<object?>();
+        long total = source.Count * n;
+        if (total > int.MaxValue) return Fail("OverflowError", "cannot fit 'int' into an index-sized integer");
+        var result = new List<object?>((int)total);
+        if (source is List<object?> concrete)
+        {
+            for (long i = 0; i < n; i++)
+                result.AddRange(concrete);
+        }
+        else
+        {
+            for (long i = 0; i < n; i++)
+                for (int j = 0; j < source.Count; j++)
+                    result.Add(source[j]);
+        }
+        return result;
+    }
+    private static object RepeatString(string source, PyInt times)
+    {
+        if (!times.TryGetInt64(out long n))
+            return times.IsPositive ? Fail("OverflowError", "cannot fit 'int' into an index-sized integer") : string.Empty;
+        if (n <= 0 || source.Length == 0) return string.Empty;
+        long total = source.Length * n;
+        if (total > int.MaxValue) return Fail("OverflowError", "cannot fit 'int' into an index-sized integer");
+        var sb = new StringBuilder((int)total);
+        for (long i = 0; i < n; i++)
+            sb.Append(source);
+        return sb.ToString();
+    }
     public static object FloorDiv(object a, object b) => Divide(PyInt.FromObject(a), PyInt.FromObject(b), false);
     public static object Mod(object a, object b) => Divide(PyInt.FromObject(a), PyInt.FromObject(b), true);
     public static object FloorDivInt(PyInt a, PyInt b) => Divide(a, b, false);

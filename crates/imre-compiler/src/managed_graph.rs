@@ -889,7 +889,8 @@ impl<'a> Body<'a> {
                     ir::Binary::Add if integers => self.integer_arithmetic("Add", args),
                     ir::Binary::Add => self.value_op("Add", args),
                     ir::Binary::Subtract => self.integer_arithmetic("Sub", args),
-                    ir::Binary::Multiply => self.integer_arithmetic("Mul", args),
+                    ir::Binary::Multiply if integers => self.integer_arithmetic("Mul", args),
+                    ir::Binary::Multiply => self.op("Mul", args, flow),
                     ir::Binary::Modulo if integers => self.integer_checked_op("ModInt", args, flow),
                     ir::Binary::Modulo => self.op("Mod", args, flow),
                     ir::Binary::FloorDivide if integers => {
@@ -1104,6 +1105,11 @@ impl<'a> Body<'a> {
             Builtin::Encode if a.len() == 1 => self.value_op("Encode", &a),
             Builtin::Decode if a.len() == 1 => self.op("Decode", &a, flow),
             Builtin::Append if a.len() == 2 => self.value_op("Append", &a),
+            Builtin::Pop if a.len() == 1 => self.op("Pop", &a, flow),
+            Builtin::Pop if a.len() == 2 => self.op("PopAt", &a, flow),
+            Builtin::Input if a.is_empty() => self.op("Input", &[], flow),
+            Builtin::Input if a.len() == 1 => self.op("InputPrompt", &a, flow),
+            Builtin::Repeat if a.len() == 2 => self.op("Repeat", &a, flow),
             Builtin::Str | Builtin::FormatField(_) if a.len() == 1 => {
                 if a[0].ty == self.py_int_type() {
                     let sig = self.asm.sig([self.py_int_type()], Type::PlatformString);
@@ -1235,6 +1241,41 @@ impl<'a> Body<'a> {
                 if self.current.is_some() {
                     self.clear(clear)
                 }
+            }
+            S::SetItem(order, table, key, value) => {
+                // Evaluate in Python order: Assignment evaluates RHS first, Display evaluates receiver first.
+                let ordered_exprs: [&Expr; 3] = match order {
+                    ir::ItemOrder::Assignment => [value, table, key],
+                    ir::ItemOrder::Display => [table, key, value],
+                };
+                let mut evaluated = Vec::with_capacity(3);
+                for (i, expr) in ordered_exprs.iter().enumerate() {
+                    let mut val = self.eval(expr, flow)?;
+                    let rest = &ordered_exprs[i + 1..];
+                    let needs_spill = match val.kind {
+                        ValueKind::Pure | ValueKind::Temp(_) => false,
+                        ValueKind::Local(_) => rest.iter().any(|e| expr_mutates_local(e)),
+                        ValueKind::Deferred => rest.iter().any(|next| !is_inline_expr(next)),
+                    };
+                    if needs_spill {
+                        val = self.materialize(val);
+                    }
+                    evaluated.push(val);
+                }
+                if matches!(order, ir::ItemOrder::Assignment) {
+                    for val in &mut evaluated {
+                        if val.kind == ValueKind::Deferred {
+                            *val = self.materialize(*val);
+                        }
+                    }
+                }
+                let (tbl, idx, val) = match order {
+                    ir::ItemOrder::Assignment => (evaluated[1], evaluated[2], evaluated[0]),
+                    ir::ItemOrder::Display => (evaluated[0], evaluated[1], evaluated[2]),
+                };
+                let result = self.primitive_values("SetItem", &[tbl, idx, val], OBJ);
+                let checked = self.checked(result, flow);
+                self.discard(checked);
             }
             S::SetField(obj, f, value) => {
                 let (layout, slot) = self.class_field(obj.ty, f.slot())?;
@@ -1619,8 +1660,11 @@ fn is_inline_expr(expr: &Expr) -> bool {
         E::Present(x) | E::Unwrap(x) => is_inline_expr(x),
         E::Field(obj, _) if !matches!(obj.ty, ir::Type::Tuple(_)) => is_inline_expr(obj),
         E::Unary(ast::UnaryOp::USub | ast::UnaryOp::Not, x) => is_inline_expr(x),
-        E::Binary(ir::Binary::Add | ir::Binary::Subtract | ir::Binary::Multiply, a, b) => {
+        E::Binary(ir::Binary::Add | ir::Binary::Subtract, a, b) => {
             is_inline_expr(a) && is_inline_expr(b)
+        }
+        E::Binary(ir::Binary::Multiply, a, b) => {
+            a.ty == ir::Type::Int && b.ty == ir::Type::Int && is_inline_expr(a) && is_inline_expr(b)
         }
         E::Compare(args, ops) if ops.len() == 1 => args.iter().all(is_inline_expr),
         E::Builtin(b, args) => {

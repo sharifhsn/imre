@@ -209,6 +209,7 @@ impl<'a> Body<'a> {
             .map(|(&ty, small)| match ty {
                 ir::Type::Int if small => I64,
                 ir::Type::Int => Type::ClassRef(big_integer),
+                ir::Type::Bool => Type::Bool,
                 _ => OBJ,
             })
             .collect::<Vec<_>>();
@@ -280,12 +281,21 @@ impl<'a> Body<'a> {
     fn local_type(&self, slot: Slot) -> Type {
         self.locals[slot as usize]
     }
+    fn value_type(&self, ty: ir::Type) -> Type {
+        match ty {
+            ir::Type::Int => self.big_int_type(),
+            ir::Type::Bool => Type::Bool,
+            _ => OBJ,
+        }
+    }
     fn convert(&mut self, value: Node, from: Type, to: Type) -> Node {
         if from == to {
             return value;
         }
         let big = self.big_int_type();
         match (from, to) {
+            (Type::Bool, OBJ) => self.raw("Boolean", &[Type::Bool], OBJ, vec![value]),
+            (OBJ, Type::Bool) => self.asm.unbox_any(value, Type::Bool),
             (I64, OBJ) => {
                 let value = self.convert(value, I64, big);
                 self.asm.box_value(value, big)
@@ -294,16 +304,26 @@ impl<'a> Body<'a> {
                 let value = self.asm.unbox_any(value, big);
                 self.convert(value, big, I64)
             }
-            (I64, _) | (_, I64) => {
-                let name = if from == I64 {
-                    "op_Implicit"
-                } else {
-                    "op_Explicit"
-                };
-                let sig = self.asm.sig([from], to);
-                let method =
-                    self.asm
-                        .new_methodref(self.big_integer, name, sig, MethodKind::Static, []);
+            (I64, to) if to == big => {
+                let sig = self.asm.sig([I64], big);
+                let method = self.asm.new_methodref(
+                    self.big_integer,
+                    "op_Implicit",
+                    sig,
+                    MethodKind::Static,
+                    [],
+                );
+                self.asm.alloc_node(CILNode::call(method, [value]))
+            }
+            (from, I64) if from == big => {
+                let sig = self.asm.sig([big], I64);
+                let method = self.asm.new_methodref(
+                    self.big_integer,
+                    "op_Explicit",
+                    sig,
+                    MethodKind::Static,
+                    [],
+                );
                 self.asm.alloc_node(CILNode::call(method, [value]))
             }
             (_, OBJ) => self.asm.box_value(value, from),
@@ -469,13 +489,69 @@ impl<'a> Body<'a> {
             value
         }
     }
+    fn truth(&mut self, s: Slot) -> Node {
+        match self.local_type(s) {
+            Type::Bool => self.asm.ld_loc(s),
+            I64 => {
+                let value = self.asm.ld_loc(s);
+                let zero = self.asm.alloc_node(Const::I64(0));
+                let is_zero = self.asm.alloc_node(CILNode::BinOp(value, zero, BinOp::Eq));
+                let false_const = self.asm.alloc_node(Const::Bool(false));
+                self.asm
+                    .alloc_node(CILNode::BinOp(is_zero, false_const, BinOp::Eq))
+            }
+            _ => self.primitive("Truth", &[s], Type::Bool),
+        }
+    }
+    fn is_none(&mut self, s: Slot) -> Node {
+        if self.local_type(s) == OBJ {
+            let value = self.asm.ld_loc(s);
+            let object = ClassRef::object(self.asm);
+            let null = self.asm.alloc_node(Const::Null(object));
+            self.asm.alloc_node(CILNode::BinOp(value, null, BinOp::Eq))
+        } else {
+            self.asm.alloc_node(Const::Bool(false))
+        }
+    }
+    fn compare_condition(
+        &mut self,
+        op: ast::CmpOp,
+        arg_exprs: &[Expr],
+        args: &[Slot],
+    ) -> Result<(Node, bool)> {
+        let (boxed_op, integer_op) = comparison_methods(op)
+            .ok_or_else(|| format!("unsupported comparison {op:?}"))?;
+        if arg_exprs.iter().all(|arg| arg.ty == ir::Type::Int) {
+            return Ok((self.integer_condition(op, integer_op, args), false));
+        }
+        if matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq) {
+            let eq = if arg_exprs.iter().all(|arg| arg.ty == ir::Type::Bool) {
+                let a = self.load_as(args[0], Type::Bool);
+                let b = self.load_as(args[1], Type::Bool);
+                self.asm.alloc_node(CILNode::BinOp(a, b, BinOp::Eq))
+            } else {
+                self.primitive("EqValue", args, Type::Bool)
+            };
+            return Ok((eq, matches!(op, ast::CmpOp::NotEq)));
+        }
+        let result = self.primitive(boxed_op, args, OBJ);
+        Ok((self.asm.unbox_any(result, Type::Bool), false))
+    }
     fn test(&mut self, s: Slot, yes: u32, no: u32) {
-        let t = self.primitive("Truth", &[s], Type::Bool);
-        self.branch(t, yes, no)
+        if self.local_type(s) == I64 {
+            let value = self.asm.ld_loc(s);
+            let zero = self.asm.alloc_node(Const::I64(0));
+            let is_zero = self.asm.alloc_node(CILNode::BinOp(value, zero, BinOp::Eq));
+            self.branch(is_zero, no, yes);
+        } else {
+            let t = self.truth(s);
+            self.branch(t, yes, no);
+        }
     }
     fn branch_expr(&mut self, value: &Expr, flow: Flow, yes: u32, no: u32) -> Result<()> {
         match &value.without_location().kind {
             E::Bool(b) => self.jump(if *b { yes } else { no }),
+            E::Local(i) => self.test(*i as u32, yes, no),
             E::Unary(ast::UnaryOp::Not, operand) => self.branch_expr(operand, flow, no, yes)?,
             E::Boolean(and, values) if let Some((last, leading)) = values.split_last() => {
                 for operand in leading {
@@ -486,14 +562,29 @@ impl<'a> Body<'a> {
                 }
                 self.branch_expr(last, flow, yes, no)?;
             }
-            E::Compare(args, ops)
-                if let [op] = ops.as_slice()
-                    && let Some((_, integer_op)) = comparison_methods(*op)
-                    && args.iter().all(|arg| arg.ty == ir::Type::Int) =>
+            E::Compare(arg_exprs, ops) if let [op] = ops.as_slice() => {
+                let args = self.operands(arg_exprs, flow)?;
+                let (condition, invert) = self.compare_condition(*op, arg_exprs, &args)?;
+                if invert {
+                    self.branch(condition, no, yes);
+                } else {
+                    self.branch(condition, yes, no);
+                }
+            }
+            E::Builtin(Builtin::Bool, args) if let [arg] = args.as_slice() => {
+                self.branch_expr(arg, flow, yes, no)?;
+            }
+            E::Builtin(Builtin::IsNone, args) if let [arg] = args.as_slice() => {
+                let arg = self.expr(arg, flow)?;
+                let is_none = self.is_none(arg);
+                self.branch(is_none, yes, no);
+            }
+            E::Builtin(Builtin::Text(ir::TextOperation::StartsWith), arg_exprs)
+                if arg_exprs.len() == 2 =>
             {
-                let args = self.operands(args, flow)?;
-                let condition = self.integer_condition(*op, integer_op, &args);
-                self.branch(condition, yes, no);
+                let args = self.operands(arg_exprs, flow)?;
+                let matched = self.primitive("StartsWithValue", &args, Type::Bool);
+                self.branch(matched, yes, no);
             }
             _ => {
                 let condition = self.expr(value, flow)?;
@@ -591,9 +682,8 @@ impl<'a> Body<'a> {
             E::Int(n) => self.integer(n),
             E::Str(t) => self.constant("Text", t),
             E::Bool(b) => {
-                let i = self.asm.alloc_node(Const::Bool(*b));
-                let n = self.raw("Boolean", &[Type::Bool], OBJ, vec![i]);
-                self.save(n)
+                let value = self.asm.alloc_node(Const::Bool(*b));
+                self.save_as(value, Type::Bool)
             }
             E::None => {
                 let n = self.none();
@@ -633,39 +723,37 @@ impl<'a> Body<'a> {
                 let x = self.expr(x, flow)?;
                 self.integer_arithmetic("op_UnaryNegation", &[x])
             }
-            E::Unary(op, x) => {
+            E::Unary(ast::UnaryOp::Not, x) => {
                 let x = self.expr(x, flow)?;
-                self.value_op(
-                    match op {
-                        ast::UnaryOp::Not => "Not",
-                        ast::UnaryOp::USub => "Neg",
-                        _ => return Err("unsupported unary op".into()),
-                    },
-                    &[x],
-                )
+                let truth = self.truth(x);
+                let false_const = self.asm.alloc_node(Const::Bool(false));
+                let negated = self
+                    .asm
+                    .alloc_node(CILNode::BinOp(truth, false_const, BinOp::Eq));
+                self.save_as(negated, Type::Bool)
             }
-            E::Compare(args, ops) => {
+            E::Unary(ast::UnaryOp::USub, x) => {
+                let x = self.expr(x, flow)?;
+                self.value_op("Neg", &[x])
+            }
+            E::Unary(_, _) => return Err("unsupported unary op".into()),
+            E::Compare(arg_exprs, ops) => {
                 let [op] = ops.as_slice() else {
                     return Err("unsupported comparison chain".into());
                 };
-                let (boxed_op, integer_op) = comparison_methods(*op)
-                    .ok_or_else(|| format!("unsupported comparison {op:?}"))?;
-                let integers = args.iter().all(|arg| arg.ty == ir::Type::Int);
-                let args = self.operands(args, flow)?;
-                if integers {
-                    let comparison = self.integer_condition(*op, integer_op, &args);
-                    let boxed = self.raw("Boolean", &[Type::Bool], OBJ, vec![comparison]);
-                    self.save(boxed)
+                let args = self.operands(arg_exprs, flow)?;
+                let (condition, invert) = self.compare_condition(*op, arg_exprs, &args)?;
+                let result = if invert {
+                    let false_const = self.asm.alloc_node(Const::Bool(false));
+                    self.asm
+                        .alloc_node(CILNode::BinOp(condition, false_const, BinOp::Eq))
                 } else {
-                    self.value_op(boxed_op, &args)
-                }
+                    condition
+                };
+                self.save_as(result, Type::Bool)
             }
             E::Boolean(and, values) => {
-                let out = self.slot(if v.ty == ir::Type::Int {
-                    self.big_int_type()
-                } else {
-                    OBJ
-                });
+                let out = self.slot(self.value_type(v.ty));
                 let done = self.block();
                 for (i, v) in values.iter().enumerate() {
                     let s = self.expr(v, flow)?;
@@ -688,11 +776,7 @@ impl<'a> Body<'a> {
                 let yes = self.block();
                 let no = self.block();
                 let done = self.block();
-                let out = self.slot(if v.ty == ir::Type::Int {
-                    self.big_int_type()
-                } else {
-                    OBJ
-                });
+                let out = self.slot(self.value_type(v.ty));
                 self.branch_expr(cond, flow, yes, no)?;
                 for (blk, expr) in [(yes, a), (no, b)] {
                     self.current = Some(blk);
@@ -799,10 +883,14 @@ impl<'a> Body<'a> {
                     );
                 };
                 let kind = self.constant("Text", exception_name(*k)?);
-                self.op("IsException", &[a[0], kind], flow)
+                let matched = self.primitive("IsExceptionValue", &[a[0], kind], Type::Bool);
+                self.save_as(matched, Type::Bool)
             }
             Builtin::ExceptionCause if a.len() == 1 => self.op("Cause", &a, flow),
-            Builtin::ExceptionSuppressContext if a.len() == 1 => self.op("Suppressed", &a, flow),
+            Builtin::ExceptionSuppressContext if a.len() == 1 => {
+                let suppressed = self.primitive("SuppressedValue", &a, Type::Bool);
+                self.save_as(suppressed, Type::Bool)
+            }
             Builtin::BinaryOpen(mode @ (0 | 1)) if a.len() == 1 => self.op(
                 if *mode == 0 {
                     "OpenBytesRead"
@@ -818,9 +906,15 @@ impl<'a> Body<'a> {
             Builtin::Decode if a.len() == 1 => self.op("Decode", &a, flow),
             Builtin::Append if a.len() == 2 => self.op("Append", &a, flow),
             Builtin::Str if a.len() == 1 => self.op("Stringify", &a, flow),
-            Builtin::Bool if a.len() == 1 => self.op("ToBool", &a, flow),
+            Builtin::Bool if a.len() == 1 => {
+                let truth = self.truth(a[0]);
+                self.save_as(truth, Type::Bool)
+            }
             Builtin::Int(_) if a.len() == 1 => self.op("ToInt", &a, flow),
-            Builtin::IsNone if a.len() == 1 => self.op("IsNone", &a, flow),
+            Builtin::IsNone if a.len() == 1 => {
+                let is_none = self.is_none(a[0]);
+                self.save_as(is_none, Type::Bool)
+            }
             Builtin::FormatField(_) if a.len() == 1 => self.op("Stringify", &a, flow),
             Builtin::FormatJoin => {
                 let list = self.list(&a, flow);
@@ -832,7 +926,8 @@ impl<'a> Body<'a> {
             Builtin::SysArgv if a.len() == 0 => self.op("Argv", &a, flow),
             Builtin::Print if a.len() == 1 => self.op("Print", &a, flow),
             Builtin::Text(ir::TextOperation::StartsWith) if a.len() == 2 => {
-                self.op("StartsWith", &a, flow)
+                let matched = self.primitive("StartsWithValue", &a, Type::Bool);
+                self.save_as(matched, Type::Bool)
             }
             Builtin::StringIter if a.len() == 1 => self.op("StringIter", &a, flow),
             Builtin::TextOpen(mode @ (0 | 1)) if a.len() == 2 => {
@@ -877,6 +972,9 @@ impl<'a> Body<'a> {
             if ty == OBJ {
                 let n = self.none();
                 self.store(i as u32, n);
+            } else if ty == Type::Bool {
+                let value = self.asm.alloc_node(Const::Bool(false));
+                self.store(i as u32, value);
             } else {
                 let addr = self.asm.alloc_node(CILNode::LdLocA(i as u32));
                 let ty = self.asm.alloc_type(ty);
@@ -1017,11 +1115,11 @@ impl<'a> Body<'a> {
                 // UTF-8 bytes are unsigned. A negative result means exhaustion.
                 let end = self.asm.alloc_node(Const::I32(-1));
                 let present = self.asm.alloc_node(CILNode::BinOp(byte, end, BinOp::Gt));
-                let boxed = self.raw("Boolean", &[Type::Bool], OBJ, vec![present]);
-                self.store(*ready as u32, boxed);
+                let ready_val = self.convert(present, Type::Bool, self.local_type(*ready as u32));
+                self.store(*ready as u32, ready_val);
                 let write = self.block();
                 let done = self.block();
-                self.branch(present, write, done);
+                self.test(*ready as u32, write, done);
                 self.current = Some(write);
                 let byte = self
                     .asm

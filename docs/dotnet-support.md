@@ -357,6 +357,12 @@ medians from 103.94 to 94.47 ms and from 100.38 to 92.64 ms. The Unicode
 path still counts runes. Both changes passed all 258 differential cases
 and `/dev/full`.
 
+
+The in-bounds helper uses the concrete CLR list indexer when available.
+Paired full-workload medians moved from 91.53 to 90.02 ms and from
+90.86 to 89.25 ms, with the sample medians within 0.4 ms. All 258
+differential cases and `/dev/full` passed.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

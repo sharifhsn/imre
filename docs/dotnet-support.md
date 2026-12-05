@@ -102,6 +102,27 @@ python3.14 -B benchmarks/telemetry_dotnet_benchmark.py target/telemetry/telemetr
 The script records the engine versions, artifact hashes and individual
 times. The local run is in `target/verification/telemetry-dotnet-benchmark.json`.
 
+### Performance iterations
+
+To test one change, build each revision into its own bundle and alternate the
+two managed commands on one CPU. Use the same upstream workloads and keep the
+full telemetry differential green before accepting the result.
+
+```console
+python3.14 -B benchmarks/telemetry_dotnet_benchmark.py target/after/telemetry.dll --baseline target/before/telemetry.dll --output target/telemetry-ab.json
+```
+
+The first iteration removes generated failure tests around arithmetic,
+unary operations and comparisons whose helpers return ordinary values.
+Division, modulo and operations that return `Failure` keep their tests.
+The full 258-case comparison plus `/dev/full` passed. In two alternating
+runs on the mixed report, medians moved from 673.17 to 658.42 ms and from
+672.95 to 647.53 ms (2.2% and 3.8% lower). The ranges overlapped. A separate
+three-engine check measured 631.58 ms for the new package and 86.33 ms
+for CPython. Investigate allocations, repeated integer conversions, and
+field lookups before changing cilly’s generic optimizer. Track startup on
+the sample separately from the sustained mixed report.
+
 ## Dependency review
 
 The fork uses cilly as an optional Git library dependency at the exact

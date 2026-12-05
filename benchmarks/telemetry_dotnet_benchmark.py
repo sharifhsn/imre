@@ -18,21 +18,30 @@ import telemetry_benchmark as telemetry
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("assembly", type=Path)
-    parser.add_argument("--native", type=Path, required=True)
+    reference = parser.add_mutually_exclusive_group(required=True)
+    reference.add_argument("--native", type=Path)
+    reference.add_argument("--baseline", type=Path, help="alternate two managed packages")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cpu", type=int)
     args = parser.parse_args()
 
     assembly = args.assembly.resolve(strict=True)
-    runtime = assembly.with_name("Imre.Managed.dll")
-    native = args.native.resolve(strict=True)
     dotnet = os.environ.get("DOTNET", "dotnet")
-    suite.ENGINES = ("cpython", "imre", "dotnet")
-    commands = {
-        "cpython": [sys.executable, "-B", "-s", "-m", "telemetry_comparison"],
-        "imre": [str(native)],
-        "dotnet": [dotnet, str(assembly)],
-    }
+    artifacts = {"app": assembly, "runtime": assembly.with_name("Imre.Managed.dll")}
+    if args.baseline:
+        baseline = args.baseline.resolve(strict=True)
+        artifacts["baseline_app"] = baseline
+        artifacts["baseline_runtime"] = baseline.with_name("Imre.Managed.dll")
+        commands = {"before": [dotnet, str(baseline)], "after": [dotnet, str(assembly)]}
+    else:
+        native = args.native.resolve(strict=True)
+        artifacts["native"] = native
+        commands = {
+            "cpython": [sys.executable, "-B", "-s", "-m", "telemetry_comparison"],
+            "imre": [str(native)],
+            "dotnet": [dotnet, str(assembly)],
+        }
+    suite.ENGINES = tuple(commands)
     env = {**os.environ, "PYTHONPATH": str(suite.ROOT / "examples")}
     cpu = args.cpu if args.cpu is not None else min(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {cpu})
@@ -65,8 +74,8 @@ def main():
             )
             rows.append(suite.measure(case, commands, env))
     hashes = {
-        file.name: hashlib.sha256(file.read_bytes()).hexdigest()
-        for file in (assembly, runtime, native)
+        name: hashlib.sha256(file.read_bytes()).hexdigest()
+        for name, file in artifacts.items()
     }
     args.output.write_text(json.dumps({
         "host": platform.platform(),

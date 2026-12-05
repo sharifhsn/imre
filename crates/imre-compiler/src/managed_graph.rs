@@ -303,6 +303,11 @@ impl<'a> Body<'a> {
         let n = self.primitive(name, args, OBJ);
         self.checked(n, flow)
     }
+    /// Emit a helper whose return type carries a Python value only.
+    fn value_op(&mut self, name: &str, args: &[Slot]) -> Slot {
+        let n = self.primitive(name, args, OBJ);
+        self.save(n)
+    }
     fn constant(&mut self, name: &str, value: &str) -> Slot {
         let t = self.text(value);
         let n = self.raw(name, &[Type::PlatformString], OBJ, vec![t]);
@@ -372,26 +377,24 @@ impl<'a> Body<'a> {
             E::Binary(op, a, b) => {
                 let a = self.expr(a, flow)?;
                 let b = self.expr(b, flow)?;
-                let name = match op {
-                    ir::Binary::Add => "Add",
-                    ir::Binary::Subtract => "Sub",
-                    ir::Binary::Multiply => "Mul",
-                    ir::Binary::Modulo => "Mod",
-                    ir::Binary::FloorDivide => "FloorDiv",
+                match op {
+                    ir::Binary::Add => self.value_op("Add", &[a, b]),
+                    ir::Binary::Subtract => self.value_op("Sub", &[a, b]),
+                    ir::Binary::Multiply => self.value_op("Mul", &[a, b]),
+                    ir::Binary::Modulo => self.op("Mod", &[a, b], flow),
+                    ir::Binary::FloorDivide => self.op("FloorDiv", &[a, b], flow),
                     _ => return Err("unsupported binary op".into()),
-                };
-                self.op(name, &[a, b], flow)
+                }
             }
             E::Unary(op, x) => {
                 let x = self.expr(x, flow)?;
-                self.op(
+                self.value_op(
                     match op {
                         ast::UnaryOp::Not => "Not",
                         ast::UnaryOp::USub => "Neg",
                         _ => return Err("unsupported unary op".into()),
                     },
                     &[x],
-                    flow,
                 )
             }
             E::Compare(args, ops) => {
@@ -408,7 +411,7 @@ impl<'a> Body<'a> {
                     _ => return Err(format!("unsupported comparison {op:?}")),
                 };
                 let args = self.operands(args, flow)?;
-                self.op(name, &args, flow)
+                self.value_op(name, &args)
             }
             E::Boolean(and, values) => {
                 let out = self.slot();

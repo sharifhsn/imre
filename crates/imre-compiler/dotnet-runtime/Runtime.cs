@@ -9,10 +9,52 @@ namespace Imre.Managed;
 // A Failure is a separate result channel. An ExceptionValue can also be used as a Python value.
 public sealed record ExceptionValue(string Kind, string Message, object? Cause = null, bool Suppressed = false);
 public sealed record Failure(ExceptionValue Error);
-public sealed class Instance(string className)
+internal sealed class RecordShape(string className, string[] names)
 {
     public string ClassName { get; } = className;
-    public Dictionary<string,object?> Fields { get; } = new();
+    public string[] Names { get; } = names;
+}
+
+public sealed class Instance(string className)
+{
+    internal static readonly object Unset = new();
+    internal RecordShape? Shape { get; }
+    internal object?[]? Indexed { get; private set; }
+    private volatile Dictionary<string, object?>? fields;
+
+    internal Instance(RecordShape shape) : this(shape.ClassName)
+    {
+        Shape = shape;
+        Indexed = new object?[shape.Names.Length];
+        Array.Fill(Indexed, Unset);
+    }
+
+    public string ClassName { get; } = className;
+    public Dictionary<string, object?> Fields
+    {
+        get
+        {
+            if (fields is { } existing)
+                return existing;
+            lock (this)
+            {
+                if (fields is { } initialized)
+                    return initialized;
+
+                // Keep the public mutable map as the source of truth if it is accessed.
+                var named = new Dictionary<string, object?>();
+                if (Indexed is { } values && Shape is { } shape)
+                {
+                    for (int i = 0; i < values.Length; i++)
+                        if (!ReferenceEquals(values[i], Unset))
+                            named.Add(shape.Names[i], values[i]);
+                    Indexed = null;
+                }
+                fields = named;
+                return named;
+            }
+        }
+    }
 }
 public static partial class Runtime
 {
@@ -23,6 +65,32 @@ public static partial class Runtime
     private static readonly object True = true;
     private static readonly object False = false;
     public static object Boolean(bool value) => value ? True : False;
+    public static object RecordLayout(string className, string fields) =>
+        new RecordShape(className, fields.Length == 0 ? Array.Empty<string>() : fields.Split('\0'));
+    public static object RecordWithLayout(object layout) => new Instance((RecordShape)layout);
+    public static object? FieldAt(object record, object layout, int slot)
+    {
+        var instance = (Instance)record;
+        var shape = (RecordShape)layout;
+        if (ReferenceEquals(instance.Shape, shape) && instance.Indexed is { } values)
+        {
+            object? value = values[slot];
+            if (!ReferenceEquals(value, Instance.Unset))
+                return value;
+            throw new KeyNotFoundException(shape.Names[slot]);
+        }
+        return instance.Fields[shape.Names[slot]];
+    }
+    public static object? SetFieldAt(object record, object layout, int slot, object? value)
+    {
+        var instance = (Instance)record;
+        var shape = (RecordShape)layout;
+        if (ReferenceEquals(instance.Shape, shape) && instance.Indexed is { } values)
+            values[slot] = value;
+        else
+            instance.Fields[shape.Names[slot]] = value;
+        return null;
+    }
     public static object Record(string name) => new Instance(name);
     public static object? Field(object record, object name) => ((Instance)record).Fields[(string)name];
     public static object? SetField(object record, object name, object? value)

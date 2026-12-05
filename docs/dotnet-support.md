@@ -43,6 +43,7 @@ come from `Imre.Managed.dll`.
 | Managed lowering rejected | Unicode indexing via `text[0]` | With `text = sys.argv[1]` and input `😀x`, CPython and native Imre printed `2` and `😀` for `len(text)` and `text[0]`. The managed build refused an unsupported builtin in the combined probe. This does not establish a standalone `len` failure. |
 | Managed lowering rejected | Floating-point expressions | The packaging probe rejected `print(1.5)` and left no output directory. CPython accepts it. The managed result makes no claim about other floating-point forms. |
 | Shared Imre frontend restriction | Comparing booleans and integers | With `True == int(sys.argv[1])`, CPython returns `True` for input `1`. Both Imre targets rejected the checked comparison with `expected bool, got int`. |
+| Managed interop difference | Direct C# references to packaged Python methods | C# reflection can invoke exported Python methods. A normal C# project referencing the assembly rejects calls at compile time with CS0012. Both tested packages reference `System.Runtime, Version=0.0.0.0` with a null public key token. |
 | Outside current managed scope or unverified | General Python and native Imre coverage | General dynamic imports and native extension interop are outside this fixed-graph target. General object protocols, container and iterator edge cases, Python frame and traceback fidelity, typed C# record interop, and hosts beyond the demonstrated Linux x86-64 run lack parity evidence. |
 
 ## Native reference points for managed runtime work
@@ -175,6 +176,15 @@ The allocation trace dropped from about 239 to 181 MiB of sampled
 allocation intervals. The largest remaining sampled source was boxing
 sequence lengths. The checked index helper calls the boxed length helper
 even though the underlying CLR count is an `int`.
+
+Keeping that count unboxed during indexing moved mixed-report medians from
+276.06 to 248.13 ms and from 276.53 to 245.29 ms in two alternating runs.
+The candidate won 23 of 24 pairs. Sample medians stayed around 48–49 ms.
+In the separate comparison, the full workload ran in 249.79 ms versus
+85.99 ms for CPython. All 258 differential cases and `/dev/full` passed.
+The runtime probe also covered negative and arbitrary-precision indices
+and a string containing a supplementary Unicode character. The allocation
+trace moved from about 181 to 139 MiB of sampled allocation intervals.
 
 ## Dependency review
 

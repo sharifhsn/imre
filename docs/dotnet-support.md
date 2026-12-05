@@ -217,6 +217,15 @@ All 258 differential cases and `/dev/full` passed. A separate CPython
 comparison covered multiplication beyond 128 bits, signed floor division
 and remainder, and a caught zero divisor.
 
+
+A single scan now splits whitespace without initializing a character table
+or using a regular expression. An exhaustive .NET probe matched the prior
+splitter for all UTF-16 code units and for empty and whitespace-only inputs.
+The normal Imre build reproduced the measured package byte for byte. Mixed-
+report medians moved from 181.18 to 171.67 ms and from 182.31 to 176.14 ms.
+Sample medians moved from 49.69 to 45.32 ms and from 49.50 to 45.80 ms.
+All 258 differential cases and `/dev/full` passed.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

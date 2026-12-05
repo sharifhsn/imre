@@ -23,10 +23,28 @@ public static partial class Runtime
         return 0;
     }
     public static object? Print(object? value) { Console.WriteLine(Stringify(value)); return null; }
-    public static object Split(object text) => Regex.Split(((string)text).Trim(Whitespace), @"[\s\u001c-\u001f]+")
-        .Where(s=>s.Length>0).Cast<object?>().ToList();
-    private static readonly char[] Whitespace = Enumerable.Range(0,char.MaxValue+1)
-        .Select(i=>(char)i).Where(c=>char.IsWhiteSpace(c)||c is >= '\u001c' and <= '\u001f').ToArray();
+    public static object Split(object text)
+    {
+        var input = (string)text;
+        var fields = new List<object?>();
+        int start = 0;
+        while (start < input.Length)
+        {
+            if (IsSplitSpace(input[start]))
+            {
+                start++;
+                continue;
+            }
+            int end = start + 1;
+            while (end < input.Length && !IsSplitSpace(input[end]))
+                end++;
+            fields.Add(input[start..end]);
+            start = end;
+        }
+        return fields;
+    }
+    private static bool IsSplitSpace(char ch) => char.IsWhiteSpace(ch) || ch is >= '\u001c' and <= '\u001f';
+
     public static object SplitLines(object text) {
         string s=(string)text;
         var parts=Regex.Split(s,"\r\n|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]").ToList();

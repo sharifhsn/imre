@@ -70,10 +70,10 @@ preserved the existing assembly.
 
 The upstream main-check and PR-check commands were run locally with Rust
 1.98.1, Clippy 0.1.98, CPython 3.14.5 and Aster’s Cargo 1.98.0 wrapper.
-The test run used the earlier local path dependency with .NET outside
-`PATH` and the managed feature disabled. The public fork uses a pinned Git
-dependency while registry publication is pending. Cargo may fetch it at
-resolution time. The native compiler rejected `--target dotnet` with a feature
+The baseline test comparison used the earlier local path dependency with
+.NET outside `PATH` and the managed feature disabled. The public fork uses
+the published `cilly-net` crate as an optional dependency. The native
+compiler rejected `--target dotnet` with a feature
 diagnostic, and its native telemetry binary passed the same differential
 comparison.
 

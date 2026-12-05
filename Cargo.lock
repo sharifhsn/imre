@@ -297,12 +297,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "cilly"
+name = "cilly-net"
 version = "0.1.1"
-source = "git+https://github.com/sharifhsn/cilly?rev=b05b4e21779b806f2d7a312ddc6c52391e3dca51#b05b4e21779b806f2d7a312ddc6c52391e3dca51"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68ef67e6438dcbfe46b645a325af586edab112c48e70a8e6dc0b27e1750ee01f"
 dependencies = [
  "ar",
- "cilly-runtime-profile",
+ "cilly-net-runtime-profile",
  "fxhash",
  "hashbrown 0.17.1",
  "postcard",
@@ -312,9 +313,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "cilly-runtime-profile"
+name = "cilly-net-runtime-profile"
 version = "0.1.1"
-source = "git+https://github.com/sharifhsn/cilly?rev=b05b4e21779b806f2d7a312ddc6c52391e3dca51#b05b4e21779b806f2d7a312ddc6c52391e3dca51"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84b5b9f8f8388bb5a621d3bfad0512949cc93b569769763c5a318caa80f6fb0d"
 dependencies = [
  "serde",
 ]
@@ -910,7 +912,7 @@ name = "imre-compiler"
 version = "0.1.5"
 dependencies = [
  "blake3",
- "cilly",
+ "cilly-net",
  "csv",
  "fancy-regex",
  "imre-ast",

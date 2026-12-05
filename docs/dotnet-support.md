@@ -125,14 +125,14 @@ the sample separately from the sustained mixed report.
 
 ## Dependency review
 
-The fork uses cilly as an optional Git library dependency at the exact
-revision `b05b4e2` from the standalone repository. The public branch
-contains no copied cilly source. Cargo may fetch this Git dependency while
-resolving the native workspace lockfile even with the managed feature
-disabled. Compilation still selects cilly only when the feature is active.
-
-The intended registry dependency is `cilly-net` once that release exists.
-It keeps `cilly` as the Rust import name and preserves attribution to Michał
-Kostrubiec (FractalFir) and the upstream contributors.
+The fork pins the optional `cilly-net` registry package to version `0.1.1`.
+The Rust import name is `cilly`, and the package retains attribution to
+Michał Kostrubiec (FractalFir) and the upstream contributors. Its separate
+runtime-profile package is also published at version `0.1.1`. Cargo can
+resolve both through the registry, and only the managed feature builds them.
 [Standalone cilly](https://github.com/sharifhsn/cilly) ·
-[Cargo feature resolution](https://doc.rust-lang.org/cargo/reference/resolver.html#features)
+[Registry package](https://crates.io/crates/cilly-net/0.1.1)
+
+The registry-backed build passed all 258 telemetry cases and the
+`/dev/full` check. The two DLLs and runtime configuration were
+byte-identical to the previous Git-backed bundle.

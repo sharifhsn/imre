@@ -89,7 +89,8 @@ public static partial class Runtime
         return ((IList)result).Cast<BigInteger>().Aggregate(BigInteger.Zero,(a,b)=>a+b);
     }
     public static object JoinText(object values) => string.Concat(((IList)values).Cast<string>());
-    public static object StartsWith(object text, object prefix) => Boolean(((string)text).StartsWith((string)prefix,StringComparison.Ordinal));
+    public static bool StartsWithValue(object text, object prefix) => ((string)text).StartsWith((string)prefix, StringComparison.Ordinal);
+    public static object StartsWith(object text, object prefix) => Boolean(StartsWithValue(text, prefix));
     public static object StringIter(object text) => ((IEnumerable<byte>)Encoding.UTF8.GetBytes((string)text)).GetEnumerator();
     public static object? NextByte(object iterator)
     {

@@ -106,8 +106,10 @@ public static partial class Runtime
     public static object Raise(object error, object? cause) => new Failure((ExceptionValue)error);
     public static object RaiseFrom(object error, object? cause) => new Failure(((ExceptionValue)error) with { Cause = cause, Suppressed = true });
     public static object? Cause(object error) => ((ExceptionValue)error).Cause;
-    public static object Suppressed(object error) => Boolean(((ExceptionValue)error).Suppressed);
-    public static object IsException(object? error, object kind) => Boolean(error is ExceptionValue && Matches(error,kind));
+    public static bool SuppressedValue(object error) => ((ExceptionValue)error).Suppressed;
+    public static object Suppressed(object error) => Boolean(SuppressedValue(error));
+    public static bool IsExceptionValue(object? error, object kind) => error is ExceptionValue && Matches(error, kind);
+    public static object IsException(object? error, object kind) => Boolean(IsExceptionValue(error, kind));
     public static object Reraise(object error) => new Failure((ExceptionValue)error);
     public static object ErrorOf(object failure) => ((Failure)failure).Error;
     public static bool Matches(object error, object kind)
@@ -136,8 +138,9 @@ public static partial class Runtime
         if (r.Sign != 0 && r.Sign != b.Sign) { q--; r += b; }
         return remainder ? r : q;
     }
-    public static object Eq(object? a, object? b) => Boolean(Equals(a,b));
-    public static object Ne(object? a, object? b) => Boolean(!Equals(a,b));
+    public static bool EqValue(object? a, object? b) => Equals(a, b);
+    public static object Eq(object? a, object? b) => Boolean(EqValue(a, b));
+    public static object Ne(object? a, object? b) => Boolean(!EqValue(a, b));
     public static object Lt(object a, object b) => Boolean((BigInteger)a < (BigInteger)b);
     public static object Le(object a, object b) => Boolean((BigInteger)a <= (BigInteger)b);
     public static object Gt(object a, object b) => Boolean((BigInteger)a > (BigInteger)b);

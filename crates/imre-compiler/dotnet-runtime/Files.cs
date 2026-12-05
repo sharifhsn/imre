@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.Numerics;
 using System.Text;
 
 namespace Imre.Managed;
@@ -89,7 +87,7 @@ public static partial class Runtime
     public static object? WriteBytes(object stream, object payload) => Io(()=>{
         var data=(byte[])payload;
         ((Stream)stream).Write(data);
-        return new BigInteger(data.Length);
+        return new PyInt(data.Length);
     });
     public static object Encode(object text) => Utf8.GetBytes((string)text);
     public static object Decode(object payload) {

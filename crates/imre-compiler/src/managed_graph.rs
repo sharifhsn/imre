@@ -58,6 +58,8 @@ fn emit(
     let support = asm.alloc_string("Imre.Managed");
     let runtime_name = asm.alloc_string("Imre.Managed.Runtime");
     let runtime = asm.alloc_class_ref(ClassRef::new(runtime_name, Some(support), false, [].into()));
+    let py_int_name = asm.alloc_string("Imre.Managed.PyInt");
+    let py_int = asm.alloc_class_ref(ClassRef::new(py_int_name, Some(support), true, [].into()));
     let globals: Vec<_> = (0..module.globals.len())
         .map(|i| asm.add_static(OBJ, format!("_global_{i}"), false, owner, None, false))
         .collect();
@@ -105,9 +107,18 @@ fn emit(
         .zip(module.functions.iter().chain([&module.entry]))
         .enumerate()
     {
-        let body = Body::new(&mut asm, module, runtime, &refs, &globals, &mut statics, f)
-            .finish(f)
-            .map_err(|e| format!("{name}: {e}"))?;
+        let body = Body::new(
+            &mut asm,
+            module,
+            runtime,
+            py_int,
+            &refs,
+            &globals,
+            &mut statics,
+            f,
+        )
+        .finish(f, access == Access::Public)
+        .map_err(|e| format!("{name}: {e}"))?;
         let reference = &asm[refs[i]];
         asm.new_method(MethodDef::new(
             access,
@@ -229,7 +240,7 @@ struct Body<'a> {
     methods: &'a [Interned<MethodRef>],
     globals: &'a [Interned<StaticFieldDesc>],
     statics: &'a mut StaticValues,
-    big_integer: Interned<ClassRef>,
+    py_int: Interned<ClassRef>,
     ranges: crate::ranges::RangeFacts<'a>,
     locals: Vec<Type>,
     result: Slot,
@@ -238,18 +249,17 @@ struct Body<'a> {
     current: Option<u32>,
 }
 impl<'a> Body<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         asm: &'a mut Assembly,
         module: &'a ir::Module,
         runtime: Interned<ClassRef>,
+        py_int: Interned<ClassRef>,
         methods: &'a [Interned<MethodRef>],
         globals: &'a [Interned<StaticFieldDesc>],
         statics: &'a mut StaticValues,
         f: &'a ir::Function,
     ) -> Self {
-        let name = asm.alloc_string("System.Numerics.BigInteger");
-        let numerics = asm.alloc_string("System.Runtime.Numerics");
-        let big_integer = asm.alloc_class_ref(ClassRef::new(name, Some(numerics), true, [].into()));
         let ranges = crate::ranges::analyze_functions(std::iter::once(f));
         let small = ranges.small_locals(f);
         let mut locals = f
@@ -258,7 +268,7 @@ impl<'a> Body<'a> {
             .zip(small)
             .map(|(&ty, small)| match ty {
                 ir::Type::Int if small => I64,
-                ir::Type::Int => Type::ClassRef(big_integer),
+                ir::Type::Int => Type::ClassRef(py_int),
                 ir::Type::Bool => Type::Bool,
                 _ => OBJ,
             })
@@ -272,7 +282,7 @@ impl<'a> Body<'a> {
             methods,
             globals,
             statics,
-            big_integer,
+            py_int,
             ranges,
             locals,
             result: n,
@@ -281,16 +291,23 @@ impl<'a> Body<'a> {
             current: Some(0),
         }
     }
-    fn finish(mut self, f: &ir::Function) -> Result<MethodImpl> {
+    fn finish(mut self, f: &ir::Function, public: bool) -> Result<MethodImpl> {
         let flow = Flow {
             fail: self.block(),
             ret: self.block(),
             loop_targets: None,
             caught: None,
         };
+        let py_int = self.py_int_type();
         for (i, slot) in f.params.iter().enumerate() {
             let arg = self.asm.alloc_node(CILNode::LdArg(i as u32));
-            let arg = self.convert(arg, OBJ, self.locals[*slot]);
+            let target = self.locals[*slot];
+            let arg = if public && (target == py_int || target == I64) {
+                let parsed = self.from_object_py_int(arg);
+                self.convert(parsed, py_int, target)
+            } else {
+                self.convert(arg, OBJ, target)
+            };
             self.store(*slot as u32, arg);
         }
         self.suite(&f.body, flow)?;
@@ -325,52 +342,60 @@ impl<'a> Body<'a> {
         self.locals.push(ty);
         s
     }
-    fn big_int_type(&self) -> Type {
-        Type::ClassRef(self.big_integer)
+    fn py_int_type(&self) -> Type {
+        Type::ClassRef(self.py_int)
     }
     fn local_type(&self, slot: Slot) -> Type {
         self.locals[slot as usize]
     }
     fn value_type(&self, ty: ir::Type) -> Type {
         match ty {
-            ir::Type::Int => self.big_int_type(),
+            ir::Type::Int => self.py_int_type(),
             ir::Type::Bool => Type::Bool,
             _ => OBJ,
         }
+    }
+    fn from_object_py_int(&mut self, value: Node) -> Node {
+        let py_int = self.py_int_type();
+        let sig = self.asm.sig([OBJ], py_int);
+        let method = self
+            .asm
+            .new_methodref(self.py_int, "FromObject", sig, MethodKind::Static, []);
+        self.asm.alloc_node(CILNode::call(method, [value]))
     }
     fn convert(&mut self, value: Node, from: Type, to: Type) -> Node {
         if from == to {
             return value;
         }
-        let big = self.big_int_type();
+        let py_int = self.py_int_type();
         match (from, to) {
             (Type::PlatformString, OBJ) => value,
             (Type::Bool, OBJ) => self.raw("Boolean", &[Type::Bool], OBJ, vec![value]),
             (OBJ, Type::Bool) => self.asm.unbox_any(value, Type::Bool),
             (I64, OBJ) => {
-                let value = self.convert(value, I64, big);
-                self.asm.box_value(value, big)
+                let value = self.convert(value, I64, py_int);
+                self.asm.box_value(value, py_int)
             }
             (OBJ, I64) => {
-                let value = self.asm.unbox_any(value, big);
-                self.convert(value, big, I64)
+                let value = self.asm.unbox_any(value, py_int);
+                self.convert(value, py_int, I64)
             }
-            (I64, to) if to == big => {
-                let sig = self.asm.sig([I64], big);
+            (I64, to) if to == py_int => {
+                let sig = self.asm.sig([I64], py_int);
                 let method = self.asm.new_methodref(
-                    self.big_integer,
-                    "op_Implicit",
+                    self.py_int,
+                    "FromInt64",
                     sig,
                     MethodKind::Static,
                     [],
                 );
                 self.asm.alloc_node(CILNode::call(method, [value]))
             }
-            (from, I64) if from == big => {
-                let sig = self.asm.sig([big], I64);
+            (from, I64) if from == py_int => {
+                let sig = self.asm.sig([py_int], I64);
                 let method = self.asm.new_methodref(
-                    self.big_integer,
-                    "op_Explicit",
+                    self.py_int,
+                    "ToInt64",
                     sig,
                     MethodKind::Static,
                     [],
@@ -520,7 +545,7 @@ impl<'a> Body<'a> {
             let constant = self.asm.alloc_node(Const::I64(small));
             return Value::pure(constant, I64);
         }
-        let ty = self.big_int_type();
+        let ty = self.py_int_type();
         let field = if let Some(&field) = self.statics.integers.get(value) {
             field
         } else {
@@ -529,9 +554,12 @@ impl<'a> Body<'a> {
             let owner = self.asm.main_module();
             let field = self.asm.add_static(ty, name, false, owner, None, true);
             let text = self.text(value);
-            let integer = self.raw("Integer", &[Type::PlatformString], OBJ, vec![text]);
-            let unboxed = self.asm.unbox_any(integer, ty);
-            let init = self.asm.set_static_field(field, unboxed);
+            let sig = self.asm.sig([Type::PlatformString], ty);
+            let method = self
+                .asm
+                .new_methodref(self.py_int, "Parse", sig, MethodKind::Static, []);
+            let integer = self.asm.alloc_node(CILNode::call(method, [text]));
+            let init = self.asm.set_static_field(field, integer);
             self.asm.add_cctor(&[init]);
             self.statics.integers.insert(value.to_owned(), field);
             field
@@ -540,27 +568,40 @@ impl<'a> Body<'a> {
         Value::pure(node, ty)
     }
     fn integer_operator(&mut self, name: &str, args: &[Value], result: Type) -> Node {
-        let ty = self.big_int_type();
+        let ty = self.py_int_type();
         let args = args
             .iter()
             .map(|&arg| self.value_as(arg, ty))
             .collect::<Vec<_>>();
         let signature = self.asm.sig(vec![ty; args.len()], result);
-        let method =
-            self.asm
-                .new_methodref(self.big_integer, name, signature, MethodKind::Static, []);
+        let method = self
+            .asm
+            .new_methodref(self.py_int, name, signature, MethodKind::Static, []);
         self.asm.alloc_node(CILNode::call(method, args))
     }
     fn integer_arithmetic(&mut self, name: &str, args: &[Value]) -> Value {
-        let ty = self.big_int_type();
+        let ty = self.py_int_type();
         let value = self.integer_operator(name, args, ty);
         Value::deferred(value, ty)
     }
+    fn integer_checked_op(&mut self, name: &str, args: &[Value], flow: Flow) -> Value {
+        let ty = self.py_int_type();
+        let nodes = args
+            .iter()
+            .map(|&arg| self.value_as(arg, ty))
+            .collect::<Vec<_>>();
+        let n = self.raw(name, &vec![ty; nodes.len()], OBJ, nodes);
+        self.checked(n, flow)
+    }
     fn get(&mut self, receiver: Value, index: Value, flow: Flow) -> Value {
-        let ty = self.big_int_type();
         let receiver = self.value_as(receiver, OBJ);
-        let index = self.value_as(index, ty);
-        let value = self.raw("GetAt", &[OBJ, ty], OBJ, vec![receiver, index]);
+        let value = if index.ty == I64 {
+            self.raw("GetSmallAt", &[OBJ, I64], OBJ, vec![receiver, index.node])
+        } else {
+            let ty = self.py_int_type();
+            let index = self.value_as(index, ty);
+            self.raw("GetAt", &[OBJ, ty], OBJ, vec![receiver, index])
+        };
         self.checked(value, flow)
     }
     fn invert_bool(&mut self, value: Node) -> Node {
@@ -593,6 +634,13 @@ impl<'a> Body<'a> {
                 let zero = self.asm.alloc_node(Const::I64(0));
                 let is_zero = self.asm.alloc_node(CILNode::BinOp(value.node, zero, BinOp::Eq));
                 self.invert_bool(is_zero)
+            }
+            ty if ty == self.py_int_type() => {
+                let sig = self.asm.sig([ty], Type::Bool);
+                let method =
+                    self.asm
+                        .new_methodref(self.py_int, "ToBool", sig, MethodKind::Static, []);
+                self.asm.alloc_node(CILNode::call(method, [value.node]))
             }
             _ => self.primitive_values("Truth", &[value], Type::Bool),
         }
@@ -838,18 +886,27 @@ impl<'a> Body<'a> {
                     return Ok(Value::deferred(result, I64));
                 }
                 match op {
-                    ir::Binary::Add if integers => self.integer_arithmetic("op_Addition", args),
+                    ir::Binary::Add if integers => self.integer_arithmetic("Add", args),
                     ir::Binary::Add => self.value_op("Add", args),
-                    ir::Binary::Subtract => self.integer_arithmetic("op_Subtraction", args),
-                    ir::Binary::Multiply => self.integer_arithmetic("op_Multiply", args),
+                    ir::Binary::Subtract => self.integer_arithmetic("Sub", args),
+                    ir::Binary::Multiply => self.integer_arithmetic("Mul", args),
+                    ir::Binary::Modulo if integers => self.integer_checked_op("ModInt", args, flow),
                     ir::Binary::Modulo => self.op("Mod", args, flow),
+                    ir::Binary::FloorDivide if integers => {
+                        self.integer_checked_op("FloorDivInt", args, flow)
+                    }
                     ir::Binary::FloorDivide => self.op("FloorDiv", args, flow),
                     _ => return Err("unsupported binary op".into()),
                 }
             }
             E::Unary(ast::UnaryOp::USub, x) if x.ty == ir::Type::Int => {
                 let x = self.eval(x, flow)?;
-                self.integer_arithmetic("op_UnaryNegation", &[x])
+                if small && x.ty == I64 {
+                    let zero = self.asm.alloc_node(Const::I64(0));
+                    let result = self.asm.alloc_node(CILNode::BinOp(zero, x.node, BinOp::Sub));
+                    return Ok(Value::deferred(result, I64));
+                }
+                self.integer_arithmetic("Neg", &[x])
             }
             E::Unary(ast::UnaryOp::Not, x) => {
                 let x = self.eval(x, flow)?;
@@ -1047,7 +1104,30 @@ impl<'a> Body<'a> {
             Builtin::Encode if a.len() == 1 => self.value_op("Encode", &a),
             Builtin::Decode if a.len() == 1 => self.op("Decode", &a, flow),
             Builtin::Append if a.len() == 2 => self.value_op("Append", &a),
-            Builtin::Str if a.len() == 1 => self.value_op("Stringify", &a),
+            Builtin::Str | Builtin::FormatField(_) if a.len() == 1 => {
+                if a[0].ty == self.py_int_type() {
+                    let sig = self.asm.sig([self.py_int_type()], Type::PlatformString);
+                    let method = self.asm.new_methodref(
+                        self.py_int,
+                        "Format",
+                        sig,
+                        MethodKind::Static,
+                        [],
+                    );
+                    let node = self.asm.alloc_node(CILNode::call(method, [a[0].node]));
+                    Value::deferred(node, Type::PlatformString)
+                } else if a[0].ty == I64 {
+                    let node = self.raw(
+                        "StringifyInt64",
+                        &[I64],
+                        Type::PlatformString,
+                        vec![a[0].node],
+                    );
+                    Value::deferred(node, Type::PlatformString)
+                } else {
+                    self.value_op("Stringify", &a)
+                }
+            }
             Builtin::Bool if a.len() == 1 => {
                 let truth = self.truth_value(a[0]);
                 Value::deferred(truth, Type::Bool)
@@ -1057,7 +1137,6 @@ impl<'a> Body<'a> {
                 let is_none = self.is_none_value(a[0]);
                 Value::deferred(is_none, Type::Bool)
             }
-            Builtin::FormatField(_) if a.len() == 1 => self.value_op("Stringify", &a),
             Builtin::FormatJoin => {
                 let list = self.list(&a);
                 self.value_op("JoinText", &[list])
@@ -1091,7 +1170,7 @@ impl<'a> Body<'a> {
                 let (method, ty) = if a[1].ty == I64 {
                     ("GetSmallInBounds", I64)
                 } else {
-                    ("GetInBounds", self.big_int_type())
+                    ("GetInBounds", self.py_int_type())
                 };
                 let receiver = self.value_as(a[0], OBJ);
                 let index = self.value_as(a[1], ty);
@@ -1269,7 +1348,7 @@ impl<'a> Body<'a> {
                 self.jump(bump);
                 self.current = Some(bump);
                 let step_args = [self.local_value(cursor_slot), self.local_value(step_slot)];
-                let sum = self.integer_arithmetic("op_Addition", &step_args);
+                let sum = self.integer_arithmetic("Add", &step_args);
                 self.store_value(cursor_slot, sum);
                 self.jump(head);
                 self.current = Some(exhausted);
@@ -1578,12 +1657,12 @@ fn exception_name(k: u32) -> Result<&'static str> {
 
 fn integer_comparison_method(op: ast::CmpOp) -> Option<&'static str> {
     Some(match op {
-        ast::CmpOp::Eq => "op_Equality",
-        ast::CmpOp::NotEq => "op_Inequality",
-        ast::CmpOp::Lt => "op_LessThan",
-        ast::CmpOp::LtE => "op_LessThanOrEqual",
-        ast::CmpOp::Gt => "op_GreaterThan",
-        ast::CmpOp::GtE => "op_GreaterThanOrEqual",
+        ast::CmpOp::Eq => "Eq",
+        ast::CmpOp::NotEq => "Ne",
+        ast::CmpOp::Lt => "Lt",
+        ast::CmpOp::LtE => "Le",
+        ast::CmpOp::Gt => "Gt",
+        ast::CmpOp::GtE => "Ge",
         _ => return None,
     })
 }

@@ -414,6 +414,35 @@ impl<'a> Body<'a> {
         let t = self.primitive("Truth", &[s], Type::Bool);
         self.branch(t, yes, no)
     }
+    fn branch_expr(&mut self, value: &Expr, flow: Flow, yes: u32, no: u32) -> Result<()> {
+        match &value.without_location().kind {
+            E::Bool(b) => self.jump(if *b { yes } else { no }),
+            E::Unary(ast::UnaryOp::Not, operand) => self.branch_expr(operand, flow, no, yes)?,
+            E::Boolean(and, values) if let Some((last, leading)) = values.split_last() => {
+                for operand in leading {
+                    let next = self.block();
+                    let (yes, no) = if *and { (next, no) } else { (yes, next) };
+                    self.branch_expr(operand, flow, yes, no)?;
+                    self.current = Some(next);
+                }
+                self.branch_expr(last, flow, yes, no)?;
+            }
+            E::Compare(args, ops)
+                if let [op] = ops.as_slice()
+                    && let Some((_, integer_op)) = comparison_methods(*op)
+                    && args.iter().all(|arg| arg.ty == ir::Type::Int) =>
+            {
+                let args = self.operands(args, flow)?;
+                let condition = self.integer_operator(integer_op, &args, Type::Bool);
+                self.branch(condition, yes, no);
+            }
+            _ => {
+                let condition = self.expr(value, flow)?;
+                self.test(condition, yes, no);
+            }
+        }
+        Ok(())
+    }
     fn field_name(&self, object: &Expr, i: usize) -> Result<String> {
         let ir::Type::Class(c) = object.ty else {
             return Err(format!("field on {:?}", object.ty));
@@ -505,15 +534,8 @@ impl<'a> Body<'a> {
                 let [op] = ops.as_slice() else {
                     return Err("unsupported comparison chain".into());
                 };
-                let (boxed_op, integer_op) = match op {
-                    ast::CmpOp::Eq => ("Eq", "op_Equality"),
-                    ast::CmpOp::NotEq => ("Ne", "op_Inequality"),
-                    ast::CmpOp::Lt => ("Lt", "op_LessThan"),
-                    ast::CmpOp::LtE => ("Le", "op_LessThanOrEqual"),
-                    ast::CmpOp::Gt => ("Gt", "op_GreaterThan"),
-                    ast::CmpOp::GtE => ("Ge", "op_GreaterThanOrEqual"),
-                    _ => return Err(format!("unsupported comparison {op:?}")),
-                };
+                let (boxed_op, integer_op) = comparison_methods(*op)
+                    .ok_or_else(|| format!("unsupported comparison {op:?}"))?;
                 let integers = args.iter().all(|arg| arg.ty == ir::Type::Int);
                 let args = self.operands(args, flow)?;
                 if integers {
@@ -549,7 +571,6 @@ impl<'a> Body<'a> {
                 out
             }
             E::Conditional(cond, a, b) => {
-                let s = self.expr(cond, flow)?;
                 let yes = self.block();
                 let no = self.block();
                 let done = self.block();
@@ -558,7 +579,7 @@ impl<'a> Body<'a> {
                 } else {
                     OBJ
                 });
-                self.test(s, yes, no);
+                self.branch_expr(cond, flow, yes, no)?;
                 for (blk, expr) in [(yes, a), (no, b)] {
                     self.current = Some(blk);
                     let x = self.expr(expr, flow)?;
@@ -780,11 +801,10 @@ impl<'a> Body<'a> {
                 self.expr(x, flow)?;
             }
             S::If(cond, yes, no) => {
-                let s = self.expr(cond, flow)?;
                 let a = self.block();
                 let b = self.block();
                 let done = self.block();
-                self.test(s, a, b);
+                self.branch_expr(cond, flow, a, b)?;
                 for (id, ss) in [(a, yes), (b, no)] {
                     self.current = Some(id);
                     self.suite(ss, flow)?;
@@ -888,8 +908,7 @@ impl<'a> Body<'a> {
                 let end = self.block();
                 self.jump(head);
                 self.current = Some(head);
-                let s = self.expr(cond, flow)?;
-                self.test(s, body_id, other);
+                self.branch_expr(cond, flow, body_id, other)?;
                 self.current = Some(body_id);
                 self.suite(
                     body,
@@ -1082,4 +1101,16 @@ fn exception_name(k: u32) -> Result<&'static str> {
     imre_ast::exceptions::Kind::try_from_raw(k)
         .map(|v| v.name())
         .ok_or_else(|| format!("unknown exception category {k}"))
+}
+
+fn comparison_methods(op: ast::CmpOp) -> Option<(&'static str, &'static str)> {
+    Some(match op {
+        ast::CmpOp::Eq => ("Eq", "op_Equality"),
+        ast::CmpOp::NotEq => ("Ne", "op_Inequality"),
+        ast::CmpOp::Lt => ("Lt", "op_LessThan"),
+        ast::CmpOp::LtE => ("Le", "op_LessThanOrEqual"),
+        ast::CmpOp::Gt => ("Gt", "op_GreaterThan"),
+        ast::CmpOp::GtE => ("Ge", "op_GreaterThanOrEqual"),
+        _ => return None,
+    })
 }

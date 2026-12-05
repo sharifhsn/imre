@@ -363,6 +363,16 @@ Paired full-workload medians moved from 91.53 to 90.02 ms and from
 90.86 to 89.25 ms, with the sample medians within 0.4 ms. All 258
 differential cases and `/dev/full` passed.
 
+
+The local handoff checkpoint uses the portable IL target and the standard
+JIT. The latest paired medians reached 90.02 and 89.25 ms on the original
+81-report workload. The last separate CPython comparison was 85.64 ms.
+The 81-report target remains open. Indexed record layout, ASCII length,
+and concrete list indexing each passed the existing differential suite.
+Separate trials of direct CLR constants, bulk byte validation, inlining
+hints, an ASCII byte cursor, typed record reads, and a hand-written
+short-decimal parser did not consistently reduce paired wall time.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

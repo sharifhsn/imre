@@ -301,6 +301,14 @@ with the portable JIT, 86.06 ms with CPython and 31.35 ms with native
 Imre. The portable sample measured 39.59 ms. All 258 differential cases
 and `/dev/full` passed.
 
+
+A diagnostic varied only the report count on the same 4,096-pair input.
+Across nine timed fresh processes per engine and count, one report took
+84.05 ms in the portable JIT and 22.49 ms in CPython. At 81 reports the
+medians were 136.71 and 84.97 ms. At 810 they were 465.90 and 652.57 ms.
+This points to startup, input loading, and JIT warm-up as the larger
+gap on the standard 81-report run.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

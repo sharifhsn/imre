@@ -292,6 +292,15 @@ All 258 differential cases and `/dev/full` passed. A focused comparison
 matched the previous implementation on every UTF-16 code unit and on
 CRLF boundaries.
 
+
+The managed backend now uses the fixed IR's in-bounds guarantee for
+`SequenceGetInBounds`. General indexing retains the Python bounds and
+failure checks. Mixed-report medians moved from 152.78 to 137.80 ms and
+from 150.68 to 139.54 ms. The separate comparison measured 137.06 ms
+with the portable JIT, 86.06 ms with CPython and 31.35 ms with native
+Imre. The portable sample measured 39.59 ms. All 258 differential cases
+and `/dev/full` passed.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

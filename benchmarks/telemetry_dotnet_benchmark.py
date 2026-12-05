@@ -17,7 +17,8 @@ import telemetry_benchmark as telemetry
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("assembly", type=Path)
+    parser.add_argument("assembly", type=Path, help="managed DLL or NativeAOT executable")
+    parser.add_argument("--aot", action="store_true", help="run the executable directly")
     reference = parser.add_mutually_exclusive_group(required=True)
     reference.add_argument("--native", type=Path)
     reference.add_argument("--baseline", type=Path, help="alternate two managed packages")
@@ -27,19 +28,22 @@ def main():
 
     assembly = args.assembly.resolve(strict=True)
     dotnet = os.environ.get("DOTNET", "dotnet")
-    artifacts = {"app": assembly, "runtime": assembly.with_name("Imre.Managed.dll")}
+    app = [str(assembly)] if args.aot else [dotnet, str(assembly)]
+    artifacts = {"app": assembly}
+    if not args.aot:
+        artifacts["runtime"] = assembly.with_name("Imre.Managed.dll")
     if args.baseline:
         baseline = args.baseline.resolve(strict=True)
         artifacts["baseline_app"] = baseline
         artifacts["baseline_runtime"] = baseline.with_name("Imre.Managed.dll")
-        commands = {"before": [dotnet, str(baseline)], "after": [dotnet, str(assembly)]}
+        commands = {"before": [dotnet, str(baseline)], "after": app}
     else:
         native = args.native.resolve(strict=True)
         artifacts["native"] = native
         commands = {
             "cpython": [sys.executable, "-B", "-s", "-m", "telemetry_comparison"],
             "imre": [str(native)],
-            "dotnet": [dotnet, str(assembly)],
+            ("dotnet-aot" if args.aot else "dotnet"): app,
         }
     suite.ENGINES = tuple(commands)
     env = {**os.environ, "PYTHONPATH": str(suite.ROOT / "examples")}
@@ -82,6 +86,7 @@ def main():
         "cpu": cpu,
         "cpython": sys.version,
         "dotnet_runtimes": subprocess.check_output([dotnet, "--list-runtimes"], text=True),
+        "native_aot": args.aot,
         "hashes": hashes,
         "workloads": rows,
     }, indent=2) + "\n")

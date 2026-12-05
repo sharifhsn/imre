@@ -41,6 +41,7 @@ const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--ex
        imre wheel PROJECT [--out-dir DIR] [--overlay DIR] [--python PYTHON]
        imre build (SOURCE.py | -m MODULE) [-o OUTPUT] [BUILD OPTIONS]
        imre build SOURCE.py --target dotnet -o DIRECTORY [--module-root DIRECTORY]
+       imre build SOURCE.py --target dotnet-aot -o DIRECTORY [--module-root DIRECTORY]
        imre run SOURCE.py [BUILD OPTIONS] [-- PROGRAM_ARGUMENTS...]
 
 Build options:
@@ -246,7 +247,8 @@ fn run() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let source_path = source_path.ok_or(USAGE)?;
-    if target.as_deref() == Some(OsStr::new("dotnet")) {
+    let native_aot = target.as_deref() == Some(OsStr::new("dotnet-aot"));
+    if native_aot || target.as_deref() == Some(OsStr::new("dotnet")) {
         if command != "build" || options.module_entry.is_some() {
             return Err("the experimental .NET target requires imre build SOURCE.py".to_owned());
         }
@@ -267,7 +269,13 @@ fn run() -> Result<ExitCode, String> {
                 );
             }
             let output = output.ok_or("the .NET target requires -o DIRECTORY")?;
-            dotnet_target::package(&source_path, module_root.as_deref(), &output, &options)?;
+            dotnet_target::package(
+                &source_path,
+                module_root.as_deref(),
+                &output,
+                &options,
+                native_aot,
+            )?;
             return Ok(ExitCode::SUCCESS);
         }
     }

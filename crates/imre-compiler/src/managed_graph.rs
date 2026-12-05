@@ -402,6 +402,13 @@ impl<'a> Body<'a> {
         let value = self.integer_operator(name, args, ty);
         self.save_as(value, ty)
     }
+    fn get(&mut self, receiver: Slot, index: Slot, flow: Flow) -> Slot {
+        let ty = self.big_int_type();
+        let receiver = self.load_as(receiver, OBJ);
+        let index = self.load_as(index, ty);
+        let value = self.raw("GetAt", &[OBJ, ty], OBJ, vec![receiver, index]);
+        self.checked(value, flow)
+    }
     fn test(&mut self, s: Slot, yes: u32, no: u32) {
         let t = self.primitive("Truth", &[s], Type::Bool);
         self.branch(t, yes, no)
@@ -590,7 +597,7 @@ impl<'a> Body<'a> {
             E::Field(obj, idx) if matches!(obj.ty, ir::Type::Tuple(_)) => {
                 let o = self.expr(obj, flow)?;
                 let i = self.integer(&idx.to_string());
-                self.op("Get", &[o, i], flow)
+                self.get(o, i, flow)
             }
             E::Field(obj, idx) => {
                 let field = self.field_name(obj, *idx)?;
@@ -696,7 +703,7 @@ impl<'a> Body<'a> {
             Builtin::SplitLines if a.len() == 1 => self.op("SplitLines", &a, flow),
             Builtin::Len if a.len() == 1 => self.op("Len", &a, flow),
             Builtin::SequenceGetInBounds | Builtin::ListGet(_) if a.len() == 2 => {
-                self.op("Get", &a, flow)
+                self.get(a[0], a[1], flow)
             }
             _ => {
                 return Err(format!(

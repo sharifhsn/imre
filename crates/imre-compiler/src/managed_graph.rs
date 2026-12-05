@@ -159,6 +159,56 @@ fn emit(
     Ok(image)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueKind {
+    /// Immutable constant with no side effects.
+    Pure,
+    /// Direct read of a local variable slot.
+    Local(Slot),
+    /// Materialized temporary slot that cannot be mutated by later expressions.
+    Temp(Slot),
+    /// Unmaterialized expression node that has not been spilled to a local.
+    Deferred,
+}
+
+#[derive(Clone, Copy)]
+struct Value {
+    node: Node,
+    ty: Type,
+    kind: ValueKind,
+}
+
+impl Value {
+    fn pure(node: Node, ty: Type) -> Self {
+        Self {
+            node,
+            ty,
+            kind: ValueKind::Pure,
+        }
+    }
+    fn local(node: Node, ty: Type, slot: Slot) -> Self {
+        Self {
+            node,
+            ty,
+            kind: ValueKind::Local(slot),
+        }
+    }
+    fn temp(node: Node, ty: Type, slot: Slot) -> Self {
+        Self {
+            node,
+            ty,
+            kind: ValueKind::Temp(slot),
+        }
+    }
+    fn deferred(node: Node, ty: Type) -> Self {
+        Self {
+            node,
+            ty,
+            kind: ValueKind::Deferred,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Flow {
     fail: u32,
@@ -294,6 +344,7 @@ impl<'a> Body<'a> {
         }
         let big = self.big_int_type();
         match (from, to) {
+            (Type::PlatformString, OBJ) => value,
             (Type::Bool, OBJ) => self.raw("Boolean", &[Type::Bool], OBJ, vec![value]),
             (OBJ, Type::Bool) => self.asm.unbox_any(value, Type::Bool),
             (I64, OBJ) => {
@@ -334,6 +385,45 @@ impl<'a> Body<'a> {
     fn load_as(&mut self, slot: Slot, ty: Type) -> Node {
         let value = self.asm.ld_loc(slot);
         self.convert(value, self.local_type(slot), ty)
+    }
+    fn value_as(&mut self, value: Value, ty: Type) -> Node {
+        self.convert(value.node, value.ty, ty)
+    }
+    fn local_value(&mut self, slot: Slot) -> Value {
+        let node = self.asm.ld_loc(slot);
+        Value::local(node, self.local_type(slot), slot)
+    }
+    fn temp_value(&mut self, slot: Slot) -> Value {
+        let node = self.asm.ld_loc(slot);
+        Value::temp(node, self.local_type(slot), slot)
+    }
+    fn materialize(&mut self, value: Value) -> Value {
+        match value.kind {
+            ValueKind::Pure | ValueKind::Temp(_) => value,
+            ValueKind::Local(_) | ValueKind::Deferred => {
+                let ty = if value.ty == Type::PlatformString {
+                    OBJ
+                } else {
+                    value.ty
+                };
+                let node = self.convert(value.node, value.ty, ty);
+                let slot = self.save_as(node, ty);
+                self.temp_value(slot)
+            }
+        }
+    }
+    fn store_value(&mut self, dst: Slot, value: Value) {
+        if value.kind == ValueKind::Local(dst) {
+            return;
+        }
+        let node = self.value_as(value, self.local_type(dst));
+        self.store(dst, node);
+    }
+    fn discard(&mut self, value: Value) {
+        if value.kind == ValueKind::Deferred {
+            let pop = self.asm.alloc_root(CILRoot::Pop(value.node));
+            self.push(pop);
+        }
     }
     fn block(&mut self) -> u32 {
         let id = self.blocks.len() as u32;
@@ -382,17 +472,29 @@ impl<'a> Body<'a> {
         let n = self.asm.ldstr(s);
         self.asm.alloc_node(n)
     }
+    fn string_value(&mut self, s: &str) -> Value {
+        let node = self.text(s);
+        Value::pure(node, Type::PlatformString)
+    }
     fn none(&mut self) -> Node {
-        self.raw("None", &[], OBJ, vec![])
+        let object = ClassRef::object(self.asm);
+        self.asm.alloc_node(Const::Null(object))
     }
     fn nodes(&mut self, args: &[Slot]) -> Vec<Node> {
         args.iter().map(|&s| self.load_as(s, OBJ)).collect()
+    }
+    fn value_nodes(&mut self, args: &[Value]) -> Vec<Node> {
+        args.iter().map(|&v| self.value_as(v, OBJ)).collect()
     }
     fn primitive(&mut self, name: &str, args: &[Slot], out: Type) -> Node {
         let nodes = self.nodes(args);
         self.raw(name, &vec![OBJ; args.len()], out, nodes)
     }
-    fn checked(&mut self, n: Node, flow: Flow) -> Slot {
+    fn primitive_values(&mut self, name: &str, args: &[Value], out: Type) -> Node {
+        let nodes = self.value_nodes(args);
+        self.raw(name, &vec![OBJ; args.len()], out, nodes)
+    }
+    fn checked(&mut self, n: Node, flow: Flow) -> Value {
         let s = self.save(n);
         let test = self.primitive("IsFailure", &[s], Type::Bool);
         let bad = self.block();
@@ -402,26 +504,21 @@ impl<'a> Body<'a> {
         self.copy(self.error, s);
         self.jump(flow.fail);
         self.current = Some(ok);
-        s
+        self.temp_value(s)
     }
-    fn op(&mut self, name: &str, args: &[Slot], flow: Flow) -> Slot {
-        let n = self.primitive(name, args, OBJ);
+    fn op(&mut self, name: &str, args: &[Value], flow: Flow) -> Value {
+        let n = self.primitive_values(name, args, OBJ);
         self.checked(n, flow)
     }
     /// Emit a helper whose return type carries a Python value only.
-    fn value_op(&mut self, name: &str, args: &[Slot]) -> Slot {
-        let n = self.primitive(name, args, OBJ);
-        self.save(n)
+    fn value_op(&mut self, name: &str, args: &[Value]) -> Value {
+        let n = self.primitive_values(name, args, OBJ);
+        Value::deferred(n, OBJ)
     }
-    fn constant(&mut self, name: &str, value: &str) -> Slot {
-        let t = self.text(value);
-        let n = self.raw(name, &[Type::PlatformString], OBJ, vec![t]);
-        self.save(n)
-    }
-    fn integer(&mut self, value: &str) -> Slot {
+    fn integer(&mut self, value: &str) -> Value {
         if let Ok(small) = value.parse::<i64>() {
             let constant = self.asm.alloc_node(Const::I64(small));
-            return self.save_as(constant, I64);
+            return Value::pure(constant, I64);
         }
         let ty = self.big_int_type();
         let field = if let Some(&field) = self.statics.integers.get(value) {
@@ -440,13 +537,13 @@ impl<'a> Body<'a> {
             field
         };
         let node = self.asm.alloc_node(CILNode::LdStaticField(field));
-        self.save_as(node, ty)
+        Value::pure(node, ty)
     }
-    fn integer_operator(&mut self, name: &str, args: &[Slot], result: Type) -> Node {
+    fn integer_operator(&mut self, name: &str, args: &[Value], result: Type) -> Node {
         let ty = self.big_int_type();
         let args = args
             .iter()
-            .map(|&arg| self.load_as(arg, ty))
+            .map(|&arg| self.value_as(arg, ty))
             .collect::<Vec<_>>();
         let signature = self.asm.sig(vec![ty; args.len()], result);
         let method =
@@ -454,21 +551,26 @@ impl<'a> Body<'a> {
                 .new_methodref(self.big_integer, name, signature, MethodKind::Static, []);
         self.asm.alloc_node(CILNode::call(method, args))
     }
-    fn integer_arithmetic(&mut self, name: &str, args: &[Slot]) -> Slot {
+    fn integer_arithmetic(&mut self, name: &str, args: &[Value]) -> Value {
         let ty = self.big_int_type();
         let value = self.integer_operator(name, args, ty);
-        self.save_as(value, ty)
+        Value::deferred(value, ty)
     }
-    fn get(&mut self, receiver: Slot, index: Slot, flow: Flow) -> Slot {
+    fn get(&mut self, receiver: Value, index: Value, flow: Flow) -> Value {
         let ty = self.big_int_type();
-        let receiver = self.load_as(receiver, OBJ);
-        let index = self.load_as(index, ty);
+        let receiver = self.value_as(receiver, OBJ);
+        let index = self.value_as(index, ty);
         let value = self.raw("GetAt", &[OBJ, ty], OBJ, vec![receiver, index]);
         self.checked(value, flow)
     }
-    fn integer_condition(&mut self, op: ast::CmpOp, name: &str, args: &[Slot]) -> Node {
-        if !args.iter().all(|&slot| self.local_type(slot) == I64) {
-            return self.integer_operator(name, args, Type::Bool);
+    fn invert_bool(&mut self, value: Node) -> Node {
+        let false_const = self.asm.alloc_node(Const::Bool(false));
+        self.asm
+            .alloc_node(CILNode::BinOp(value, false_const, BinOp::Eq))
+    }
+    fn integer_condition(&mut self, op: ast::CmpOp, name: &str, args: &[Value]) -> (Node, bool) {
+        if !args.iter().all(|arg| arg.ty == I64) {
+            return (self.integer_operator(name, args, Type::Bool), false);
         }
         let (operation, invert) = match op {
             ast::CmpOp::Eq => (BinOp::Eq, false),
@@ -479,37 +581,29 @@ impl<'a> Body<'a> {
             ast::CmpOp::GtE => (BinOp::Lt, true),
             _ => unreachable!("unsupported integer comparison {op:?}"),
         };
-        let a = self.asm.ld_loc(args[0]);
-        let b = self.asm.ld_loc(args[1]);
-        let value = self.asm.alloc_node(CILNode::BinOp(a, b, operation));
-        if invert {
-            let zero = self.asm.alloc_node(Const::Bool(false));
-            self.asm.alloc_node(CILNode::BinOp(value, zero, BinOp::Eq))
-        } else {
-            value
-        }
+        let value = self
+            .asm
+            .alloc_node(CILNode::BinOp(args[0].node, args[1].node, operation));
+        (value, invert)
     }
-    fn truth(&mut self, s: Slot) -> Node {
-        match self.local_type(s) {
-            Type::Bool => self.asm.ld_loc(s),
+    fn truth_value(&mut self, value: Value) -> Node {
+        match value.ty {
+            Type::Bool => value.node,
             I64 => {
-                let value = self.asm.ld_loc(s);
                 let zero = self.asm.alloc_node(Const::I64(0));
-                let is_zero = self.asm.alloc_node(CILNode::BinOp(value, zero, BinOp::Eq));
-                let false_const = self.asm.alloc_node(Const::Bool(false));
-                self.asm
-                    .alloc_node(CILNode::BinOp(is_zero, false_const, BinOp::Eq))
+                let is_zero = self.asm.alloc_node(CILNode::BinOp(value.node, zero, BinOp::Eq));
+                self.invert_bool(is_zero)
             }
-            _ => self.primitive("Truth", &[s], Type::Bool),
+            _ => self.primitive_values("Truth", &[value], Type::Bool),
         }
     }
-    fn is_none(&mut self, s: Slot) -> Node {
-        if self.local_type(s) == OBJ {
-            let value = self.asm.ld_loc(s);
-            let object = ClassRef::object(self.asm);
-            let null = self.asm.alloc_node(Const::Null(object));
-            self.asm.alloc_node(CILNode::BinOp(value, null, BinOp::Eq))
+    fn is_none_value(&mut self, value: Value) -> Node {
+        if value.ty == OBJ {
+            let null = self.none();
+            self.asm
+                .alloc_node(CILNode::BinOp(value.node, null, BinOp::Eq))
         } else {
+            self.discard(value);
             self.asm.alloc_node(Const::Bool(false))
         }
     }
@@ -517,41 +611,46 @@ impl<'a> Body<'a> {
         &mut self,
         op: ast::CmpOp,
         arg_exprs: &[Expr],
-        args: &[Slot],
+        args: &[Value],
     ) -> Result<(Node, bool)> {
-        let (boxed_op, integer_op) = comparison_methods(op)
-            .ok_or_else(|| format!("unsupported comparison {op:?}"))?;
         if arg_exprs.iter().all(|arg| arg.ty == ir::Type::Int) {
-            return Ok((self.integer_condition(op, integer_op, args), false));
+            let integer_op = integer_comparison_method(op)
+                .ok_or_else(|| format!("unsupported comparison {op:?}"))?;
+            return Ok(self.integer_condition(op, integer_op, args));
         }
         if matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq) {
             let eq = if arg_exprs.iter().all(|arg| arg.ty == ir::Type::Bool) {
-                let a = self.load_as(args[0], Type::Bool);
-                let b = self.load_as(args[1], Type::Bool);
+                let a = self.value_as(args[0], Type::Bool);
+                let b = self.value_as(args[1], Type::Bool);
                 self.asm.alloc_node(CILNode::BinOp(a, b, BinOp::Eq))
             } else {
-                self.primitive("EqValue", args, Type::Bool)
+                self.primitive_values("EqValue", args, Type::Bool)
             };
             return Ok((eq, matches!(op, ast::CmpOp::NotEq)));
         }
-        let result = self.primitive(boxed_op, args, OBJ);
+        let boxed_op = ordered_comparison_method(op)
+            .ok_or_else(|| format!("unsupported comparison {op:?}"))?;
+        let result = self.primitive_values(boxed_op, args, OBJ);
         Ok((self.asm.unbox_any(result, Type::Bool), false))
     }
-    fn test(&mut self, s: Slot, yes: u32, no: u32) {
-        if self.local_type(s) == I64 {
-            let value = self.asm.ld_loc(s);
+    fn test_value(&mut self, value: Value, yes: u32, no: u32) {
+        if value.ty == I64 {
             let zero = self.asm.alloc_node(Const::I64(0));
-            let is_zero = self.asm.alloc_node(CILNode::BinOp(value, zero, BinOp::Eq));
+            let is_zero = self.asm.alloc_node(CILNode::BinOp(value.node, zero, BinOp::Eq));
             self.branch(is_zero, no, yes);
         } else {
-            let t = self.truth(s);
+            let t = self.truth_value(value);
             self.branch(t, yes, no);
         }
+    }
+    fn test_slot(&mut self, s: Slot, yes: u32, no: u32) {
+        let value = self.local_value(s);
+        self.test_value(value, yes, no);
     }
     fn branch_expr(&mut self, value: &Expr, flow: Flow, yes: u32, no: u32) -> Result<()> {
         match &value.without_location().kind {
             E::Bool(b) => self.jump(if *b { yes } else { no }),
-            E::Local(i) => self.test(*i as u32, yes, no),
+            E::Local(i) => self.test_slot(*i as u32, yes, no),
             E::Unary(ast::UnaryOp::Not, operand) => self.branch_expr(operand, flow, no, yes)?,
             E::Boolean(and, values) if let Some((last, leading)) = values.split_last() => {
                 for operand in leading {
@@ -563,7 +662,7 @@ impl<'a> Body<'a> {
                 self.branch_expr(last, flow, yes, no)?;
             }
             E::Compare(arg_exprs, ops) if let [op] = ops.as_slice() => {
-                let args = self.operands(arg_exprs, flow)?;
+                let args = self.eval_operands(arg_exprs, flow)?;
                 let (condition, invert) = self.compare_condition(*op, arg_exprs, &args)?;
                 if invert {
                     self.branch(condition, no, yes);
@@ -575,20 +674,20 @@ impl<'a> Body<'a> {
                 self.branch_expr(arg, flow, yes, no)?;
             }
             E::Builtin(Builtin::IsNone, args) if let [arg] = args.as_slice() => {
-                let arg = self.expr(arg, flow)?;
-                let is_none = self.is_none(arg);
+                let arg = self.eval(arg, flow)?;
+                let is_none = self.is_none_value(arg);
                 self.branch(is_none, yes, no);
             }
             E::Builtin(Builtin::Text(ir::TextOperation::StartsWith), arg_exprs)
                 if arg_exprs.len() == 2 =>
             {
-                let args = self.operands(arg_exprs, flow)?;
-                let matched = self.primitive("StartsWithValue", &args, Type::Bool);
+                let args = self.eval_operands(arg_exprs, flow)?;
+                let matched = self.primitive_values("StartsWithValue", &args, Type::Bool);
                 self.branch(matched, yes, no);
             }
             _ => {
-                let condition = self.expr(value, flow)?;
-                self.test(condition, yes, no);
+                let condition = self.eval(value, flow)?;
+                self.test_value(condition, yes, no);
             }
         }
         Ok(())
@@ -637,34 +736,72 @@ impl<'a> Body<'a> {
         let slot = self.asm.alloc_node(Const::I32(slot));
         Ok((self.record_layout(class), slot))
     }
-    fn call(&mut self, index: usize, values: &[Slot], flow: Flow) -> Slot {
-        let args = self.nodes(values);
+    fn call(&mut self, index: usize, values: &[Value], flow: Flow) -> Value {
+        let args = self.value_nodes(values);
         let n = self
             .asm
             .alloc_node(CILNode::call(self.methods[index], args));
         self.checked(n, flow)
     }
-    fn arguments(&mut self, args: &ir::CallArgs, flow: Flow) -> Result<Vec<Slot>> {
-        let vals = self.operands(&args.values, flow)?;
-        if args.order.len() != vals.len() {
+    fn arguments(&mut self, args: &ir::CallArgs, flow: Flow) -> Result<Vec<Value>> {
+        if args.order.len() != args.values.len() {
             return Err("unsupported argument binding".into());
+        }
+        let reordered = args.order.iter().enumerate().any(|(i, &idx)| i != idx);
+        let mut vals = self.eval_operands(&args.values, flow)?;
+        if reordered {
+            for val in &mut vals {
+                if val.kind == ValueKind::Deferred {
+                    *val = self.materialize(*val);
+                }
+            }
         }
         Ok(args.order.iter().map(|i| vals[*i]).collect())
     }
-    fn operands(&mut self, values: &[Expr], flow: Flow) -> Result<Vec<Slot>> {
-        values.iter().map(|v| self.expr(v, flow)).collect()
+    fn eval_operands(&mut self, values: &[Expr], flow: Flow) -> Result<Vec<Value>> {
+        let mut out = Vec::with_capacity(values.len());
+        for (i, expr) in values.iter().enumerate() {
+            let mut val = self.eval(expr, flow)?;
+            let rest = &values[i + 1..];
+            let needs_spill = match val.kind {
+                ValueKind::Pure | ValueKind::Temp(_) => false,
+                ValueKind::Local(_) => rest.iter().any(expr_mutates_local),
+                ValueKind::Deferred => rest.iter().any(|next| !is_inline_expr(next)),
+            };
+            if needs_spill {
+                val = self.materialize(val);
+            }
+            out.push(val);
+        }
+        Ok(out)
     }
-    fn list(&mut self, args: &[Slot], flow: Flow) -> Slot {
+    fn eval_pair(&mut self, a: &Expr, b: &Expr, flow: Flow) -> Result<[Value; 2]> {
+        let mut first = self.eval(a, flow)?;
+        let needs_spill = match first.kind {
+            ValueKind::Pure | ValueKind::Temp(_) => false,
+            ValueKind::Local(_) => expr_mutates_local(b),
+            ValueKind::Deferred => !is_inline_expr(b),
+        };
+        if needs_spill {
+            first = self.materialize(first);
+        }
+        let second = self.eval(b, flow)?;
+        Ok([first, second])
+    }
+    fn list(&mut self, args: &[Value]) -> Value {
         let n = self.raw("NewList", &[], OBJ, vec![]);
         let list = self.save(n);
-        for &s in args {
-            self.op("Append", &[list, s], flow);
+        let list_val = self.temp_value(list);
+        for &arg in args {
+            let append = self.primitive_values("Append", &[list_val, arg], OBJ);
+            let pop = self.asm.alloc_root(CILRoot::Pop(append));
+            self.push(pop);
         }
-        list
+        list_val
     }
-    fn expr(&mut self, v: &Expr, flow: Flow) -> Result<Slot> {
+    fn eval(&mut self, v: &Expr, flow: Flow) -> Result<Value> {
         let small = self.ranges.integer(v).is_some();
-        self.expr_inner(v.without_location(), flow, small)
+        self.eval_inner(v.without_location(), flow, small)
             .map_err(|e| {
                 if let Some(range) = v.written_range() {
                     format!("{e} at {range:?}")
@@ -673,30 +810,23 @@ impl<'a> Body<'a> {
                 }
             })
     }
-    fn expr_inner(&mut self, v: &Expr, flow: Flow, small: bool) -> Result<Slot> {
+    fn eval_inner(&mut self, v: &Expr, flow: Flow, small: bool) -> Result<Value> {
         Ok(match &v.kind {
-            E::Local(i) => {
-                let n = self.asm.ld_loc(*i as u32);
-                self.save_as(n, self.local_type(*i as u32))
-            }
+            E::Local(i) => self.local_value(*i as u32),
             E::Int(n) => self.integer(n),
-            E::Str(t) => self.constant("Text", t),
+            E::Str(t) => self.string_value(t),
             E::Bool(b) => {
                 let value = self.asm.alloc_node(Const::Bool(*b));
-                self.save_as(value, Type::Bool)
+                Value::pure(value, Type::Bool)
             }
-            E::None => {
-                let n = self.none();
-                self.save(n)
-            }
-            E::Binary(op, a, b) => {
-                let integers = a.ty == ir::Type::Int && b.ty == ir::Type::Int;
-                let a = self.expr(a, flow)?;
-                let b = self.expr(b, flow)?;
+            E::None => Value::pure(self.none(), OBJ),
+            E::Binary(op, a_expr, b_expr) => {
+                let integers = a_expr.ty == ir::Type::Int && b_expr.ty == ir::Type::Int;
+                let [a, b] = self.eval_pair(a_expr, b_expr, flow)?;
                 let args = &[a, b];
                 if small
-                    && self.local_type(a) == I64
-                    && self.local_type(b) == I64
+                    && a.ty == I64
+                    && b.ty == I64
                     && let Some(binop) = match op {
                         ir::Binary::Add => Some(BinOp::Add),
                         ir::Binary::Subtract => Some(BinOp::Sub),
@@ -704,10 +834,8 @@ impl<'a> Body<'a> {
                         _ => None,
                     }
                 {
-                    let a = self.asm.ld_loc(a);
-                    let b = self.asm.ld_loc(b);
-                    let result = self.asm.alloc_node(CILNode::BinOp(a, b, binop));
-                    return Ok(self.save_as(result, I64));
+                    let result = self.asm.alloc_node(CILNode::BinOp(a.node, b.node, binop));
+                    return Ok(Value::deferred(result, I64));
                 }
                 match op {
                     ir::Binary::Add if integers => self.integer_arithmetic("op_Addition", args),
@@ -720,20 +848,17 @@ impl<'a> Body<'a> {
                 }
             }
             E::Unary(ast::UnaryOp::USub, x) if x.ty == ir::Type::Int => {
-                let x = self.expr(x, flow)?;
+                let x = self.eval(x, flow)?;
                 self.integer_arithmetic("op_UnaryNegation", &[x])
             }
             E::Unary(ast::UnaryOp::Not, x) => {
-                let x = self.expr(x, flow)?;
-                let truth = self.truth(x);
-                let false_const = self.asm.alloc_node(Const::Bool(false));
-                let negated = self
-                    .asm
-                    .alloc_node(CILNode::BinOp(truth, false_const, BinOp::Eq));
-                self.save_as(negated, Type::Bool)
+                let x = self.eval(x, flow)?;
+                let truth = self.truth_value(x);
+                let negated = self.invert_bool(truth);
+                Value::deferred(negated, Type::Bool)
             }
             E::Unary(ast::UnaryOp::USub, x) => {
-                let x = self.expr(x, flow)?;
+                let x = self.eval(x, flow)?;
                 self.value_op("Neg", &[x])
             }
             E::Unary(_, _) => return Err("unsupported unary op".into()),
@@ -741,36 +866,48 @@ impl<'a> Body<'a> {
                 let [op] = ops.as_slice() else {
                     return Err("unsupported comparison chain".into());
                 };
-                let args = self.operands(arg_exprs, flow)?;
+                let args = self.eval_operands(arg_exprs, flow)?;
                 let (condition, invert) = self.compare_condition(*op, arg_exprs, &args)?;
                 let result = if invert {
-                    let false_const = self.asm.alloc_node(Const::Bool(false));
-                    self.asm
-                        .alloc_node(CILNode::BinOp(condition, false_const, BinOp::Eq))
+                    self.invert_bool(condition)
                 } else {
                     condition
                 };
-                self.save_as(result, Type::Bool)
+                Value::deferred(result, Type::Bool)
             }
             E::Boolean(and, values) => {
                 let out = self.slot(self.value_type(v.ty));
                 let done = self.block();
-                for (i, v) in values.iter().enumerate() {
-                    let s = self.expr(v, flow)?;
-                    self.copy(out, s);
-                    if i + 1 < values.len() {
+                for (i, operand) in values.iter().enumerate() {
+                    let mut val = self.eval(operand, flow)?;
+                    if i + 1 == values.len() {
+                        self.store_value(out, val);
+                    } else {
                         let next = self.block();
-                        if *and {
-                            self.test(s, next, done)
+                        if self.local_type(out) == val.ty {
+                            self.store_value(out, val);
+                            if *and {
+                                self.test_slot(out, next, done);
+                            } else {
+                                self.test_slot(out, done, next);
+                            }
                         } else {
-                            self.test(s, done, next)
-                        };
+                            if val.kind == ValueKind::Deferred {
+                                val = self.materialize(val);
+                            }
+                            self.store_value(out, val);
+                            if *and {
+                                self.test_value(val, next, done);
+                            } else {
+                                self.test_value(val, done, next);
+                            }
+                        }
                         self.current = Some(next);
                     }
                 }
                 self.jump(done);
                 self.current = Some(done);
-                out
+                self.temp_value(out)
             }
             E::Conditional(cond, a, b) => {
                 let yes = self.block();
@@ -780,24 +917,28 @@ impl<'a> Body<'a> {
                 self.branch_expr(cond, flow, yes, no)?;
                 for (blk, expr) in [(yes, a), (no, b)] {
                     self.current = Some(blk);
-                    let x = self.expr(expr, flow)?;
-                    self.copy(out, x);
+                    let x = self.eval(expr, flow)?;
+                    self.store_value(out, x);
                     self.jump(done);
                 }
                 self.current = Some(done);
-                out
+                self.temp_value(out)
             }
             E::Scope { body, value, clear } => {
                 self.suite(body, flow)?;
-                let result = self.expr(value, flow)?;
+                let mut result = self.eval(value, flow)?;
+                if !clear.is_empty() && !matches!(result.kind, ValueKind::Pure | ValueKind::Temp(_))
+                {
+                    result = self.materialize(result);
+                }
                 self.clear(clear);
                 result
             }
-            E::Present(x) | E::Unwrap(x) => self.expr(x, flow)?,
+            E::Present(x) | E::Unwrap(x) => self.eval(x, flow)?,
             E::Absent(x) => {
-                self.expr(x, flow)?;
-                let none = self.none();
-                self.save(none)
+                let value = self.eval(x, flow)?;
+                self.discard(value);
+                Value::pure(self.none(), OBJ)
             }
             E::Call(i, args) => {
                 let a = self.arguments(args, flow)?;
@@ -811,19 +952,20 @@ impl<'a> Body<'a> {
                 let layout = self.record_layout(c);
                 let record = self.raw("RecordWithLayout", &[OBJ], OBJ, vec![layout]);
                 let record = self.save(record);
-                a.insert(0, record);
+                let record_val = self.temp_value(record);
+                a.insert(0, record_val);
                 self.call(*initializer, &a, flow);
-                record
+                record_val
             }
             E::Field(obj, idx) if matches!(obj.ty, ir::Type::Tuple(_)) => {
-                let o = self.expr(obj, flow)?;
+                let o = self.eval(obj, flow)?;
                 let i = self.integer(&idx.to_string());
                 self.get(o, i, flow)
             }
             E::Field(obj, idx) => {
                 let (layout, slot) = self.class_field(obj.ty, *idx)?;
-                let o = self.expr(obj, flow)?;
-                let object = self.load_as(o, OBJ);
+                let o = self.eval(obj, flow)?;
+                let object = self.value_as(o, OBJ);
                 let i32_type = Type::Int(cilly::Int::I32);
                 let value = self.raw(
                     "FieldAt",
@@ -831,21 +973,21 @@ impl<'a> Body<'a> {
                     OBJ,
                     vec![object, layout, slot],
                 );
-                self.checked(value, flow)
+                Value::deferred(value, OBJ)
             }
             E::List(xs) | E::Tuple(xs) => {
-                let args = self.operands(xs, flow)?;
-                self.list(&args, flow)
+                let args = self.eval_operands(xs, flow)?;
+                self.list(&args)
             }
             E::Exception { kind, message } => {
-                let k = self.constant("Text", exception_name(*kind)?);
+                let k = self.string_value(exception_name(*kind)?);
                 let msg = if let Some(m) = message {
-                    self.expr(m, flow)?
+                    self.eval(m, flow)?
                 } else {
-                    self.constant("Text", "")
+                    self.string_value("")
                 };
-                let n = self.primitive("Exception", &[k, msg], OBJ);
-                self.save(n)
+                let n = self.primitive_values("Exception", &[k, msg], OBJ);
+                Value::deferred(n, OBJ)
             }
             E::Builtin(b, args) => self.builtin(b, args, flow)?,
             _ => {
@@ -857,24 +999,24 @@ impl<'a> Body<'a> {
             }
         })
     }
-    fn builtin(&mut self, b: &Builtin, args: &[Expr], flow: Flow) -> Result<Slot> {
-        let a = self.operands(args, flow)?;
+    fn builtin(&mut self, b: &Builtin, args: &[Expr], flow: Flow) -> Result<Value> {
+        let a = self.eval_operands(args, flow)?;
         Ok(match b {
             Builtin::ActiveException if a.len() == 0 => {
-                flow.caught.ok_or("active exception outside handler")?
+                let caught = flow.caught.ok_or("active exception outside handler")?;
+                self.temp_value(caught)
             }
             Builtin::GlobalSet(i) if a.len() == 1 => {
-                let n = self.load_as(a[0], OBJ);
+                let n = self.value_as(a[0], OBJ);
                 let r = self.asm.set_static_field(self.globals[*i], n);
                 self.push(r);
-                let none = self.none();
-                self.save(none)
+                Value::pure(self.none(), OBJ)
             }
             Builtin::GlobalGet(i) if a.len() == 0 => {
                 let n = self
                     .asm
                     .alloc_node(CILNode::LdStaticField(self.globals[*i]));
-                self.save(n)
+                Value::deferred(n, OBJ)
             }
             Builtin::IsInstance(kinds) if a.len() == 1 => {
                 let [ir::InstanceType::Exception(k)] = kinds.as_slice() else {
@@ -882,14 +1024,14 @@ impl<'a> Body<'a> {
                         "only a single builtin exception class is supported by isinstance".into(),
                     );
                 };
-                let kind = self.constant("Text", exception_name(*k)?);
-                let matched = self.primitive("IsExceptionValue", &[a[0], kind], Type::Bool);
-                self.save_as(matched, Type::Bool)
+                let kind = self.string_value(exception_name(*k)?);
+                let matched = self.primitive_values("IsExceptionValue", &[a[0], kind], Type::Bool);
+                Value::deferred(matched, Type::Bool)
             }
-            Builtin::ExceptionCause if a.len() == 1 => self.op("Cause", &a, flow),
+            Builtin::ExceptionCause if a.len() == 1 => self.value_op("Cause", &a),
             Builtin::ExceptionSuppressContext if a.len() == 1 => {
-                let suppressed = self.primitive("SuppressedValue", &a, Type::Bool);
-                self.save_as(suppressed, Type::Bool)
+                let suppressed = self.primitive_values("SuppressedValue", &a, Type::Bool);
+                Value::deferred(suppressed, Type::Bool)
             }
             Builtin::BinaryOpen(mode @ (0 | 1)) if a.len() == 1 => self.op(
                 if *mode == 0 {
@@ -902,59 +1044,59 @@ impl<'a> Body<'a> {
             ),
             Builtin::BinaryRead if a.len() == 1 => self.op("ReadBytes", &a, flow),
             Builtin::BinaryWrite if a.len() == 2 => self.op("WriteBytes", &a, flow),
-            Builtin::Encode if a.len() == 1 => self.op("Encode", &a, flow),
+            Builtin::Encode if a.len() == 1 => self.value_op("Encode", &a),
             Builtin::Decode if a.len() == 1 => self.op("Decode", &a, flow),
-            Builtin::Append if a.len() == 2 => self.op("Append", &a, flow),
-            Builtin::Str if a.len() == 1 => self.op("Stringify", &a, flow),
+            Builtin::Append if a.len() == 2 => self.value_op("Append", &a),
+            Builtin::Str if a.len() == 1 => self.value_op("Stringify", &a),
             Builtin::Bool if a.len() == 1 => {
-                let truth = self.truth(a[0]);
-                self.save_as(truth, Type::Bool)
+                let truth = self.truth_value(a[0]);
+                Value::deferred(truth, Type::Bool)
             }
             Builtin::Int(_) if a.len() == 1 => self.op("ToInt", &a, flow),
             Builtin::IsNone if a.len() == 1 => {
-                let is_none = self.is_none(a[0]);
-                self.save_as(is_none, Type::Bool)
+                let is_none = self.is_none_value(a[0]);
+                Value::deferred(is_none, Type::Bool)
             }
-            Builtin::FormatField(_) if a.len() == 1 => self.op("Stringify", &a, flow),
+            Builtin::FormatField(_) if a.len() == 1 => self.value_op("Stringify", &a),
             Builtin::FormatJoin => {
-                let list = self.list(&a, flow);
-                self.op("JoinText", &[list], flow)
+                let list = self.list(&a);
+                self.value_op("JoinText", &[list])
             }
             Builtin::Slice if a.len() == 4 => self.op("Slice", &a, flow),
             Builtin::ListSliceSum if a.len() == 4 => self.op("SliceSum", &a, flow),
             Builtin::StringIntList(_) if a.len() == 1 => self.op("DigitList", &a, flow),
-            Builtin::SysArgv if a.len() == 0 => self.op("Argv", &a, flow),
-            Builtin::Print if a.len() == 1 => self.op("Print", &a, flow),
+            Builtin::SysArgv if a.len() == 0 => self.value_op("Argv", &a),
+            Builtin::Print if a.len() == 1 => self.value_op("Print", &a),
             Builtin::Text(ir::TextOperation::StartsWith) if a.len() == 2 => {
-                let matched = self.primitive("StartsWithValue", &a, Type::Bool);
-                self.save_as(matched, Type::Bool)
+                let matched = self.primitive_values("StartsWithValue", &a, Type::Bool);
+                Value::deferred(matched, Type::Bool)
             }
-            Builtin::StringIter if a.len() == 1 => self.op("StringIter", &a, flow),
+            Builtin::StringIter if a.len() == 1 => self.value_op("StringIter", &a),
             Builtin::TextOpen(mode @ (0 | 1)) if a.len() == 2 => {
                 self.op(if *mode == 0 { "OpenRead" } else { "OpenWrite" }, &a, flow)
             }
-            Builtin::TextEnter if a.len() == 1 => self.op("Enter", &a, flow),
+            Builtin::TextEnter if a.len() == 1 => self.value_op("Enter", &a),
             Builtin::TextRead if a.len() == 1 => self.op("Read", &a, flow),
             Builtin::TextWrite if a.len() == 2 => self.op("Write", &a, flow),
             Builtin::TextFlush if a.len() == 1 => self.op("Flush", &a, flow),
             Builtin::TextClose if a.len() == 1 => self.op("Close", &a, flow),
-            Builtin::Split if a.len() == 1 => self.op("Split", &a, flow),
-            Builtin::SplitLines if a.len() == 1 => self.op("SplitLines", &a, flow),
+            Builtin::Split if a.len() == 1 => self.value_op("Split", &a),
+            Builtin::SplitLines if a.len() == 1 => self.value_op("SplitLines", &a),
             Builtin::Len if a.len() == 1 => {
-                let length = self.primitive("LengthValue", &a, I64);
-                self.save_as(length, I64)
+                let length = self.primitive_values("LengthValue", &a, I64);
+                Value::deferred(length, I64)
             }
             Builtin::SequenceGetInBounds if a.len() == 2 => {
                 // Fixed IR only uses this operation after establishing the index bounds.
-                let (method, ty) = if self.local_type(a[1]) == I64 {
+                let (method, ty) = if a[1].ty == I64 {
                     ("GetSmallInBounds", I64)
                 } else {
                     ("GetInBounds", self.big_int_type())
                 };
-                let receiver = self.load_as(a[0], OBJ);
-                let index = self.load_as(a[1], ty);
+                let receiver = self.value_as(a[0], OBJ);
+                let index = self.value_as(a[1], ty);
                 let node = self.raw(method, &[OBJ, ty], OBJ, vec![receiver, index]);
-                self.save(node)
+                Value::deferred(node, OBJ)
             }
             Builtin::ListGet(_) if a.len() == 2 => self.get(a[0], a[1], flow),
             _ => {
@@ -974,6 +1116,9 @@ impl<'a> Body<'a> {
                 self.store(i as u32, n);
             } else if ty == Type::Bool {
                 let value = self.asm.alloc_node(Const::Bool(false));
+                self.store(i as u32, value);
+            } else if ty == I64 {
+                let value = self.asm.alloc_node(Const::I64(0));
                 self.store(i as u32, value);
             } else {
                 let addr = self.asm.alloc_node(CILNode::LdLocA(i as u32));
@@ -1003,8 +1148,8 @@ impl<'a> Body<'a> {
                 }
             }
             S::Assign(i, x) => {
-                let v = self.expr(x, flow)?;
-                self.copy(*i as u32, v)
+                let v = self.eval(x, flow)?;
+                self.store_value(*i as u32, v);
             }
             S::Scope { body, clear } => {
                 self.suite(body, flow)?;
@@ -1014,10 +1159,21 @@ impl<'a> Body<'a> {
             }
             S::SetField(obj, f, value) => {
                 let (layout, slot) = self.class_field(obj.ty, f.slot())?;
-                let v = self.expr(value, flow)?;
-                let o = self.expr(obj, flow)?;
-                let object = self.load_as(o, OBJ);
-                let value = self.load_as(v, OBJ);
+                let mut v = self.eval(value, flow)?;
+                // Python evaluates the RHS before the receiver, while SetFieldAt
+                // pushes the receiver before the RHS. Materialize a deferred RHS
+                // unless the receiver is a plain local read.
+                let needs_spill = match v.kind {
+                    ValueKind::Pure | ValueKind::Temp(_) => false,
+                    ValueKind::Local(_) => expr_mutates_local(obj),
+                    ValueKind::Deferred => !matches!(obj.without_location().kind, E::Local(_)),
+                };
+                if needs_spill {
+                    v = self.materialize(v);
+                }
+                let o = self.eval(obj, flow)?;
+                let object = self.value_as(o, OBJ);
+                let value = self.value_as(v, OBJ);
                 let i32_type = Type::Int(cilly::Int::I32);
                 let result = self.raw(
                     "SetFieldAt",
@@ -1025,15 +1181,17 @@ impl<'a> Body<'a> {
                     OBJ,
                     vec![object, layout, slot, value],
                 );
-                self.checked(result, flow);
+                let pop = self.asm.alloc_root(CILRoot::Pop(result));
+                self.push(pop);
             }
             S::Return(x) => {
-                let s = self.expr(x, flow)?;
-                self.copy(self.result, s);
+                let v = self.eval(x, flow)?;
+                self.store_value(self.result, v);
                 self.jump(flow.ret);
             }
             S::Expr(x) => {
-                self.expr(x, flow)?;
+                let v = self.eval(x, flow)?;
+                self.discard(v);
             }
             S::If(cond, yes, no) => {
                 let a = self.block();
@@ -1056,19 +1214,35 @@ impl<'a> Body<'a> {
                 body,
                 orelse,
             } => {
-                let mut a = self.operands(args, flow)?;
+                let mut a = self.eval_operands(args, flow)?;
                 if a.len() == 1 {
                     a.insert(0, self.integer("0"));
                 }
                 if a.len() == 2 {
                     a.push(self.integer("1"));
                 }
-                let [start, limit, increment] = a.as_slice() else {
-                    return Err("invalid range arity".into());
-                };
-                for (dst, src) in [(*cursor, *start), (*stop, *limit), (*step, *increment)] {
-                    self.copy(dst as u32, src);
+                let [mut start, mut limit, mut increment] = <[Value; 3]>::try_from(a)
+                    .map_err(|_| "invalid range arity".to_owned())?;
+                let cursor_slot = *cursor as u32;
+                let stop_slot = *stop as u32;
+                let step_slot = *step as u32;
+                let spill_limit = matches!(limit.kind, ValueKind::Deferred)
+                    || limit.kind == ValueKind::Local(cursor_slot);
+                let spill_inc = matches!(increment.kind, ValueKind::Deferred)
+                    || increment.kind == ValueKind::Local(cursor_slot)
+                    || increment.kind == ValueKind::Local(stop_slot);
+                if (spill_limit || spill_inc) && start.kind == ValueKind::Deferred {
+                    start = self.materialize(start);
                 }
+                if spill_limit {
+                    limit = self.materialize(limit);
+                }
+                if spill_inc {
+                    increment = self.materialize(increment);
+                }
+                self.store_value(cursor_slot, start);
+                self.store_value(stop_slot, limit);
+                self.store_value(step_slot, increment);
                 let head = self.block();
                 let iteration = self.block();
                 let bump = self.block();
@@ -1076,14 +1250,15 @@ impl<'a> Body<'a> {
                 let end = self.block();
                 self.jump(head);
                 self.current = Some(head);
-                let c = self.op(
-                    "RangeContains",
-                    &[*cursor as u32, *stop as u32, *step as u32],
-                    flow,
-                );
-                self.test(c, iteration, exhausted);
+                let range_args = [
+                    self.local_value(cursor_slot),
+                    self.local_value(stop_slot),
+                    self.local_value(step_slot),
+                ];
+                let c = self.op("RangeContains", &range_args, flow);
+                self.test_value(c, iteration, exhausted);
                 self.current = Some(iteration);
-                self.copy(*target as u32, *cursor as u32);
+                self.copy(*target as u32, cursor_slot);
                 self.suite(
                     body,
                     Flow {
@@ -1093,8 +1268,9 @@ impl<'a> Body<'a> {
                 )?;
                 self.jump(bump);
                 self.current = Some(bump);
-                let sum = self.integer_arithmetic("op_Addition", &[*cursor as u32, *step as u32]);
-                self.copy(*cursor as u32, sum);
+                let step_args = [self.local_value(cursor_slot), self.local_value(step_slot)];
+                let sum = self.integer_arithmetic("op_Addition", &step_args);
+                self.store_value(cursor_slot, sum);
                 self.jump(head);
                 self.current = Some(exhausted);
                 self.suite(orelse, flow)?;
@@ -1119,7 +1295,7 @@ impl<'a> Body<'a> {
                 self.store(*ready as u32, ready_val);
                 let write = self.block();
                 let done = self.block();
-                self.test(*ready as u32, write, done);
+                self.test_slot(*ready as u32, write, done);
                 self.current = Some(write);
                 let byte = self
                     .asm
@@ -1160,15 +1336,22 @@ impl<'a> Body<'a> {
                 });
             }
             S::Raise(payload) => {
-                let v = if let Some(r) = payload {
-                    let e = self.expr(&r.exception, flow)?;
+                let node = if let Some(r) = payload {
+                    let mut e = self.eval(&r.exception, flow)?;
                     let cause = if let Some(c) = &r.cause {
-                        self.expr(c, flow)?
+                        let needs_spill = match e.kind {
+                            ValueKind::Pure | ValueKind::Temp(_) => false,
+                            ValueKind::Local(_) => expr_mutates_local(c),
+                            ValueKind::Deferred => !is_inline_expr(c),
+                        };
+                        if needs_spill {
+                            e = self.materialize(e);
+                        }
+                        self.eval(c, flow)?
                     } else {
-                        let n = self.none();
-                        self.save(n)
+                        Value::pure(self.none(), OBJ)
                     };
-                    let n = self.primitive(
+                    self.primitive_values(
                         if r.cause.is_some() {
                             "RaiseFrom"
                         } else {
@@ -1176,14 +1359,12 @@ impl<'a> Body<'a> {
                         },
                         &[e, cause],
                         OBJ,
-                    );
-                    self.save(n)
+                    )
                 } else {
                     let e = flow.caught.ok_or("bare raise outside handler")?;
-                    let n = self.primitive("Reraise", &[e], OBJ);
-                    self.save(n)
+                    self.primitive("Reraise", &[e], OBJ)
                 };
-                self.copy(self.error, v);
+                self.store(self.error, node);
                 self.jump(flow.fail);
             }
             S::Try {
@@ -1284,6 +1465,7 @@ impl<'a> Body<'a> {
         let saved = self.save(failure);
         let n = self.primitive("ErrorOf", &[saved], OBJ);
         let error = self.save(n);
+        let error_val = self.temp_value(error);
         for h in handlers {
             let handler = self.block();
             let next = self.block();
@@ -1294,9 +1476,9 @@ impl<'a> Body<'a> {
                 _ => return Err("unsupported exception matcher".into()),
             };
             for k in kinds {
-                let kind = self.constant("Text", exception_name(k)?);
+                let kind = self.string_value(exception_name(k)?);
                 let mismatch = self.block();
-                let cond = self.primitive("Matches", &[error, kind], Type::Bool);
+                let cond = self.primitive_values("Matches", &[error_val, kind], Type::Bool);
                 self.branch(cond, handler, mismatch);
                 self.current = Some(mismatch);
             }
@@ -1325,20 +1507,93 @@ impl<'a> Body<'a> {
         Ok(())
     }
 }
+
+fn expr_mutates_local(expr: &Expr) -> bool {
+    match &expr.without_location().kind {
+        E::Int(_) | E::Float(_) | E::Bool(_) | E::Str(_) | E::Bytes(_) | E::None | E::Local(_) => {
+            false
+        }
+        E::Bind(..) | E::Scope { .. } => true,
+        E::Present(x) | E::Absent(x) | E::Unwrap(x) | E::Unary(_, x) | E::Field(x, _) => {
+            expr_mutates_local(x)
+        }
+        E::Binary(_, a, b) => expr_mutates_local(a) || expr_mutates_local(b),
+        E::List(xs) | E::Tuple(xs) | E::Compare(xs, _) | E::Boolean(_, xs) | E::Builtin(_, xs) => {
+            xs.iter().any(expr_mutates_local)
+        }
+        E::Conditional(c, a, b) => {
+            expr_mutates_local(c) || expr_mutates_local(a) || expr_mutates_local(b)
+        }
+        E::Call(_, args) | E::Construct { args, .. } => {
+            args.values.iter().any(expr_mutates_local)
+        }
+        E::Exception { message, .. } => message.as_deref().is_some_and(expr_mutates_local),
+        _ => true,
+    }
+}
+
+/// True only if lowering `expr` emits zero CIL roots, cannot mutate locals or
+/// heap state, and cannot produce a Python `Failure`.
+fn is_inline_expr(expr: &Expr) -> bool {
+    match &expr.without_location().kind {
+        E::Int(_) | E::Bool(_) | E::Str(_) | E::None | E::Local(_) => true,
+        E::Present(x) | E::Unwrap(x) => is_inline_expr(x),
+        E::Field(obj, _) if !matches!(obj.ty, ir::Type::Tuple(_)) => is_inline_expr(obj),
+        E::Unary(ast::UnaryOp::USub | ast::UnaryOp::Not, x) => is_inline_expr(x),
+        E::Binary(ir::Binary::Add | ir::Binary::Subtract | ir::Binary::Multiply, a, b) => {
+            is_inline_expr(a) && is_inline_expr(b)
+        }
+        E::Compare(args, ops) if ops.len() == 1 => args.iter().all(is_inline_expr),
+        E::Builtin(b, args) => {
+            args.iter().all(is_inline_expr)
+                && matches!(
+                    b,
+                    Builtin::ActiveException
+                        | Builtin::GlobalGet(_)
+                        | Builtin::IsInstance(_)
+                        | Builtin::ExceptionCause
+                        | Builtin::ExceptionSuppressContext
+                        | Builtin::Encode
+                        | Builtin::Str
+                        | Builtin::Bool
+                        | Builtin::FormatField(_)
+                        | Builtin::SysArgv
+                        | Builtin::Text(ir::TextOperation::StartsWith)
+                        | Builtin::StringIter
+                        | Builtin::Split
+                        | Builtin::SplitLines
+                        | Builtin::Len
+                        | Builtin::SequenceGetInBounds
+                )
+        }
+        _ => false,
+    }
+}
+
 fn exception_name(k: u32) -> Result<&'static str> {
     imre_ast::exceptions::Kind::try_from_raw(k)
         .map(|v| v.name())
         .ok_or_else(|| format!("unknown exception category {k}"))
 }
 
-fn comparison_methods(op: ast::CmpOp) -> Option<(&'static str, &'static str)> {
+fn integer_comparison_method(op: ast::CmpOp) -> Option<&'static str> {
     Some(match op {
-        ast::CmpOp::Eq => ("Eq", "op_Equality"),
-        ast::CmpOp::NotEq => ("Ne", "op_Inequality"),
-        ast::CmpOp::Lt => ("Lt", "op_LessThan"),
-        ast::CmpOp::LtE => ("Le", "op_LessThanOrEqual"),
-        ast::CmpOp::Gt => ("Gt", "op_GreaterThan"),
-        ast::CmpOp::GtE => ("Ge", "op_GreaterThanOrEqual"),
+        ast::CmpOp::Eq => "op_Equality",
+        ast::CmpOp::NotEq => "op_Inequality",
+        ast::CmpOp::Lt => "op_LessThan",
+        ast::CmpOp::LtE => "op_LessThanOrEqual",
+        ast::CmpOp::Gt => "op_GreaterThan",
+        ast::CmpOp::GtE => "op_GreaterThanOrEqual",
+        _ => return None,
+    })
+}
+
+fn ordered_comparison_method(op: ast::CmpOp) -> Option<&'static str> {
+    Some(match op {
+        ast::CmpOp::Lt => "Lt",
+        ast::CmpOp::LtE => "Le",
+        ast::CmpOp::Gt => "Gt",
+        ast::CmpOp::GtE => "Ge",
         _ => return None,
     })
 }

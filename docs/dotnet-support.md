@@ -276,6 +276,22 @@ to 76.33 ms for NativeAOT. The sample moved from 45.07 to 5.23 ms.
 Both modes passed all 258 differential cases and `/dev/full`.
 See the [target guide](dotnet.md) for build, benchmark and parity commands.
 
+
+### Portable JIT performance
+
+The portable performance comparison launches a fresh process with
+`dotnet telemetry.dll` on every sample. NativeAOT and native Imre are
+tracked separately. On this host NativeAOT took about 73 ms and native
+Imre took about 31 ms on the same full workload.
+
+Replacing the line-splitting regular expression with a single scan
+moved portable mixed-report medians from 149.48 to 145.11 ms and from
+151.17 to 144.96 ms. Sample medians moved from 45.50 to 39.73 ms and
+from 43.72 to 38.03 ms. Both runs used the original paired harness.
+All 258 differential cases and `/dev/full` passed. A focused comparison
+matched the previous implementation on every UTF-16 code unit and on
+CRLF boundaries.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

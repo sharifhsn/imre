@@ -171,7 +171,8 @@ struct Body<'a> {
     methods: &'a [Interned<MethodRef>],
     globals: &'a [Interned<StaticFieldDesc>],
     integers: &'a mut HashMap<String, Interned<StaticFieldDesc>>,
-    slots: u32,
+    big_integer: Interned<ClassRef>,
+    locals: Vec<Type>,
     result: Slot,
     error: Slot,
     blocks: Vec<Vec<Root>>,
@@ -187,7 +188,22 @@ impl<'a> Body<'a> {
         integers: &'a mut HashMap<String, Interned<StaticFieldDesc>>,
         f: &ir::Function,
     ) -> Self {
-        let n = f.locals.len() as u32;
+        let name = asm.alloc_string("System.Numerics.BigInteger");
+        let numerics = asm.alloc_string("System.Runtime.Numerics");
+        let big_integer = asm.alloc_class_ref(ClassRef::new(name, Some(numerics), true, [].into()));
+        let mut locals = f
+            .locals
+            .iter()
+            .map(|&ty| {
+                if ty == ir::Type::Int {
+                    Type::ClassRef(big_integer)
+                } else {
+                    OBJ
+                }
+            })
+            .collect::<Vec<_>>();
+        let n = locals.len() as u32;
+        locals.extend([OBJ, OBJ]);
         Self {
             asm,
             module,
@@ -195,7 +211,8 @@ impl<'a> Body<'a> {
             methods,
             globals,
             integers,
-            slots: n + 2,
+            big_integer,
+            locals,
             result: n,
             error: n + 1,
             blocks: vec![vec![]],
@@ -211,6 +228,7 @@ impl<'a> Body<'a> {
         };
         for (i, slot) in f.params.iter().enumerate() {
             let arg = self.asm.alloc_node(CILNode::LdArg(i as u32));
+            let arg = self.convert(arg, OBJ, self.locals[*slot]);
             self.store(*slot as u32, arg);
         }
         self.suite(&f.body, flow)?;
@@ -225,7 +243,7 @@ impl<'a> Body<'a> {
             let ret = self.asm.alloc_root(CILRoot::Ret(node));
             self.push(ret);
         }
-        let ty = self.asm.alloc_type(OBJ);
+
         Ok(MethodImpl::MethodBody {
             blocks: self
                 .blocks
@@ -233,13 +251,36 @@ impl<'a> Body<'a> {
                 .enumerate()
                 .map(|(i, r)| BasicBlock::new(r, i as u32, None))
                 .collect(),
-            locals: vec![(None, ty); self.slots as usize],
+            locals: self
+                .locals
+                .into_iter()
+                .map(|ty| (None, self.asm.alloc_type(ty)))
+                .collect(),
         })
     }
-    fn slot(&mut self) -> Slot {
-        let s = self.slots;
-        self.slots += 1;
+    fn slot(&mut self, ty: Type) -> Slot {
+        let s = self.locals.len() as u32;
+        self.locals.push(ty);
         s
+    }
+    fn big_int_type(&self) -> Type {
+        Type::ClassRef(self.big_integer)
+    }
+    fn local_type(&self, slot: Slot) -> Type {
+        self.locals[slot as usize]
+    }
+    fn convert(&mut self, value: Node, from: Type, to: Type) -> Node {
+        if from == to {
+            value
+        } else if to == OBJ {
+            self.asm.box_value(value, from)
+        } else {
+            self.asm.unbox_any(value, to)
+        }
+    }
+    fn load_as(&mut self, slot: Slot, ty: Type) -> Node {
+        let value = self.asm.ld_loc(slot);
+        self.convert(value, self.local_type(slot), ty)
     }
     fn block(&mut self) -> u32 {
         let id = self.blocks.len() as u32;
@@ -253,13 +294,16 @@ impl<'a> Body<'a> {
         let r = self.asm.st_loc(s, n);
         self.push(r)
     }
-    fn save(&mut self, n: Node) -> Slot {
-        let s = self.slot();
+    fn save_as(&mut self, n: Node, ty: Type) -> Slot {
+        let s = self.slot(ty);
         self.store(s, n);
         s
     }
+    fn save(&mut self, n: Node) -> Slot {
+        self.save_as(n, OBJ)
+    }
     fn copy(&mut self, dst: Slot, src: Slot) {
-        let n = self.asm.ld_loc(src);
+        let n = self.load_as(src, self.local_type(dst));
         self.store(dst, n)
     }
     fn jump(&mut self, b: u32) {
@@ -289,7 +333,7 @@ impl<'a> Body<'a> {
         self.raw("None", &[], OBJ, vec![])
     }
     fn nodes(&mut self, args: &[Slot]) -> Vec<Node> {
-        args.iter().map(|s| self.asm.ld_loc(*s)).collect()
+        args.iter().map(|&s| self.load_as(s, OBJ)).collect()
     }
     fn primitive(&mut self, name: &str, args: &[Slot], out: Type) -> Node {
         let nodes = self.nodes(args);
@@ -322,22 +366,41 @@ impl<'a> Body<'a> {
         self.save(n)
     }
     fn integer(&mut self, value: &str) -> Slot {
+        let ty = self.big_int_type();
         let field = if let Some(&field) = self.integers.get(value) {
             field
         } else {
             // A CLR type initializer also covers callers of exported Python methods.
             let name = format!("_integer_{}", self.integers.len());
             let owner = self.asm.main_module();
-            let field = self.asm.add_static(OBJ, name, false, owner, None, true);
+            let field = self.asm.add_static(ty, name, false, owner, None, true);
             let text = self.text(value);
             let integer = self.raw("Integer", &[Type::PlatformString], OBJ, vec![text]);
-            let init = self.asm.set_static_field(field, integer);
+            let unboxed = self.asm.unbox_any(integer, ty);
+            let init = self.asm.set_static_field(field, unboxed);
             self.asm.add_cctor(&[init]);
             self.integers.insert(value.to_owned(), field);
             field
         };
         let node = self.asm.alloc_node(CILNode::LdStaticField(field));
-        self.save(node)
+        self.save_as(node, ty)
+    }
+    fn integer_operator(&mut self, name: &str, args: &[Slot], result: Type) -> Node {
+        let ty = self.big_int_type();
+        let args = args
+            .iter()
+            .map(|&arg| self.load_as(arg, ty))
+            .collect::<Vec<_>>();
+        let signature = self.asm.sig(vec![ty; args.len()], result);
+        let method =
+            self.asm
+                .new_methodref(self.big_integer, name, signature, MethodKind::Static, []);
+        self.asm.alloc_node(CILNode::call(method, args))
+    }
+    fn integer_arithmetic(&mut self, name: &str, args: &[Slot]) -> Slot {
+        let ty = self.big_int_type();
+        let value = self.integer_operator(name, args, ty);
+        self.save_as(value, ty)
     }
     fn test(&mut self, s: Slot, yes: u32, no: u32) {
         let t = self.primitive("Truth", &[s], Type::Bool);
@@ -387,7 +450,7 @@ impl<'a> Body<'a> {
         Ok(match &v.kind {
             E::Local(i) => {
                 let n = self.asm.ld_loc(*i as u32);
-                self.save(n)
+                self.save_as(n, self.local_type(*i as u32))
             }
             E::Int(n) => self.integer(n),
             E::Str(t) => self.constant("Text", t),
@@ -401,16 +464,23 @@ impl<'a> Body<'a> {
                 self.save(n)
             }
             E::Binary(op, a, b) => {
+                let integers = a.ty == ir::Type::Int && b.ty == ir::Type::Int;
                 let a = self.expr(a, flow)?;
                 let b = self.expr(b, flow)?;
+                let args = &[a, b];
                 match op {
-                    ir::Binary::Add => self.value_op("Add", &[a, b]),
-                    ir::Binary::Subtract => self.value_op("Sub", &[a, b]),
-                    ir::Binary::Multiply => self.value_op("Mul", &[a, b]),
-                    ir::Binary::Modulo => self.op("Mod", &[a, b], flow),
-                    ir::Binary::FloorDivide => self.op("FloorDiv", &[a, b], flow),
+                    ir::Binary::Add if integers => self.integer_arithmetic("op_Addition", args),
+                    ir::Binary::Add => self.value_op("Add", args),
+                    ir::Binary::Subtract => self.integer_arithmetic("op_Subtraction", args),
+                    ir::Binary::Multiply => self.integer_arithmetic("op_Multiply", args),
+                    ir::Binary::Modulo => self.op("Mod", args, flow),
+                    ir::Binary::FloorDivide => self.op("FloorDiv", args, flow),
                     _ => return Err("unsupported binary op".into()),
                 }
+            }
+            E::Unary(ast::UnaryOp::USub, x) if x.ty == ir::Type::Int => {
+                let x = self.expr(x, flow)?;
+                self.integer_arithmetic("op_UnaryNegation", &[x])
             }
             E::Unary(op, x) => {
                 let x = self.expr(x, flow)?;
@@ -427,20 +497,31 @@ impl<'a> Body<'a> {
                 let [op] = ops.as_slice() else {
                     return Err("unsupported comparison chain".into());
                 };
-                let name = match op {
-                    ast::CmpOp::Eq => "Eq",
-                    ast::CmpOp::NotEq => "Ne",
-                    ast::CmpOp::Lt => "Lt",
-                    ast::CmpOp::LtE => "Le",
-                    ast::CmpOp::Gt => "Gt",
-                    ast::CmpOp::GtE => "Ge",
+                let (boxed_op, integer_op) = match op {
+                    ast::CmpOp::Eq => ("Eq", "op_Equality"),
+                    ast::CmpOp::NotEq => ("Ne", "op_Inequality"),
+                    ast::CmpOp::Lt => ("Lt", "op_LessThan"),
+                    ast::CmpOp::LtE => ("Le", "op_LessThanOrEqual"),
+                    ast::CmpOp::Gt => ("Gt", "op_GreaterThan"),
+                    ast::CmpOp::GtE => ("Ge", "op_GreaterThanOrEqual"),
                     _ => return Err(format!("unsupported comparison {op:?}")),
                 };
+                let integers = args.iter().all(|arg| arg.ty == ir::Type::Int);
                 let args = self.operands(args, flow)?;
-                self.value_op(name, &args)
+                if integers {
+                    let comparison = self.integer_operator(integer_op, &args, Type::Bool);
+                    let boxed = self.raw("Boolean", &[Type::Bool], OBJ, vec![comparison]);
+                    self.save(boxed)
+                } else {
+                    self.value_op(boxed_op, &args)
+                }
             }
             E::Boolean(and, values) => {
-                let out = self.slot();
+                let out = self.slot(if v.ty == ir::Type::Int {
+                    self.big_int_type()
+                } else {
+                    OBJ
+                });
                 let done = self.block();
                 for (i, v) in values.iter().enumerate() {
                     let s = self.expr(v, flow)?;
@@ -464,7 +545,11 @@ impl<'a> Body<'a> {
                 let yes = self.block();
                 let no = self.block();
                 let done = self.block();
-                let out = self.slot();
+                let out = self.slot(if v.ty == ir::Type::Int {
+                    self.big_int_type()
+                } else {
+                    OBJ
+                });
                 self.test(s, yes, no);
                 for (blk, expr) in [(yes, a), (no, b)] {
                     self.current = Some(blk);
@@ -544,7 +629,7 @@ impl<'a> Body<'a> {
                 flow.caught.ok_or("active exception outside handler")?
             }
             Builtin::GlobalSet(i) if a.len() == 1 => {
-                let n = self.asm.ld_loc(a[0]);
+                let n = self.load_as(a[0], OBJ);
                 let r = self.asm.set_static_field(self.globals[*i], n);
                 self.push(r);
                 let none = self.none();
@@ -624,8 +709,16 @@ impl<'a> Body<'a> {
     }
     fn clear(&mut self, slots: &[usize]) {
         for &i in slots {
-            let n = self.none();
-            self.store(i as u32, n)
+            let ty = self.local_type(i as u32);
+            if ty == OBJ {
+                let n = self.none();
+                self.store(i as u32, n);
+            } else {
+                let addr = self.asm.alloc_node(CILNode::LdLocA(i as u32));
+                let ty = self.asm.alloc_type(ty);
+                let clear = self.asm.init_obj(addr, ty);
+                self.push(clear);
+            }
         }
     }
     fn suite(&mut self, ss: &[S], flow: Flow) -> Result<()> {
@@ -731,7 +824,7 @@ impl<'a> Body<'a> {
                 )?;
                 self.jump(bump);
                 self.current = Some(bump);
-                let sum = self.op("Add", &[*cursor as u32, *step as u32], flow);
+                let sum = self.integer_arithmetic("op_Addition", &[*cursor as u32, *step as u32]);
                 self.copy(*cursor as u32, sum);
                 self.jump(head);
                 self.current = Some(exhausted);

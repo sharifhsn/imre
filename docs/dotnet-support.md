@@ -206,6 +206,17 @@ PGO slowed the mixed report from 205.82 to 233.86 ms. Disabling tiered
 compilation sped up the mixed report from 207.69 to 173.08 ms, but the
 sample slowed from 46.19 to 63.98 ms. The package keeps the CLR defaults.
 
+
+Scalars of checked Python type `int` now use CLR `BigInteger` locals and
+value-type operators within a managed method. Parameters and results still
+cross the public method boundary as objects. Fallible division and modulo
+keep their existing failure and exception behavior. Mixed-report medians
+moved from 196.57 to 178.02 ms and from 197.78 to 181.68 ms. The sample
+medians moved from 49.17 to 49.41 ms and from 51.43 to 52.49 ms.
+All 258 differential cases and `/dev/full` passed. A separate CPython
+comparison covered multiplication beyond 128 bits, signed floor division
+and remainder, and a caught zero divisor.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

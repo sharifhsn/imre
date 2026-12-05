@@ -624,6 +624,25 @@ impl<'a> Body<'a> {
         }
         Ok(dict_val)
     }
+    fn set_literal(&mut self, values: &[Expr], flow: Flow) -> Result<Value> {
+        let n = self.raw("NewSet", &[], OBJ, vec![]);
+        let set = self.save(n);
+        let set_val = self.temp_value(set);
+        for item in values {
+            if let Some(spread) = item.spread_operand() {
+                let source = self.eval(spread, flow)?;
+                let update = self.primitive_values("SetUpdate", &[set_val, source], OBJ);
+                let pop = self.asm.alloc_root(CILRoot::Pop(update));
+                self.push(pop);
+            } else {
+                let elem = self.eval(item, flow)?;
+                let add = self.primitive_values("SetAdd", &[set_val, elem], OBJ);
+                let pop = self.asm.alloc_root(CILRoot::Pop(add));
+                self.push(pop);
+            }
+        }
+        Ok(set_val)
+    }
     fn instance_check(&mut self, value: Value, kind: ir::InstanceType) -> Result<Node> {
         Ok(match kind {
             ir::InstanceType::Exception(k) => {
@@ -652,6 +671,7 @@ impl<'a> Body<'a> {
                 self.primitive_values("IsListValue", &[value], Type::Bool)
             }
             ir::InstanceType::Dict => self.primitive_values("IsDictValue", &[value], Type::Bool),
+            ir::InstanceType::Set => self.primitive_values("IsSetValue", &[value], Type::Bool),
             _ => return Err("unsupported isinstance target".into()),
         })
     }
@@ -797,6 +817,13 @@ impl<'a> Body<'a> {
                 }
                 self.branch_expr(last, flow, yes, no)?;
             }
+            E::BooleanValue(and, left, right, None) => {
+                let next = self.block();
+                let (l_yes, l_no) = if *and { (next, no) } else { (yes, next) };
+                self.branch_expr(left, flow, l_yes, l_no)?;
+                self.current = Some(next);
+                self.branch_expr(right, flow, yes, no)?;
+            }
             E::Compare(arg_exprs, ops) if let [op] = ops.as_slice() => {
                 let args = self.eval_operands(arg_exprs, flow)?;
                 let (condition, invert) = self.compare_condition(*op, arg_exprs, &args)?;
@@ -819,6 +846,16 @@ impl<'a> Body<'a> {
             {
                 let args = self.eval_operands(arg_exprs, flow)?;
                 let matched = self.primitive_values("StartsWithValue", &args, Type::Bool);
+                self.branch(matched, yes, no);
+            }
+            E::Builtin(Builtin::SetContains, arg_exprs) if arg_exprs.len() == 2 => {
+                let args = self.eval_operands(arg_exprs, flow)?;
+                let matched = self.primitive_values("SetContainsValue", &args, Type::Bool);
+                self.branch(matched, yes, no);
+            }
+            E::Builtin(Builtin::DictContains, arg_exprs) if arg_exprs.len() == 2 => {
+                let args = self.eval_operands(arg_exprs, flow)?;
+                let matched = self.primitive_values("DictContainsValue", &args, Type::Bool);
                 self.branch(matched, yes, no);
             }
             _ => {
@@ -946,9 +983,93 @@ impl<'a> Body<'a> {
                 }
             })
     }
+    #[allow(clippy::too_many_arguments)]
+    fn binary_op(
+        &mut self,
+        op: ir::Binary,
+        a_ty: ir::Type,
+        a: Value,
+        b_expr: Option<&Expr>,
+        b_ty: ir::Type,
+        b: Value,
+        small: bool,
+        flow: Flow,
+    ) -> Result<Value> {
+        let integers = a_ty == ir::Type::Int && b_ty == ir::Type::Int;
+        let args = &[a, b];
+        if integers && a.ty == I64 && b.ty == I64 {
+            if let Some(binop) = match op {
+                ir::Binary::Add if small => Some(BinOp::Add),
+                ir::Binary::Subtract if small => Some(BinOp::Sub),
+                ir::Binary::Multiply if small => Some(BinOp::Mul),
+                ir::Binary::BitAnd => Some(BinOp::And),
+                ir::Binary::BitOr => Some(BinOp::Or),
+                ir::Binary::BitXor => Some(BinOp::XOr),
+                _ => None,
+            } {
+                let result = self.asm.alloc_node(CILNode::BinOp(a.node, b.node, binop));
+                return Ok(Value::deferred(result, I64));
+            }
+            if matches!(op, ir::Binary::LeftShift | ir::Binary::RightShift)
+                && (matches!(op, ir::Binary::RightShift) || small)
+                && b_expr.is_some_and(|expr| {
+                    self.ranges
+                        .integer(expr)
+                        .is_some_and(|r| r.min >= 0 && r.max < 64)
+                })
+            {
+                let shift = self
+                    .asm
+                    .int_cast(b.node, cilly::Int::I32, ExtendKind::SignExtend);
+                let binop = if matches!(op, ir::Binary::LeftShift) {
+                    BinOp::Shl
+                } else {
+                    BinOp::Shr
+                };
+                let result = self.asm.alloc_node(CILNode::BinOp(a.node, shift, binop));
+                return Ok(Value::deferred(result, I64));
+            }
+        }
+        Ok(match op {
+            ir::Binary::Add if integers => self.integer_arithmetic("Add", args),
+            ir::Binary::Add => self.value_op("Add", args),
+            ir::Binary::Subtract => self.integer_arithmetic("Sub", args),
+            ir::Binary::Multiply if integers => self.integer_arithmetic("Mul", args),
+            ir::Binary::Multiply => self.op("Mul", args, flow),
+            ir::Binary::Modulo if integers => self.integer_checked_op("ModInt", args, flow),
+            ir::Binary::Modulo => self.op("Mod", args, flow),
+            ir::Binary::FloorDivide if integers => {
+                self.integer_checked_op("FloorDivInt", args, flow)
+            }
+            ir::Binary::FloorDivide => self.op("FloorDiv", args, flow),
+            ir::Binary::BitAnd if integers => self.integer_arithmetic("BitAnd", args),
+            ir::Binary::BitAnd => self.value_op("BitAnd", args),
+            ir::Binary::BitOr if integers => self.integer_arithmetic("BitOr", args),
+            ir::Binary::BitOr => self.value_op("BitOr", args),
+            ir::Binary::BitXor if integers => self.integer_arithmetic("BitXor", args),
+            ir::Binary::BitXor => self.value_op("BitXor", args),
+            ir::Binary::LeftShift if integers => {
+                self.integer_checked_op("LeftShiftInt", args, flow)
+            }
+            ir::Binary::LeftShift => self.op("LeftShift", args, flow),
+            ir::Binary::RightShift if integers => {
+                self.integer_checked_op("RightShiftInt", args, flow)
+            }
+            ir::Binary::RightShift => self.op("RightShift", args, flow),
+            _ => return Err("unsupported binary op".into()),
+        })
+    }
     fn eval_inner(&mut self, v: &Expr, flow: Flow, small: bool) -> Result<Value> {
         Ok(match &v.kind {
             E::Local(i) => self.local_value(*i as u32),
+            E::Bind(slot, rhs) => {
+                let mut val = self.eval(rhs, flow)?;
+                if val.kind == ValueKind::Deferred {
+                    val = self.materialize(val);
+                }
+                self.store_value(*slot as u32, val);
+                val
+            }
             E::Int(n) => self.integer(n),
             E::Str(t) => self.string_value(t),
             E::Bytes(data) => self.bytes_literal(data),
@@ -958,69 +1079,8 @@ impl<'a> Body<'a> {
             }
             E::None => Value::pure(self.none(), OBJ),
             E::Binary(op, a_expr, b_expr) => {
-                let integers = a_expr.ty == ir::Type::Int && b_expr.ty == ir::Type::Int;
                 let [a, b] = self.eval_pair(a_expr, b_expr, flow)?;
-                let args = &[a, b];
-                if integers && a.ty == I64 && b.ty == I64 {
-                    if let Some(binop) = match op {
-                        ir::Binary::Add if small => Some(BinOp::Add),
-                        ir::Binary::Subtract if small => Some(BinOp::Sub),
-                        ir::Binary::Multiply if small => Some(BinOp::Mul),
-                        ir::Binary::BitAnd => Some(BinOp::And),
-                        ir::Binary::BitOr => Some(BinOp::Or),
-                        ir::Binary::BitXor => Some(BinOp::XOr),
-                        _ => None,
-                    } {
-                        let result = self.asm.alloc_node(CILNode::BinOp(a.node, b.node, binop));
-                        return Ok(Value::deferred(result, I64));
-                    }
-                    if matches!(op, ir::Binary::LeftShift | ir::Binary::RightShift)
-                        && (matches!(op, ir::Binary::RightShift) || small)
-                        && self
-                            .ranges
-                            .integer(b_expr)
-                            .is_some_and(|r| r.min >= 0 && r.max < 64)
-                    {
-                        let shift =
-                            self.asm
-                                .int_cast(b.node, cilly::Int::I32, ExtendKind::SignExtend);
-                        let binop = if matches!(op, ir::Binary::LeftShift) {
-                            BinOp::Shl
-                        } else {
-                            BinOp::Shr
-                        };
-                        let result = self.asm.alloc_node(CILNode::BinOp(a.node, shift, binop));
-                        return Ok(Value::deferred(result, I64));
-                    }
-                }
-                match op {
-                    ir::Binary::Add if integers => self.integer_arithmetic("Add", args),
-                    ir::Binary::Add => self.value_op("Add", args),
-                    ir::Binary::Subtract => self.integer_arithmetic("Sub", args),
-                    ir::Binary::Multiply if integers => self.integer_arithmetic("Mul", args),
-                    ir::Binary::Multiply => self.op("Mul", args, flow),
-                    ir::Binary::Modulo if integers => self.integer_checked_op("ModInt", args, flow),
-                    ir::Binary::Modulo => self.op("Mod", args, flow),
-                    ir::Binary::FloorDivide if integers => {
-                        self.integer_checked_op("FloorDivInt", args, flow)
-                    }
-                    ir::Binary::FloorDivide => self.op("FloorDiv", args, flow),
-                    ir::Binary::BitAnd if integers => self.integer_arithmetic("BitAnd", args),
-                    ir::Binary::BitAnd => self.value_op("BitAnd", args),
-                    ir::Binary::BitOr if integers => self.integer_arithmetic("BitOr", args),
-                    ir::Binary::BitOr => self.value_op("BitOr", args),
-                    ir::Binary::BitXor if integers => self.integer_arithmetic("BitXor", args),
-                    ir::Binary::BitXor => self.value_op("BitXor", args),
-                    ir::Binary::LeftShift if integers => {
-                        self.integer_checked_op("LeftShiftInt", args, flow)
-                    }
-                    ir::Binary::LeftShift => self.op("LeftShift", args, flow),
-                    ir::Binary::RightShift if integers => {
-                        self.integer_checked_op("RightShiftInt", args, flow)
-                    }
-                    ir::Binary::RightShift => self.op("RightShift", args, flow),
-                    _ => return Err("unsupported binary op".into()),
-                }
+                self.binary_op(*op, a_expr.ty, a, Some(b_expr), b_expr.ty, b, small, flow)?
             }
             E::Unary(ast::UnaryOp::USub, x) if x.ty == ir::Type::Int => {
                 let x = self.eval(x, flow)?;
@@ -1105,6 +1165,38 @@ impl<'a> Body<'a> {
                 self.current = Some(done);
                 self.temp_value(out)
             }
+            E::BooleanValue(and, left, right, predicate) => {
+                let mut val = self.eval(left, flow)?;
+                if val.kind == ValueKind::Deferred
+                    || (predicate.is_some() && matches!(val.kind, ValueKind::Local(_)))
+                {
+                    val = self.materialize(val);
+                }
+                let out = self.slot(self.value_type(v.ty));
+                let take_left = self.block();
+                let eval_right = self.block();
+                let done = self.block();
+                let (yes, no) = if *and {
+                    (eval_right, take_left)
+                } else {
+                    (take_left, eval_right)
+                };
+                if let Some(pred) = predicate {
+                    self.store_value(pred.receiver as u32, val);
+                    self.branch_expr(&pred.condition, flow, yes, no)?;
+                } else {
+                    self.test_value(val, yes, no);
+                }
+                self.current = Some(take_left);
+                self.store_value(out, val);
+                self.jump(done);
+                self.current = Some(eval_right);
+                let rhs = self.eval(right, flow)?;
+                self.store_value(out, rhs);
+                self.jump(done);
+                self.current = Some(done);
+                self.temp_value(out)
+            }
             E::Conditional(cond, a, b) => {
                 let yes = self.block();
                 let no = self.block();
@@ -1176,6 +1268,7 @@ impl<'a> Body<'a> {
                 self.list(&args)
             }
             E::Dict(entries) => self.dict_literal(entries, flow)?,
+            E::Set { values, .. } => self.set_literal(values, flow)?,
             E::Exception { kind, message } => {
                 let k = self.string_value(exception_name(*kind)?);
                 let msg = if let Some(m) = message {
@@ -1247,6 +1340,43 @@ impl<'a> Body<'a> {
             Builtin::TupleGet if a.len() == 2 => self.get(a[0], a[1], flow),
             Builtin::BytesValidateUtf8 if a.len() == 1 => self.op("BytesValidateUtf8", &a, flow),
             Builtin::DictGet if a.len() == 2 => self.op("DictGet", &a, flow),
+            Builtin::DictTryGet(_) if a.len() == 2 => self.value_op("DictTryGet", &a),
+            Builtin::DictTryGet(_) if a.len() == 3 => self.value_op("DictGetDefault", &a),
+            Builtin::DictGetDefault if a.len() == 3 => self.value_op("DictGetDefault", &a),
+            Builtin::DictSetDefault if a.len() == 3 => self.value_op("DictSetDefault", &a),
+            Builtin::DictPop if a.len() == 2 => self.op("DictPop", &a, flow),
+            Builtin::DictPop if a.len() == 3 => self.value_op("DictPopDefault", &a),
+            Builtin::DictCopy if a.len() == 1 => self.value_op("DictCopy", &a),
+            Builtin::DictContains if a.len() == 2 => {
+                let matched = self.primitive_values("DictContainsValue", &a, Type::Bool);
+                Value::deferred(matched, Type::Bool)
+            }
+            Builtin::DictClear if a.len() == 1 => self.value_op("DictClear", &a),
+            Builtin::DictUpdate if !a.is_empty() => {
+                for &source in &a[1..] {
+                    let update = self.primitive_values("DictUpdate", &[a[0], source], OBJ);
+                    let pop = self.asm.alloc_root(CILRoot::Pop(update));
+                    self.push(pop);
+                }
+                Value::pure(self.none(), OBJ)
+            }
+            Builtin::DictIter(items) if a.len() == 1 => {
+                self.value_op(if *items { "DictItemsIter" } else { "DictKeysIter" }, &a)
+            }
+            Builtin::SetAdd if a.len() == 2 => self.value_op("SetAdd", &a),
+            Builtin::SetDiscard if a.len() == 2 => self.value_op("SetDiscard", &a),
+            Builtin::SetContains if a.len() == 2 => {
+                let matched = self.primitive_values("SetContainsValue", &a, Type::Bool);
+                Value::deferred(matched, Type::Bool)
+            }
+            Builtin::SetIter if a.len() == 1 => self.value_op("SetIter", &a),
+            Builtin::KeySet if a.len() == 1 => self.value_op("KeySet", &a),
+            Builtin::KeyUnion if a.len() == 2 => self.value_op("KeyUnion", &a),
+            Builtin::KeyIntersection if a.len() == 2 => self.value_op("KeyIntersection", &a),
+            Builtin::KeyDifference if a.len() == 2 => self.value_op("KeyDifference", &a),
+            Builtin::BeginListAppends(_) | Builtin::FinishListAppends(_) if a.is_empty() => {
+                Value::pure(self.none(), OBJ)
+            }
             Builtin::DictGatherStrInt if a.len() == 2 => self.op("DictGatherStrInt", &a, flow),
             Builtin::DictGatherBytesInt if a.len() == 2 => self.op("DictGatherBytesInt", &a, flow),
             Builtin::RStrip if a.len() == 1 => self.value_op("RStripDefault", &a),
@@ -1465,6 +1595,30 @@ impl<'a> Body<'a> {
                 let checked = self.checked(result, flow);
                 self.discard(checked);
             }
+            S::AugmentItem(table, key, update, rhs) => {
+                let ir::ItemUpdate::Fixed(op) = *update else {
+                    return Err("unsupported protocol item augmentation".into());
+                };
+                let element_ty = self
+                    .module
+                    .types
+                    .indexed_element(table.ty)
+                    .or_else(|| self.module.types.mapping(table.ty).map(|(_, value)| value))
+                    .ok_or_else(|| format!("augmented item on {:?}", table.ty))?;
+                let [tbl, k] = self.eval_pair(table, key, flow)?;
+                let tbl = self.materialize(tbl);
+                let k = self.materialize(k);
+                let old = if matches!(table.ty, ir::Type::Dict(_)) {
+                    self.op("DictGet", &[tbl, k], flow)
+                } else {
+                    self.get(tbl, k, flow)
+                };
+                let right = self.eval(rhs, flow)?;
+                let updated =
+                    self.binary_op(op, element_ty, old, Some(rhs), rhs.ty, right, false, flow)?;
+                let stored = self.op("SetItem", &[tbl, k, updated], flow);
+                self.discard(stored);
+            }
             S::SetField(obj, f, value) => {
                 let (layout, slot) = self.class_field(obj.ty, f.slot())?;
                 let mut v = self.eval(value, flow)?;
@@ -1483,6 +1637,40 @@ impl<'a> Body<'a> {
                 let object = self.value_as(o, OBJ);
                 let value = self.value_as(v, OBJ);
                 let i32_type = Type::Int(cilly::Int::I32);
+                let result = self.raw(
+                    "SetFieldAt",
+                    &[OBJ, OBJ, i32_type, OBJ],
+                    OBJ,
+                    vec![object, layout, slot, value],
+                );
+                let pop = self.asm.alloc_root(CILRoot::Pop(result));
+                self.push(pop);
+            }
+            S::AugmentField(obj, f, op, rhs) => {
+                let ir::Type::Class(class) = obj.ty else {
+                    return Err(format!("augmented field on {:?}", obj.ty));
+                };
+                let field_ty = self.module.class_fields[class][f.slot()];
+                let (layout, slot) = self.class_field(obj.ty, f.slot())?;
+                let o = self.eval(obj, flow)?;
+                let o = self.materialize(o);
+                let object = self.value_as(o, OBJ);
+                let i32_type = Type::Int(cilly::Int::I32);
+                let old_node = self.raw(
+                    "FieldAt",
+                    &[OBJ, OBJ, i32_type],
+                    OBJ,
+                    vec![object, layout, slot],
+                );
+                let mut old = Value::deferred(old_node, OBJ);
+                if !is_inline_expr(rhs) {
+                    old = self.materialize(old);
+                }
+                let right = self.eval(rhs, flow)?;
+                let updated =
+                    self.binary_op(*op, field_ty, old, Some(rhs), rhs.ty, right, false, flow)?;
+                let object = self.value_as(o, OBJ);
+                let value = self.value_as(updated, OBJ);
                 let result = self.raw(
                     "SetFieldAt",
                     &[OBJ, OBJ, i32_type, OBJ],
@@ -1648,16 +1836,41 @@ impl<'a> Body<'a> {
                 value: None,
                 ready,
             } => {
-                let next = self.primitive("NextItem", &[*iterator as u32], OBJ);
-                let next = self.save(next);
-                let present = self.primitive("IsNotStop", &[next], Type::Bool);
+                let iter_val = self.local_value(*iterator as u32);
+                let next = self.op("NextItem", &[iter_val], flow);
+                let present = self.primitive_values("IsNotStop", &[next], Type::Bool);
                 let ready_val = self.convert(present, Type::Bool, self.local_type(*ready as u32));
                 self.store(*ready as u32, ready_val);
                 let write = self.block();
                 let done = self.block();
                 self.test_slot(*ready as u32, write, done);
                 self.current = Some(write);
-                self.copy(*key as u32, next);
+                self.store_value(*key as u32, next);
+                self.jump(done);
+                self.current = Some(done);
+            }
+            S::IterNext {
+                kind: ir::IterNextKind::Generic,
+                iterator,
+                key,
+                value: Some(val_slot),
+                ready,
+            } => {
+                let iter_val = self.local_value(*iterator as u32);
+                let status = self.op("IterAdvancePair", &[iter_val], flow);
+                let null = self.none();
+                let is_null = self.asm.alloc_node(CILNode::BinOp(status.node, null, BinOp::Eq));
+                let present = self.invert_bool(is_null);
+                let ready_val = self.convert(present, Type::Bool, self.local_type(*ready as u32));
+                self.store(*ready as u32, ready_val);
+                let write = self.block();
+                let done = self.block();
+                self.test_slot(*ready as u32, write, done);
+                self.current = Some(write);
+                let k = self.value_op("IterCurrentKey", &[iter_val]);
+                self.store_value(*key as u32, k);
+                let v = self.value_op("IterCurrentValue", &[iter_val]);
+                self.store_value(*val_slot as u32, v);
                 self.jump(done);
                 self.current = Some(done);
             }
@@ -1874,8 +2087,14 @@ fn expr_mutates_local(expr: &Expr) -> bool {
             expr_mutates_local(x)
         }
         E::Binary(_, a, b) => expr_mutates_local(a) || expr_mutates_local(b),
-        E::List(xs) | E::Tuple(xs) | E::Compare(xs, _) | E::Boolean(_, xs) | E::Builtin(_, xs) => {
-            xs.iter().any(expr_mutates_local)
+        E::List(xs)
+        | E::Tuple(xs)
+        | E::Set { values: xs, .. }
+        | E::Compare(xs, _)
+        | E::Boolean(_, xs)
+        | E::Builtin(_, xs) => xs.iter().any(expr_mutates_local),
+        E::BooleanValue(_, left, right, predicate) => {
+            predicate.is_some() || expr_mutates_local(left) || expr_mutates_local(right)
         }
         E::Dict(entries) => entries.iter().any(|entry| {
             entry.key.as_ref().is_some_and(expr_mutates_local) || expr_mutates_local(&entry.value)
@@ -1937,6 +2156,10 @@ fn is_inline_expr(expr: &Expr) -> bool {
                         | Builtin::Len
                         | Builtin::SequenceGetInBounds
                         | Builtin::ByteArrayNew
+                        | Builtin::DictTryGet(_)
+                        | Builtin::DictGetDefault
+                        | Builtin::DictContains
+                        | Builtin::SetContains
                 ) || matches!(b, Builtin::IsInstance(kinds) if kinds.len() <= 1))
         }
         _ => false,

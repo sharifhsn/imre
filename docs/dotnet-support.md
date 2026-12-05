@@ -346,6 +346,17 @@ to 107.83 ms and from 123.97 to 107.24 ms. All 258 differential cases and
 `/dev/full` passed. A separate probe covered signed-width overflow,
 range cursors past Int64, and signed division and zero division.
 
+
+Indexed fields in checked records moved mixed-report paired medians from
+108.40 to 102.25 ms and from 107.73 to 100.56 ms. The public mutable
+named-field map remains available. A direct C# probe covered layout
+fallback, null and unset fields, and reads and writes through the map.
+
+Reading the UTF-16 length of ASCII strings directly moved the next paired
+medians from 103.94 to 94.47 ms and from 100.38 to 92.64 ms. The Unicode
+path still counts runes. Both changes passed all 258 differential cases
+and `/dev/full`.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

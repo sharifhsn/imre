@@ -3,7 +3,7 @@ use crate::ir::{self, Builtin, Expr, ExprKind as E, Statement as S};
 use cilly::{
     Access, Assembly, BasicBlock, BranchCond, CILNode, CILRoot, ClassRef, Const, DotnetRuntime,
     Interned, MethodDef, MethodImpl, MethodRef, StaticFieldDesc, Type,
-    cilnode::{BinOp, MethodKind},
+    cilnode::{BinOp, ExtendKind, MethodKind},
     pe_exporter::export::ExportOptions,
 };
 use ruff_python_ast::{self as ast, Stmt};
@@ -16,6 +16,7 @@ type Node = Interned<CILNode>;
 type Root = Interned<CILRoot>;
 type Slot = u32;
 const OBJ: Type = Type::PlatformObject;
+const I64: Type = Type::Int(cilly::Int::I64);
 
 /// Compile a checked file graph to a .NET application image.
 pub fn compile_application(
@@ -173,6 +174,7 @@ struct Body<'a> {
     globals: &'a [Interned<StaticFieldDesc>],
     integers: &'a mut HashMap<String, Interned<StaticFieldDesc>>,
     big_integer: Interned<ClassRef>,
+    ranges: crate::ranges::RangeFacts<'a>,
     locals: Vec<Type>,
     result: Slot,
     error: Slot,
@@ -187,20 +189,21 @@ impl<'a> Body<'a> {
         methods: &'a [Interned<MethodRef>],
         globals: &'a [Interned<StaticFieldDesc>],
         integers: &'a mut HashMap<String, Interned<StaticFieldDesc>>,
-        f: &ir::Function,
+        f: &'a ir::Function,
     ) -> Self {
         let name = asm.alloc_string("System.Numerics.BigInteger");
         let numerics = asm.alloc_string("System.Runtime.Numerics");
         let big_integer = asm.alloc_class_ref(ClassRef::new(name, Some(numerics), true, [].into()));
+        let ranges = crate::ranges::analyze_functions(std::iter::once(f));
+        let small = ranges.small_locals(f);
         let mut locals = f
             .locals
             .iter()
-            .map(|&ty| {
-                if ty == ir::Type::Int {
-                    Type::ClassRef(big_integer)
-                } else {
-                    OBJ
-                }
+            .zip(small)
+            .map(|(&ty, small)| match ty {
+                ir::Type::Int if small => I64,
+                ir::Type::Int => Type::ClassRef(big_integer),
+                _ => OBJ,
             })
             .collect::<Vec<_>>();
         let n = locals.len() as u32;
@@ -213,6 +216,7 @@ impl<'a> Body<'a> {
             globals,
             integers,
             big_integer,
+            ranges,
             locals,
             result: n,
             error: n + 1,
@@ -272,11 +276,33 @@ impl<'a> Body<'a> {
     }
     fn convert(&mut self, value: Node, from: Type, to: Type) -> Node {
         if from == to {
-            value
-        } else if to == OBJ {
-            self.asm.box_value(value, from)
-        } else {
-            self.asm.unbox_any(value, to)
+            return value;
+        }
+        let big = self.big_int_type();
+        match (from, to) {
+            (I64, OBJ) => {
+                let value = self.convert(value, I64, big);
+                self.asm.box_value(value, big)
+            }
+            (OBJ, I64) => {
+                let value = self.asm.unbox_any(value, big);
+                self.convert(value, big, I64)
+            }
+            (I64, _) | (_, I64) => {
+                let name = if from == I64 {
+                    "op_Implicit"
+                } else {
+                    "op_Explicit"
+                };
+                let sig = self.asm.sig([from], to);
+                let method =
+                    self.asm
+                        .new_methodref(self.big_integer, name, sig, MethodKind::Static, []);
+                self.asm.alloc_node(CILNode::call(method, [value]))
+            }
+            (_, OBJ) => self.asm.box_value(value, from),
+            (OBJ, _) => self.asm.unbox_any(value, to),
+            _ => unreachable!("unexpected managed conversion from {from:?} to {to:?}"),
         }
     }
     fn load_as(&mut self, slot: Slot, ty: Type) -> Node {
@@ -367,6 +393,10 @@ impl<'a> Body<'a> {
         self.save(n)
     }
     fn integer(&mut self, value: &str) -> Slot {
+        if let Ok(small) = value.parse::<i64>() {
+            let constant = self.asm.alloc_node(Const::I64(small));
+            return self.save_as(constant, I64);
+        }
         let ty = self.big_int_type();
         let field = if let Some(&field) = self.integers.get(value) {
             field
@@ -410,6 +440,29 @@ impl<'a> Body<'a> {
         let value = self.raw("GetAt", &[OBJ, ty], OBJ, vec![receiver, index]);
         self.checked(value, flow)
     }
+    fn integer_condition(&mut self, op: ast::CmpOp, name: &str, args: &[Slot]) -> Node {
+        if !args.iter().all(|&slot| self.local_type(slot) == I64) {
+            return self.integer_operator(name, args, Type::Bool);
+        }
+        let (operation, invert) = match op {
+            ast::CmpOp::Eq => (BinOp::Eq, false),
+            ast::CmpOp::NotEq => (BinOp::Eq, true),
+            ast::CmpOp::Lt => (BinOp::Lt, false),
+            ast::CmpOp::LtE => (BinOp::Gt, true),
+            ast::CmpOp::Gt => (BinOp::Gt, false),
+            ast::CmpOp::GtE => (BinOp::Lt, true),
+            _ => unreachable!("unsupported integer comparison {op:?}"),
+        };
+        let a = self.asm.ld_loc(args[0]);
+        let b = self.asm.ld_loc(args[1]);
+        let value = self.asm.alloc_node(CILNode::BinOp(a, b, operation));
+        if invert {
+            let zero = self.asm.alloc_node(Const::Bool(false));
+            self.asm.alloc_node(CILNode::BinOp(value, zero, BinOp::Eq))
+        } else {
+            value
+        }
+    }
     fn test(&mut self, s: Slot, yes: u32, no: u32) {
         let t = self.primitive("Truth", &[s], Type::Bool);
         self.branch(t, yes, no)
@@ -433,7 +486,7 @@ impl<'a> Body<'a> {
                     && args.iter().all(|arg| arg.ty == ir::Type::Int) =>
             {
                 let args = self.operands(args, flow)?;
-                let condition = self.integer_operator(integer_op, &args, Type::Bool);
+                let condition = self.integer_condition(*op, integer_op, &args);
                 self.branch(condition, yes, no);
             }
             _ => {
@@ -475,15 +528,17 @@ impl<'a> Body<'a> {
         list
     }
     fn expr(&mut self, v: &Expr, flow: Flow) -> Result<Slot> {
-        self.expr_inner(v.without_location(), flow).map_err(|e| {
-            if let Some(range) = v.written_range() {
-                format!("{e} at {range:?}")
-            } else {
-                e
-            }
-        })
+        let small = self.ranges.integer(v).is_some();
+        self.expr_inner(v.without_location(), flow, small)
+            .map_err(|e| {
+                if let Some(range) = v.written_range() {
+                    format!("{e} at {range:?}")
+                } else {
+                    e
+                }
+            })
     }
-    fn expr_inner(&mut self, v: &Expr, flow: Flow) -> Result<Slot> {
+    fn expr_inner(&mut self, v: &Expr, flow: Flow, small: bool) -> Result<Slot> {
         Ok(match &v.kind {
             E::Local(i) => {
                 let n = self.asm.ld_loc(*i as u32);
@@ -505,6 +560,21 @@ impl<'a> Body<'a> {
                 let a = self.expr(a, flow)?;
                 let b = self.expr(b, flow)?;
                 let args = &[a, b];
+                if small
+                    && self.local_type(a) == I64
+                    && self.local_type(b) == I64
+                    && let Some(binop) = match op {
+                        ir::Binary::Add => Some(BinOp::Add),
+                        ir::Binary::Subtract => Some(BinOp::Sub),
+                        ir::Binary::Multiply => Some(BinOp::Mul),
+                        _ => None,
+                    }
+                {
+                    let a = self.asm.ld_loc(a);
+                    let b = self.asm.ld_loc(b);
+                    let result = self.asm.alloc_node(CILNode::BinOp(a, b, binop));
+                    return Ok(self.save_as(result, I64));
+                }
                 match op {
                     ir::Binary::Add if integers => self.integer_arithmetic("op_Addition", args),
                     ir::Binary::Add => self.value_op("Add", args),
@@ -539,7 +609,7 @@ impl<'a> Body<'a> {
                 let integers = args.iter().all(|arg| arg.ty == ir::Type::Int);
                 let args = self.operands(args, flow)?;
                 if integers {
-                    let comparison = self.integer_operator(integer_op, &args, Type::Bool);
+                    let comparison = self.integer_condition(*op, integer_op, &args);
                     let boxed = self.raw("Boolean", &[Type::Bool], OBJ, vec![comparison]);
                     self.save(boxed)
                 } else {
@@ -723,13 +793,20 @@ impl<'a> Body<'a> {
             Builtin::TextClose if a.len() == 1 => self.op("Close", &a, flow),
             Builtin::Split if a.len() == 1 => self.op("Split", &a, flow),
             Builtin::SplitLines if a.len() == 1 => self.op("SplitLines", &a, flow),
-            Builtin::Len if a.len() == 1 => self.op("Len", &a, flow),
+            Builtin::Len if a.len() == 1 => {
+                let length = self.primitive("LengthValue", &a, I64);
+                self.save_as(length, I64)
+            }
             Builtin::SequenceGetInBounds if a.len() == 2 => {
                 // Fixed IR only uses this operation after establishing the index bounds.
-                let ty = self.big_int_type();
+                let (method, ty) = if self.local_type(a[1]) == I64 {
+                    ("GetSmallInBounds", I64)
+                } else {
+                    ("GetInBounds", self.big_int_type())
+                };
                 let receiver = self.load_as(a[0], OBJ);
                 let index = self.load_as(a[1], ty);
-                let node = self.raw("GetInBounds", &[OBJ, ty], OBJ, vec![receiver, index]);
+                let node = self.raw(method, &[OBJ, ty], OBJ, vec![receiver, index]);
                 self.save(node)
             }
             Builtin::ListGet(_) if a.len() == 2 => self.get(a[0], a[1], flow),
@@ -886,17 +963,10 @@ impl<'a> Body<'a> {
                 let done = self.block();
                 self.branch(present, write, done);
                 self.current = Some(write);
-                let ty = self.big_int_type();
-                let signature = self.asm.sig([i32_type], ty);
-                let widen = self.asm.new_methodref(
-                    self.big_integer,
-                    "op_Implicit",
-                    signature,
-                    MethodKind::Static,
-                    [],
-                );
-                let byte = self.asm.alloc_node(CILNode::call(widen, [byte]));
-                let value = self.convert(byte, ty, self.local_type(*key as u32));
+                let byte = self
+                    .asm
+                    .int_cast(byte, cilly::Int::I64, ExtendKind::ZeroExtend);
+                let value = self.convert(byte, I64, self.local_type(*key as u32));
                 self.store(*key as u32, value);
                 self.jump(done);
                 self.current = Some(done);

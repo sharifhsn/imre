@@ -338,6 +338,14 @@ unit. The larger workload's paired medians moved from 124.42 to 119.19 ms
 and from 129.45 to 122.50 ms. Sample medians moved by less than 0.6 ms.
 All 258 differential cases and `/dev/full` passed.
 
+
+Imre's range analysis now selects CLR Int64 locals and arithmetic where it
+proves the values fit. Wide values still use BigInteger, including at the
+boxed method boundaries. The mixed-report paired medians moved from 124.04
+to 107.83 ms and from 123.97 to 107.24 ms. All 258 differential cases and
+`/dev/full` passed. A separate probe covered signed-width overflow,
+range cursors past Int64, and signed division and zero division.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

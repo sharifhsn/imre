@@ -186,6 +186,14 @@ The runtime probe also covered negative and arbitrary-precision indices
 and a string containing a supplementary Unicode character. The allocation
 trace moved from about 181 to 139 MiB of sampled allocation intervals.
 
+
+Enabling Imre's existing tuple scalarization for the managed graph removes
+private tuple allocations where only the components are used. Mixed-report
+medians moved from 249.15 to 207.58 ms and from 247.91 to 204.89 ms. The
+candidate won 22 of 24 pairs. Sample medians changed by less than 0.3 ms.
+A separate run measured 215.30 ms versus 89.22 ms for CPython. All 258
+differential cases and `/dev/full` passed again.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

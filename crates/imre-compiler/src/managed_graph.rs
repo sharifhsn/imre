@@ -35,6 +35,8 @@ pub fn compile_application(
             let mut program = crate::checked_lower_with(graph, cache, err)?;
             if let crate::CheckedProgram::Native(fixed) = &mut program {
                 fixed.prepare_native_sources(graph);
+                crate::tuples::scalarize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed tuple scalarization")?;
                 image = Some(emit(graph, fixed, name)?);
             }
             Ok(program)

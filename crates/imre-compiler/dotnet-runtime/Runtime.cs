@@ -76,7 +76,9 @@ public static partial class Runtime
     public static object Ge(object a, object b) => Boolean((BigInteger)a >= (BigInteger)b);
     private static int Length(object seq) =>
         seq is string s ? s.EnumerateRunes().Count() : ((ICollection)seq).Count;
+    public static long LengthValue(object seq) => Length(seq);
     public static object Len(object seq) => new BigInteger(Length(seq));
+    public static object? GetSmallInBounds(object seq, long index) => ((IList)seq)[(int)index];
     public static object? GetInBounds(object seq, BigInteger index) => ((IList)seq)[(int)index];
     public static object? Get(object seq, object index) => GetAt(seq, (BigInteger)index);
     public static object? GetAt(object seq, BigInteger i)

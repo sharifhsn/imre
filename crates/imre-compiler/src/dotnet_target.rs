@@ -19,8 +19,8 @@ const RUNTIME: &[(&str, &str)] = &[
 
 const CONFIG: &str = r#"{
   "runtimeOptions": {
-    "tfm": "net10.0",
-    "framework": { "name": "Microsoft.NETCore.App", "version": "10.0.0" }
+    "tfm": "net11.0",
+    "framework": { "name": "Microsoft.NETCore.App", "version": "11.0.0" }
   }
 }
 "#;
@@ -81,7 +81,7 @@ pub(crate) fn package(
         .arg("--output")
         .arg(&runtime_output)
         .output()
-        .map_err(|error| format!("could not start the .NET 10 SDK: {error}"))?;
+        .map_err(|error| format!("could not start the .NET 11 SDK: {error}"))?;
     if !build.status.success() {
         return Err(format!(
             ".NET runtime build failed ({}):\n{}{}",

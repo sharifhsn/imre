@@ -143,7 +143,7 @@ fn emit(
     asm.new_method(main);
 
     let options = ExportOptions {
-        runtime: DotnetRuntime::Net10,
+        runtime: DotnetRuntime::Net11,
         is_dll: false,
         assembly_name: name.into(),
         module_name: format!("{name}.dll"),

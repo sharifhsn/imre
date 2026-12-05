@@ -77,9 +77,9 @@ public static partial class Runtime
     private static int Length(object seq) =>
         seq is string s ? s.EnumerateRunes().Count() : ((ICollection)seq).Count;
     public static object Len(object seq) => new BigInteger(Length(seq));
-    public static object? Get(object seq, object index)
+    public static object? Get(object seq, object index) => GetAt(seq, (BigInteger)index);
+    public static object? GetAt(object seq, BigInteger i)
     {
-        var i = (BigInteger)index;
         int length = Length(seq);
         if (i.Sign < 0) i += length;
         if (i.Sign < 0 || i >= length) return Fail("IndexError", seq is string ? "string index out of range" : "list index out of range");

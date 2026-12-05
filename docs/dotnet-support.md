@@ -226,6 +226,20 @@ report medians moved from 181.18 to 171.67 ms and from 182.31 to 176.14 ms.
 Sample medians moved from 49.69 to 45.32 ms and from 49.50 to 45.80 ms.
 All 258 differential cases and `/dev/full` passed.
 
+
+Passing indexes to checked lookup as `BigInteger` values removes boxing at
+that runtime boundary. Mixed-report medians moved from 173.17 to 165.31 ms
+and from 167.16 to 160.60 ms. Sample medians were 45.69 versus 45.97 ms
+and 44.14 versus 42.88 ms. The separate comparison measured 162.13 ms
+versus 88.94 ms for CPython. All 258 differential cases and `/dev/full`
+passed.
+
+A separate Linux x64 ReadyToRun trial using Crossgen2 10.0.15 precompiled
+both DLLs from the whitespace-split bundle. The sample improved from
+45.77 to 36.90 ms and from 46.84 to 37.41 ms. The mixed report regressed
+from 170.84 to 192.86 ms and from 170.24 to 183.81 ms. Parity passed, and
+the default IL packaging stays in use.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

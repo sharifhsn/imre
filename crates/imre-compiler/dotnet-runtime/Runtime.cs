@@ -2,10 +2,11 @@ using System.Text;
 using System.Collections;
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Imre.Managed;
 
-// Fixed graph methods use boxed BigInteger, bool, string, lists, records and null for None.
+// Fixed graph methods use boxed PyInt, bool, string, lists, records and null for None.
 // A Failure is a separate result channel. An ExceptionValue can also be used as a Python value.
 public sealed record ExceptionValue(string Kind, string Message, object? Cause = null, bool Suppressed = false);
 public sealed record Failure(ExceptionValue Error);
@@ -60,7 +61,7 @@ public static partial class Runtime
 {
     public static object? None() => null;
     public static object Text(string value) => value;
-    public static object Integer(string value) => BigInteger.Parse(value, CultureInfo.InvariantCulture);
+    public static object Integer(string value) => PyInt.Parse(value);
     // Keep the boxed ABI while sharing Python's two boolean values.
     private static readonly object True = true;
     private static readonly object False = false;
@@ -121,30 +122,58 @@ public static partial class Runtime
     }
     private static Failure Fail(string kind, string message) => new(new ExceptionValue(kind,message));
     public static bool Truth(object? x) => x switch {
-        null => false, bool b => b, BigInteger i => !i.IsZero, string s => s.Length != 0,
-        ICollection a => a.Count != 0, _ => true
+        null => false, bool b => b, PyInt i => i.IsNonZero, string s => s.Length != 0,
+        ICollection a => a.Count != 0, _ => TruthOther(x)
     };
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TruthOther(object x) => x is BigInteger bi ? !bi.IsZero : true;
     public static object Not(object? x) => Boolean(!Truth(x));
-    public static object Neg(object x) => -(BigInteger)x;
-    public static object Add(object a, object b) => a is string s ? s + (string)b : (BigInteger)a + (BigInteger)b;
-    public static object Sub(object a, object b) => (BigInteger)a - (BigInteger)b;
-    public static object Mul(object a, object b) => (BigInteger)a * (BigInteger)b;
-    public static object FloorDiv(object a, object b) => Divide((BigInteger)a,(BigInteger)b,false);
-    public static object Mod(object a, object b) => Divide((BigInteger)a,(BigInteger)b,true);
-    private static object Divide(BigInteger a, BigInteger b, bool remainder)
+    public static object Neg(object x) => PyInt.Neg(PyInt.FromObject(x));
+    public static object Add(object a, object b) => a is string s ? s + (string)b : PyInt.Add(PyInt.FromObject(a), PyInt.FromObject(b));
+    public static object Sub(object a, object b) => PyInt.Sub(PyInt.FromObject(a), PyInt.FromObject(b));
+    public static object Mul(object a, object b) => PyInt.Mul(PyInt.FromObject(a), PyInt.FromObject(b));
+    public static object FloorDiv(object a, object b) => Divide(PyInt.FromObject(a), PyInt.FromObject(b), false);
+    public static object Mod(object a, object b) => Divide(PyInt.FromObject(a), PyInt.FromObject(b), true);
+    public static object FloorDivInt(PyInt a, PyInt b) => Divide(a, b, false);
+    public static object ModInt(PyInt a, PyInt b) => Divide(a, b, true);
+    private static object Divide(PyInt a, PyInt b, bool remainder)
     {
-        if (b.IsZero) return Fail("ZeroDivisionError","integer division or modulo by zero");
-        var q = BigInteger.DivRem(a,b,out var r);
-        if (r.Sign != 0 && r.Sign != b.Sign) { q--; r += b; }
-        return remainder ? r : q;
+        if (b.IsZero) return Fail("ZeroDivisionError", "integer division or modulo by zero");
+        if (a.TryGetInt64(out long x) && b.TryGetInt64(out long y) && !(x == long.MinValue && y == -1))
+        {
+            long q = x / y;
+            long r = x % y;
+            if (r != 0 && (r ^ y) < 0)
+            {
+                q--;
+                r += y;
+            }
+            return new PyInt(remainder ? r : q);
+        }
+        return DivideSlow(a, b, remainder);
     }
-    public static bool EqValue(object? a, object? b) => Equals(a, b);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static object DivideSlow(PyInt a, PyInt b, bool remainder)
+    {
+        BigInteger x = a.ToBigInteger();
+        BigInteger y = b.ToBigInteger();
+        var q = BigInteger.DivRem(x, y, out var r);
+        if (r.Sign != 0 && r.Sign != y.Sign) { q--; r += y; }
+        return PyInt.FromBigInteger(remainder ? r : q);
+    }
+    public static bool EqValue(object? a, object? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        if (a is PyInt pa && b is PyInt pb) return PyInt.Eq(pa, pb);
+        return a.Equals(b);
+    }
     public static object Eq(object? a, object? b) => Boolean(EqValue(a, b));
     public static object Ne(object? a, object? b) => Boolean(!EqValue(a, b));
-    public static object Lt(object a, object b) => Boolean((BigInteger)a < (BigInteger)b);
-    public static object Le(object a, object b) => Boolean((BigInteger)a <= (BigInteger)b);
-    public static object Gt(object a, object b) => Boolean((BigInteger)a > (BigInteger)b);
-    public static object Ge(object a, object b) => Boolean((BigInteger)a >= (BigInteger)b);
+    public static object Lt(object a, object b) => Boolean(PyInt.Lt(PyInt.FromObject(a), PyInt.FromObject(b)));
+    public static object Le(object a, object b) => Boolean(PyInt.Le(PyInt.FromObject(a), PyInt.FromObject(b)));
+    public static object Gt(object a, object b) => Boolean(PyInt.Gt(PyInt.FromObject(a), PyInt.FromObject(b)));
+    public static object Ge(object a, object b) => Boolean(PyInt.Ge(PyInt.FromObject(a), PyInt.FromObject(b)));
     private static int Length(object seq)
     {
         if (seq is not string text)
@@ -152,16 +181,53 @@ public static partial class Runtime
         return Ascii.IsValid(text) ? text.Length : text.EnumerateRunes().Count();
     }
     public static long LengthValue(object seq) => Length(seq);
-    public static object Len(object seq) => new BigInteger(Length(seq));
+    public static object Len(object seq) => new PyInt(Length(seq));
     public static object? GetSmallInBounds(object seq, long index) =>
         seq is List<object?> list ? list[(int)index] : ((IList)seq)[(int)index];
-    public static object? GetInBounds(object seq, BigInteger index) => ((IList)seq)[(int)index];
-    public static object? Get(object seq, object index) => GetAt(seq, (BigInteger)index);
-    public static object? GetAt(object seq, BigInteger i)
+    public static object? GetInBounds(object seq, PyInt index) =>
+        GetSmallInBounds(seq, PyInt.ToInt64(index));
+    public static object? Get(object seq, object index) => GetAt(seq, PyInt.FromObject(index));
+    public static object? GetSmallAt(object seq, long idx)
     {
-        int length = Length(seq);
-        if (i.Sign < 0) i += length;
-        if (i.Sign < 0 || i >= length) return Fail("IndexError", seq is string ? "string index out of range" : "list index out of range");
-        return seq is string s ? s.EnumerateRunes().ElementAt((int)i).ToString() : ((IList)seq)[(int)i];
+        if (seq is string s)
+        {
+            if (Ascii.IsValid(s))
+            {
+                int len = s.Length;
+                if (idx < 0) idx += len;
+                if ((ulong)idx >= (ulong)len)
+                    return Fail("IndexError", "string index out of range");
+                return s.Substring((int)idx, 1);
+            }
+            return GetRuneAt(s, idx);
+        }
+        var list = (IList)seq;
+        int count = list.Count;
+        if (idx < 0) idx += count;
+        if ((ulong)idx >= (ulong)count)
+            return Fail("IndexError", "list index out of range");
+        return seq is List<object?> concrete ? concrete[(int)idx] : list[(int)idx];
+    }
+    public static object? GetAt(object seq, PyInt i) =>
+        i.TryGetInt64(out long idx)
+            ? GetSmallAt(seq, idx)
+            : Fail("IndexError", seq is string ? "string index out of range" : "list index out of range");
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static object? GetRuneAt(string s, long idx)
+    {
+        int length = 0;
+        foreach (var _ in s.EnumerateRunes())
+            length++;
+        if (idx < 0) idx += length;
+        if ((ulong)idx >= (ulong)length)
+            return Fail("IndexError", "string index out of range");
+        int target = (int)idx;
+        int pos = 0;
+        foreach (var rune in s.EnumerateRunes())
+        {
+            if (pos++ == target)
+                return rune.ToString();
+        }
+        return Fail("IndexError", "string index out of range");
     }
 }

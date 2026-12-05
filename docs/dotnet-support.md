@@ -322,6 +322,14 @@ paired medians moved from 134.99 to 132.83 ms and from 131.70 to 127.90 ms.
 Sample medians stayed within 0.8 ms. All 258 differential cases and
 `/dev/full` passed.
 
+
+Lowering checked conditions directly to branches preserves short-circuiting
+and skips boxed booleans in branch-only integer comparisons. Paired
+mixed-report medians moved from 128.08 to 122.98 ms and from 135.54 to
+127.21 ms. Sample medians stayed within 0.2 ms. All 258 differential cases
+and `/dev/full` passed, along with a probe for short-circuit division,
+loop conditions, and a comparison beyond 64 bits.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

@@ -119,9 +119,45 @@ The full 258-case comparison plus `/dev/full` passed. In two alternating
 runs on the mixed report, medians moved from 673.17 to 658.42 ms and from
 672.95 to 647.53 ms (2.2% and 3.8% lower). The ranges overlapped. A separate
 three-engine check measured 631.58 ms for the new package and 86.33 ms
-for CPython. Investigate allocations, repeated integer conversions, and
-field lookups before changing cilly’s generic optimizer. Track startup on
-the sample separately from the sustained mixed report.
+for CPython.
+
+### Profile of the registry-backed build
+
+A fresh three-engine run on CPU 0 measured 622.44 ms for the managed mixed
+report and 86.24 ms for CPython. The sample medians were 48.35 ms and
+14.74 ms. The benchmark includes process startup and checks the complete
+output against the existing oracle.
+
+Three .NET EventPipe thread-sampling traces put the generated summary
+method on 69–74% of sampled stacks by inclusive weight. The indexed
+sequence helper and BigInteger parsing appeared on about 22% and 20–27%
+respectively. The JIT disassembly shows calls that parse string constants
+inside the generated summary code. These inclusive weights can overlap.
+Sampled stacks also frequently stopped at CLR GC polling. A separate
+startup-hook probe measured about 349 MiB allocated and 8–11 ms of GC pause
+time per mixed-report process over three runs. The sampled polling weight
+does not measure GC pause time.
+
+In a separate EventPipe allocation trace, boxed BigInteger and Boolean
+values accounted for 1,975 and 1,073 of the 3,437 allocation ticks.
+Allocation ticks sample an interval and identify the type at its boundary.
+The first profile-driven change uses shared boxed booleans for managed
+runtime operations that return an object. The generated app DLL and
+runtime configuration are byte-identical to the registry-backed baseline.
+The follow-up allocation trace recorded zero Boolean ticks, and the
+startup-hook measurement fell from about 349 to 238 MiB allocated per
+process. GC pause times overlapped.
+
+Two 12-pair alternating runs on CPU 0 moved mixed-report medians from
+613.69 to 599.89 ms and from 636.51 to 617.71 ms. The ranges overlapped,
+and the candidate was faster in 20 of 24 pairs. Sample medians were 47.95
+versus 47.95 ms and 48.57 versus 48.67 ms. A separate run measured the
+candidate at 606.54 ms versus CPython at 85.18 ms on the mixed report.
+The 258-case differential and the Linux `/dev/full` check passed.
+
+The next candidate is to avoid repeated boxing or parsing of integer
+constants in the generated summary. BigInteger allocations remained the
+largest sampled category after the boolean change.
 
 ## Dependency review
 

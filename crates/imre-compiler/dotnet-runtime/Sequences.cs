@@ -6,9 +6,9 @@ using System.Text;
 namespace Imre.Managed;
 public static partial class Runtime
 {
-    public static object ToBool(object? value) => Truth(value);
-    public static object IsNone(object? value) => value == null;
-    public static object IsPresent(object? value) => value != null;
+    public static object ToBool(object? value) => Boolean(Truth(value));
+    public static object IsNone(object? value) => Boolean(value == null);
+    public static object IsPresent(object? value) => Boolean(value != null);
     public static object Stringify(object? value) => value switch {
         null => "None", bool flag => flag ? "True" : "False", string text => text,
         BigInteger number => number.ToString(CultureInfo.InvariantCulture),
@@ -54,7 +54,7 @@ public static partial class Runtime
     {
         BigInteger s = (BigInteger)step;
         if (s.IsZero) return Fail("ValueError","range() arg 3 must not be zero");
-        return s.Sign > 0 ? (BigInteger)cursor < (BigInteger)stop : (BigInteger)cursor > (BigInteger)stop;
+        return Boolean(s.Sign > 0 ? (BigInteger)cursor < (BigInteger)stop : (BigInteger)cursor > (BigInteger)stop);
     }
     public static object Slice(object source, object? start, object? stop, object? step)
     {
@@ -83,7 +83,7 @@ public static partial class Runtime
         return ((IList)result).Cast<BigInteger>().Aggregate(BigInteger.Zero,(a,b)=>a+b);
     }
     public static object JoinText(object values) => string.Concat(((IList)values).Cast<string>());
-    public static object StartsWith(object text, object prefix) => ((string)text).StartsWith((string)prefix,StringComparison.Ordinal);
+    public static object StartsWith(object text, object prefix) => Boolean(((string)text).StartsWith((string)prefix,StringComparison.Ordinal));
     public static object StringIter(object text) => ((IEnumerable<byte>)Encoding.UTF8.GetBytes((string)text)).GetEnumerator();
     public static object? NextByte(object iterator) {
         var bytes = (IEnumerator<byte>)iterator;

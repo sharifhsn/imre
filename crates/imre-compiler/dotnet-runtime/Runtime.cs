@@ -19,7 +19,10 @@ public static partial class Runtime
     public static object? None() => null;
     public static object Text(string value) => value;
     public static object Integer(string value) => BigInteger.Parse(value, CultureInfo.InvariantCulture);
-    public static object Boolean(bool value) => value;
+    // Keep the boxed ABI while sharing Python's two boolean values.
+    private static readonly object True = true;
+    private static readonly object False = false;
+    public static object Boolean(bool value) => value ? True : False;
     public static object Record(string name) => new Instance(name);
     public static object? Field(object record, object name) => ((Instance)record).Fields[(string)name];
     public static object? SetField(object record, object name, object? value)
@@ -35,8 +38,8 @@ public static partial class Runtime
     public static object Raise(object error, object? cause) => new Failure((ExceptionValue)error);
     public static object RaiseFrom(object error, object? cause) => new Failure(((ExceptionValue)error) with { Cause = cause, Suppressed = true });
     public static object? Cause(object error) => ((ExceptionValue)error).Cause;
-    public static object Suppressed(object error) => ((ExceptionValue)error).Suppressed;
-    public static object IsException(object? error, object kind) => error is ExceptionValue && Matches(error,kind);
+    public static object Suppressed(object error) => Boolean(((ExceptionValue)error).Suppressed);
+    public static object IsException(object? error, object kind) => Boolean(error is ExceptionValue && Matches(error,kind));
     public static object Reraise(object error) => new Failure((ExceptionValue)error);
     public static object ErrorOf(object failure) => ((Failure)failure).Error;
     public static bool Matches(object error, object kind)
@@ -51,7 +54,7 @@ public static partial class Runtime
         null => false, bool b => b, BigInteger i => !i.IsZero, string s => s.Length != 0,
         ICollection a => a.Count != 0, _ => true
     };
-    public static object Not(object? x) => !Truth(x);
+    public static object Not(object? x) => Boolean(!Truth(x));
     public static object Neg(object x) => -(BigInteger)x;
     public static object Add(object a, object b) => a is string s ? s + (string)b : (BigInteger)a + (BigInteger)b;
     public static object Sub(object a, object b) => (BigInteger)a - (BigInteger)b;
@@ -65,12 +68,12 @@ public static partial class Runtime
         if (r.Sign != 0 && r.Sign != b.Sign) { q--; r += b; }
         return remainder ? r : q;
     }
-    public static object Eq(object? a, object? b) => Equals(a,b);
-    public static object Ne(object? a, object? b) => !Equals(a,b);
-    public static object Lt(object a, object b) => (BigInteger)a < (BigInteger)b;
-    public static object Le(object a, object b) => (BigInteger)a <= (BigInteger)b;
-    public static object Gt(object a, object b) => (BigInteger)a > (BigInteger)b;
-    public static object Ge(object a, object b) => (BigInteger)a >= (BigInteger)b;
+    public static object Eq(object? a, object? b) => Boolean(Equals(a,b));
+    public static object Ne(object? a, object? b) => Boolean(!Equals(a,b));
+    public static object Lt(object a, object b) => Boolean((BigInteger)a < (BigInteger)b);
+    public static object Le(object a, object b) => Boolean((BigInteger)a <= (BigInteger)b);
+    public static object Gt(object a, object b) => Boolean((BigInteger)a > (BigInteger)b);
+    public static object Ge(object a, object b) => Boolean((BigInteger)a >= (BigInteger)b);
     public static object Len(object seq) => new BigInteger(seq is string s ? s.EnumerateRunes().Count() : ((ICollection)seq).Count);
     public static object? Get(object seq, object index)
     {

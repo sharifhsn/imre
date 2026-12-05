@@ -105,33 +105,45 @@ public static partial class Runtime
         return new PyInt(data.Length);
     });
     public static object Encode(object text) => Utf8.GetBytes((string)text);
-    public static object Decode(object payload) {
-        var bytes=(byte[])payload;
+    public static object BytesValidateUtf8(object payload)
+    {
+        var bytes = (byte[])payload;
+        return System.Text.Unicode.Utf8.IsValid(bytes) ? bytes : DecodeUtf8Error(bytes);
+    }
+    public static object Decode(object payload)
+    {
+        var bytes = (byte[])payload;
         try { return Utf8.GetString(bytes); }
-        catch (DecoderFallbackException) {
-            // Locate the first invalid scalar and its valid prefix, as Python's strict decoder does.
-            int start=0;
-            while (start < bytes.Length) {
-                if (Rune.DecodeFromUtf8(bytes.AsSpan(start),out _,out int consumed) == System.Buffers.OperationStatus.Done) {
-                    start += consumed;
-                    continue;
-                }
-                int lead=bytes[start], count=1;
-                int width=lead switch { >=0xc2 and <=0xdf=>2, >=0xe0 and <=0xef=>3, >=0xf0 and <=0xf4=>4, _=>0 };
-                string reason="invalid start byte";
-                if(width!=0) {
-                    while(count<width && start+count<bytes.Length) {
-                        int b=bytes[start+count];
-                        if(b<0x80 || b>0xbf || count==1 && (lead==0xe0 && b<0xa0 || lead==0xed && b>=0xa0 || lead==0xf0 && b<0x90 || lead==0xf4 && b>=0x90)) break;
-                        count++;
-                    }
-                    reason=start+count==bytes.Length ? "unexpected end of data" : "invalid continuation byte";
-                }
-                string where=count==1 ? $"byte 0x{lead:x2} in position {start}" : $"bytes in position {start}-{start+count-1}";
-                return Fail("UnicodeDecodeError",$"'utf-8' codec can't decode {where}: {reason}");
+        catch (DecoderFallbackException) { return DecodeUtf8Error(bytes); }
+    }
+    private static Failure DecodeUtf8Error(byte[] bytes)
+    {
+        // Locate the first invalid scalar and its valid prefix, as Python's strict decoder does.
+        int start = 0;
+        while (start < bytes.Length)
+        {
+            if (Rune.DecodeFromUtf8(bytes.AsSpan(start), out _, out int consumed) == System.Buffers.OperationStatus.Done)
+            {
+                start += consumed;
+                continue;
             }
-            throw;
+            int lead = bytes[start], count = 1;
+            int width = lead switch { >= 0xc2 and <= 0xdf => 2, >= 0xe0 and <= 0xef => 3, >= 0xf0 and <= 0xf4 => 4, _ => 0 };
+            string reason = "invalid start byte";
+            if (width != 0)
+            {
+                while (count < width && start + count < bytes.Length)
+                {
+                    int b = bytes[start + count];
+                    if (b < 0x80 || b > 0xbf || count == 1 && (lead == 0xe0 && b < 0xa0 || lead == 0xed && b >= 0xa0 || lead == 0xf0 && b < 0x90 || lead == 0xf4 && b >= 0x90)) break;
+                    count++;
+                }
+                reason = start + count == bytes.Length ? "unexpected end of data" : "invalid continuation byte";
+            }
+            string where = count == 1 ? $"byte 0x{lead:x2} in position {start}" : $"bytes in position {start}-{start + count - 1}";
+            return Fail("UnicodeDecodeError", $"'utf-8' codec can't decode {where}: {reason}");
         }
+        throw new InvalidOperationException("UTF-8 validation failed without locating an invalid sequence");
     }
     public static object OpenRead(object path,object encoding) => Open(path,encoding,false);
     public static object OpenWrite(object path,object encoding) => Open(path,encoding,true);

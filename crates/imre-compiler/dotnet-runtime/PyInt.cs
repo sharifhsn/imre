@@ -29,6 +29,28 @@ public readonly struct PyInt : IEquatable<PyInt>
     public static PyInt Zero => default;
     public static PyInt One => new(1);
 
+    private const long SmallCacheMin = -5;
+    private const long SmallCacheMax = 256;
+    private static readonly object[] SmallCache = CreateSmallCache();
+
+    private static object[] CreateSmallCache()
+    {
+        var cache = new object[(int)(SmallCacheMax - SmallCacheMin + 1)];
+        for (int i = 0; i < cache.Length; i++)
+            cache[i] = new PyInt(SmallCacheMin + i);
+        return cache;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object Box(long value) =>
+        (ulong)(value - SmallCacheMin) <= (ulong)(SmallCacheMax - SmallCacheMin)
+            ? SmallCache[(int)(value - SmallCacheMin)]
+            : new PyInt(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object Box(PyInt value) =>
+        value.big is null ? Box(value.small) : value;
+
     public bool IsZero
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -134,6 +156,22 @@ public readonly struct PyInt : IEquatable<PyInt>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PyInt Invert(PyInt a) =>
+        a.big is null ? new PyInt(~a.small) : InvertSlow(a);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PyInt BitAnd(PyInt a, PyInt b) =>
+        a.big is null && b.big is null ? new PyInt(a.small & b.small) : BitAndSlow(a, b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PyInt BitOr(PyInt a, PyInt b) =>
+        a.big is null && b.big is null ? new PyInt(a.small | b.small) : BitOrSlow(a, b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PyInt BitXor(PyInt a, PyInt b) =>
+        a.big is null && b.big is null ? new PyInt(a.small ^ b.small) : BitXorSlow(a, b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool Eq(PyInt a, PyInt b) =>
         a.big is null && b.big is null ? a.small == b.small : EqSlow(a, b);
 
@@ -178,7 +216,8 @@ public readonly struct PyInt : IEquatable<PyInt>
     private static long ToInt64Slow(PyInt value) => (long)(BigInteger)value.big!;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static PyInt FromObjectSlow(object value) => FromBigInteger((BigInteger)value);
+    private static PyInt FromObjectSlow(object value) =>
+        value is bool flag ? new PyInt(flag ? 1L : 0L) : FromBigInteger((BigInteger)value);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static PyInt ParseBig(string value) =>
@@ -199,6 +238,22 @@ public readonly struct PyInt : IEquatable<PyInt>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static PyInt NegSlow(PyInt a) =>
         FromBigInteger(-a.ToBigInteger());
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PyInt InvertSlow(PyInt a) =>
+        FromBigInteger(~a.ToBigInteger());
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PyInt BitAndSlow(PyInt a, PyInt b) =>
+        FromBigInteger(a.ToBigInteger() & b.ToBigInteger());
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PyInt BitOrSlow(PyInt a, PyInt b) =>
+        FromBigInteger(a.ToBigInteger() | b.ToBigInteger());
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PyInt BitXorSlow(PyInt a, PyInt b) =>
+        FromBigInteger(a.ToBigInteger() ^ b.ToBigInteger());
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool EqSlow(PyInt a, PyInt b) =>

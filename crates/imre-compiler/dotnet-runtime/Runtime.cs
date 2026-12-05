@@ -62,6 +62,8 @@ public static partial class Runtime
     public static object? None() => null;
     public static object Text(string value) => value;
     public static object Integer(string value) => PyInt.Parse(value);
+    public static object EmptyBytes() => Array.Empty<byte>();
+    public static object BytesFromBase64(string encoded) => Convert.FromBase64String(encoded);
     // Keep the boxed ABI while sharing Python's two boolean values.
     private static readonly object True = true;
     private static readonly object False = false;
@@ -146,6 +148,11 @@ public static partial class Runtime
             concrete[(int)idx] = value;
             return null;
         }
+        if (receiver is PyDict pyDict)
+        {
+            pyDict.Set(key, value);
+            return null;
+        }
         if (receiver is IDictionary dict)
         {
             dict[key] = value;
@@ -185,33 +192,151 @@ public static partial class Runtime
     public static object Suppressed(object error) => Boolean(SuppressedValue(error));
     public static bool IsExceptionValue(object? error, object kind) => error is ExceptionValue && Matches(error, kind);
     public static object IsException(object? error, object kind) => Boolean(IsExceptionValue(error, kind));
+    public static bool IsStrValue(object? value) => value is string;
+    public static bool IsBytesValue(object? value) => value is byte[];
+    public static bool IsByteArrayValue(object? value) => value is PyByteArray;
+    public static bool IsIntValue(object? value) => value is PyInt or bool or BigInteger;
+    public static bool IsBoolValue(object? value) => value is bool;
+    public static bool IsNoneValue(object? value) => value is null;
+    public static bool IsListValue(object? value) => value is List<object?>;
+    public static bool IsDictValue(object? value) => value is PyDict or IDictionary;
     public static object Reraise(object error) => new Failure((ExceptionValue)error);
     public static object ErrorOf(object failure) => ((Failure)failure).Error;
     public static bool Matches(object error, object kind)
     {
         string actual = ((ExceptionValue)error).Kind;
         string expected = (string)kind;
-        return actual == expected || expected is "Exception" or "BaseException"
-            || (actual == "UnicodeDecodeError" && expected is "ValueError" or "UnicodeError");
+        if (actual == expected) return true;
+        return expected switch
+        {
+            "BaseException" => true,
+            "Exception" => actual is not ("BaseException" or "BaseExceptionGroup" or "SystemExit" or "GeneratorExit" or "KeyboardInterrupt" or "CancelledError"),
+            "BaseExceptionGroup" => actual == "ExceptionGroup",
+            "ArithmeticError" => actual is "FloatingPointError" or "ZeroDivisionError" or "OverflowError",
+            "LookupError" => actual is "IndexError" or "KeyError" or "IllegalMonthError",
+            "IndexError" => actual == "IllegalMonthError",
+            "ValueError" => actual is "IllegalMonthError" or "IllegalWeekdayError" or "JSONDecodeError" or "TOMLDecodeError" or "binascii.Error" or "UnicodeError" or "UnicodeDecodeError" or "UnicodeEncodeError" or "UnsupportedOperation",
+            "UnicodeError" => actual is "UnicodeDecodeError" or "UnicodeEncodeError",
+            "ImportError" => actual is "ModuleNotFoundError" or "PackageNotFoundError",
+            "ModuleNotFoundError" => actual == "PackageNotFoundError",
+            "NameError" => actual == "UnboundLocalError",
+            "SyntaxError" => actual is "IndentationError" or "TabError",
+            "IndentationError" => actual == "TabError",
+            "RuntimeError" => actual is "NotImplementedError" or "RecursionError" or "PythonFinalizationError",
+            "SubprocessError" => actual is "CalledProcessError" or "TimeoutExpired",
+            "ShutilError" or "Error" => actual == "SameFileError",
+            "ConnectionError" => actual is "BrokenPipeError" or "ConnectionAbortedError" or "ConnectionRefusedError" or "ConnectionResetError",
+            "OSError" => actual is "UnsupportedOperation" or "FileNotFoundError" or "BlockingIOError" or "PermissionError" or "IsADirectoryError" or "NotADirectoryError" or "FileExistsError" or "ConnectionError" or "BrokenPipeError" or "ConnectionAbortedError" or "ConnectionRefusedError" or "ConnectionResetError" or "InterruptedError" or "ChildProcessError" or "ProcessLookupError" or "TimeoutError" or "socket.gaierror" or "socket.herror" or "BadGzipFile" or "Error" or "SameFileError" or "SpecialFileError",
+            "Warning" => actual is "ResourceWarning" or "RuntimeWarning" or "UserWarning" or "DeprecationWarning" or "PendingDeprecationWarning" or "SyntaxWarning" or "FutureWarning" or "ImportWarning" or "UnicodeWarning" or "BytesWarning" or "EncodingWarning",
+            _ => false
+        };
     }
     private static Failure Fail(string kind, string message) => new(new ExceptionValue(kind,message));
     public static bool Truth(object? x) => x switch {
         null => false, bool b => b, PyInt i => i.IsNonZero, string s => s.Length != 0,
+        byte[] bytes => bytes.Length != 0, PyDict dict => dict.Count != 0, PyByteArray ba => ba.Count != 0,
         ICollection a => a.Count != 0, _ => TruthOther(x)
     };
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool TruthOther(object x) => x is BigInteger bi ? !bi.IsZero : true;
     public static object Not(object? x) => Boolean(!Truth(x));
     public static object Neg(object x) => PyInt.Neg(PyInt.FromObject(x));
-    public static object Add(object a, object b) => a is string s ? s + (string)b : PyInt.Add(PyInt.FromObject(a), PyInt.FromObject(b));
+    public static object Invert(object x) => PyInt.Invert(PyInt.FromObject(x));
+    public static object BitAnd(object a, object b) => PyInt.BitAnd(PyInt.FromObject(a), PyInt.FromObject(b));
+    public static object BitOr(object a, object b) => PyInt.BitOr(PyInt.FromObject(a), PyInt.FromObject(b));
+    public static object BitXor(object a, object b) => PyInt.BitXor(PyInt.FromObject(a), PyInt.FromObject(b));
+    public static object LeftShift(object a, object b) => LeftShiftInt(PyInt.FromObject(a), PyInt.FromObject(b));
+    public static object RightShift(object a, object b) => RightShiftInt(PyInt.FromObject(a), PyInt.FromObject(b));
+    public static object LeftShiftInt(PyInt a, PyInt b)
+    {
+        if (a.TryGetInt64(out long x) && b.TryGetInt64(out long shift))
+        {
+            if (shift < 0) return Fail("ValueError", "negative shift count");
+            if (shift == 0 || x == 0) return PyInt.Box(x);
+            if (shift < 64)
+            {
+                long shifted = x << (int)shift;
+                if ((shifted >> (int)shift) == x)
+                    return PyInt.Box(shifted);
+            }
+            if (shift > int.MaxValue)
+                return Fail("OverflowError", "Python int too large to convert to C ssize_t");
+            return PyInt.FromBigInteger(new BigInteger(x) << (int)shift);
+        }
+        return LeftShiftSlow(a, b);
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static object LeftShiftSlow(PyInt a, PyInt b)
+    {
+        BigInteger shift = b.ToBigInteger();
+        if (shift.Sign < 0) return Fail("ValueError", "negative shift count");
+        if (a.IsZero || shift.IsZero) return a;
+        if (shift > int.MaxValue)
+            return Fail("OverflowError", "Python int too large to convert to C ssize_t");
+        return PyInt.FromBigInteger(a.ToBigInteger() << (int)shift);
+    }
+    public static object RightShiftInt(PyInt a, PyInt b)
+    {
+        if (a.TryGetInt64(out long x) && b.TryGetInt64(out long shift))
+        {
+            if (shift < 0) return Fail("ValueError", "negative shift count");
+            if (shift >= 64) return PyInt.Box(x < 0 ? -1L : 0L);
+            return PyInt.Box(x >> (int)shift);
+        }
+        return RightShiftSlow(a, b);
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static object RightShiftSlow(PyInt a, PyInt b)
+    {
+        BigInteger shift = b.ToBigInteger();
+        if (shift.Sign < 0) return Fail("ValueError", "negative shift count");
+        BigInteger x = a.ToBigInteger();
+        if (shift > int.MaxValue)
+            return PyInt.Box(x.Sign < 0 ? -1L : 0L);
+        return PyInt.FromBigInteger(x >> (int)shift);
+    }
+    public static object Add(object a, object b)
+    {
+        if (a is string s) return s + (string)b;
+        if (a is byte[] ba)
+        {
+            var bb = (byte[])b;
+            if (ba.Length == 0) return bb;
+            if (bb.Length == 0) return ba;
+            var combined = new byte[ba.Length + bb.Length];
+            Buffer.BlockCopy(ba, 0, combined, 0, ba.Length);
+            Buffer.BlockCopy(bb, 0, combined, ba.Length, bb.Length);
+            return combined;
+        }
+        return PyInt.Add(PyInt.FromObject(a), PyInt.FromObject(b));
+    }
     public static object Sub(object a, object b) => PyInt.Sub(PyInt.FromObject(a), PyInt.FromObject(b));
     public static object Mul(object a, object b)
     {
+        if (a is byte[] ba) return RepeatBytes(ba, PyInt.FromObject(b));
+        if (b is byte[] bb) return RepeatBytes(bb, PyInt.FromObject(a));
         if (a is IList la) return RepeatList(la, PyInt.FromObject(b));
         if (b is IList lb) return RepeatList(lb, PyInt.FromObject(a));
         if (a is string sa) return RepeatString(sa, PyInt.FromObject(b));
         if (b is string sb) return RepeatString(sb, PyInt.FromObject(a));
         return PyInt.Mul(PyInt.FromObject(a), PyInt.FromObject(b));
+    }
+    private static object RepeatBytes(byte[] source, PyInt times)
+    {
+        if (!times.TryGetInt64(out long n))
+            return times.IsPositive ? Fail("OverflowError", "cannot fit 'int' into an index-sized integer") : Array.Empty<byte>();
+        if (n <= 0 || source.Length == 0) return Array.Empty<byte>();
+        if (n == 1) return source;
+        long total = source.Length * n;
+        if (total > int.MaxValue) return Fail("OverflowError", "repeated bytes are too long");
+        var result = new byte[(int)total];
+        int offset = 0;
+        for (long i = 0; i < n; i++)
+        {
+            Buffer.BlockCopy(source, 0, result, offset, source.Length);
+            offset += source.Length;
+        }
+        return result;
     }
     private static object RepeatList(IList source, PyInt times)
     {
@@ -262,7 +387,7 @@ public static partial class Runtime
                 q--;
                 r += y;
             }
-            return new PyInt(remainder ? r : q);
+            return PyInt.Box(remainder ? r : q);
         }
         return DivideSlow(a, b, remainder);
     }
@@ -279,7 +404,30 @@ public static partial class Runtime
     {
         if (ReferenceEquals(a, b)) return true;
         if (a is null || b is null) return false;
-        if (a is PyInt pa && b is PyInt pb) return PyInt.Eq(pa, pb);
+        if (a is PyInt pa)
+        {
+            if (b is PyInt pb) return PyInt.Eq(pa, pb);
+            if (b is bool bb) return PyInt.Eq(pa, new PyInt(bb ? 1L : 0L));
+            return false;
+        }
+        if (a is bool ba)
+        {
+            if (b is bool bb) return ba == bb;
+            if (b is PyInt pb) return PyInt.Eq(new PyInt(ba ? 1L : 0L), pb);
+            return false;
+        }
+        if (a is byte[] bytesA)
+        {
+            if (b is byte[] bytesB) return bytesA.AsSpan().SequenceEqual(bytesB);
+            if (b is PyByteArray baB) return bytesA.AsSpan().SequenceEqual(baB.AsSpan());
+            return false;
+        }
+        if (a is PyByteArray pbaA)
+        {
+            if (b is PyByteArray pbaB) return pbaA.AsSpan().SequenceEqual(pbaB.AsSpan());
+            if (b is byte[] bytesB) return pbaA.AsSpan().SequenceEqual(bytesB);
+            return false;
+        }
         return a.Equals(b);
     }
     public static object Eq(object? a, object? b) => Boolean(EqValue(a, b));
@@ -290,19 +438,45 @@ public static partial class Runtime
     public static object Ge(object a, object b) => Boolean(PyInt.Ge(PyInt.FromObject(a), PyInt.FromObject(b)));
     private static int Length(object seq)
     {
-        if (seq is not string text)
-            return ((ICollection)seq).Count;
-        return Ascii.IsValid(text) ? text.Length : text.EnumerateRunes().Count();
+        if (seq is byte[] bytes) return bytes.Length;
+        if (seq is List<object?> list) return list.Count;
+        if (seq is string text)
+            return Ascii.IsValid(text) ? text.Length : text.EnumerateRunes().Count();
+        if (seq is PyDict dict) return dict.Count;
+        if (seq is PyByteArray ba) return ba.Count;
+        return ((ICollection)seq).Count;
     }
     public static long LengthValue(object seq) => Length(seq);
-    public static object Len(object seq) => new PyInt(Length(seq));
-    public static object? GetSmallInBounds(object seq, long index) =>
-        seq is List<object?> list ? list[(int)index] : ((IList)seq)[(int)index];
+    public static object Len(object seq) => PyInt.Box(Length(seq));
+    public static object? GetSmallInBounds(object seq, long index)
+    {
+        if (seq is List<object?> list) return list[(int)index];
+        if (seq is byte[] bytes) return PyInt.Box(bytes[(int)index]);
+        if (seq is PyByteArray ba) return PyInt.Box(ba[(int)index]);
+        if (seq is string s) return GetSmallAt(s, index);
+        return ((IList)seq)[(int)index];
+    }
     public static object? GetInBounds(object seq, PyInt index) =>
         GetSmallInBounds(seq, PyInt.ToInt64(index));
     public static object? Get(object seq, object index) => GetAt(seq, PyInt.FromObject(index));
     public static object? GetSmallAt(object seq, long idx)
     {
+        if (seq is List<object?> concrete)
+        {
+            int listCount = concrete.Count;
+            if (idx < 0) idx += listCount;
+            if ((ulong)idx >= (ulong)listCount)
+                return Fail("IndexError", "list index out of range");
+            return concrete[(int)idx];
+        }
+        if (seq is byte[] bytes)
+        {
+            int len = bytes.Length;
+            if (idx < 0) idx += len;
+            if ((ulong)idx >= (ulong)len)
+                return Fail("IndexError", "index out of range");
+            return PyInt.Box(bytes[(int)idx]);
+        }
         if (seq is string s)
         {
             if (Ascii.IsValid(s))
@@ -311,21 +485,35 @@ public static partial class Runtime
                 if (idx < 0) idx += len;
                 if ((ulong)idx >= (ulong)len)
                     return Fail("IndexError", "string index out of range");
-                return s.Substring((int)idx, 1);
+                return AsciiCharString(s[(int)idx]);
             }
             return GetRuneAt(s, idx);
+        }
+        if (seq is PyByteArray ba)
+        {
+            int len = ba.Count;
+            if (idx < 0) idx += len;
+            if ((ulong)idx >= (ulong)len)
+                return Fail("IndexError", "bytearray index out of range");
+            return PyInt.Box(ba[(int)idx]);
         }
         var list = (IList)seq;
         int count = list.Count;
         if (idx < 0) idx += count;
         if ((ulong)idx >= (ulong)count)
             return Fail("IndexError", "list index out of range");
-        return seq is List<object?> concrete ? concrete[(int)idx] : list[(int)idx];
+        return list[(int)idx];
     }
     public static object? GetAt(object seq, PyInt i) =>
         i.TryGetInt64(out long idx)
             ? GetSmallAt(seq, idx)
-            : Fail("IndexError", seq is string ? "string index out of range" : "list index out of range");
+            : Fail("IndexError", seq switch
+            {
+                string => "string index out of range",
+                byte[] => "index out of range",
+                PyByteArray => "bytearray index out of range",
+                _ => "list index out of range"
+            });
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static object? GetRuneAt(string s, long idx)
     {

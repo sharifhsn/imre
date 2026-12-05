@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Numerics;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace Imre.Managed;
 public static partial class Runtime
@@ -45,11 +44,25 @@ public static partial class Runtime
     }
     private static bool IsSplitSpace(char ch) => char.IsWhiteSpace(ch) || ch is >= '\u001c' and <= '\u001f';
 
-    public static object SplitLines(object text) {
-        string s=(string)text;
-        var parts=Regex.Split(s,"\r\n|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]").ToList();
-        if(parts[^1].Length==0) parts.RemoveAt(parts.Count-1);
-        return parts;
+    public static object SplitLines(object text)
+    {
+        var input = (string)text;
+        var lines = new List<string>();
+        int start = 0;
+        for (int end = 0; end < input.Length; end++)
+        {
+            char ch = input[end];
+            if (ch is not ('\r' or '\n' or '\v' or '\f' or >= '\u001c' and <= '\u001e' or '\u0085' or '\u2028' or '\u2029'))
+                continue;
+
+            lines.Add(input[start..end]);
+            if (ch == '\r' && end + 1 < input.Length && input[end + 1] == '\n')
+                end++;
+            start = end + 1;
+        }
+        if (start < input.Length)
+            lines.Add(input[start..]);
+        return lines;
     }
     private static readonly UTF8Encoding Utf8 = new(false,true);
     private static object? Io(Func<object?> action) {

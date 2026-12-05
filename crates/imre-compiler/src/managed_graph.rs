@@ -230,6 +230,7 @@ struct Flow {
 #[derive(Default)]
 struct StaticValues {
     integers: HashMap<String, Interned<StaticFieldDesc>>,
+    bytes: HashMap<Vec<u8>, Interned<StaticFieldDesc>>,
     layouts: HashMap<usize, Interned<StaticFieldDesc>>,
 }
 
@@ -373,8 +374,18 @@ impl<'a> Body<'a> {
             (Type::Bool, OBJ) => self.raw("Boolean", &[Type::Bool], OBJ, vec![value]),
             (OBJ, Type::Bool) => self.asm.unbox_any(value, Type::Bool),
             (I64, OBJ) => {
-                let value = self.convert(value, I64, py_int);
-                self.asm.box_value(value, py_int)
+                let sig = self.asm.sig([I64], OBJ);
+                let method =
+                    self.asm
+                        .new_methodref(self.py_int, "Box", sig, MethodKind::Static, []);
+                self.asm.alloc_node(CILNode::call(method, [value]))
+            }
+            (from, OBJ) if from == py_int => {
+                let sig = self.asm.sig([py_int], OBJ);
+                let method =
+                    self.asm
+                        .new_methodref(self.py_int, "Box", sig, MethodKind::Static, []);
+                self.asm.alloc_node(CILNode::call(method, [value]))
             }
             (OBJ, I64) => {
                 let value = self.asm.unbox_any(value, py_int);
@@ -566,6 +577,83 @@ impl<'a> Body<'a> {
         };
         let node = self.asm.alloc_node(CILNode::LdStaticField(field));
         Value::pure(node, ty)
+    }
+    fn bytes_literal(&mut self, data: &[u8]) -> Value {
+        if data.is_empty() {
+            let node = self.raw("EmptyBytes", &[], OBJ, vec![]);
+            return Value::pure(node, OBJ);
+        }
+        let field = if let Some(&field) = self.statics.bytes.get(data) {
+            field
+        } else {
+            let name = format!("_bytes_{}", self.statics.bytes.len());
+            let owner = self.asm.main_module();
+            let field = self.asm.add_static(OBJ, name, false, owner, None, true);
+            let encoded = encode_base64(data);
+            let text = self.text(&encoded);
+            let bytes = self.raw(
+                "BytesFromBase64",
+                &[Type::PlatformString],
+                OBJ,
+                vec![text],
+            );
+            let init = self.asm.set_static_field(field, bytes);
+            self.asm.add_cctor(&[init]);
+            self.statics.bytes.insert(data.to_vec(), field);
+            field
+        };
+        let node = self.asm.alloc_node(CILNode::LdStaticField(field));
+        Value::pure(node, OBJ)
+    }
+    fn dict_literal(&mut self, entries: &[ir::DictEntry], flow: Flow) -> Result<Value> {
+        let n = self.raw("NewDict", &[], OBJ, vec![]);
+        let dict = self.save(n);
+        let dict_val = self.temp_value(dict);
+        for entry in entries {
+            if let Some(key) = &entry.key {
+                let [k, v] = self.eval_pair(key, &entry.value, flow)?;
+                let set = self.primitive_values("DictSet", &[dict_val, k, v], OBJ);
+                let pop = self.asm.alloc_root(CILRoot::Pop(set));
+                self.push(pop);
+            } else {
+                let mapping = self.eval(&entry.value, flow)?;
+                let update = self.primitive_values("DictUpdate", &[dict_val, mapping], OBJ);
+                let pop = self.asm.alloc_root(CILRoot::Pop(update));
+                self.push(pop);
+            }
+        }
+        Ok(dict_val)
+    }
+    fn instance_check(&mut self, value: Value, kind: ir::InstanceType) -> Result<Node> {
+        Ok(match kind {
+            ir::InstanceType::Exception(k) => {
+                let name = self.string_value(exception_name(k)?);
+                self.primitive_values("IsExceptionValue", &[value, name], Type::Bool)
+            }
+            ir::InstanceType::Exact(ir::Type::Str) | ir::InstanceType::ExactText => {
+                self.primitive_values("IsStrValue", &[value], Type::Bool)
+            }
+            ir::InstanceType::Exact(ir::Type::Bytes) => {
+                self.primitive_values("IsBytesValue", &[value], Type::Bool)
+            }
+            ir::InstanceType::Exact(ir::Type::ByteArray) => {
+                self.primitive_values("IsByteArrayValue", &[value], Type::Bool)
+            }
+            ir::InstanceType::Exact(ir::Type::Int) => {
+                self.primitive_values("IsIntValue", &[value], Type::Bool)
+            }
+            ir::InstanceType::Exact(ir::Type::Bool) => {
+                self.primitive_values("IsBoolValue", &[value], Type::Bool)
+            }
+            ir::InstanceType::Exact(ir::Type::None) => {
+                self.primitive_values("IsNoneValue", &[value], Type::Bool)
+            }
+            ir::InstanceType::List | ir::InstanceType::Tuple => {
+                self.primitive_values("IsListValue", &[value], Type::Bool)
+            }
+            ir::InstanceType::Dict => self.primitive_values("IsDictValue", &[value], Type::Bool),
+            _ => return Err("unsupported isinstance target".into()),
+        })
     }
     fn integer_operator(&mut self, name: &str, args: &[Value], result: Type) -> Node {
         let ty = self.py_int_type();
@@ -863,6 +951,7 @@ impl<'a> Body<'a> {
             E::Local(i) => self.local_value(*i as u32),
             E::Int(n) => self.integer(n),
             E::Str(t) => self.string_value(t),
+            E::Bytes(data) => self.bytes_literal(data),
             E::Bool(b) => {
                 let value = self.asm.alloc_node(Const::Bool(*b));
                 Value::pure(value, Type::Bool)
@@ -872,18 +961,37 @@ impl<'a> Body<'a> {
                 let integers = a_expr.ty == ir::Type::Int && b_expr.ty == ir::Type::Int;
                 let [a, b] = self.eval_pair(a_expr, b_expr, flow)?;
                 let args = &[a, b];
-                if small
-                    && a.ty == I64
-                    && b.ty == I64
-                    && let Some(binop) = match op {
-                        ir::Binary::Add => Some(BinOp::Add),
-                        ir::Binary::Subtract => Some(BinOp::Sub),
-                        ir::Binary::Multiply => Some(BinOp::Mul),
+                if integers && a.ty == I64 && b.ty == I64 {
+                    if let Some(binop) = match op {
+                        ir::Binary::Add if small => Some(BinOp::Add),
+                        ir::Binary::Subtract if small => Some(BinOp::Sub),
+                        ir::Binary::Multiply if small => Some(BinOp::Mul),
+                        ir::Binary::BitAnd => Some(BinOp::And),
+                        ir::Binary::BitOr => Some(BinOp::Or),
+                        ir::Binary::BitXor => Some(BinOp::XOr),
                         _ => None,
+                    } {
+                        let result = self.asm.alloc_node(CILNode::BinOp(a.node, b.node, binop));
+                        return Ok(Value::deferred(result, I64));
                     }
-                {
-                    let result = self.asm.alloc_node(CILNode::BinOp(a.node, b.node, binop));
-                    return Ok(Value::deferred(result, I64));
+                    if matches!(op, ir::Binary::LeftShift | ir::Binary::RightShift)
+                        && (matches!(op, ir::Binary::RightShift) || small)
+                        && self
+                            .ranges
+                            .integer(b_expr)
+                            .is_some_and(|r| r.min >= 0 && r.max < 64)
+                    {
+                        let shift =
+                            self.asm
+                                .int_cast(b.node, cilly::Int::I32, ExtendKind::SignExtend);
+                        let binop = if matches!(op, ir::Binary::LeftShift) {
+                            BinOp::Shl
+                        } else {
+                            BinOp::Shr
+                        };
+                        let result = self.asm.alloc_node(CILNode::BinOp(a.node, shift, binop));
+                        return Ok(Value::deferred(result, I64));
+                    }
                 }
                 match op {
                     ir::Binary::Add if integers => self.integer_arithmetic("Add", args),
@@ -897,6 +1005,20 @@ impl<'a> Body<'a> {
                         self.integer_checked_op("FloorDivInt", args, flow)
                     }
                     ir::Binary::FloorDivide => self.op("FloorDiv", args, flow),
+                    ir::Binary::BitAnd if integers => self.integer_arithmetic("BitAnd", args),
+                    ir::Binary::BitAnd => self.value_op("BitAnd", args),
+                    ir::Binary::BitOr if integers => self.integer_arithmetic("BitOr", args),
+                    ir::Binary::BitOr => self.value_op("BitOr", args),
+                    ir::Binary::BitXor if integers => self.integer_arithmetic("BitXor", args),
+                    ir::Binary::BitXor => self.value_op("BitXor", args),
+                    ir::Binary::LeftShift if integers => {
+                        self.integer_checked_op("LeftShiftInt", args, flow)
+                    }
+                    ir::Binary::LeftShift => self.op("LeftShift", args, flow),
+                    ir::Binary::RightShift if integers => {
+                        self.integer_checked_op("RightShiftInt", args, flow)
+                    }
+                    ir::Binary::RightShift => self.op("RightShift", args, flow),
                     _ => return Err("unsupported binary op".into()),
                 }
             }
@@ -909,6 +1031,18 @@ impl<'a> Body<'a> {
                 }
                 self.integer_arithmetic("Neg", &[x])
             }
+            E::Unary(ast::UnaryOp::Invert, x) if x.ty == ir::Type::Int => {
+                let x = self.eval(x, flow)?;
+                if x.ty == I64 {
+                    let minus_one = self.asm.alloc_node(Const::I64(-1));
+                    let result = self
+                        .asm
+                        .alloc_node(CILNode::BinOp(x.node, minus_one, BinOp::XOr));
+                    return Ok(Value::deferred(result, I64));
+                }
+                self.integer_arithmetic("Invert", &[x])
+            }
+            E::Unary(ast::UnaryOp::UAdd, x) if x.ty == ir::Type::Int => self.eval(x, flow)?,
             E::Unary(ast::UnaryOp::Not, x) => {
                 let x = self.eval(x, flow)?;
                 let truth = self.truth_value(x);
@@ -918,6 +1052,10 @@ impl<'a> Body<'a> {
             E::Unary(ast::UnaryOp::USub, x) => {
                 let x = self.eval(x, flow)?;
                 self.value_op("Neg", &[x])
+            }
+            E::Unary(ast::UnaryOp::Invert, x) => {
+                let x = self.eval(x, flow)?;
+                self.value_op("Invert", &[x])
             }
             E::Unary(_, _) => return Err("unsupported unary op".into()),
             E::Compare(arg_exprs, ops) => {
@@ -1037,6 +1175,7 @@ impl<'a> Body<'a> {
                 let args = self.eval_operands(xs, flow)?;
                 self.list(&args)
             }
+            E::Dict(entries) => self.dict_literal(entries, flow)?,
             E::Exception { kind, message } => {
                 let k = self.string_value(exception_name(*kind)?);
                 let msg = if let Some(m) = message {
@@ -1047,7 +1186,7 @@ impl<'a> Body<'a> {
                 let n = self.primitive_values("Exception", &[k, msg], OBJ);
                 Value::deferred(n, OBJ)
             }
-            E::Builtin(b, args) => self.builtin(b, args, flow)?,
+            E::Builtin(b, args) => self.builtin(b, args, v.ty, flow)?,
             _ => {
                 return Err(format!(
                     "unsupported expression {:?} ({:?})",
@@ -1057,7 +1196,7 @@ impl<'a> Body<'a> {
             }
         })
     }
-    fn builtin(&mut self, b: &Builtin, args: &[Expr], flow: Flow) -> Result<Value> {
+    fn builtin(&mut self, b: &Builtin, args: &[Expr], ty: ir::Type, flow: Flow) -> Result<Value> {
         let a = self.eval_operands(args, flow)?;
         Ok(match b {
             Builtin::ActiveException if a.len() == 0 => {
@@ -1076,16 +1215,49 @@ impl<'a> Body<'a> {
                     .alloc_node(CILNode::LdStaticField(self.globals[*i]));
                 Value::deferred(n, OBJ)
             }
-            Builtin::IsInstance(kinds) if a.len() == 1 => {
-                let [ir::InstanceType::Exception(k)] = kinds.as_slice() else {
-                    return Err(
-                        "only a single builtin exception class is supported by isinstance".into(),
-                    );
-                };
-                let kind = self.string_value(exception_name(*k)?);
-                let matched = self.primitive_values("IsExceptionValue", &[a[0], kind], Type::Bool);
-                Value::deferred(matched, Type::Bool)
+            Builtin::IsInstance(kinds) if a.len() == 1 => match kinds.as_slice() {
+                [] => Value::pure(self.asm.alloc_node(Const::Bool(false)), Type::Bool),
+                [single] => {
+                    let matched = self.instance_check(a[0], *single)?;
+                    Value::deferred(matched, Type::Bool)
+                }
+                many => {
+                    let value = self.materialize(a[0]);
+                    let mut combined = self.instance_check(value, many[0])?;
+                    for &kind in &many[1..] {
+                        let next = self.instance_check(value, kind)?;
+                        combined = self.asm.alloc_node(CILNode::BinOp(combined, next, BinOp::Or));
+                    }
+                    Value::deferred(combined, Type::Bool)
+                }
+            },
+            Builtin::UnionInject if a.len() == 1 => a[0],
+            Builtin::UnionProject if a.len() == 1 => {
+                let target = self.value_type(ty);
+                if a[0].ty == target {
+                    a[0]
+                } else {
+                    let node = self.value_as(a[0], target);
+                    Value::deferred(node, target)
+                }
             }
+            Builtin::Bytes if a.len() == 1 => self.op("Bytes", &a, flow),
+            Builtin::BytesGet if a.len() == 2 => self.get(a[0], a[1], flow),
+            Builtin::StringGet if a.len() == 2 => self.get(a[0], a[1], flow),
+            Builtin::TupleGet if a.len() == 2 => self.get(a[0], a[1], flow),
+            Builtin::BytesValidateUtf8 if a.len() == 1 => self.op("BytesValidateUtf8", &a, flow),
+            Builtin::DictGet if a.len() == 2 => self.op("DictGet", &a, flow),
+            Builtin::DictGatherStrInt if a.len() == 2 => self.op("DictGatherStrInt", &a, flow),
+            Builtin::DictGatherBytesInt if a.len() == 2 => self.op("DictGatherBytesInt", &a, flow),
+            Builtin::RStrip if a.len() == 1 => self.value_op("RStripDefault", &a),
+            Builtin::RStrip if a.len() == 2 => self.value_op("RStrip", &a),
+            Builtin::ByteArrayNew if a.is_empty() => self.value_op("ByteArrayNew", &[]),
+            Builtin::ByteArrayAppend if a.len() == 2 => self.op("ByteArrayAppend", &a, flow),
+            Builtin::ByteArrayExtend if a.len() == 2 => self.op("ByteArrayExtend", &a, flow),
+            Builtin::ByteArrayReverse if a.len() == 1 => self.value_op("ByteArrayReverse", &a),
+            Builtin::ListExtendBuffer if a.len() == 1 => self.value_op("ListExtendBuffer", &a),
+            Builtin::ListExtendSnapshot if a.len() == 2 => self.value_op("ListExtendSnapshot", &a),
+            Builtin::ListExtendUnhinted if a.len() == 1 => self.value_op("ListExtendUnhinted", &a),
             Builtin::ExceptionCause if a.len() == 1 => self.value_op("Cause", &a),
             Builtin::ExceptionSuppressContext if a.len() == 1 => {
                 let suppressed = self.primitive_values("SuppressedValue", &a, Type::Bool);
@@ -1155,6 +1327,22 @@ impl<'a> Body<'a> {
             Builtin::Text(ir::TextOperation::StartsWith) if a.len() == 2 => {
                 let matched = self.primitive_values("StartsWithValue", &a, Type::Bool);
                 Value::deferred(matched, Type::Bool)
+            }
+            Builtin::Text(ir::TextOperation::Strip(mode)) if matches!(a.len(), 1 | 2) => {
+                let text = self.value_as(a[0], OBJ);
+                let chars = a
+                    .get(1)
+                    .map(|&v| self.value_as(v, OBJ))
+                    .unwrap_or_else(|| self.none());
+                let i32_type = Type::Int(cilly::Int::I32);
+                let mode_node = self.asm.alloc_node(Const::I32(*mode as i32));
+                let node = self.raw(
+                    "Strip",
+                    &[OBJ, OBJ, i32_type],
+                    OBJ,
+                    vec![text, chars, mode_node],
+                );
+                Value::deferred(node, OBJ)
             }
             Builtin::StringIter if a.len() == 1 => self.value_op("StringIter", &a),
             Builtin::TextOpen(mode @ (0 | 1)) if a.len() == 2 => {
@@ -1398,30 +1586,78 @@ impl<'a> Body<'a> {
                 self.current = Some(end);
             }
             S::IterNext {
-                kind: ir::IterNextKind::Utf8Byte,
+                kind: kind @ (ir::IterNextKind::Utf8Byte | ir::IterNextKind::CodePoint),
                 iterator,
                 key,
                 value: None,
                 ready,
             } => {
                 let i32_type = Type::Int(cilly::Int::I32);
-                let next = self.primitive("NextByteValue", &[*iterator as u32], i32_type);
+                let method = if matches!(kind, ir::IterNextKind::Utf8Byte) {
+                    "NextByteValue"
+                } else {
+                    "NextCodePointValue"
+                };
+                let next = self.primitive(method, &[*iterator as u32], i32_type);
                 let next = self.save_as(next, i32_type);
-                let byte = self.asm.ld_loc(next);
-                // UTF-8 bytes are unsigned. A negative result means exhaustion.
+                let item = self.asm.ld_loc(next);
+                // UTF-8 bytes and Unicode scalars are nonnegative. A negative result means exhaustion.
                 let end = self.asm.alloc_node(Const::I32(-1));
-                let present = self.asm.alloc_node(CILNode::BinOp(byte, end, BinOp::Gt));
+                let present = self.asm.alloc_node(CILNode::BinOp(item, end, BinOp::Gt));
                 let ready_val = self.convert(present, Type::Bool, self.local_type(*ready as u32));
                 self.store(*ready as u32, ready_val);
                 let write = self.block();
                 let done = self.block();
                 self.test_slot(*ready as u32, write, done);
                 self.current = Some(write);
-                let byte = self
+                let item = self
                     .asm
-                    .int_cast(byte, cilly::Int::I64, ExtendKind::ZeroExtend);
-                let value = self.convert(byte, I64, self.local_type(*key as u32));
+                    .int_cast(item, cilly::Int::I64, ExtendKind::ZeroExtend);
+                let value = self.convert(item, I64, self.local_type(*key as u32));
                 self.store(*key as u32, value);
+                self.jump(done);
+                self.current = Some(done);
+            }
+            S::IterNext {
+                kind: ir::IterNextKind::String,
+                iterator,
+                key,
+                value: None,
+                ready,
+            } => {
+                let next = self.primitive("NextString", &[*iterator as u32], OBJ);
+                let next = self.save(next);
+                let item = self.asm.ld_loc(next);
+                let null = self.none();
+                let is_null = self.asm.alloc_node(CILNode::BinOp(item, null, BinOp::Eq));
+                let present = self.invert_bool(is_null);
+                let ready_val = self.convert(present, Type::Bool, self.local_type(*ready as u32));
+                self.store(*ready as u32, ready_val);
+                let write = self.block();
+                let done = self.block();
+                self.test_slot(*ready as u32, write, done);
+                self.current = Some(write);
+                self.copy(*key as u32, next);
+                self.jump(done);
+                self.current = Some(done);
+            }
+            S::IterNext {
+                kind: ir::IterNextKind::Generic,
+                iterator,
+                key,
+                value: None,
+                ready,
+            } => {
+                let next = self.primitive("NextItem", &[*iterator as u32], OBJ);
+                let next = self.save(next);
+                let present = self.primitive("IsNotStop", &[next], Type::Bool);
+                let ready_val = self.convert(present, Type::Bool, self.local_type(*ready as u32));
+                self.store(*ready as u32, ready_val);
+                let write = self.block();
+                let done = self.block();
+                self.test_slot(*ready as u32, write, done);
+                self.current = Some(write);
+                self.copy(*key as u32, next);
                 self.jump(done);
                 self.current = Some(done);
             }
@@ -1641,6 +1877,9 @@ fn expr_mutates_local(expr: &Expr) -> bool {
         E::List(xs) | E::Tuple(xs) | E::Compare(xs, _) | E::Boolean(_, xs) | E::Builtin(_, xs) => {
             xs.iter().any(expr_mutates_local)
         }
+        E::Dict(entries) => entries.iter().any(|entry| {
+            entry.key.as_ref().is_some_and(expr_mutates_local) || expr_mutates_local(&entry.value)
+        }),
         E::Conditional(c, a, b) => {
             expr_mutates_local(c) || expr_mutates_local(a) || expr_mutates_local(b)
         }
@@ -1656,24 +1895,33 @@ fn expr_mutates_local(expr: &Expr) -> bool {
 /// heap state, and cannot produce a Python `Failure`.
 fn is_inline_expr(expr: &Expr) -> bool {
     match &expr.without_location().kind {
-        E::Int(_) | E::Bool(_) | E::Str(_) | E::None | E::Local(_) => true,
+        E::Int(_) | E::Bool(_) | E::Str(_) | E::Bytes(_) | E::None | E::Local(_) => true,
         E::Present(x) | E::Unwrap(x) => is_inline_expr(x),
         E::Field(obj, _) if !matches!(obj.ty, ir::Type::Tuple(_)) => is_inline_expr(obj),
-        E::Unary(ast::UnaryOp::USub | ast::UnaryOp::Not, x) => is_inline_expr(x),
-        E::Binary(ir::Binary::Add | ir::Binary::Subtract, a, b) => {
-            is_inline_expr(a) && is_inline_expr(b)
+        E::Unary(ast::UnaryOp::USub | ast::UnaryOp::Not | ast::UnaryOp::Invert | ast::UnaryOp::UAdd, x) => {
+            is_inline_expr(x)
         }
+        E::Binary(
+            ir::Binary::Add
+            | ir::Binary::Subtract
+            | ir::Binary::BitAnd
+            | ir::Binary::BitOr
+            | ir::Binary::BitXor,
+            a,
+            b,
+        ) => is_inline_expr(a) && is_inline_expr(b),
         E::Binary(ir::Binary::Multiply, a, b) => {
             a.ty == ir::Type::Int && b.ty == ir::Type::Int && is_inline_expr(a) && is_inline_expr(b)
         }
         E::Compare(args, ops) if ops.len() == 1 => args.iter().all(is_inline_expr),
         E::Builtin(b, args) => {
             args.iter().all(is_inline_expr)
-                && matches!(
+                && (matches!(
                     b,
                     Builtin::ActiveException
                         | Builtin::GlobalGet(_)
-                        | Builtin::IsInstance(_)
+                        | Builtin::UnionInject
+                        | Builtin::UnionProject
                         | Builtin::ExceptionCause
                         | Builtin::ExceptionSuppressContext
                         | Builtin::Encode
@@ -1681,16 +1929,42 @@ fn is_inline_expr(expr: &Expr) -> bool {
                         | Builtin::Bool
                         | Builtin::FormatField(_)
                         | Builtin::SysArgv
-                        | Builtin::Text(ir::TextOperation::StartsWith)
+                        | Builtin::Text(ir::TextOperation::StartsWith | ir::TextOperation::Strip(_))
+                        | Builtin::RStrip
                         | Builtin::StringIter
                         | Builtin::Split
                         | Builtin::SplitLines
                         | Builtin::Len
                         | Builtin::SequenceGetInBounds
-                )
+                        | Builtin::ByteArrayNew
+                ) || matches!(b, Builtin::IsInstance(kinds) if kinds.len() <= 1))
         }
         _ => false,
     }
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 fn exception_name(k: u32) -> Result<&'static str> {

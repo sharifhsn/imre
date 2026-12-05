@@ -10,6 +10,7 @@ const RUNTIME: &[(&str, &str)] = &[
         include_str!("../dotnet-runtime/Imre.Managed.csproj"),
     ),
     ("Files.cs", include_str!("../dotnet-runtime/Files.cs")),
+    ("Mappings.cs", include_str!("../dotnet-runtime/Mappings.cs")),
     ("PyInt.cs", include_str!("../dotnet-runtime/PyInt.cs")),
     ("Runtime.cs", include_str!("../dotnet-runtime/Runtime.cs")),
     (

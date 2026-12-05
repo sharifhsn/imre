@@ -19,6 +19,8 @@ public static partial class Runtime
         if (value is BigInteger n) return n;
         if (value is bool flag) return flag ? BigInteger.One : BigInteger.Zero;
         string text = (string)value;
+        if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var small))
+            return new BigInteger(small);
         if (BigInteger.TryParse(text,NumberStyles.Integer,CultureInfo.InvariantCulture,out var integer)) return integer;
         return Fail("ValueError",$"invalid literal for int() with base 10: {Repr(text)}");
     }

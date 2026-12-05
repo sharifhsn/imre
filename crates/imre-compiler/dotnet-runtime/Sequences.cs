@@ -85,8 +85,14 @@ public static partial class Runtime
     public static object JoinText(object values) => string.Concat(((IList)values).Cast<string>());
     public static object StartsWith(object text, object prefix) => Boolean(((string)text).StartsWith((string)prefix,StringComparison.Ordinal));
     public static object StringIter(object text) => ((IEnumerable<byte>)Encoding.UTF8.GetBytes((string)text)).GetEnumerator();
-    public static object? NextByte(object iterator) {
+    public static object? NextByte(object iterator)
+    {
+        int value = NextByteValue(iterator);
+        return value < 0 ? null : new BigInteger(value);
+    }
+    public static int NextByteValue(object iterator)
+    {
         var bytes = (IEnumerator<byte>)iterator;
-        return bytes.MoveNext() ? new BigInteger(bytes.Current) : null;
+        return bytes.MoveNext() ? bytes.Current : -1;
     }
 }

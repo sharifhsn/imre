@@ -2,7 +2,8 @@
 use crate::ir::{self, Builtin, Expr, ExprKind as E, Statement as S};
 use cilly::{
     Access, Assembly, BasicBlock, BranchCond, CILNode, CILRoot, ClassRef, Const, DotnetRuntime,
-    Interned, MethodDef, MethodImpl, MethodRef, StaticFieldDesc, Type, cilnode::MethodKind,
+    Interned, MethodDef, MethodImpl, MethodRef, StaticFieldDesc, Type,
+    cilnode::{BinOp, MethodKind},
     pe_exporter::export::ExportOptions,
 };
 use ruff_python_ast::{self as ast, Stmt};
@@ -846,14 +847,31 @@ impl<'a> Body<'a> {
                 value: None,
                 ready,
             } => {
-                let next = self.op("NextByte", &[*iterator as u32], flow);
-                let ok = self.op("IsPresent", &[next], flow);
-                self.copy(*ready as u32, ok);
+                let i32_type = Type::Int(cilly::Int::I32);
+                let next = self.primitive("NextByteValue", &[*iterator as u32], i32_type);
+                let next = self.save_as(next, i32_type);
+                let byte = self.asm.ld_loc(next);
+                // UTF-8 bytes are unsigned. A negative result means exhaustion.
+                let end = self.asm.alloc_node(Const::I32(-1));
+                let present = self.asm.alloc_node(CILNode::BinOp(byte, end, BinOp::Gt));
+                let boxed = self.raw("Boolean", &[Type::Bool], OBJ, vec![present]);
+                self.store(*ready as u32, boxed);
                 let write = self.block();
                 let done = self.block();
-                self.test(ok, write, done);
+                self.branch(present, write, done);
                 self.current = Some(write);
-                self.copy(*key as u32, next);
+                let ty = self.big_int_type();
+                let signature = self.asm.sig([i32_type], ty);
+                let widen = self.asm.new_methodref(
+                    self.big_integer,
+                    "op_Implicit",
+                    signature,
+                    MethodKind::Static,
+                    [],
+                );
+                let byte = self.asm.alloc_node(CILNode::call(widen, [byte]));
+                let value = self.convert(byte, ty, self.local_type(*key as u32));
+                self.store(*key as u32, value);
                 self.jump(done);
                 self.current = Some(done);
             }

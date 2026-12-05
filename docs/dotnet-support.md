@@ -240,6 +240,19 @@ both DLLs from the whitespace-split bundle. The sample improved from
 from 170.84 to 192.86 ms and from 170.24 to 183.81 ms. Parity passed, and
 the default IL packaging stays in use.
 
+
+Composite ReadyToRun, with both DLLs in one version bubble, kept the
+startup gain at about 9 ms while the mixed-report medians stayed within
+0.6 ms of the IL baseline. Parity passed. It adds a platform-specific
+component and does not replace the default package.
+
+Keeping UTF-8 iteration results unboxed removes a per-byte allocation
+during input validation. The mixed-report medians moved from 159.46 to
+154.67 ms and from 166.50 to 165.20 ms. The candidate won 20 of 24 pairs.
+Sample medians stayed within 0.1 ms. The 258-case and `/dev/full` checks
+passed, and a focused CPython probe matched empty input, NUL and
+supplementary Unicode characters.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

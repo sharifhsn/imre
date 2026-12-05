@@ -7,6 +7,7 @@ use cilly::{
 };
 use ruff_python_ast::{self as ast, Stmt};
 use ruff_text_size::Ranged;
+use std::collections::HashMap;
 use std::path::Path;
 
 type Result<T> = std::result::Result<T, String>;
@@ -56,6 +57,7 @@ fn emit(
     let globals: Vec<_> = (0..module.globals.len())
         .map(|i| asm.add_static(OBJ, format!("_global_{i}"), false, owner, None, false))
         .collect();
+    let mut integers = HashMap::new();
     let mut declarations = Vec::new();
     let mut refs = Vec::new();
     for (i, f) in module.functions.iter().chain([&module.entry]).enumerate() {
@@ -99,7 +101,7 @@ fn emit(
         .zip(module.functions.iter().chain([&module.entry]))
         .enumerate()
     {
-        let body = Body::new(&mut asm, module, runtime, &refs, &globals, f)
+        let body = Body::new(&mut asm, module, runtime, &refs, &globals, &mut integers, f)
             .finish(f)
             .map_err(|e| format!("{name}: {e}"))?;
         let reference = &asm[refs[i]];
@@ -165,6 +167,7 @@ struct Body<'a> {
     runtime: Interned<ClassRef>,
     methods: &'a [Interned<MethodRef>],
     globals: &'a [Interned<StaticFieldDesc>],
+    integers: &'a mut HashMap<String, Interned<StaticFieldDesc>>,
     slots: u32,
     result: Slot,
     error: Slot,
@@ -178,6 +181,7 @@ impl<'a> Body<'a> {
         runtime: Interned<ClassRef>,
         methods: &'a [Interned<MethodRef>],
         globals: &'a [Interned<StaticFieldDesc>],
+        integers: &'a mut HashMap<String, Interned<StaticFieldDesc>>,
         f: &ir::Function,
     ) -> Self {
         let n = f.locals.len() as u32;
@@ -187,6 +191,7 @@ impl<'a> Body<'a> {
             runtime,
             methods,
             globals,
+            integers,
             slots: n + 2,
             result: n,
             error: n + 1,
@@ -313,6 +318,24 @@ impl<'a> Body<'a> {
         let n = self.raw(name, &[Type::PlatformString], OBJ, vec![t]);
         self.save(n)
     }
+    fn integer(&mut self, value: &str) -> Slot {
+        let field = if let Some(&field) = self.integers.get(value) {
+            field
+        } else {
+            // A CLR type initializer also covers callers of exported Python methods.
+            let name = format!("_integer_{}", self.integers.len());
+            let owner = self.asm.main_module();
+            let field = self.asm.add_static(OBJ, name, false, owner, None, true);
+            let text = self.text(value);
+            let integer = self.raw("Integer", &[Type::PlatformString], OBJ, vec![text]);
+            let init = self.asm.set_static_field(field, integer);
+            self.asm.add_cctor(&[init]);
+            self.integers.insert(value.to_owned(), field);
+            field
+        };
+        let node = self.asm.alloc_node(CILNode::LdStaticField(field));
+        self.save(node)
+    }
     fn test(&mut self, s: Slot, yes: u32, no: u32) {
         let t = self.primitive("Truth", &[s], Type::Bool);
         self.branch(t, yes, no)
@@ -363,7 +386,7 @@ impl<'a> Body<'a> {
                 let n = self.asm.ld_loc(*i as u32);
                 self.save(n)
             }
-            E::Int(n) => self.constant("Integer", n),
+            E::Int(n) => self.integer(n),
             E::Str(t) => self.constant("Text", t),
             E::Bool(b) => {
                 let i = self.asm.alloc_node(Const::Bool(*b));
@@ -478,7 +501,7 @@ impl<'a> Body<'a> {
             }
             E::Field(obj, idx) if matches!(obj.ty, ir::Type::Tuple(_)) => {
                 let o = self.expr(obj, flow)?;
-                let i = self.constant("Integer", &idx.to_string());
+                let i = self.integer(&idx.to_string());
                 self.op("Get", &[o, i], flow)
             }
             E::Field(obj, idx) => {
@@ -670,10 +693,10 @@ impl<'a> Body<'a> {
             } => {
                 let mut a = self.operands(args, flow)?;
                 if a.len() == 1 {
-                    a.insert(0, self.constant("Integer", "0"));
+                    a.insert(0, self.integer("0"));
                 }
                 if a.len() == 2 {
-                    a.push(self.constant("Integer", "1"));
+                    a.push(self.integer("1"));
                 }
                 let [start, limit, increment] = a.as_slice() else {
                     return Err("invalid range arity".into());

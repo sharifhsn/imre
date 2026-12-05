@@ -36,6 +36,24 @@ directory. Native toolchain options and native extensions belong to the
 native backend. The CLI demonstration targets the process interface. Stable
 public C# record types and Python source-level debugging are separate work.
 
+
+### NativeAOT package
+
+With the .NET 10 SDK and its NativeAOT build prerequisites, choose the
+experimental `dotnet-aot` target when you want an executable for the
+build host. Imre verifies and emits the same managed assembly, then the
+.NET SDK compiles it ahead of time. The package includes the native
+executable alongside the managed bundle. Run the executable directly.
+
+```console
+target/debug/imre build examples/telemetry_comparison/__main__.py --module-root examples --target dotnet-aot -o target/telemetry-aot
+target/telemetry-aot/telemetry-aot report examples/telemetry_comparison/sample/reference.txt examples/telemetry_comparison/sample/observed.txt target/telemetry-report.txt 3 1
+```
+
+The executable includes the .NET runtime. For a portable managed bundle,
+use `--target dotnet`. NativeAOT packaging has been verified on Linux
+x86-64.
+
 ## Compare against CPython and native Imre
 
 Build the same sources with Imre's native target, then run the original
@@ -50,6 +68,13 @@ python3 -B benchmarks/telemetry_dotnet_validate.py target/telemetry/telemetry.dl
 
 The validator checks exit status, stdout, stderr, the report contents, and
 filesystem effects against the same inputs for all three engines.
+To check or time the NativeAOT executable, use the same harnesses with
+`--aot`:
+
+```console
+python3.14 -B benchmarks/telemetry_dotnet_validate.py target/telemetry-aot/telemetry-aot --aot --native target/native-telemetry
+python3.14 -B benchmarks/telemetry_dotnet_benchmark.py target/telemetry-aot/telemetry-aot --aot --native target/native-telemetry --output target/telemetry-aot.json
+```
 
 ## Local verification on December 5, 2026
 

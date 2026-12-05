@@ -253,6 +253,29 @@ Sample medians stayed within 0.1 ms. The 258-case and `/dev/full` checks
 passed, and a focused CPython probe matched empty input, NUL and
 supplementary Unicode characters.
 
+
+### NativeAOT result
+
+`--target dotnet-aot` publishes the same verified managed image with the
+.NET 10 SDK's NativeAOT compiler and adds the resulting executable to the
+bundle. The managed files produced by both target modes compared
+byte-for-byte equal. On Linux x86-64, the executable was about 2.5 MiB
+and passed the full differential as a standalone copied file.
+
+| CLI package comparison | CPython 3.14.5 | Native Imre | .NET NativeAOT |
+| --- | ---: | ---: | ---: |
+| Full workload, run 1 | 86.66 ms | 31.20 ms | 72.87 ms |
+| Full workload, run 2 | 86.56 ms | 31.31 ms | 72.69 ms |
+| Sample, run 1 | 14.97 ms | 3.01 ms | 5.54 ms |
+| Sample, run 2 | 14.36 ms | 2.98 ms | 5.58 ms |
+
+Each row uses 12 process samples on CPU 0. On the full workload, both
+NativeAOT sample ranges were below the corresponding CPython ranges.
+The direct paired comparison moved from 162.57 ms for portable IL
+to 76.33 ms for NativeAOT. The sample moved from 45.07 to 5.23 ms.
+Both modes passed all 258 differential cases and `/dev/full`.
+See the [target guide](dotnet.md) for build, benchmark and parity commands.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

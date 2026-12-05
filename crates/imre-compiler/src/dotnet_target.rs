@@ -1,4 +1,5 @@
 use imre_compiler::CompileOptions;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -29,6 +30,7 @@ pub(crate) fn package(
     root: Option<&Path>,
     output: &Path,
     options: &CompileOptions,
+    native_aot: bool,
 ) -> Result<(), String> {
     let name = output
         .file_name()
@@ -68,7 +70,7 @@ pub(crate) fn package(
     }
 
     let dotnet = std::env::var_os("DOTNET").unwrap_or_else(|| "dotnet".into());
-    let build = Command::new(dotnet)
+    let build = Command::new(&dotnet)
         .args([
             "build",
             "--configuration",
@@ -96,7 +98,52 @@ pub(crate) fn package(
     fs::write(bundle.join(format!("{name}.dll")), image).map_err(|error| error.to_string())?;
     fs::write(bundle.join(format!("{name}.runtimeconfig.json")), CONFIG)
         .map_err(|error| error.to_string())?;
+    if native_aot {
+        publish_native(&dotnet, stage.path(), &bundle, name)?;
+    }
     fs::rename(bundle, output)
         .map_err(|error| format!("could not publish {}: {error}", output.display()))?;
+    Ok(())
+}
+
+fn publish_native(dotnet: &OsStr, stage: &Path, bundle: &Path, name: &str) -> Result<(), String> {
+    let source = stage.join("aot");
+    let output = stage.join("aot-build");
+    fs::create_dir(&source).map_err(|error| error.to_string())?;
+    let project = source.join("Imre.Aot.csproj");
+    fs::write(&project, include_str!("../dotnet-runtime/Imre.Aot.csproj"))
+        .map_err(|error| error.to_string())?;
+    fs::write(
+        source.join("Program.cs"),
+        r#"throw new System.InvalidOperationException("missing verified Imre assembly");"#,
+    )
+    .map_err(|error| error.to_string())?;
+
+    let build = Command::new(dotnet)
+        .arg("publish")
+        .arg(project)
+        .args([
+            "--configuration",
+            "Release",
+            "--use-current-runtime",
+            "--disable-build-servers",
+            "-m:1",
+        ])
+        .arg(format!("-p:AssemblyName={name}"))
+        .arg("--output")
+        .arg(&output)
+        .output()
+        .map_err(|error| format!("could not start .NET NativeAOT publish: {error}"))?;
+    if !build.status.success() {
+        return Err(format!(
+            ".NET NativeAOT publish failed ({}):\n{}{}",
+            build.status,
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        ));
+    }
+    let executable = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    fs::copy(output.join(&executable), bundle.join(&executable))
+        .map_err(|error| format!("could not package {executable}: {error}"))?;
     Ok(())
 }

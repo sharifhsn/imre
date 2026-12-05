@@ -703,9 +703,15 @@ impl<'a> Body<'a> {
             Builtin::Split if a.len() == 1 => self.op("Split", &a, flow),
             Builtin::SplitLines if a.len() == 1 => self.op("SplitLines", &a, flow),
             Builtin::Len if a.len() == 1 => self.op("Len", &a, flow),
-            Builtin::SequenceGetInBounds | Builtin::ListGet(_) if a.len() == 2 => {
-                self.get(a[0], a[1], flow)
+            Builtin::SequenceGetInBounds if a.len() == 2 => {
+                // Fixed IR only uses this operation after establishing the index bounds.
+                let ty = self.big_int_type();
+                let receiver = self.load_as(a[0], OBJ);
+                let index = self.load_as(a[1], ty);
+                let node = self.raw("GetInBounds", &[OBJ, ty], OBJ, vec![receiver, index]);
+                self.save(node)
             }
+            Builtin::ListGet(_) if a.len() == 2 => self.get(a[0], a[1], flow),
             _ => {
                 return Err(format!(
                     "unsupported builtin {:?}, {} operands",

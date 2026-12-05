@@ -309,6 +309,19 @@ medians were 136.71 and 84.97 ms. At 810 they were 465.90 and 652.57 ms.
 This points to startup, input loading, and JIT warm-up as the larger
 gap on the standard 81-report run.
 
+
+Phase markers in an instrumented portable build put process launch to managed
+entry at 18.5 ms, the two file loads at 27.2 and 18.9 ms, and the full query
+at 59.3 ms (nine fresh processes on CPU 0). These are diagnostic timings.
+The uninstrumented CLR trace attributed 26.6 thread-ms to completed JIT
+events, including 7.0 ms for tiered compilation of the summary method.
+
+ASCII suffix slices with the default stride now slice the managed string
+directly. The Unicode path retains rune-based slicing. The mixed-report
+paired medians moved from 134.99 to 132.83 ms and from 131.70 to 127.90 ms.
+Sample medians stayed within 0.8 ms. All 258 differential cases and
+`/dev/full` passed.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

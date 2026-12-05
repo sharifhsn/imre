@@ -58,6 +58,10 @@ public static partial class Runtime
     }
     public static object Slice(object source, object? start, object? stop, object? step)
     {
+        if (source is string ascii && stop is null && step is null
+            && start is BigInteger offset && offset.Sign >= 0 && Ascii.IsValid(ascii))
+            return offset >= ascii.Length ? string.Empty : ascii[(int)offset..];
+
         var chars = (source as string)?.EnumerateRunes().ToArray();
         int length = chars?.Length ?? ((IList)source).Count;
         BigInteger stride = step is BigInteger n ? n : BigInteger.One;

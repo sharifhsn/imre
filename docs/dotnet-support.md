@@ -330,6 +330,14 @@ mixed-report medians moved from 128.08 to 122.98 ms and from 135.54 to
 and `/dev/full` passed, along with a probe for short-circuit division,
 loop conditions, and a comparison beyond 64 bits.
 
+
+An invariant-culture Int32 parse now handles short decimal values before
+the existing arbitrary-precision parse. A direct probe matched the prior
+parser at integer boundaries and on strings containing every UTF-16 code
+unit. The larger workload's paired medians moved from 124.42 to 119.19 ms
+and from 129.45 to 122.50 ms. Sample medians moved by less than 0.6 ms.
+All 258 differential cases and `/dev/full` passed.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

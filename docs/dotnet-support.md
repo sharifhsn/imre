@@ -194,6 +194,18 @@ candidate won 22 of 24 pairs. Sample medians changed by less than 0.3 ms.
 A separate run measured 215.30 ms versus 89.22 ms for CPython. All 258
 differential cases and `/dev/full` passed again.
 
+
+Running Cilly's existing optimizer with its deterministic default fuel
+before export verification shaved 512 bytes from the generated DLL.
+Mixed-report medians moved from 201.66 to 193.96 ms and from 212.84 to
+200.01 ms. Sample medians stayed within 0.4 ms. All 258 differential
+cases and `/dev/full` passed.
+
+Two runtime-only packaging experiments passed parity. Disabling tiered
+PGO slowed the mixed report from 205.82 to 233.86 ms. Disabling tiered
+compilation sped up the mixed report from 207.69 to 173.08 ms, but the
+sample slowed from 46.19 to 63.98 ms. The package keeps the CLR defaults.
+
 ## Dependency review
 
 The fork pins the optional `cilly-net` registry package to version `0.1.1`.

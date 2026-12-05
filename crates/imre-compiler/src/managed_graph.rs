@@ -148,6 +148,7 @@ fn emit(
         public_module_full_name: Some("PythonModule".into()),
         pdb_file_name: String::new(),
     };
+    asm.opt(&mut asm.default_fuel());
     let (image, _) = asm
         .verify_for_export()
         .map_err(|e| e.to_string())?

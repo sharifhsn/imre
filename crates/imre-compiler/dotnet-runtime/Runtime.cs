@@ -142,8 +142,12 @@ public static partial class Runtime
     public static object Le(object a, object b) => Boolean((BigInteger)a <= (BigInteger)b);
     public static object Gt(object a, object b) => Boolean((BigInteger)a > (BigInteger)b);
     public static object Ge(object a, object b) => Boolean((BigInteger)a >= (BigInteger)b);
-    private static int Length(object seq) =>
-        seq is string s ? s.EnumerateRunes().Count() : ((ICollection)seq).Count;
+    private static int Length(object seq)
+    {
+        if (seq is not string text)
+            return ((ICollection)seq).Count;
+        return Ascii.IsValid(text) ? text.Length : text.EnumerateRunes().Count();
+    }
     public static long LengthValue(object seq) => Length(seq);
     public static object Len(object seq) => new BigInteger(Length(seq));
     public static object? GetSmallInBounds(object seq, long index) => ((IList)seq)[(int)index];

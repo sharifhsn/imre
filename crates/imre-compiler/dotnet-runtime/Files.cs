@@ -20,6 +20,21 @@ public static partial class Runtime
         return 0;
     }
     public static object? Print(object? value) { Console.WriteLine(Stringify(value)); return null; }
+    public static object Input()
+    {
+        string? line = Console.In.ReadLine();
+        if (line is null) return Fail("EOFError", "EOF when reading a line");
+        return line;
+    }
+    public static object InputPrompt(object? prompt)
+    {
+        if (prompt is not null)
+        {
+            Console.Out.Write(Stringify(prompt));
+            Console.Out.Flush();
+        }
+        return Input();
+    }
     public static object Split(object text)
     {
         var input = (string)text;

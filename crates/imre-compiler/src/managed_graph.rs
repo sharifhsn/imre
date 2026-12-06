@@ -1,8 +1,8 @@
 //! Emit Imre's fixed, checked module graph through the standalone cilly library.
 use crate::ir::{self, Builtin, Expr, ExprKind as E, Statement as S};
 use cilly::{
-    Access, Assembly, BasicBlock, BranchCond, CILNode, CILRoot, ClassRef, Const, DotnetRuntime,
-    Interned, MethodDef, MethodImpl, MethodRef, StaticFieldDesc, Type,
+    Access, Assembly, BasicBlock, BranchCond, CILNode, CILRoot, ClassDef, ClassRef, Const,
+    DotnetRuntime, FieldDesc, Interned, MethodDef, MethodImpl, MethodRef, StaticFieldDesc, Type,
     cilnode::{BinOp, ExtendKind, MethodKind},
     pe_exporter::export::ExportOptions,
 };
@@ -78,6 +78,7 @@ fn emit(
         false,
         [].into(),
     ));
+    let record_classes = emit_record_classes(&mut asm, module, support, runtime, py_int, py_int_list)?;
     let globals: Vec<_> = (0..module.globals.len())
         .map(|i| asm.add_static(OBJ, format!("_global_{i}"), false, owner, None, false))
         .collect();
@@ -91,7 +92,7 @@ fn emit(
     let all_local_types: Vec<_> = all_functions
         .iter()
         .zip(&function_ranges)
-        .map(|(&f, ranges)| managed_local_types(f, ranges, py_int, py_int_list))
+        .map(|(&f, ranges)| managed_local_types(f, ranges, py_int, py_int_list, &record_classes))
         .collect();
     let mut called_internally = vec![false; module.functions.len()];
     for &f in &all_functions {
@@ -158,6 +159,10 @@ fn emit(
                 ir::Type::None => Type::Void,
                 ir::Type::Bool => Type::Bool,
                 ir::Type::ListInt => Type::ClassRef(py_int_list),
+                ir::Type::Class(c) => record_classes
+                    .get(c)
+                    .and_then(Option::as_ref)
+                    .map_or(OBJ, |rec| Type::ClassRef(rec.class_ref)),
                 ir::Type::Int => {
                     if returns_all_small(f, &function_ranges[i]) {
                         I64
@@ -214,6 +219,7 @@ fn emit(
             runtime,
             py_int,
             py_int_list,
+            &record_classes,
             &refs,
             &method_params,
             &method_returns,
@@ -359,11 +365,208 @@ struct StaticValues {
     layouts: HashMap<usize, Interned<StaticFieldDesc>>,
 }
 
+struct RecordClassInfo {
+    class_ref: Interned<ClassRef>,
+    ctor_ref: Interned<MethodRef>,
+    fields: Vec<Interned<FieldDesc>>,
+    field_types: Vec<Type>,
+}
+
+fn emit_record_classes(
+    asm: &mut Assembly,
+    module: &ir::Module,
+    support: Interned<cilly::IString>,
+    runtime: Interned<ClassRef>,
+    py_int: Interned<ClassRef>,
+    py_int_list: Interned<ClassRef>,
+) -> Result<Vec<Option<RecordClassInfo>>> {
+    let class_count = module.class_fields.len();
+    if class_count == 0 {
+        return Ok(Vec::new());
+    }
+    let mut eligible = vec![true; class_count];
+    for c in 0..class_count {
+        if c >= module.class_metadata.len()
+            || module.class_metadata[c].fields.len() != module.class_fields[c].len()
+        {
+            eligible[c] = false;
+            continue;
+        }
+        let subs = module.types.concrete_subclasses(c);
+        if !subs.is_empty() {
+            eligible[c] = false;
+            for &sub in subs.iter() {
+                if let ir::Type::Class(sub_id) = sub
+                    && sub_id < class_count
+                {
+                    eligible[sub_id] = false;
+                }
+            }
+        }
+    }
+    if !eligible.iter().any(|&flag| flag) {
+        return Ok((0..class_count).map(|_| None).collect());
+    }
+
+    let pre_refs: Vec<Option<Interned<ClassRef>>> = (0..class_count)
+        .map(|c| {
+            if eligible[c] {
+                let name = asm.alloc_string(format!("__imre_rec_{c}"));
+                Some(asm.alloc_class_ref(ClassRef::new(name, None, false, [].into())))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let instance_name = asm.alloc_string("Imre.Managed.Instance");
+    let instance_cref =
+        asm.alloc_class_ref(ClassRef::new(instance_name, Some(support), false, [].into()));
+    let instance_ty = Type::ClassRef(instance_cref);
+    // Instance..ctor(string) is called with `call` (`MethodKind::Instance`); `OBJ` as the
+    // implicit receiver slot satisfies cilly's typechecker for any subclass `this`, while PE
+    // export strips `inputs()[0]` for `HASTHIS` signatures.
+    let base_ctor_sig = asm.sig([OBJ, Type::PlatformString], Type::Void);
+    let base_ctor_ref =
+        asm.new_methodref(instance_cref, ".ctor", base_ctor_sig, MethodKind::Instance, []);
+    let base_pop_sig = asm.sig([instance_ty, OBJ], Type::Void);
+    let base_pop_ref = asm.new_methodref(
+        instance_cref,
+        "PopulateFields",
+        base_pop_sig,
+        MethodKind::Virtual,
+        [],
+    );
+    let add_field_sig = asm.sig([OBJ, Type::PlatformString, OBJ], Type::Void);
+    let add_field_ref = asm.new_methodref(
+        instance_cref,
+        "AddField",
+        add_field_sig,
+        MethodKind::Static,
+        [],
+    );
+    let py_int_ty = Type::ClassRef(py_int);
+    let box_int_sig = asm.sig([py_int_ty], OBJ);
+    let box_int_ref = asm.new_methodref(py_int, "Box", box_int_sig, MethodKind::Static, []);
+    let box_bool_sig = asm.sig([Type::Bool], OBJ);
+    let box_bool_ref = asm.new_methodref(runtime, "Boolean", box_bool_sig, MethodKind::Static, []);
+
+    let mut out = Vec::with_capacity(class_count);
+    for c in 0..class_count {
+        let Some(rec_cref) = pre_refs[c] else {
+            out.push(None);
+            continue;
+        };
+        let rec_ty = Type::ClassRef(rec_cref);
+        let ir_fields = &module.class_fields[c];
+        let mut field_types = Vec::with_capacity(ir_fields.len());
+        let mut def_fields = Vec::with_capacity(ir_fields.len());
+        let mut field_descs = Vec::with_capacity(ir_fields.len());
+        for (slot, &ir_ty) in ir_fields.iter().enumerate() {
+            let clr_ty = match ir_ty {
+                ir::Type::Int => py_int_ty,
+                ir::Type::Bool => Type::Bool,
+                ir::Type::ListInt => Type::ClassRef(py_int_list),
+                ir::Type::Class(other) => pre_refs
+                    .get(other)
+                    .copied()
+                    .flatten()
+                    .map_or(OBJ, Type::ClassRef),
+                _ => OBJ,
+            };
+            let fname = asm.alloc_string(format!("_f{slot}"));
+            def_fields.push((clr_ty, fname, None));
+            field_descs.push(asm.alloc_field(FieldDesc::new(rec_cref, fname, clr_ty)));
+            field_types.push(clr_ty);
+        }
+
+        let class_name_interned = asm.alloc_string(format!("__imre_rec_{c}"));
+        let class_def_idx = asm
+            .class_def(ClassDef::new(
+                class_name_interned,
+                false,
+                0,
+                Some(instance_cref),
+                def_fields,
+                vec![],
+                Access::Public,
+                None,
+                None,
+                true,
+            ))
+            .map_err(|e| format!("record class layout error: {e:?}"))?;
+
+        let ctor_sig = asm.sig([rec_ty], Type::Void);
+        let ctor_name = asm.alloc_string(".ctor");
+        let this = asm.alloc_node(CILNode::LdArg(0));
+        let qualified = asm.alloc_string(module.class_metadata[c].qualified_name.clone());
+        let name_node = asm.alloc_node(Const::PlatformString(qualified));
+        let call_base = asm.alloc_root(CILRoot::call(base_ctor_ref, [this, name_node]));
+        let ret = asm.alloc_root(CILRoot::VoidRet);
+        let ctor_def = MethodDef::new(
+            Access::Public,
+            class_def_idx,
+            ctor_name,
+            ctor_sig,
+            MethodKind::Constructor,
+            MethodImpl::MethodBody {
+                blocks: vec![BasicBlock::new(vec![call_base, ret], 0, None)],
+                locals: vec![],
+            },
+            vec![None],
+        );
+        let ctor_ref = asm.new_method(ctor_def).0;
+
+        let pop_sig = asm.sig([rec_ty, OBJ], Type::Void);
+        let pop_name = asm.alloc_string("PopulateFields");
+        let mut pop_roots = Vec::with_capacity(field_descs.len() + 1);
+        for (slot, (&fdesc, &fty)) in field_descs.iter().zip(&field_types).enumerate() {
+            let this = asm.alloc_node(CILNode::LdArg(0));
+            let map = asm.alloc_node(CILNode::LdArg(1));
+            let loaded = asm.ld_field(this, fdesc);
+            let boxed = if fty == py_int_ty {
+                asm.alloc_node(CILNode::call(box_int_ref, [loaded]))
+            } else if fty == Type::Bool {
+                asm.alloc_node(CILNode::call(box_bool_ref, [loaded]))
+            } else {
+                loaded
+            };
+            let py_field_name = asm.alloc_string(module.class_metadata[c].fields[slot].name.clone());
+            let fname_node = asm.alloc_node(Const::PlatformString(py_field_name));
+            pop_roots.push(asm.alloc_root(CILRoot::call(add_field_ref, [map, fname_node, boxed])));
+        }
+        pop_roots.push(asm.alloc_root(CILRoot::VoidRet));
+        let pop_def = MethodDef::new(
+            Access::Public,
+            class_def_idx,
+            pop_name,
+            pop_sig,
+            MethodKind::Virtual,
+            MethodImpl::MethodBody {
+                blocks: vec![BasicBlock::new(pop_roots, 0, None)],
+                locals: vec![],
+            },
+            vec![None, None],
+        )
+        .with_override(base_pop_ref);
+        asm.new_method(pop_def);
+
+        out.push(Some(RecordClassInfo {
+            class_ref: rec_cref,
+            ctor_ref,
+            fields: field_descs,
+            field_types,
+        }));
+    }
+    Ok(out)
+}
+
 fn managed_local_types(
     f: &ir::Function,
     ranges: &crate::ranges::RangeFacts<'_>,
     py_int: Interned<ClassRef>,
     py_int_list: Interned<ClassRef>,
+    record_classes: &[Option<RecordClassInfo>],
 ) -> Vec<Type> {
     f.locals
         .iter()
@@ -373,6 +576,10 @@ fn managed_local_types(
             ir::Type::Int => Type::ClassRef(py_int),
             ir::Type::Bool => Type::Bool,
             ir::Type::ListInt => Type::ClassRef(py_int_list),
+            ir::Type::Class(c) => record_classes
+                .get(c)
+                .and_then(Option::as_ref)
+                .map_or(OBJ, |rec| Type::ClassRef(rec.class_ref)),
             _ => OBJ,
         })
         .collect()
@@ -391,6 +598,7 @@ struct Body<'a> {
     statics: &'a mut StaticValues,
     py_int: Interned<ClassRef>,
     py_int_list: Interned<ClassRef>,
+    record_classes: &'a [Option<RecordClassInfo>],
     ranges: crate::ranges::RangeFacts<'a>,
     locals: Vec<Type>,
     ret_type: Type,
@@ -409,6 +617,7 @@ impl<'a> Body<'a> {
         runtime: Interned<ClassRef>,
         py_int: Interned<ClassRef>,
         py_int_list: Interned<ClassRef>,
+        record_classes: &'a [Option<RecordClassInfo>],
         methods: &'a [Interned<MethodRef>],
         method_params: &'a [Vec<Type>],
         method_returns: &'a [Type],
@@ -450,6 +659,7 @@ impl<'a> Body<'a> {
             statics,
             py_int,
             py_int_list,
+            record_classes,
             ranges,
             locals,
             ret_type,
@@ -495,8 +705,10 @@ impl<'a> Body<'a> {
                 if default_ty == OBJ {
                     let none = self.none();
                     self.store(result_slot, none);
-                } else if default_ty == self.py_int_list_type() {
-                    let null = self.asm.alloc_node(Const::Null(self.py_int_list));
+                } else if let Type::ClassRef(cref) = default_ty
+                    && !self.asm[cref].is_valuetype()
+                {
+                    let null = self.asm.alloc_node(Const::Null(cref));
                     self.store(result_slot, null);
                 } else if default_ty == Type::Bool {
                     let value = self.asm.alloc_node(Const::Bool(false));
@@ -567,6 +779,11 @@ impl<'a> Body<'a> {
             ir::Type::Int => self.py_int_type(),
             ir::Type::Bool => Type::Bool,
             ir::Type::ListInt => self.py_int_list_type(),
+            ir::Type::Class(c) => self
+                .record_classes
+                .get(c)
+                .and_then(Option::as_ref)
+                .map_or(OBJ, |rec| Type::ClassRef(rec.class_ref)),
             _ => OBJ,
         }
     }
@@ -598,8 +815,11 @@ impl<'a> Body<'a> {
         let py_int_list = self.py_int_list_type();
         match (from, to) {
             (Type::PlatformString, OBJ) => value,
-            (from, OBJ) if from == py_int_list => value,
+            (Type::ClassRef(cref), OBJ) if !self.asm[cref].is_valuetype() => value,
             (OBJ, to) if to == py_int_list => self.from_object_py_int_list(value),
+            (OBJ, Type::ClassRef(cref)) if !self.asm[cref].is_valuetype() => {
+                self.asm.checked_cast(value, cref)
+            }
             (Type::Bool, OBJ) => self.raw("Boolean", &[Type::Bool], OBJ, vec![value]),
             (OBJ, Type::Bool) => self.asm.unbox_any(value, Type::Bool),
             (I64, OBJ) => {
@@ -1936,14 +2156,26 @@ impl<'a> Body<'a> {
                 let ir::Type::Class(c) = v.ty else {
                     return Err("constructor without class type".into());
                 };
-                let layout = self.record_layout(c);
-                let record = self.raw("RecordWithLayout", &[OBJ], OBJ, vec![layout]);
-                let record = self.save(record);
-                let record_val = self.temp_value(record);
-                a.insert(0, record_val);
-                let init_result = self.call(*initializer, &a, flow);
-                self.discard(init_result);
-                record_val
+                if let Some(rec) = self.record_classes.get(c).and_then(Option::as_ref) {
+                    let ctor = rec.ctor_ref;
+                    let rec_ty = Type::ClassRef(rec.class_ref);
+                    let record = self.asm.alloc_node(CILNode::call(ctor, []));
+                    let record = self.save_as(record, rec_ty);
+                    let record_val = self.temp_value(record);
+                    a.insert(0, record_val);
+                    let init_result = self.call(*initializer, &a, flow);
+                    self.discard(init_result);
+                    record_val
+                } else {
+                    let layout = self.record_layout(c);
+                    let record = self.raw("RecordWithLayout", &[OBJ], OBJ, vec![layout]);
+                    let record = self.save(record);
+                    let record_val = self.temp_value(record);
+                    a.insert(0, record_val);
+                    let init_result = self.call(*initializer, &a, flow);
+                    self.discard(init_result);
+                    record_val
+                }
             }
             E::Field(obj, idx) if matches!(obj.ty, ir::Type::Tuple(_)) => {
                 let o = self.eval(obj, flow)?;
@@ -1951,17 +2183,35 @@ impl<'a> Body<'a> {
                 self.get(o, i, flow)
             }
             E::Field(obj, idx) => {
-                let (layout, slot) = self.class_field(obj.ty, *idx)?;
-                let o = self.eval(obj, flow)?;
-                let object = self.value_as(o, OBJ);
-                let i32_type = Type::Int(cilly::Int::I32);
-                let value = self.raw(
-                    "FieldAt",
-                    &[OBJ, OBJ, i32_type],
-                    OBJ,
-                    vec![object, layout, slot],
-                );
-                Value::deferred(value, OBJ)
+                let ir::Type::Class(class) = obj.ty else {
+                    return Err(format!("field on {:?}", obj.ty));
+                };
+                if let Some(rec) = self.record_classes.get(class).and_then(Option::as_ref) {
+                    let field = rec.fields[*idx];
+                    let field_ty = rec.field_types[*idx];
+                    let rec_ty = Type::ClassRef(rec.class_ref);
+                    let o = self.eval(obj, flow)?;
+                    let object = self.value_as(o, rec_ty);
+                    let loaded = self.asm.ld_field(object, field);
+                    if small && field_ty == self.py_int_type() {
+                        let unboxed = self.convert(loaded, field_ty, I64);
+                        Value::deferred(unboxed, I64)
+                    } else {
+                        Value::deferred(loaded, field_ty)
+                    }
+                } else {
+                    let (layout, slot) = self.class_field(obj.ty, *idx)?;
+                    let o = self.eval(obj, flow)?;
+                    let object = self.value_as(o, OBJ);
+                    let i32_type = Type::Int(cilly::Int::I32);
+                    let value = self.raw(
+                        "FieldAt",
+                        &[OBJ, OBJ, i32_type],
+                        OBJ,
+                        vec![object, layout, slot],
+                    );
+                    Value::deferred(value, OBJ)
+                }
             }
             E::List(xs) if v.ty == ir::Type::ListInt => {
                 let args = self.eval_operands(xs, flow)?;
@@ -2634,8 +2884,10 @@ impl<'a> Body<'a> {
             if ty == OBJ {
                 let n = self.none();
                 self.store(i as u32, n);
-            } else if ty == self.py_int_list_type() {
-                let n = self.asm.alloc_node(Const::Null(self.py_int_list));
+            } else if let Type::ClassRef(cref) = ty
+                && !self.asm[cref].is_valuetype()
+            {
+                let n = self.asm.alloc_node(Const::Null(cref));
                 self.store(i as u32, n);
             } else if ty == Type::Bool {
                 let value = self.asm.alloc_node(Const::Bool(false));
@@ -2870,9 +3122,11 @@ impl<'a> Body<'a> {
                 }
             }
             S::SetField(obj, f, value) => {
-                let (layout, slot) = self.class_field(obj.ty, f.slot())?;
+                let ir::Type::Class(class) = obj.ty else {
+                    return Err(format!("field on {:?}", obj.ty));
+                };
                 let mut v = self.eval(value, flow)?;
-                // Python evaluates the RHS before the receiver, while SetFieldAt
+                // Python evaluates the RHS before the receiver, while SetField/SetFieldAt
                 // pushes the receiver before the RHS. Materialize a deferred RHS
                 // unless the receiver is a plain local read.
                 let needs_spill = match v.kind {
@@ -2884,60 +3138,103 @@ impl<'a> Body<'a> {
                     v = self.materialize(v);
                 }
                 let o = self.eval(obj, flow)?;
-                let object = self.value_as(o, OBJ);
-                let value = self.value_as(v, OBJ);
-                let i32_type = Type::Int(cilly::Int::I32);
-                let result = self.raw(
-                    "SetFieldAt",
-                    &[OBJ, OBJ, i32_type, OBJ],
-                    OBJ,
-                    vec![object, layout, slot, value],
-                );
-                let pop = self.asm.alloc_root(CILRoot::Pop(result));
-                self.push(pop);
+                if let Some(rec) = self.record_classes.get(class).and_then(Option::as_ref) {
+                    let slot = f.slot();
+                    let field = rec.fields[slot];
+                    let field_ty = rec.field_types[slot];
+                    let rec_ty = Type::ClassRef(rec.class_ref);
+                    let object = self.value_as(o, rec_ty);
+                    let val = self.value_as(v, field_ty);
+                    let root = self.asm.set_field(field, object, val);
+                    self.push(root);
+                } else {
+                    let (layout, slot) = self.class_field(obj.ty, f.slot())?;
+                    let object = self.value_as(o, OBJ);
+                    let value = self.value_as(v, OBJ);
+                    let i32_type = Type::Int(cilly::Int::I32);
+                    let result = self.raw(
+                        "SetFieldAt",
+                        &[OBJ, OBJ, i32_type, OBJ],
+                        OBJ,
+                        vec![object, layout, slot, value],
+                    );
+                    let pop = self.asm.alloc_root(CILRoot::Pop(result));
+                    self.push(pop);
+                }
             }
             S::AugmentField(obj, f, op, rhs) => {
                 let ir::Type::Class(class) = obj.ty else {
                     return Err(format!("augmented field on {:?}", obj.ty));
                 };
-                let field_ty = self.module.class_fields[class][f.slot()];
-                let (layout, slot) = self.class_field(obj.ty, f.slot())?;
-                let o = self.eval(obj, flow)?;
-                let o = self.materialize(o);
-                let object = self.value_as(o, OBJ);
-                let i32_type = Type::Int(cilly::Int::I32);
-                let old_node = self.raw(
-                    "FieldAt",
-                    &[OBJ, OBJ, i32_type],
-                    OBJ,
-                    vec![object, layout, slot],
-                );
-                let mut old = Value::deferred(old_node, OBJ);
-                if !is_inline_expr(rhs) {
-                    old = self.materialize(old);
+                let slot_idx = f.slot();
+                let field_ir_ty = self.module.class_fields[class][slot_idx];
+                if let Some(rec) = self.record_classes.get(class).and_then(Option::as_ref) {
+                    let field = rec.fields[slot_idx];
+                    let field_clr_ty = rec.field_types[slot_idx];
+                    let rec_ty = Type::ClassRef(rec.class_ref);
+                    let o = self.eval(obj, flow)?;
+                    let o = self.materialize(o);
+                    let object = self.value_as(o, rec_ty);
+                    let old_node = self.asm.ld_field(object, field);
+                    let mut old = Value::deferred(old_node, field_clr_ty);
+                    if !is_inline_expr(rhs) {
+                        old = self.materialize(old);
+                    }
+                    let right = self.eval(rhs, flow)?;
+                    let updated = self.binary_op(
+                        *op,
+                        None,
+                        field_ir_ty,
+                        old,
+                        Some(rhs),
+                        rhs.ty,
+                        right,
+                        false,
+                        flow,
+                    )?;
+                    let object = self.value_as(o, rec_ty);
+                    let val = self.value_as(updated, field_clr_ty);
+                    let root = self.asm.set_field(field, object, val);
+                    self.push(root);
+                } else {
+                    let (layout, slot) = self.class_field(obj.ty, slot_idx)?;
+                    let o = self.eval(obj, flow)?;
+                    let o = self.materialize(o);
+                    let object = self.value_as(o, OBJ);
+                    let i32_type = Type::Int(cilly::Int::I32);
+                    let old_node = self.raw(
+                        "FieldAt",
+                        &[OBJ, OBJ, i32_type],
+                        OBJ,
+                        vec![object, layout, slot],
+                    );
+                    let mut old = Value::deferred(old_node, OBJ);
+                    if !is_inline_expr(rhs) {
+                        old = self.materialize(old);
+                    }
+                    let right = self.eval(rhs, flow)?;
+                    let updated = self.binary_op(
+                        *op,
+                        None,
+                        field_ir_ty,
+                        old,
+                        Some(rhs),
+                        rhs.ty,
+                        right,
+                        false,
+                        flow,
+                    )?;
+                    let object = self.value_as(o, OBJ);
+                    let value = self.value_as(updated, OBJ);
+                    let result = self.raw(
+                        "SetFieldAt",
+                        &[OBJ, OBJ, i32_type, OBJ],
+                        OBJ,
+                        vec![object, layout, slot, value],
+                    );
+                    let pop = self.asm.alloc_root(CILRoot::Pop(result));
+                    self.push(pop);
                 }
-                let right = self.eval(rhs, flow)?;
-                let updated = self.binary_op(
-                    *op,
-                    None,
-                    field_ty,
-                    old,
-                    Some(rhs),
-                    rhs.ty,
-                    right,
-                    false,
-                    flow,
-                )?;
-                let object = self.value_as(o, OBJ);
-                let value = self.value_as(updated, OBJ);
-                let result = self.raw(
-                    "SetFieldAt",
-                    &[OBJ, OBJ, i32_type, OBJ],
-                    OBJ,
-                    vec![object, layout, slot, value],
-                );
-                let pop = self.asm.alloc_root(CILRoot::Pop(result));
-                self.push(pop);
             }
             S::Return(x) => {
                 let v = self.eval(x, flow)?;
@@ -3946,6 +4243,10 @@ fn emit_public_wrapper(
             asm.alloc_node(CILNode::call(from_method, [arg]))
         } else if target == Type::Bool {
             asm.unbox_any(arg, Type::Bool)
+        } else if let Type::ClassRef(cref) = target
+            && !asm[cref].is_valuetype()
+        {
+            asm.checked_cast(arg, cref)
         } else {
             arg
         };
@@ -3961,7 +4262,7 @@ fn emit_public_wrapper(
         let call = asm.alloc_node(CILNode::call(impl_ref, call_args));
         let boxed = if impl_ret == OBJ
             || impl_ret == Type::PlatformString
-            || impl_ret == py_int_list_ty
+            || matches!(impl_ret, Type::ClassRef(cref) if !asm[cref].is_valuetype())
         {
             call
         } else if impl_ret == Type::Bool {

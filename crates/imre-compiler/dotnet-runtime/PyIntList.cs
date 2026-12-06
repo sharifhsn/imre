@@ -292,10 +292,9 @@ public sealed class PyIntList : IList, ICollection, IEnumerable
                 ? Runtime.Fail("OverflowError", "cannot fit 'int' into an index-sized integer")
                 : new PyIntList();
         if (n <= 0 || count == 0) return new PyIntList();
-        long total = count * n;
-        if (total > int.MaxValue)
+        if (n > int.MaxValue / count)
             return Runtime.Fail("OverflowError", "cannot fit 'int' into an index-sized integer");
-        int totalLen = (int)total;
+        int totalLen = (int)(count * n);
         if (big is null)
         {
             long[] data = new long[totalLen];

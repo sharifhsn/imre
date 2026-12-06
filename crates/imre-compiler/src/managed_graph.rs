@@ -616,8 +616,19 @@ impl<'a> Body<'a> {
                         .new_methodref(self.py_int, "Box", sig, MethodKind::Static, []);
                 self.asm.alloc_node(CILNode::call(method, [value]))
             }
+            (OBJ, to) if to == py_int => {
+                let sig = self.asm.sig([OBJ], py_int);
+                let method = self.asm.new_methodref(
+                    self.py_int,
+                    "FromObject",
+                    sig,
+                    MethodKind::Static,
+                    [],
+                );
+                self.asm.alloc_node(CILNode::call(method, [value]))
+            }
             (OBJ, I64) => {
-                let value = self.asm.unbox_any(value, py_int);
+                let value = self.convert(value, OBJ, py_int);
                 self.convert(value, py_int, I64)
             }
             (I64, to) if to == py_int => {
@@ -2833,6 +2844,11 @@ impl<'a> Body<'a> {
                     self.get_int_list(tbl, k, false, flow)
                 } else {
                     self.get(tbl, k, flow)
+                };
+                let old = if is_inline_expr(rhs) {
+                    old
+                } else {
+                    self.materialize(old)
                 };
                 let right = self.eval(rhs, flow)?;
                 let updated = self.binary_op(

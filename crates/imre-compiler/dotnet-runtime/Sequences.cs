@@ -211,10 +211,10 @@ public static partial class Runtime
         }
         if (!prevDigit || digitCount == 0)
             return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(text)}");
-        if (digitCount > DefaultIntMaxStrDigits)
-            return Fail("ValueError", $"Exceeds the limit ({DefaultIntMaxStrDigits} digits) for integer string conversion: value has {digitCount} digits; use sys.set_int_max_str_digits() to increase the limit");
         if (nul >= 0)
             return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(text)}");
+        if (digitCount > DefaultIntMaxStrDigits)
+            return Fail("ValueError", $"Exceeds the limit ({DefaultIntMaxStrDigits} digits) for integer string conversion: value has {digitCount} digits; use sys.set_int_max_str_digits() to increase the limit");
 
         string normalized = digits.ToString();
         if (long.TryParse(normalized, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long small))

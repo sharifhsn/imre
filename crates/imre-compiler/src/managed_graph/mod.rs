@@ -26,11 +26,13 @@ mod branch;
 mod builtins;
 mod expr;
 mod records;
+mod spec_i64;
 mod stmt;
 mod text_writes;
 
 use analysis::*;
 use records::{RecordClassInfo, emit_record_classes};
+use spec_i64::*;
 use text_writes::forward_text_writes;
 
 /// Compile a checked file graph to a .NET application image.
@@ -153,6 +155,7 @@ fn emit(
         string_ref,
     };
     let record_classes = emit_record_classes(&mut asm, module, support, runtime, types)?;
+    let fields = RuntimeFields::new(&mut asm, runtime, py_int, py_int_list);
     let globals: Vec<_> = (0..module.globals.len())
         .map(|i| asm.add_static(OBJ, format!("_global_{i}"), false, owner, None, false))
         .collect();
@@ -180,11 +183,19 @@ fn emit(
         });
     }
     let can_fail = analyze_can_fail(module, &all_functions, &function_ranges, &all_local_types);
+    let spec_analysis = analyze_spec_i64(
+        module,
+        &all_functions,
+        &function_ranges,
+        &all_local_types,
+        py_int,
+    );
     let mut declarations = Vec::new();
     let mut refs = Vec::new();
     let mut method_params = Vec::new();
     let mut method_returns = Vec::new();
     let mut method_returns_none = Vec::new();
+    let mut spec_plans: Vec<Option<SpecFunctionInfo>> = Vec::with_capacity(all_functions.len());
     for (i, &f) in all_functions.iter().enumerate() {
         let local_types = &all_local_types[i];
         let def = fixed.declaration_ranges.get(i).and_then(|range| {
@@ -267,10 +278,63 @@ fn emit(
                     None,
                 )
             };
-        refs.push(asm.static_mref(&impl_name, parameter_types.clone(), ret_type));
+        let wrapper_ref = asm.static_mref(&impl_name, parameter_types.clone(), ret_type);
+        let spec_plan = if spec_analysis.eligible[i] {
+            let spec_params: Vec<Type> = f
+                .params
+                .iter()
+                .map(|&slot| {
+                    if f.locals[slot] == ir::Type::Int {
+                        I64
+                    } else {
+                        all_local_types[i][slot]
+                    }
+                })
+                .collect();
+            let spec_ret_val_ty = match f.returns {
+                ir::Type::None => Type::Void,
+                ir::Type::Int => I64,
+                other => managed_ir_type(module, other, types, &record_classes),
+            };
+            let has_deopt = spec_analysis.has_deopt[i];
+            let (spec_method_ret, has_out_result) = if !can_fail[i] && !has_deopt {
+                (spec_ret_val_ty, false)
+            } else if !can_fail[i] && has_deopt {
+                (Type::Bool, !returns_none)
+            } else {
+                (OBJ, !returns_none)
+            };
+            let mut full_spec_params = spec_params.clone();
+            if has_out_result {
+                let out_ty = asm.alloc_type(spec_ret_val_ty);
+                full_spec_params.push(Type::Ref(out_ty));
+            }
+            let spec_ref =
+                asm.static_mref(&format!("__imre_spec_{i}"), full_spec_params, spec_method_ret);
+            let slow_ref = asm.static_mref(
+                &format!("__imre_slow_{i}"),
+                parameter_types.clone(),
+                ret_type,
+            );
+            Some(SpecFunctionInfo {
+                spec_ref,
+                slow_ref,
+                spec_params,
+                spec_ret_val_ty,
+                spec_method_ret,
+                has_out_result,
+                can_fail: can_fail[i],
+                has_deopt,
+                returns_none,
+            })
+        } else {
+            None
+        };
+        refs.push(wrapper_ref);
         method_params.push(parameter_types);
         method_returns.push(ret_type);
         method_returns_none.push(returns_none);
+        spec_plans.push(spec_plan);
         declarations.push((impl_params, impl_access, name, public_wrapper));
     }
     for (i, ((((params, access, name, public_wrapper), &f), ranges), local_types)) in
@@ -281,38 +345,147 @@ fn emit(
             .zip(all_local_types)
             .enumerate()
     {
-        let body = Body::new(
-            &mut asm,
-            module,
-            runtime,
-            types,
-            &record_classes,
-            &refs,
-            &method_params,
-            &method_returns,
-            &can_fail,
-            &method_returns_none,
-            &globals,
-            &mut statics,
-            ranges,
-            local_types,
-            method_returns[i],
-            can_fail[i],
-            method_returns_none[i],
-            function_has_try(f),
-        )
-        .finish(f, access == Access::Public)
-        .map_err(|e| format!("{name}: {e}"))?;
-        let reference = &asm[refs[i]];
-        asm.new_method(MethodDef::new(
-            access,
-            owner,
-            reference.name(),
-            reference.sig(),
-            MethodKind::Static,
-            body,
-            params,
-        ));
+        if let Some(plan) = spec_plans[i].clone() {
+            // 1. Entry-guard dispatch wrapper at `refs[i]` (keeps exact original signature/access).
+            emit_spec_dispatch_wrapper(
+                &mut asm,
+                owner,
+                types,
+                fields,
+                refs[i],
+                access,
+                params,
+                &method_params[i],
+                method_returns[i],
+                &plan,
+            );
+            // 2. Speculative Int64 + raw `long[]` fast body at `plan.spec_ref`.
+            // Same managed local types as the generic body, with `int` locals unboxed to Int64.
+            let spec_locals: Vec<Type> = local_types
+                .iter()
+                .zip(&f.locals)
+                .map(|(&managed, &ty)| if ty == ir::Type::Int { I64 } else { managed })
+                .collect();
+            let spec_ranges = crate::ranges::analyze_functions(std::iter::once(f));
+            let spec_body = Body::new(
+                &mut asm,
+                module,
+                runtime,
+                types,
+                fields,
+                &record_classes,
+                &refs,
+                &method_params,
+                &method_returns,
+                &can_fail,
+                &method_returns_none,
+                &spec_plans,
+                &globals,
+                &mut statics,
+                spec_ranges,
+                spec_locals,
+                plan.spec_method_ret,
+                plan.spec_ret_val_ty,
+                plan.can_fail,
+                plan.returns_none,
+                function_has_try(f),
+                true,
+                plan.has_deopt,
+                plan.has_out_result.then_some(f.params.len() as u32),
+            )
+            .finish(f, false)
+            .map_err(|e| format!("{name} (spec): {e}"))?;
+            let spec_reference = &asm[plan.spec_ref];
+            let spec_param_names =
+                vec![None; f.params.len() + usize::from(plan.has_out_result)];
+            asm.new_method(MethodDef::new(
+                Access::Private,
+                owner,
+                spec_reference.name(),
+                spec_reference.sig(),
+                MethodKind::Static,
+                spec_body,
+                spec_param_names,
+            ));
+            // 3. Cold arbitrary-precision fallback body at `plan.slow_ref`.
+            let slow_body = Body::new(
+                &mut asm,
+                module,
+                runtime,
+                types,
+                fields,
+                &record_classes,
+                &refs,
+                &method_params,
+                &method_returns,
+                &can_fail,
+                &method_returns_none,
+                &spec_plans,
+                &globals,
+                &mut statics,
+                ranges,
+                local_types,
+                method_returns[i],
+                method_returns[i],
+                can_fail[i],
+                method_returns_none[i],
+                function_has_try(f),
+                false,
+                false,
+                None,
+            )
+            .finish(f, access == Access::Public)
+            .map_err(|e| format!("{name}: {e}"))?;
+            let slow_reference = &asm[plan.slow_ref];
+            asm.new_method(MethodDef::new(
+                Access::Private,
+                owner,
+                slow_reference.name(),
+                slow_reference.sig(),
+                MethodKind::Static,
+                slow_body,
+                vec![None; f.params.len()],
+            ));
+        } else {
+            let body = Body::new(
+                &mut asm,
+                module,
+                runtime,
+                types,
+                fields,
+                &record_classes,
+                &refs,
+                &method_params,
+                &method_returns,
+                &can_fail,
+                &method_returns_none,
+                &spec_plans,
+                &globals,
+                &mut statics,
+                ranges,
+                local_types,
+                method_returns[i],
+                method_returns[i],
+                can_fail[i],
+                method_returns_none[i],
+                function_has_try(f),
+                false,
+                false,
+                None,
+            )
+            .finish(f, access == Access::Public)
+            .map_err(|e| format!("{name}: {e}"))?;
+            let reference = &asm[refs[i]];
+            asm.new_method(MethodDef::new(
+                access,
+                owner,
+                reference.name(),
+                reference.sig(),
+                MethodKind::Static,
+                body,
+                params,
+            ));
+        }
         if let Some((public_name, public_params)) = public_wrapper {
             emit_public_wrapper(
                 &mut asm,
@@ -498,14 +671,22 @@ struct Body<'a> {
     method_returns: &'a [Type],
     method_can_fail: &'a [bool],
     method_returns_none: &'a [bool],
+    spec_plans: &'a [Option<SpecFunctionInfo>],
     globals: &'a [Interned<StaticFieldDesc>],
     statics: &'a mut StaticValues,
     types: ManagedTypes,
+    fields: RuntimeFields,
     record_classes: &'a [Option<RecordClassInfo>],
     ranges: crate::ranges::RangeFacts<'a>,
     locals: Vec<Type>,
     ret_type: Type,
+    spec_ret_val_ty: Type,
     can_fail: bool,
+    returns_none: bool,
+    spec_mode: bool,
+    spec_has_deopt: bool,
+    spec_deopt: Option<u32>,
+    spec_out_result_arg: Option<u32>,
     result: Option<Slot>,
     error: Option<Slot>,
     invalid_fail_edge: bool,

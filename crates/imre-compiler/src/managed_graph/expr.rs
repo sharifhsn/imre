@@ -4,14 +4,23 @@ use super::*;
 impl<'a> Body<'a> {
     pub(super) fn eval(&mut self, v: &Expr, flow: Flow) -> Result<Value> {
         let small = self.ranges.integer(v).is_some();
-        self.eval_inner(v.without_location(), flow, small)
+        let mut val = self
+            .eval_inner(v.without_location(), flow, small)
             .map_err(|e| {
                 if let Some(range) = v.written_range() {
                     format!("{e} at {range:?}")
                 } else {
                     e
                 }
-            })
+            })?;
+        if self.spec_mode {
+            if v.ty == ir::Type::Int && val.ty != I64 {
+                val = self.spec_unbox_int(val);
+            } else if v.ty == ir::Type::ListInt && expr_list_needs_small_check(v, self.spec_plans) {
+                val = self.spec_check_int_list(val);
+            }
+        }
+        Ok(val)
     }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_int_divmod(
@@ -123,6 +132,32 @@ impl<'a> Body<'a> {
                 return Value::deferred(result, I64);
             }
             if small || no_min_neg1 {
+                let result = self.raw(
+                    "FloorDivSmallUnchecked",
+                    &[I64, I64],
+                    I64,
+                    vec![a.node, b.node],
+                );
+                return Value::deferred(result, I64);
+            }
+            if self.spec_mode {
+                if a.kind == ValueKind::Deferred {
+                    a = self.materialize(a);
+                }
+                if b.kind == ValueKind::Deferred {
+                    b = self.materialize(b);
+                }
+                let min_val = self.asm.alloc_node(Const::I64(i64::MIN));
+                let is_min = self.asm.alloc_node(CILNode::BinOp(a.node, min_val, BinOp::Eq));
+                let check_b = self.block();
+                let safe = self.block();
+                self.branch(is_min, check_b, safe);
+                self.current = Some(check_b);
+                let neg_one = self.asm.alloc_node(Const::I64(-1));
+                let is_neg_one = self.asm.alloc_node(CILNode::BinOp(b.node, neg_one, BinOp::Eq));
+                let deopt = self.spec_deopt_target();
+                self.branch(is_neg_one, deopt, safe);
+                self.current = Some(safe);
                 let result = self.raw(
                     "FloorDivSmallUnchecked",
                     &[I64, I64],
@@ -249,6 +284,43 @@ impl<'a> Body<'a> {
                 let result = self.asm.alloc_node(CILNode::BinOp(a.node, shift, binop));
                 return Ok(Value::deferred(result, I64));
             }
+            if self.spec_mode {
+                match op {
+                    ir::Binary::Add => {
+                        return Ok(self.spec_checked_add(
+                            a,
+                            const_i64(a_expr),
+                            b,
+                            const_i64(b_expr),
+                        ));
+                    }
+                    ir::Binary::Subtract => {
+                        return Ok(self.spec_checked_sub(a, b, const_i64(b_expr)));
+                    }
+                    ir::Binary::Multiply => {
+                        return Ok(self.spec_checked_mul(
+                            a,
+                            const_i64(a_expr),
+                            b,
+                            const_i64(b_expr),
+                        ));
+                    }
+                    ir::Binary::LeftShift => {
+                        return Ok(self.spec_checked_shl(a, b, const_i64(b_expr), flow));
+                    }
+                    ir::Binary::RightShift => {
+                        if let Some(c) = const_i64(b_expr)
+                            && (0..64).contains(&c)
+                        {
+                            let shift = self.asm.alloc_node(Const::I32(c as i32));
+                            let result =
+                                self.asm.alloc_node(CILNode::BinOp(a.node, shift, BinOp::Shr));
+                            return Ok(Value::deferred(result, I64));
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
         Ok(match op {
             ir::Binary::Add if integers => self.integer_arithmetic("Add", args),
@@ -322,6 +394,9 @@ impl<'a> Body<'a> {
                     let zero = self.asm.alloc_node(Const::I64(0));
                     let result = self.asm.alloc_node(CILNode::BinOp(zero, x.node, BinOp::Sub));
                     return Ok(Value::deferred(result, I64));
+                }
+                if self.spec_mode && x.ty == I64 {
+                    return Ok(self.spec_checked_neg(x));
                 }
                 self.integer_arithmetic("Neg", &[x])
             }

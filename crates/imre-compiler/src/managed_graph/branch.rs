@@ -44,9 +44,7 @@ impl<'a> Body<'a> {
                 );
                 self.asm.alloc_node(CILNode::call(method, [value.node]))
             }
-            ty if ty == self.py_int_list_type() => {
-                self.py_int_list_call("ToBool", &[ty], Type::Bool, vec![value.node])
-            }
+            ty if ty == self.py_int_list_type() => self.inline_int_list_bool(value.node),
             ty if ty == self.obj_list_type() => {
                 self.raw("ListToBool", &[ty], Type::Bool, vec![value.node])
             }
@@ -210,7 +208,7 @@ impl<'a> Body<'a> {
             let spill_prev = match prev.kind {
                 ValueKind::Pure | ValueKind::Temp(_) => false,
                 ValueKind::Local(_) => expr_mutates_local(rhs_expr),
-                ValueKind::Deferred => !last || !is_inline_expr(rhs_expr),
+                ValueKind::Deferred => !last || !self.is_inline_expr_in_mode(rhs_expr),
             };
             if spill_prev {
                 prev = self.materialize(prev);

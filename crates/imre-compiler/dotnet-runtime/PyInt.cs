@@ -10,8 +10,8 @@ namespace Imre.Managed;
 // and `small` is 0. Therefore default(PyInt) is canonical 0.
 public readonly struct PyInt : IEquatable<PyInt>
 {
-    private readonly long small;
-    private readonly object? big;
+    public readonly long small;
+    public readonly object? big;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public PyInt(long value)
@@ -213,6 +213,14 @@ public readonly struct PyInt : IEquatable<PyInt>
                 return new PyInt(r);
         }
         return SubSlow(a, b);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryMulInt64(long a, long b, out long result)
+    {
+        long high = Math.BigMul(a, b, out long low);
+        result = low;
+        return high == (low >> 63);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

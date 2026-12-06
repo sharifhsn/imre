@@ -9,9 +9,9 @@ namespace Imre.Managed;
 // and clears `small` to Array.Empty<long>().
 public sealed partial class PyIntList : IList, ICollection, IEnumerable
 {
-    private long[] small;
-    private PyInt[]? big;
-    private int count;
+    public long[] small;
+    public PyInt[]? big;
+    public int count;
 
     public PyIntList()
     {
@@ -77,6 +77,9 @@ public sealed partial class PyIntList : IList, ICollection, IEnumerable
     public bool IsReadOnly => false;
     public bool IsSynchronized => false;
     public object SyncRoot => this;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsSmall(PyIntList list) => list.big is null;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long Length(PyIntList list) => list.count;

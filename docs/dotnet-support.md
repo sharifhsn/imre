@@ -93,6 +93,9 @@ took 7.5 times as long as CPython and 21 times as long as native Imre.
 Treat startup, per-operation calls and boxing, and field lookups as profiling
 questions. This measurement does not isolate their costs.
 
+These are the first packaged-build measurements. For the current numbers,
+see [Results after the optimization passes](#results-after-the-optimization-passes).
+
 Use the managed and native build commands in [the target guide](dotnet.md),
 then run on Linux:
 
@@ -372,6 +375,35 @@ and concrete list indexing each passed the existing differential suite.
 Separate trials of direct CLR constants, bulk byte validation, inlining
 hints, an ASCII byte cursor, typed record reads, and a hand-written
 short-decimal parser did not consistently reduce paired wall time.
+
+### Results after the optimization passes
+
+The table below is a fresh-process three-engine run at commit
+`44eb3cf1e` on December 6, 2026, on the same Linux x86-64 host as the
+earlier measurements. Times are medians in milliseconds and include
+process startup.
+
+| Workload | CPython 3.14 | Native Imre | Packaged .NET |
+| --- | ---: | ---: | ---: |
+| Telemetry, five pairs | 13.22 | 2.26 | 29.56 |
+| Telemetry, 4,096 pairs and 81 reports | 84.48 | 5.09 | 66.38 |
+| Luhn | 102.02 | 2.25 | 40.97 |
+| Route planner | 41.08 | 4.04 | 60.31 |
+| Base45 | 121.19 | 3.10 | 52.90 |
+| Inventory, dense | 89.23 | 77.94 | 106.84 |
+| Inventory, sparse | 77.40 | 36.99 | 132.47 |
+
+The managed mixed telemetry report went from 644.66 ms in the first
+packaged build to 66.38 ms, and is now faster than CPython on that
+workload, on Luhn and on Base45. Native Imre is faster than the managed
+package on every workload. Later commits on this branch add concrete CLR
+record classes, loop fusion and split-field passes, coalesced writes and
+typed container IL. In paired runs against its parent, the record-class
+change measured 62.68 and 59.79 ms on the mixed report.
+
+At the branch head, built against cilly from GitHub, all 258 telemetry
+differential cases and the `/dev/full` case matched across CPython 3.14,
+native Imre and .NET 11.
 
 ## Dependency review
 

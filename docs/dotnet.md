@@ -12,7 +12,7 @@ Python source and lowers supported operations through the managed adapter.
 ## Build and run telemetry
 
 Use the Rust nightly specified below for the managed compiler build and a
-.NET 10 SDK for packaging. Run the resulting app with a .NET 10 runtime.
+.NET 11 SDK for packaging. Run the resulting app with a .NET 11 runtime.
 The `DOTNET` environment variable can select an SDK executable by path.
 From the root of the fork:
 
@@ -39,7 +39,7 @@ public C# record types and Python source-level debugging are separate work.
 
 ### NativeAOT package
 
-With the .NET 10 SDK and its NativeAOT build prerequisites, choose the
+With the .NET 11 SDK and its NativeAOT build prerequisites, choose the
 experimental `dotnet-aot` target when you want an executable for the
 build host. Imre verifies and emits the same managed assembly, then the
 .NET SDK compiles it ahead of time. The package includes the native

@@ -2,7 +2,7 @@
 
 An experimental ahead-of-time compiler for typed Python, written in Rust.
 
-This fork also has an [opt-in .NET 10 target](docs/dotnet.md) for an
+This fork also has an [opt-in .NET 11 target](docs/dotnet.md) for an
 experimental subset of checked Python programs.
 
 > [!WARNING]

@@ -299,6 +299,7 @@ dependencies = [
 [[package]]
 name = "cilly"
 version = "0.1.1"
+source = "git+https://github.com/sharifhsn/cilly?rev=bc50df5f30078dbe205ce9935ee3379ee0f97205#bc50df5f30078dbe205ce9935ee3379ee0f97205"
 dependencies = [
  "ar",
  "cilly-runtime-profile",
@@ -313,6 +314,7 @@ dependencies = [
 [[package]]
 name = "cilly-runtime-profile"
 version = "0.1.1"
+source = "git+https://github.com/sharifhsn/cilly?rev=bc50df5f30078dbe205ce9935ee3379ee0f97205#bc50df5f30078dbe205ce9935ee3379ee0f97205"
 dependencies = [
  "serde",
 ]

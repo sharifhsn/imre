@@ -52,12 +52,18 @@ pub fn compile_application(
             let mut program = crate::checked_lower_with(graph, cache, err)?;
             if let crate::CheckedProgram::Native(fixed) = &mut program {
                 fixed.prepare_native_sources(graph);
+                crate::loop_fusion::specialize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed loop fusion")?;
+                crate::record_copies::scalarize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed record copy scalarization")?;
                 crate::tuples::scalarize(&mut fixed.ir.0);
                 crate::verify_after(&fixed.ir.0, "managed tuple scalarization")?;
                 crate::digit_sums::specialize(&mut fixed.ir.0);
                 crate::verify_after(&fixed.ir.0, "managed digit reduction fusion")?;
                 forward_text_writes(&mut fixed.ir.0);
                 crate::verify_after(&fixed.ir.0, "managed text write forwarding")?;
+                crate::split_fields::specialize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed split field specialization")?;
                 crate::list_bounds::specialize(&mut fixed.ir.0);
                 crate::verify_after(&fixed.ir.0, "managed list bounds specialization")?;
                 crate::range_specialization::specialize(&mut fixed.ir.0);

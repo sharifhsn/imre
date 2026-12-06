@@ -696,17 +696,20 @@ impl<'a> Body<'a> {
             _ => return Err("unsupported isinstance target".into()),
         })
     }
+    fn py_int_call(&mut self, name: &str, types: &[Type], out: Type, args: Vec<Node>) -> Node {
+        let signature = self.asm.sig(types, out);
+        let method = self
+            .asm
+            .new_methodref(self.py_int, name, signature, MethodKind::Static, []);
+        self.asm.alloc_node(CILNode::call(method, args))
+    }
     fn integer_operator(&mut self, name: &str, args: &[Value], result: Type) -> Node {
         let ty = self.py_int_type();
         let args = args
             .iter()
             .map(|&arg| self.value_as(arg, ty))
             .collect::<Vec<_>>();
-        let signature = self.asm.sig(vec![ty; args.len()], result);
-        let method = self
-            .asm
-            .new_methodref(self.py_int, name, signature, MethodKind::Static, []);
-        self.asm.alloc_node(CILNode::call(method, args))
+        self.py_int_call(name, &vec![ty; args.len()], result, args)
     }
     fn integer_arithmetic(&mut self, name: &str, args: &[Value]) -> Value {
         let ty = self.py_int_type();
@@ -1005,9 +1008,199 @@ impl<'a> Body<'a> {
             })
     }
     #[allow(clippy::too_many_arguments)]
+    fn emit_int_divmod(
+        &mut self,
+        op: ir::Binary,
+        a_expr: Option<&Expr>,
+        mut a: Value,
+        b_expr: Option<&Expr>,
+        mut b: Value,
+        small: bool,
+        flow: Flow,
+    ) -> Value {
+        let py_int = self.py_int_type();
+        let is_mod = matches!(op, ir::Binary::Modulo);
+        let b_const = const_i64(b_expr);
+        let b_range = b_expr.and_then(|e| self.ranges.integer(e));
+        let b_nonzero =
+            b_const.is_some_and(|c| c != 0) || b_range.is_some_and(|r| r.min > 0 || r.max < 0);
+        let b_positive = b_const.is_some_and(|c| c > 0) || b_range.is_some_and(|r| r.min > 0);
+        let a_range = a_expr.and_then(|e| self.ranges.integer(e));
+        let a_nonneg =
+            a_range.is_some_and(|r| r.min >= 0) || const_i64(a_expr).is_some_and(|c| c >= 0);
+        let a_not_min = a_range.is_some() || const_i64(a_expr).is_some_and(|c| c != i64::MIN);
+
+        if let Some(c) = b_const
+            && c > 0
+            && (c & (c - 1)) == 0
+        {
+            self.discard(b);
+            if c == 1 {
+                if is_mod {
+                    self.discard(a);
+                    let zero = self.asm.alloc_node(Const::I64(0));
+                    return Value::pure(zero, I64);
+                }
+                if a.ty == I64 || a.ty == py_int {
+                    return a;
+                }
+                let node = self.value_as(a, py_int);
+                return Value::deferred(node, py_int);
+            }
+            let shift = c.trailing_zeros() as i32;
+            let mask = c - 1;
+            if a.ty == I64 {
+                let result = if is_mod {
+                    let mask_node = self.asm.alloc_node(Const::I64(mask));
+                    self.asm
+                        .alloc_node(CILNode::BinOp(a.node, mask_node, BinOp::And))
+                } else {
+                    let shift_node = self.asm.alloc_node(Const::I32(shift));
+                    self.asm
+                        .alloc_node(CILNode::BinOp(a.node, shift_node, BinOp::Shr))
+                };
+                return Value::deferred(result, I64);
+            }
+            let a_py = self.value_as(a, py_int);
+            return if is_mod {
+                let mask_node = self.asm.alloc_node(Const::I64(mask));
+                let result =
+                    self.py_int_call("ModPow2", &[py_int, I64], I64, vec![a_py, mask_node]);
+                Value::deferred(result, I64)
+            } else {
+                let i32_type = Type::Int(cilly::Int::I32);
+                let shift_node = self.asm.alloc_node(Const::I32(shift));
+                let result = self.py_int_call(
+                    "FloorDivPow2",
+                    &[py_int, i32_type],
+                    py_int,
+                    vec![a_py, shift_node],
+                );
+                Value::deferred(result, py_int)
+            };
+        }
+
+        if a.ty == I64 && b.ty == I64 {
+            if !b_nonzero {
+                if a.kind == ValueKind::Deferred {
+                    a = self.materialize(a);
+                }
+                if b.kind == ValueKind::Deferred {
+                    b = self.materialize(b);
+                }
+                let zero = self.asm.alloc_node(Const::I64(0));
+                let is_zero = self.asm.alloc_node(CILNode::BinOp(b.node, zero, BinOp::Eq));
+                let bad = self.block();
+                let ok = self.block();
+                self.branch(is_zero, bad, ok);
+                self.current = Some(bad);
+                let err = self.raw("ZeroDivision", &[], OBJ, vec![]);
+                self.store(self.error, err);
+                self.jump(flow.fail);
+                self.current = Some(ok);
+            }
+            if a_nonneg && b_positive {
+                let binop = if is_mod { BinOp::Rem } else { BinOp::Div };
+                let result = self.asm.alloc_node(CILNode::BinOp(a.node, b.node, binop));
+                return Value::deferred(result, I64);
+            }
+            let no_min_neg1 = b_positive
+                || b_range.is_some_and(|r| r.max < -1)
+                || b_const.is_some_and(|c| c != -1)
+                || a_not_min;
+            if is_mod {
+                let helper = if no_min_neg1 {
+                    "ModSmallUnchecked"
+                } else {
+                    "ModSmallSafe"
+                };
+                let result = self.raw(helper, &[I64, I64], I64, vec![a.node, b.node]);
+                return Value::deferred(result, I64);
+            }
+            if small || no_min_neg1 {
+                let result = self.raw(
+                    "FloorDivSmallUnchecked",
+                    &[I64, I64],
+                    I64,
+                    vec![a.node, b.node],
+                );
+                return Value::deferred(result, I64);
+            }
+            let result = self.py_int_call(
+                "FloorDivSmallPair",
+                &[I64, I64],
+                py_int,
+                vec![a.node, b.node],
+            );
+            return Value::deferred(result, py_int);
+        }
+
+        if b.ty == I64 {
+            if !b_nonzero {
+                if a.kind == ValueKind::Deferred {
+                    a = self.materialize(a);
+                }
+                if b.kind == ValueKind::Deferred {
+                    b = self.materialize(b);
+                }
+                let zero = self.asm.alloc_node(Const::I64(0));
+                let is_zero = self.asm.alloc_node(CILNode::BinOp(b.node, zero, BinOp::Eq));
+                let bad = self.block();
+                let ok = self.block();
+                self.branch(is_zero, bad, ok);
+                self.current = Some(bad);
+                let err = self.raw("ZeroDivision", &[], OBJ, vec![]);
+                self.store(self.error, err);
+                self.jump(flow.fail);
+                self.current = Some(ok);
+            }
+            let a_py = self.value_as(a, py_int);
+            return if is_mod {
+                let result = self.py_int_call("ModSmall", &[py_int, I64], I64, vec![a_py, b.node]);
+                Value::deferred(result, I64)
+            } else {
+                let result =
+                    self.py_int_call("FloorDivSmall", &[py_int, I64], py_int, vec![a_py, b.node]);
+                Value::deferred(result, py_int)
+            };
+        }
+
+        if !b_nonzero {
+            if a.kind == ValueKind::Deferred {
+                a = self.materialize(a);
+            }
+            if b.ty != py_int {
+                let b_py = self.value_as(b, py_int);
+                let slot = self.save_as(b_py, py_int);
+                b = self.temp_value(slot);
+            } else if b.kind == ValueKind::Deferred {
+                b = self.materialize(b);
+            }
+            let non_zero = self.py_int_call("ToBool", &[py_int], Type::Bool, vec![b.node]);
+            let bad = self.block();
+            let ok = self.block();
+            self.branch(non_zero, ok, bad);
+            self.current = Some(bad);
+            let err = self.raw("ZeroDivision", &[], OBJ, vec![]);
+            self.store(self.error, err);
+            self.jump(flow.fail);
+            self.current = Some(ok);
+        }
+        let a_py = self.value_as(a, py_int);
+        let b_py = self.value_as(b, py_int);
+        let name = if is_mod {
+            "ModNonZero"
+        } else {
+            "FloorDivNonZero"
+        };
+        let result = self.py_int_call(name, &[py_int, py_int], py_int, vec![a_py, b_py]);
+        Value::deferred(result, py_int)
+    }
+    #[allow(clippy::too_many_arguments)]
     fn binary_op(
         &mut self,
         op: ir::Binary,
+        a_expr: Option<&Expr>,
         a_ty: ir::Type,
         a: Value,
         b_expr: Option<&Expr>,
@@ -1018,6 +1211,9 @@ impl<'a> Body<'a> {
     ) -> Result<Value> {
         let integers = a_ty == ir::Type::Int && b_ty == ir::Type::Int;
         let args = &[a, b];
+        if integers && matches!(op, ir::Binary::FloorDivide | ir::Binary::Modulo) {
+            return Ok(self.emit_int_divmod(op, a_expr, a, b_expr, b, small, flow));
+        }
         if integers && a.ty == I64 && b.ty == I64 {
             if let Some(binop) = match op {
                 ir::Binary::Add if small => Some(BinOp::Add),
@@ -1101,7 +1297,17 @@ impl<'a> Body<'a> {
             E::None => Value::pure(self.none(), OBJ),
             E::Binary(op, a_expr, b_expr) => {
                 let [a, b] = self.eval_pair(a_expr, b_expr, flow)?;
-                self.binary_op(*op, a_expr.ty, a, Some(b_expr), b_expr.ty, b, small, flow)?
+                self.binary_op(
+                    *op,
+                    Some(a_expr),
+                    a_expr.ty,
+                    a,
+                    Some(b_expr),
+                    b_expr.ty,
+                    b,
+                    small,
+                    flow,
+                )?
             }
             E::Unary(ast::UnaryOp::USub, x) if x.ty == ir::Type::Int => {
                 let x = self.eval(x, flow)?;
@@ -1594,6 +1800,30 @@ impl<'a> Body<'a> {
         }
         Ok(())
     }
+    fn emit_set_item(&mut self, tbl: Value, idx: Value, val: Value, flow: Flow) {
+        let receiver = self.value_as(tbl, OBJ);
+        let value = self.value_as(val, OBJ);
+        let status = if idx.ty == I64 {
+            self.raw(
+                "SetSmallItem",
+                &[OBJ, I64, OBJ],
+                OBJ,
+                vec![receiver, idx.node, value],
+            )
+        } else if idx.ty == self.py_int_type() {
+            let py_int = self.py_int_type();
+            self.raw(
+                "SetAtItem",
+                &[OBJ, py_int, OBJ],
+                OBJ,
+                vec![receiver, idx.node, value],
+            )
+        } else {
+            let key = self.value_as(idx, OBJ);
+            self.raw("SetItem", &[OBJ, OBJ, OBJ], OBJ, vec![receiver, key, value])
+        };
+        self.checked_null_ok(status, flow);
+    }
     fn stmt(&mut self, s: &S, flow: Flow) -> Result<()> {
         match s {
             S::Position(..) => {}
@@ -1649,9 +1879,7 @@ impl<'a> Body<'a> {
                     let args = self.value_nodes(&[tbl, idx, val]);
                     self.call_void("DictSetVoid", &[OBJ, OBJ, OBJ], args);
                 } else {
-                    let result = self.primitive_values("SetItem", &[tbl, idx, val], OBJ);
-                    let checked = self.checked(result, flow);
-                    self.discard(checked);
+                    self.emit_set_item(tbl, idx, val, flow);
                 }
             }
             S::AugmentItem(table, key, update, rhs) => {
@@ -1703,14 +1931,22 @@ impl<'a> Body<'a> {
                     self.get(tbl, k, flow)
                 };
                 let right = self.eval(rhs, flow)?;
-                let updated =
-                    self.binary_op(op, element_ty, old, Some(rhs), rhs.ty, right, false, flow)?;
+                let updated = self.binary_op(
+                    op,
+                    None,
+                    element_ty,
+                    old,
+                    Some(rhs),
+                    rhs.ty,
+                    right,
+                    false,
+                    flow,
+                )?;
                 if matches!(table.ty, ir::Type::Dict(_)) {
                     let args = self.value_nodes(&[tbl, k, updated]);
                     self.call_void("DictSetVoid", &[OBJ, OBJ, OBJ], args);
                 } else {
-                    let stored = self.op("SetItem", &[tbl, k, updated], flow);
-                    self.discard(stored);
+                    self.emit_set_item(tbl, k, updated, flow);
                 }
             }
             S::SetField(obj, f, value) => {
@@ -1761,8 +1997,17 @@ impl<'a> Body<'a> {
                     old = self.materialize(old);
                 }
                 let right = self.eval(rhs, flow)?;
-                let updated =
-                    self.binary_op(*op, field_ty, old, Some(rhs), rhs.ty, right, false, flow)?;
+                let updated = self.binary_op(
+                    *op,
+                    None,
+                    field_ty,
+                    old,
+                    Some(rhs),
+                    rhs.ty,
+                    right,
+                    false,
+                    flow,
+                )?;
                 let object = self.value_as(o, OBJ);
                 let value = self.value_as(updated, OBJ);
                 let result = self.raw(
@@ -1811,6 +2056,7 @@ impl<'a> Body<'a> {
                 orelse,
             } => {
                 let mut a = self.eval_operands(args, flow)?;
+                let explicit_step = a.len() == 3;
                 if a.len() == 1 {
                     a.insert(0, self.integer("0"));
                 }
@@ -1839,20 +2085,105 @@ impl<'a> Body<'a> {
                 self.store_value(cursor_slot, start);
                 self.store_value(stop_slot, limit);
                 self.store_value(step_slot, increment);
+                let step_sign: Option<i8> = if !explicit_step {
+                    Some(1)
+                } else if let Some(range) = self.ranges.integer(&args[2]) {
+                    if range.min > 0 {
+                        Some(1)
+                    } else if range.max < 0 {
+                        Some(-1)
+                    } else {
+                        None
+                    }
+                } else {
+                    match const_i64(Some(&args[2])) {
+                        Some(v) if v > 0 => Some(1),
+                        Some(v) if v < 0 => Some(-1),
+                        _ => None,
+                    }
+                };
+                let native_i64 = self.ranges.range_cursor(s).is_some()
+                    && self.local_type(cursor_slot) == I64
+                    && self.local_type(stop_slot) == I64
+                    && self.local_type(step_slot) == I64;
                 let head = self.block();
                 let iteration = self.block();
                 let bump = self.block();
                 let exhausted = self.block();
                 let end = self.block();
-                self.jump(head);
+                let pos_slot = if native_i64 {
+                    let pos = if step_sign.is_none() {
+                        let step_node = self.asm.ld_loc(step_slot);
+                        let zero = self.asm.alloc_node(Const::I64(0));
+                        let is_pos = self
+                            .asm
+                            .alloc_node(CILNode::BinOp(step_node, zero, BinOp::Gt));
+                        Some(self.save_as(is_pos, Type::Bool))
+                    } else {
+                        None
+                    };
+                    self.jump(head);
+                    pos
+                } else {
+                    if step_sign.is_none() {
+                        let step_val = self.local_value(step_slot);
+                        let non_zero = self.truth_value(step_val);
+                        let bad_step = self.block();
+                        self.branch(non_zero, head, bad_step);
+                        self.current = Some(bad_step);
+                        let err = self.raw("RangeZeroStep", &[], OBJ, vec![]);
+                        self.store(self.error, err);
+                        self.jump(flow.fail);
+                    } else {
+                        self.jump(head);
+                    }
+                    None
+                };
                 self.current = Some(head);
-                let range_args = [
-                    self.local_value(cursor_slot),
-                    self.local_value(stop_slot),
-                    self.local_value(step_slot),
-                ];
-                let c = self.op("RangeContains", &range_args, flow);
-                self.test_value(c, iteration, exhausted);
+                if native_i64 {
+                    match step_sign {
+                        Some(1) => {
+                            let cur = self.asm.ld_loc(cursor_slot);
+                            let lim = self.asm.ld_loc(stop_slot);
+                            let cond = self.asm.alloc_node(CILNode::BinOp(cur, lim, BinOp::Lt));
+                            self.branch(cond, iteration, exhausted);
+                        }
+                        Some(-1) => {
+                            let cur = self.asm.ld_loc(cursor_slot);
+                            let lim = self.asm.ld_loc(stop_slot);
+                            let cond = self.asm.alloc_node(CILNode::BinOp(cur, lim, BinOp::Gt));
+                            self.branch(cond, iteration, exhausted);
+                        }
+                        _ => {
+                            let check_pos = self.block();
+                            let check_neg = self.block();
+                            let is_pos = self.asm.ld_loc(pos_slot.unwrap());
+                            self.branch(is_pos, check_pos, check_neg);
+                            self.current = Some(check_pos);
+                            let cur = self.asm.ld_loc(cursor_slot);
+                            let lim = self.asm.ld_loc(stop_slot);
+                            let lt = self.asm.alloc_node(CILNode::BinOp(cur, lim, BinOp::Lt));
+                            self.branch(lt, iteration, exhausted);
+                            self.current = Some(check_neg);
+                            let cur = self.asm.ld_loc(cursor_slot);
+                            let lim = self.asm.ld_loc(stop_slot);
+                            let gt = self.asm.alloc_node(CILNode::BinOp(cur, lim, BinOp::Gt));
+                            self.branch(gt, iteration, exhausted);
+                        }
+                    }
+                } else {
+                    let cur = self.local_value(cursor_slot);
+                    let lim = self.local_value(stop_slot);
+                    let cond = match step_sign {
+                        Some(1) => self.integer_operator("Lt", &[cur, lim], Type::Bool),
+                        Some(-1) => self.integer_operator("Gt", &[cur, lim], Type::Bool),
+                        _ => {
+                            let inc = self.local_value(step_slot);
+                            self.integer_operator("RangeHasNext", &[cur, lim, inc], Type::Bool)
+                        }
+                    };
+                    self.branch(cond, iteration, exhausted);
+                }
                 self.current = Some(iteration);
                 self.copy(*target as u32, cursor_slot);
                 self.suite(
@@ -1864,9 +2195,24 @@ impl<'a> Body<'a> {
                 )?;
                 self.jump(bump);
                 self.current = Some(bump);
-                let step_args = [self.local_value(cursor_slot), self.local_value(step_slot)];
-                let sum = self.integer_arithmetic("Add", &step_args);
-                self.store_value(cursor_slot, sum);
+                if native_i64 {
+                    let cur = self.asm.ld_loc(cursor_slot);
+                    let inc = if !explicit_step {
+                        self.asm.alloc_node(Const::I64(1))
+                    } else {
+                        self.asm.ld_loc(step_slot)
+                    };
+                    let sum = self.asm.alloc_node(CILNode::BinOp(cur, inc, BinOp::Add));
+                    self.store(cursor_slot, sum);
+                } else if !explicit_step {
+                    let cur = self.local_value(cursor_slot);
+                    let next = self.integer_arithmetic("Inc", &[cur]);
+                    self.store_value(cursor_slot, next);
+                } else {
+                    let step_args = [self.local_value(cursor_slot), self.local_value(step_slot)];
+                    let sum = self.integer_arithmetic("Add", &step_args);
+                    self.store_value(cursor_slot, sum);
+                }
                 self.jump(head);
                 self.current = Some(exhausted);
                 self.suite(orelse, flow)?;
@@ -2311,6 +2657,24 @@ impl<'a> Body<'a> {
         self.jump(flow.fail);
         self.current = Some(done);
         Ok(())
+    }
+}
+
+fn const_i64(expr: Option<&Expr>) -> Option<i64> {
+    let expr = expr?.without_location();
+    match &expr.kind {
+        E::Int(n) => n.parse::<i64>().ok(),
+        E::Unary(ast::UnaryOp::USub, inner) => {
+            if let E::Int(n) = &inner.without_location().kind {
+                n.parse::<i128>()
+                    .ok()
+                    .and_then(|v| v.checked_neg())
+                    .and_then(|v| i64::try_from(v).ok())
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 

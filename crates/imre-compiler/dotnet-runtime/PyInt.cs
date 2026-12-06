@@ -124,6 +124,86 @@ public readonly struct PyInt : IEquatable<PyInt>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PyInt Inc(PyInt a) =>
+        a.big is null && a.small != long.MaxValue ? new PyInt(a.small + 1) : AddSlow(a, One);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool RangeHasNext(PyInt cursor, PyInt stop, PyInt step) =>
+        step.IsPositive ? Lt(cursor, stop) : Gt(cursor, stop);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PyInt FloorDivPow2(PyInt a, int shift) =>
+        a.big is null ? new PyInt(a.small >> shift) : FloorDivPow2Slow(a, shift);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long ModPow2(PyInt a, long mask) =>
+        a.big is null ? (a.small & mask) : ModPow2Slow(a, mask);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PyInt FloorDivSmall(PyInt a, long y)
+    {
+        if (a.big is null && !(a.small == long.MinValue && y == -1))
+        {
+            long q = a.small / y;
+            long r = a.small % y;
+            if (r != 0 && (r ^ y) < 0) q--;
+            return new PyInt(q);
+        }
+        return FloorDivBig(a, new BigInteger(y));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long ModSmall(PyInt a, long y)
+    {
+        if (a.big is null)
+        {
+            if (y == -1) return 0;
+            long r = a.small % y;
+            return (r != 0 && (r ^ y) < 0) ? r + y : r;
+        }
+        return ModSmallSlow(a, y);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PyInt FloorDivNonZero(PyInt a, PyInt b)
+    {
+        if (a.big is null && b.big is null && !(a.small == long.MinValue && b.small == -1))
+        {
+            long q = a.small / b.small;
+            long r = a.small % b.small;
+            if (r != 0 && (r ^ b.small) < 0) q--;
+            return new PyInt(q);
+        }
+        return FloorDivBig(a, b.ToBigInteger());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PyInt ModNonZero(PyInt a, PyInt b)
+    {
+        if (a.big is null && b.big is null)
+        {
+            if (b.small == -1) return Zero;
+            long r = a.small % b.small;
+            if (r != 0 && (r ^ b.small) < 0) r += b.small;
+            return new PyInt(r);
+        }
+        return ModBig(a, b.ToBigInteger());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PyInt FloorDivSmallPair(long x, long y)
+    {
+        if (!(x == long.MinValue && y == -1))
+        {
+            long q = x / y;
+            long r = x % y;
+            if (r != 0 && (r ^ y) < 0) q--;
+            return new PyInt(q);
+        }
+        return FloorDivBig(new PyInt(x), new BigInteger(y));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static PyInt Sub(PyInt a, PyInt b)
     {
         if (a.big is null && b.big is null)
@@ -243,6 +323,46 @@ public readonly struct PyInt : IEquatable<PyInt>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static PyInt AddSlow(PyInt a, PyInt b) =>
         FromBigInteger(a.ToBigInteger() + b.ToBigInteger());
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PyInt FloorDivPow2Slow(PyInt a, int shift) =>
+        FloorDivBig(a, BigInteger.One << shift);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long ModPow2Slow(PyInt a, long mask)
+    {
+        BigInteger by = new BigInteger(mask) + BigInteger.One;
+        BigInteger r = a.ToBigInteger() % by;
+        if (r.Sign < 0) r += by;
+        return (long)r;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PyInt FloorDivBig(PyInt a, BigInteger y)
+    {
+        BigInteger x = a.ToBigInteger();
+        BigInteger q = BigInteger.DivRem(x, y, out BigInteger r);
+        if (r.Sign != 0 && r.Sign != y.Sign) q--;
+        return FromBigInteger(q);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PyInt ModBig(PyInt a, BigInteger y)
+    {
+        BigInteger x = a.ToBigInteger();
+        BigInteger r = x % y;
+        if (r.Sign != 0 && r.Sign != y.Sign) r += y;
+        return FromBigInteger(r);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long ModSmallSlow(PyInt a, long y)
+    {
+        BigInteger by = new BigInteger(y);
+        BigInteger r = a.ToBigInteger() % by;
+        if (r.Sign != 0 && r.Sign != by.Sign) r += by;
+        return (long)r;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static PyInt SubSlow(PyInt a, PyInt b) =>

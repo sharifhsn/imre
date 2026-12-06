@@ -12,6 +12,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("Files.cs", include_str!("../dotnet-runtime/Files.cs")),
     ("Mappings.cs", include_str!("../dotnet-runtime/Mappings.cs")),
     ("PyInt.cs", include_str!("../dotnet-runtime/PyInt.cs")),
+    ("PyIntList.cs", include_str!("../dotnet-runtime/PyIntList.cs")),
     ("Runtime.cs", include_str!("../dotnet-runtime/Runtime.cs")),
     (
         "Sequences.cs",

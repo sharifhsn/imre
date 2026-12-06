@@ -9,10 +9,29 @@ const RUNTIME: &[(&str, &str)] = &[
         "Imre.Managed.csproj",
         include_str!("../dotnet-runtime/Imre.Managed.csproj"),
     ),
+    ("BytesOps.cs", include_str!("../dotnet-runtime/BytesOps.cs")),
     ("Files.cs", include_str!("../dotnet-runtime/Files.cs")),
+    ("Instance.cs", include_str!("../dotnet-runtime/Instance.cs")),
     ("Mappings.cs", include_str!("../dotnet-runtime/Mappings.cs")),
+    (
+        "PyByteArray.cs",
+        include_str!("../dotnet-runtime/PyByteArray.cs"),
+    ),
+    ("PyDict.cs", include_str!("../dotnet-runtime/PyDict.cs")),
     ("PyInt.cs", include_str!("../dotnet-runtime/PyInt.cs")),
-    ("PyIntList.cs", include_str!("../dotnet-runtime/PyIntList.cs")),
+    (
+        "PyIntList.cs",
+        include_str!("../dotnet-runtime/PyIntList.cs"),
+    ),
+    (
+        "PyIntListSlice.cs",
+        include_str!("../dotnet-runtime/PyIntListSlice.cs"),
+    ),
+    (
+        "PyKeyComparer.cs",
+        include_str!("../dotnet-runtime/PyKeyComparer.cs"),
+    ),
+    ("PySet.cs", include_str!("../dotnet-runtime/PySet.cs")),
     ("Runtime.cs", include_str!("../dotnet-runtime/Runtime.cs")),
     (
         "Sequences.cs",

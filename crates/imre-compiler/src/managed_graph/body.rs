@@ -7,8 +7,7 @@ impl<'a> Body<'a> {
         asm: &'a mut Assembly,
         module: &'a ir::Module,
         runtime: Interned<ClassRef>,
-        py_int: Interned<ClassRef>,
-        py_int_list: Interned<ClassRef>,
+        types: ManagedTypes,
         record_classes: &'a [Option<RecordClassInfo>],
         methods: &'a [Interned<MethodRef>],
         method_params: &'a [Vec<Type>],
@@ -49,8 +48,7 @@ impl<'a> Body<'a> {
             method_returns_none,
             globals,
             statics,
-            py_int,
-            py_int_list,
+            types,
             record_classes,
             ranges,
             locals,
@@ -97,6 +95,9 @@ impl<'a> Body<'a> {
                 if default_ty == OBJ {
                     let none = self.none();
                     self.store(result_slot, none);
+                } else if default_ty == Type::PlatformString {
+                    let null = self.asm.alloc_node(Const::Null(self.types.string_ref));
+                    self.store(result_slot, null);
                 } else if let Type::ClassRef(cref) = default_ty
                     && !self.asm[cref].is_valuetype()
                 {
@@ -158,40 +159,64 @@ impl<'a> Body<'a> {
         s
     }
     pub(super) fn py_int_type(&self) -> Type {
-        Type::ClassRef(self.py_int)
+        Type::ClassRef(self.types.py_int)
     }
     pub(super) fn py_int_list_type(&self) -> Type {
-        Type::ClassRef(self.py_int_list)
+        Type::ClassRef(self.types.py_int_list)
+    }
+    pub(super) fn str_int_map_type(&self) -> Type {
+        Type::ClassRef(self.types.str_int_map)
+    }
+    pub(super) fn py_dict_type(&self) -> Type {
+        Type::ClassRef(self.types.py_dict)
+    }
+    pub(super) fn py_set_type(&self) -> Type {
+        Type::ClassRef(self.types.py_set)
+    }
+    pub(super) fn py_byte_array_type(&self) -> Type {
+        Type::ClassRef(self.types.py_byte_array)
+    }
+    pub(super) fn obj_list_type(&self) -> Type {
+        Type::ClassRef(self.types.obj_list)
+    }
+    pub(super) fn is_str_int_dict(&self, ty: ir::Type) -> bool {
+        is_str_int_dict(self.module, ty)
     }
     pub(super) fn local_type(&self, slot: Slot) -> Type {
         self.locals[slot as usize]
     }
     pub(super) fn value_type(&self, ty: ir::Type) -> Type {
-        match ty {
-            ir::Type::Int => self.py_int_type(),
-            ir::Type::Bool => Type::Bool,
-            ir::Type::ListInt => self.py_int_list_type(),
-            ir::Type::Class(c) => self
-                .record_classes
-                .get(c)
-                .and_then(Option::as_ref)
-                .map_or(OBJ, |rec| Type::ClassRef(rec.class_ref)),
-            _ => OBJ,
-        }
+        managed_ir_type(self.module, ty, self.types, self.record_classes)
     }
     pub(super) fn from_object_py_int(&mut self, value: Node) -> Node {
         let py_int = self.py_int_type();
         let sig = self.asm.sig([OBJ], py_int);
-        let method = self
-            .asm
-            .new_methodref(self.py_int, "FromObject", sig, MethodKind::Static, []);
+        let method = self.asm.new_methodref(
+            self.types.py_int,
+            "FromObject",
+            sig,
+            MethodKind::Static,
+            [],
+        );
         self.asm.alloc_node(CILNode::call(method, [value]))
     }
     pub(super) fn from_object_py_int_list(&mut self, value: Node) -> Node {
         let py_int_list = self.py_int_list_type();
         let sig = self.asm.sig([OBJ], py_int_list);
         let method = self.asm.new_methodref(
-            self.py_int_list,
+            self.types.py_int_list,
+            "FromObject",
+            sig,
+            MethodKind::Static,
+            [],
+        );
+        self.asm.alloc_node(CILNode::call(method, [value]))
+    }
+    pub(super) fn from_object_str_int_map(&mut self, value: Node) -> Node {
+        let str_int_map = self.str_int_map_type();
+        let sig = self.asm.sig([OBJ], str_int_map);
+        let method = self.asm.new_methodref(
+            self.types.str_int_map,
             "FromObject",
             sig,
             MethodKind::Static,
@@ -205,10 +230,16 @@ impl<'a> Body<'a> {
         }
         let py_int = self.py_int_type();
         let py_int_list = self.py_int_list_type();
+        let str_int_map = self.str_int_map_type();
+        let string_cref = self.types.string_ref;
         match (from, to) {
             (Type::PlatformString, OBJ) => value,
+            (OBJ, Type::PlatformString) => self.asm.checked_cast(value, string_cref),
+            (Type::ClassRef(cref), Type::PlatformString) if cref == string_cref => value,
+            (Type::PlatformString, Type::ClassRef(cref)) if cref == string_cref => value,
             (Type::ClassRef(cref), OBJ) if !self.asm[cref].is_valuetype() => value,
             (OBJ, to) if to == py_int_list => self.from_object_py_int_list(value),
+            (OBJ, to) if to == str_int_map => self.from_object_str_int_map(value),
             (OBJ, Type::ClassRef(cref)) if !self.asm[cref].is_valuetype() => {
                 self.asm.checked_cast(value, cref)
             }
@@ -218,20 +249,20 @@ impl<'a> Body<'a> {
                 let sig = self.asm.sig([I64], OBJ);
                 let method =
                     self.asm
-                        .new_methodref(self.py_int, "Box", sig, MethodKind::Static, []);
+                        .new_methodref(self.types.py_int, "Box", sig, MethodKind::Static, []);
                 self.asm.alloc_node(CILNode::call(method, [value]))
             }
             (from, OBJ) if from == py_int => {
                 let sig = self.asm.sig([py_int], OBJ);
                 let method =
                     self.asm
-                        .new_methodref(self.py_int, "Box", sig, MethodKind::Static, []);
+                        .new_methodref(self.types.py_int, "Box", sig, MethodKind::Static, []);
                 self.asm.alloc_node(CILNode::call(method, [value]))
             }
             (OBJ, to) if to == py_int => {
                 let sig = self.asm.sig([OBJ], py_int);
                 let method = self.asm.new_methodref(
-                    self.py_int,
+                    self.types.py_int,
                     "FromObject",
                     sig,
                     MethodKind::Static,
@@ -246,7 +277,7 @@ impl<'a> Body<'a> {
             (I64, to) if to == py_int => {
                 let sig = self.asm.sig([I64], py_int);
                 let method = self.asm.new_methodref(
-                    self.py_int,
+                    self.types.py_int,
                     "FromInt64",
                     sig,
                     MethodKind::Static,
@@ -257,7 +288,7 @@ impl<'a> Body<'a> {
             (from, I64) if from == py_int => {
                 let sig = self.asm.sig([py_int], I64);
                 let method = self.asm.new_methodref(
-                    self.py_int,
+                    self.types.py_int,
                     "ToInt64",
                     sig,
                     MethodKind::Static,
@@ -289,13 +320,7 @@ impl<'a> Body<'a> {
         match value.kind {
             ValueKind::Pure | ValueKind::Temp(_) => value,
             ValueKind::Local(_) | ValueKind::Deferred => {
-                let ty = if value.ty == Type::PlatformString {
-                    OBJ
-                } else {
-                    value.ty
-                };
-                let node = self.convert(value.node, value.ty, ty);
-                let slot = self.save_as(node, ty);
+                let slot = self.save_as(value.node, value.ty);
                 self.temp_value(slot)
             }
         }
@@ -474,7 +499,7 @@ impl<'a> Body<'a> {
             let sig = self.asm.sig([Type::PlatformString], ty);
             let method = self
                 .asm
-                .new_methodref(self.py_int, "Parse", sig, MethodKind::Static, []);
+                .new_methodref(self.types.py_int, "Parse", sig, MethodKind::Static, []);
             let integer = self.asm.alloc_node(CILNode::call(method, [text]));
             let init = self.asm.set_static_field(field, integer);
             self.asm.add_cctor(&[init]);
@@ -511,15 +536,50 @@ impl<'a> Body<'a> {
         let node = self.asm.alloc_node(CILNode::LdStaticField(field));
         Value::pure(node, OBJ)
     }
-    pub(super) fn dict_literal(&mut self, entries: &[ir::DictEntry], flow: Flow) -> Result<Value> {
-        let n = self.raw("NewDict", &[], OBJ, vec![]);
-        let dict = self.save(n);
+    pub(super) fn dict_literal(
+        &mut self,
+        entries: &[ir::DictEntry],
+        ty: ir::Type,
+        flow: Flow,
+    ) -> Result<Value> {
+        if self.is_str_int_dict(ty) {
+            let sim_ty = self.str_int_map_type();
+            let has_spread = entries.iter().any(|e| e.key.is_none());
+            let n = if entries.is_empty() || has_spread {
+                self.str_int_map_call("New", &[], sim_ty, vec![])
+            } else {
+                let i32_type = Type::Int(cilly::Int::I32);
+                let cap = self.asm.alloc_node(Const::I32(entries.len() as i32));
+                self.str_int_map_call("WithCapacity", &[i32_type], sim_ty, vec![cap])
+            };
+            let map = self.save_as(n, sim_ty);
+            let map_val = self.temp_value(map);
+            for entry in entries {
+                if let Some(key) = &entry.key {
+                    let [k, v] = self.eval_pair(key, &entry.value, flow)?;
+                    self.emit_str_int_set(map_val, k, v);
+                } else {
+                    let mapping = self.eval(&entry.value, flow)?;
+                    let src = self.value_as(mapping, OBJ);
+                    self.str_int_map_call_void("UpdateObj", &[sim_ty, OBJ], vec![map_val.node, src]);
+                }
+            }
+            return Ok(map_val);
+        }
+        let py_dict = self.py_dict_type();
+        let n = self.py_dict_call("New", &[], py_dict, vec![]);
+        let dict = self.save_as(n, py_dict);
         let dict_val = self.temp_value(dict);
         for entry in entries {
             if let Some(key) = &entry.key {
                 let [k, v] = self.eval_pair(key, &entry.value, flow)?;
-                let args = self.value_nodes(&[dict_val, k, v]);
-                self.call_void("DictSetVoid", &[OBJ, OBJ, OBJ], args);
+                let k_obj = self.value_as(k, OBJ);
+                let v_obj = self.value_as(v, OBJ);
+                self.py_dict_call_void(
+                    "SetObj",
+                    &[py_dict, OBJ, OBJ],
+                    vec![dict_val.node, k_obj, v_obj],
+                );
             } else {
                 let mapping = self.eval(&entry.value, flow)?;
                 let update = self.primitive_values("DictUpdate", &[dict_val, mapping], OBJ);
@@ -530,8 +590,9 @@ impl<'a> Body<'a> {
         Ok(dict_val)
     }
     pub(super) fn set_literal(&mut self, values: &[Expr], flow: Flow) -> Result<Value> {
-        let n = self.raw("NewSet", &[], OBJ, vec![]);
-        let set = self.save(n);
+        let py_set = self.py_set_type();
+        let n = self.py_set_call("New", &[], py_set, vec![]);
+        let set = self.save_as(n, py_set);
         let set_val = self.temp_value(set);
         for item in values {
             if let Some(spread) = item.spread_operand() {
@@ -541,9 +602,8 @@ impl<'a> Body<'a> {
                 self.push(pop);
             } else {
                 let elem = self.eval(item, flow)?;
-                let add = self.primitive_values("SetAdd", &[set_val, elem], OBJ);
-                let pop = self.asm.alloc_root(CILRoot::Pop(add));
-                self.push(pop);
+                let elem_obj = self.value_as(elem, OBJ);
+                self.py_set_call_void("AddItem", &[py_set, OBJ], vec![set_val.node, elem_obj]);
             }
         }
         Ok(set_val)
@@ -584,23 +644,234 @@ impl<'a> Body<'a> {
         let signature = self.asm.sig(types, out);
         let method = self
             .asm
-            .new_methodref(self.py_int, name, signature, MethodKind::Static, []);
+            .new_methodref(self.types.py_int, name, signature, MethodKind::Static, []);
         self.asm.alloc_node(CILNode::call(method, args))
     }
     pub(super) fn py_int_list_call(&mut self, name: &str, types: &[Type], out: Type, args: Vec<Node>) -> Node {
         let signature = self.asm.sig(types, out);
-        let method =
-            self.asm
-                .new_methodref(self.py_int_list, name, signature, MethodKind::Static, []);
+        let method = self.asm.new_methodref(
+            self.types.py_int_list,
+            name,
+            signature,
+            MethodKind::Static,
+            [],
+        );
         self.asm.alloc_node(CILNode::call(method, args))
     }
     pub(super) fn py_int_list_call_void(&mut self, name: &str, types: &[Type], args: Vec<Node>) {
         let signature = self.asm.sig(types, Type::Void);
-        let method =
-            self.asm
-                .new_methodref(self.py_int_list, name, signature, MethodKind::Static, []);
+        let method = self.asm.new_methodref(
+            self.types.py_int_list,
+            name,
+            signature,
+            MethodKind::Static,
+            [],
+        );
         let call = self.asm.alloc_root(CILRoot::call(method, args));
         self.push(call);
+    }
+    pub(super) fn str_int_map_call(&mut self, name: &str, types: &[Type], out: Type, args: Vec<Node>) -> Node {
+        let signature = self.asm.sig(types, out);
+        let method = self.asm.new_methodref(
+            self.types.str_int_map,
+            name,
+            signature,
+            MethodKind::Static,
+            [],
+        );
+        self.asm.alloc_node(CILNode::call(method, args))
+    }
+    pub(super) fn str_int_map_call_void(&mut self, name: &str, types: &[Type], args: Vec<Node>) {
+        let signature = self.asm.sig(types, Type::Void);
+        let method = self.asm.new_methodref(
+            self.types.str_int_map,
+            name,
+            signature,
+            MethodKind::Static,
+            [],
+        );
+        let call = self.asm.alloc_root(CILRoot::call(method, args));
+        self.push(call);
+    }
+    pub(super) fn py_dict_call(&mut self, name: &str, types: &[Type], out: Type, args: Vec<Node>) -> Node {
+        let signature = self.asm.sig(types, out);
+        let method = self
+            .asm
+            .new_methodref(self.types.py_dict, name, signature, MethodKind::Static, []);
+        self.asm.alloc_node(CILNode::call(method, args))
+    }
+    pub(super) fn py_dict_call_void(&mut self, name: &str, types: &[Type], args: Vec<Node>) {
+        let signature = self.asm.sig(types, Type::Void);
+        let method = self
+            .asm
+            .new_methodref(self.types.py_dict, name, signature, MethodKind::Static, []);
+        let call = self.asm.alloc_root(CILRoot::call(method, args));
+        self.push(call);
+    }
+    pub(super) fn py_set_call(&mut self, name: &str, types: &[Type], out: Type, args: Vec<Node>) -> Node {
+        let signature = self.asm.sig(types, out);
+        let method = self
+            .asm
+            .new_methodref(self.types.py_set, name, signature, MethodKind::Static, []);
+        self.asm.alloc_node(CILNode::call(method, args))
+    }
+    pub(super) fn py_set_call_void(&mut self, name: &str, types: &[Type], args: Vec<Node>) {
+        let signature = self.asm.sig(types, Type::Void);
+        let method = self
+            .asm
+            .new_methodref(self.types.py_set, name, signature, MethodKind::Static, []);
+        let call = self.asm.alloc_root(CILRoot::call(method, args));
+        self.push(call);
+    }
+    pub(super) fn py_byte_array_call(&mut self, name: &str, types: &[Type], out: Type, args: Vec<Node>) -> Node {
+        let signature = self.asm.sig(types, out);
+        let method = self.asm.new_methodref(
+            self.types.py_byte_array,
+            name,
+            signature,
+            MethodKind::Static,
+            [],
+        );
+        self.asm.alloc_node(CILNode::call(method, args))
+    }
+    pub(super) fn py_byte_array_call_void(&mut self, name: &str, types: &[Type], args: Vec<Node>) {
+        let signature = self.asm.sig(types, Type::Void);
+        let method = self.asm.new_methodref(
+            self.types.py_byte_array,
+            name,
+            signature,
+            MethodKind::Static,
+            [],
+        );
+        let call = self.asm.alloc_root(CILRoot::call(method, args));
+        self.push(call);
+    }
+    pub(super) fn ensure_reusable_str_int_map(&mut self, receiver: Value) -> Value {
+        let sim_ty = self.str_int_map_type();
+        if receiver.ty == sim_ty {
+            if receiver.kind == ValueKind::Deferred {
+                self.materialize(receiver)
+            } else {
+                receiver
+            }
+        } else {
+            let converted = self.value_as(receiver, sim_ty);
+            let slot = self.save_as(converted, sim_ty);
+            self.temp_value(slot)
+        }
+    }
+    pub(super) fn emit_str_int_set(&mut self, tbl: Value, key: Value, val: Value) {
+        let sim_ty = self.str_int_map_type();
+        let map = self.value_as(tbl, sim_ty);
+        let key_str = self.value_as(key, Type::PlatformString);
+        if val.ty == I64 {
+            self.str_int_map_call_void(
+                "SetInt64",
+                &[sim_ty, Type::PlatformString, I64],
+                vec![map, key_str, val.node],
+            );
+        } else {
+            let py_int = self.py_int_type();
+            let v = self.value_as(val, py_int);
+            self.str_int_map_call_void(
+                "SetPyInt",
+                &[sim_ty, Type::PlatformString, py_int],
+                vec![map, key_str, v],
+            );
+        }
+    }
+    pub(super) fn get_str_int_map(
+        &mut self,
+        receiver: Value,
+        key: Value,
+        small: bool,
+        flow: Flow,
+    ) -> Value {
+        let sim_ty = self.str_int_map_type();
+        let py_int = self.py_int_type();
+        let i32_type = Type::Int(cilly::Int::I32);
+        let map = self.ensure_reusable_str_int_map(receiver);
+        let key_str_val = if key.ty == Type::PlatformString && key.kind != ValueKind::Deferred {
+            key
+        } else {
+            let s = self.value_as(key, Type::PlatformString);
+            let slot = self.save_as(s, Type::PlatformString);
+            self.temp_value(slot)
+        };
+        let found = self.str_int_map_call(
+            "FindIndex",
+            &[sim_ty, Type::PlatformString],
+            i32_type,
+            vec![map.node, key_str_val.node],
+        );
+        let idx_slot = self.save_as(found, i32_type);
+        let idx_node = self.asm.ld_loc(idx_slot);
+        let zero = self.asm.alloc_node(Const::I32(0));
+        let missing = self.asm.alloc_node(CILNode::BinOp(idx_node, zero, BinOp::Lt));
+        let bad = self.block();
+        let ok = self.block();
+        self.branch(missing, bad, ok);
+        self.current = Some(bad);
+        let err = self.str_int_map_call(
+            "KeyError",
+            &[Type::PlatformString],
+            OBJ,
+            vec![key_str_val.node],
+        );
+        self.fail_with(err, flow);
+        self.current = Some(ok);
+        let idx_ok = self.asm.ld_loc(idx_slot);
+        if small {
+            let node = self.str_int_map_call(
+                "GetValueAtInt64",
+                &[sim_ty, i32_type],
+                I64,
+                vec![map.node, idx_ok],
+            );
+            Value::deferred(node, I64)
+        } else {
+            let node = self.str_int_map_call(
+                "GetValueAtPyInt",
+                &[sim_ty, i32_type],
+                py_int,
+                vec![map.node, idx_ok],
+            );
+            Value::deferred(node, py_int)
+        }
+    }
+    pub(super) fn emit_dict_contains(&mut self, dict_ty: ir::Type, key: Value, dict: Value) -> Node {
+        let sim_ty = self.str_int_map_type();
+        let py_dict = self.py_dict_type();
+        if dict.ty == sim_ty || self.is_str_int_dict(dict_ty) {
+            if key.ty == Type::PlatformString {
+                let map = self.value_as(dict, sim_ty);
+                return self.str_int_map_call(
+                    "ContainsKeyStr",
+                    &[sim_ty, Type::PlatformString],
+                    Type::Bool,
+                    vec![map, key.node],
+                );
+            }
+        } else if dict.ty == py_dict {
+            let key_obj = self.value_as(key, OBJ);
+            return self.py_dict_call(
+                "ContainsKeyObj",
+                &[py_dict, OBJ],
+                Type::Bool,
+                vec![dict.node, key_obj],
+            );
+        }
+        self.primitive_values("DictContainsValue", &[key, dict], Type::Bool)
+    }
+    pub(super) fn emit_set_contains(&mut self, set_ty: ir::Type, key: Value, set: Value) -> Node {
+        let py_set = self.py_set_type();
+        if set.ty == py_set || matches!(set_ty, ir::Type::Set(_)) {
+            let s = self.value_as(set, py_set);
+            let k = self.value_as(key, OBJ);
+            self.py_set_call("ContainsItem", &[py_set, OBJ], Type::Bool, vec![s, k])
+        } else {
+            self.primitive_values("SetContainsValue", &[key, set], Type::Bool)
+        }
     }
     pub(super) fn ensure_reusable_int_list(&mut self, receiver: Value) -> Value {
         let py_int_list = self.py_int_list_type();
@@ -693,6 +964,22 @@ impl<'a> Body<'a> {
         if receiver.ty == self.py_int_list_type() {
             return self.get_int_list(receiver, index, false, flow);
         }
+        if receiver.ty == self.obj_list_type() {
+            let list_ty = self.obj_list_type();
+            let value = if index.ty == I64 {
+                self.raw(
+                    "ListGetSmallAt",
+                    &[list_ty, I64],
+                    OBJ,
+                    vec![receiver.node, index.node],
+                )
+            } else {
+                let ty = self.py_int_type();
+                let index = self.value_as(index, ty);
+                self.raw("ListGetAt", &[list_ty, ty], OBJ, vec![receiver.node, index])
+            };
+            return self.checked(value, flow);
+        }
         let receiver = self.value_as(receiver, OBJ);
         let value = if index.ty == I64 {
             self.raw("GetSmallAt", &[OBJ, I64], OBJ, vec![receiver, index.node])
@@ -777,13 +1064,19 @@ impl<'a> Body<'a> {
         Ok([first, second])
     }
     pub(super) fn list(&mut self, args: &[Value]) -> Value {
-        let n = self.raw("NewList", &[], OBJ, vec![]);
-        let list = self.save(n);
+        let list_ty = self.obj_list_type();
+        if args.is_empty() {
+            let n = self.raw("ListNew", &[], list_ty, vec![]);
+            return Value::deferred(n, list_ty);
+        }
+        let i32_type = Type::Int(cilly::Int::I32);
+        let cap = self.asm.alloc_node(Const::I32(args.len() as i32));
+        let n = self.raw("ListWithCapacity", &[i32_type], list_ty, vec![cap]);
+        let list = self.save_as(n, list_ty);
         let list_val = self.temp_value(list);
         for &arg in args {
-            let append = self.primitive_values("Append", &[list_val, arg], OBJ);
-            let pop = self.asm.alloc_root(CILRoot::Pop(append));
-            self.push(pop);
+            let elem = self.value_as(arg, OBJ);
+            self.call_void("ListAppend", &[list_ty, OBJ], vec![list_val.node, elem]);
         }
         list_val
     }

@@ -49,6 +49,89 @@ public static partial class Runtime
         return null;
     }
     public static object NewList() => new List<object?>();
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static List<object?> ListNew() => new();
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static List<object?> ListWithCapacity(int capacity) => new(capacity);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long ListLength(List<object?> list) => list.Count;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool ListToBool(List<object?> list) => list.Count != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void ListAppend(List<object?> list, object? item) => list.Add(item);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void ListExtend(List<object?> dst, List<object?> src) => dst.AddRange(src);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? ListGetInBounds(List<object?> list, long index) => list[(int)index];
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? ListGetInBoundsPyInt(List<object?> list, PyInt index) => list[(int)PyInt.ToInt64(index)];
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? ListGetSmallAt(List<object?> list, long idx)
+    {
+        int count = list.Count;
+        if (idx < 0) idx += count;
+        if ((ulong)idx >= (ulong)count)
+            return Fail("IndexError", "list index out of range");
+        return list[(int)idx];
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? ListGetAt(List<object?> list, PyInt idx) =>
+        idx.TryGetInt64(out long smallIdx)
+            ? ListGetSmallAt(list, smallIdx)
+            : Fail("IndexError", "list index out of range");
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? ListSetSmallItem(List<object?> list, long idx, object? value)
+    {
+        int count = list.Count;
+        if (idx < 0) idx += count;
+        if ((ulong)idx >= (ulong)count)
+            return Fail("IndexError", "list assignment index out of range");
+        list[(int)idx] = value;
+        return null;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? ListSetAtItem(List<object?> list, PyInt idx, object? value) =>
+        idx.TryGetInt64(out long smallIdx)
+            ? ListSetSmallItem(list, smallIdx, value)
+            : Fail("IndexError", "list assignment index out of range");
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? ListPop(List<object?> list)
+    {
+        if (list.Count == 0) return Fail("IndexError", "pop from empty list");
+        int last = list.Count - 1;
+        object? item = list[last];
+        list.RemoveAt(last);
+        return item;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long BytesLength(object bytes) => ((byte[])bytes).Length;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long BytesGetInBounds(object bytes, long index) => ((byte[])bytes)[(int)index];
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int BytesGetSmallAt(object bytes, long idx)
+    {
+        byte[] arr = (byte[])bytes;
+        int len = arr.Length;
+        if (idx < 0) idx += len;
+        return (ulong)idx < (ulong)len ? arr[(int)idx] : -1;
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static object BytesIndexOutOfRange() => Fail("IndexError", "index out of range");
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long StrLength(string text) =>
+        Ascii.IsValid(text) ? text.Length : StrLengthUnicode(text);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long StrLengthUnicode(string text)
+    {
+        long count = 0;
+        foreach (var _ in text.EnumerateRunes())
+            count++;
+        return count;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool StrToBool(string text) => text.Length != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool StrEq(string a, string b) => string.Equals(a, b, StringComparison.Ordinal);
     public static object? Append(object list, object? item)
     {
         if (list is List<object?> concrete)
@@ -127,6 +210,11 @@ public static partial class Runtime
             concrete[(int)idx] = value;
             return null;
         }
+        if (receiver is StrIntMap sim)
+        {
+            sim.SetBoxed(key, value);
+            return null;
+        }
         if (receiver is PyDict pyDict)
         {
             pyDict.Set(key, value);
@@ -181,7 +269,7 @@ public static partial class Runtime
     public static bool IsBoolValue(object? value) => value is bool;
     public static bool IsNoneValue(object? value) => value is null;
     public static bool IsListValue(object? value) => value is List<object?> or PyIntList;
-    public static bool IsDictValue(object? value) => value is PyDict or IDictionary;
+    public static bool IsDictValue(object? value) => value is StrIntMap or PyDict or IDictionary;
     public static bool IsSetValue(object? value) => value is PySet;
     public static object Reraise(object error) => new Failure((ExceptionValue)error);
     public static object ErrorOf(object failure) => ((Failure)failure).Error;
@@ -217,7 +305,7 @@ public static partial class Runtime
     internal static Failure Fail(string kind, string message) => new(new ExceptionValue(kind,message));
     public static bool Truth(object? x) => x switch {
         null => false, bool b => b, PyInt i => i.IsNonZero, string s => s.Length != 0,
-        byte[] bytes => bytes.Length != 0, PyDict dict => dict.Count != 0, PySet set => set.Count != 0,
+        byte[] bytes => bytes.Length != 0, StrIntMap sim => sim.Count != 0, PyDict dict => dict.Count != 0, PySet set => set.Count != 0,
         PyByteArray ba => ba.Count != 0, PyIntList il => il.Count != 0, ICollection a => a.Count != 0, _ => TruthOther(x)
     };
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -438,8 +526,10 @@ public static partial class Runtime
         }
         if (a is PySet setA)
             return b is PySet setB && setA.SetEquals(setB);
+        if (a is StrIntMap simA)
+            return b is StrIntMap simB ? simA.MapEquals(simB) : b is PyDict dictB && simA.DictEquals(dictB);
         if (a is PyDict dictA)
-            return b is PyDict dictB && dictA.DictEquals(dictB);
+            return b is PyDict dictB ? dictA.DictEquals(dictB) : b is StrIntMap simB && simB.DictEquals(dictA);
         if (a is PyIntList listA)
             return listA.ListEquals(b);
         if (b is PyIntList listB)
@@ -467,6 +557,7 @@ public static partial class Runtime
         if (seq is List<object?> list) return list.Count;
         if (seq is string text)
             return Ascii.IsValid(text) ? text.Length : text.EnumerateRunes().Count();
+        if (seq is StrIntMap sim) return sim.Count;
         if (seq is PyDict dict) return dict.Count;
         if (seq is PySet set) return set.Count;
         if (seq is PyByteArray ba) return ba.Count;

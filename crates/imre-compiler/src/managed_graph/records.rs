@@ -13,8 +13,7 @@ pub(super) fn emit_record_classes(
     module: &ir::Module,
     support: Interned<cilly::IString>,
     runtime: Interned<ClassRef>,
-    py_int: Interned<ClassRef>,
-    py_int_list: Interned<ClassRef>,
+    types: ManagedTypes,
 ) -> Result<Vec<Option<RecordClassInfo>>> {
     let class_count = module.class_fields.len();
     if class_count == 0 {
@@ -81,9 +80,9 @@ pub(super) fn emit_record_classes(
         MethodKind::Static,
         [],
     );
-    let py_int_ty = Type::ClassRef(py_int);
+    let py_int_ty = Type::ClassRef(types.py_int);
     let box_int_sig = asm.sig([py_int_ty], OBJ);
-    let box_int_ref = asm.new_methodref(py_int, "Box", box_int_sig, MethodKind::Static, []);
+    let box_int_ref = asm.new_methodref(types.py_int, "Box", box_int_sig, MethodKind::Static, []);
     let box_bool_sig = asm.sig([Type::Bool], OBJ);
     let box_bool_ref = asm.new_methodref(runtime, "Boolean", box_bool_sig, MethodKind::Static, []);
 
@@ -102,7 +101,15 @@ pub(super) fn emit_record_classes(
             let clr_ty = match ir_ty {
                 ir::Type::Int => py_int_ty,
                 ir::Type::Bool => Type::Bool,
-                ir::Type::ListInt => Type::ClassRef(py_int_list),
+                ir::Type::Str => Type::PlatformString,
+                ir::Type::ListInt => Type::ClassRef(types.py_int_list),
+                ir::Type::List(_) | ir::Type::Tuple(_) => Type::ClassRef(types.obj_list),
+                ir::Type::Dict(_) if is_str_int_dict(module, ir_ty) => {
+                    Type::ClassRef(types.str_int_map)
+                }
+                ir::Type::Dict(_) => Type::ClassRef(types.py_dict),
+                ir::Type::Set(_) => Type::ClassRef(types.py_set),
+                ir::Type::ByteArray => Type::ClassRef(types.py_byte_array),
                 ir::Type::Class(other) => pre_refs
                     .get(other)
                     .copied()

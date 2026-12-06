@@ -13,6 +13,25 @@ public sealed class PySet : ICollection, IEnumerable
     public PySet() => items = new HashSet<object>(PyKeyComparer.Instance);
     public PySet(int capacity) => items = new HashSet<object>(capacity, PyKeyComparer.Instance);
 
+    public static PySet New() => new();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long Length(PySet set) => set.items.Count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool ToBool(PySet set) => set.items.Count != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void AddItem(PySet set, object? item) => set.Add(item);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void DiscardItem(PySet set, object? item) => set.Discard(item);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool ContainsItem(PySet set, object? item) => set.Contains(item);
+
+    public static object Iter(PySet set) => new PySetIterator(set);
+
     public int Count => items.Count;
     internal int Version => version;
     public bool IsSynchronized => false;
@@ -68,6 +87,11 @@ public sealed class PySet : ICollection, IEnumerable
         if (source is PyDict dict)
         {
             dict.CopyKeysTo(this);
+            return;
+        }
+        if (source is StrIntMap sim)
+        {
+            sim.CopyKeysTo(this);
             return;
         }
         if (source is string text)

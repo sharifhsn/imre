@@ -28,6 +28,22 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static object? DenormalizeKey(object key) => PyKeyComparer.Denormalize(key);
 
+    public static PyDict New() => new();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long Length(PyDict dict) => dict.entries.Count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool ToBool(PyDict dict) => dict.entries.Count != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void SetObj(PyDict dict, object? key, object? value) => dict.Set(key, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool ContainsKeyObj(PyDict dict, object? key) => dict.ContainsKey(key);
+
+    public static PyDict CopyDict(PyDict dict) => dict.Copy();
+
     public int Count => entries.Count;
     internal int SizeVersion => sizeVersion;
     public bool IsFixedSize => false;
@@ -180,6 +196,11 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
         if (other is PyDict pyDict)
         {
             UpdateFrom(pyDict);
+            return;
+        }
+        if (other is StrIntMap sim)
+        {
+            sim.CopyEntriesTo(this);
             return;
         }
         asciiIntCache = null;

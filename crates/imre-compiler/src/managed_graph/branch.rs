@@ -35,14 +35,39 @@ impl<'a> Body<'a> {
             }
             ty if ty == self.py_int_type() => {
                 let sig = self.asm.sig([ty], Type::Bool);
-                let method =
-                    self.asm
-                        .new_methodref(self.py_int, "ToBool", sig, MethodKind::Static, []);
+                let method = self.asm.new_methodref(
+                    self.types.py_int,
+                    "ToBool",
+                    sig,
+                    MethodKind::Static,
+                    [],
+                );
                 self.asm.alloc_node(CILNode::call(method, [value.node]))
             }
             ty if ty == self.py_int_list_type() => {
                 self.py_int_list_call("ToBool", &[ty], Type::Bool, vec![value.node])
             }
+            ty if ty == self.obj_list_type() => {
+                self.raw("ListToBool", &[ty], Type::Bool, vec![value.node])
+            }
+            ty if ty == self.str_int_map_type() => {
+                self.str_int_map_call("ToBool", &[ty], Type::Bool, vec![value.node])
+            }
+            ty if ty == self.py_dict_type() => {
+                self.py_dict_call("ToBool", &[ty], Type::Bool, vec![value.node])
+            }
+            ty if ty == self.py_set_type() => {
+                self.py_set_call("ToBool", &[ty], Type::Bool, vec![value.node])
+            }
+            ty if ty == self.py_byte_array_type() => {
+                self.py_byte_array_call("ToBool", &[ty], Type::Bool, vec![value.node])
+            }
+            Type::PlatformString => self.raw(
+                "StrToBool",
+                &[Type::PlatformString],
+                Type::Bool,
+                vec![value.node],
+            ),
             _ => self.primitive_values("Truth", &[value], Type::Bool),
         }
     }
@@ -72,6 +97,15 @@ impl<'a> Body<'a> {
                 let a = self.value_as(args[0], Type::Bool);
                 let b = self.value_as(args[1], Type::Bool);
                 self.asm.alloc_node(CILNode::BinOp(a, b, BinOp::Eq))
+            } else if arg_exprs.iter().all(|arg| arg.ty == ir::Type::Str) {
+                let a = self.value_as(args[0], Type::PlatformString);
+                let b = self.value_as(args[1], Type::PlatformString);
+                self.raw(
+                    "StrEq",
+                    &[Type::PlatformString, Type::PlatformString],
+                    Type::Bool,
+                    vec![a, b],
+                )
             } else {
                 self.primitive_values("EqValue", args, Type::Bool)
             };
@@ -146,12 +180,12 @@ impl<'a> Body<'a> {
             }
             E::Builtin(Builtin::SetContains, arg_exprs) if arg_exprs.len() == 2 => {
                 let args = self.eval_operands(arg_exprs, flow)?;
-                let matched = self.primitive_values("SetContainsValue", &args, Type::Bool);
+                let matched = self.emit_set_contains(arg_exprs[1].ty, args[0], args[1]);
                 self.branch(matched, yes, no);
             }
             E::Builtin(Builtin::DictContains, arg_exprs) if arg_exprs.len() == 2 => {
                 let args = self.eval_operands(arg_exprs, flow)?;
-                let matched = self.primitive_values("DictContainsValue", &args, Type::Bool);
+                let matched = self.emit_dict_contains(arg_exprs[1].ty, args[0], args[1]);
                 self.branch(matched, yes, no);
             }
             _ => {

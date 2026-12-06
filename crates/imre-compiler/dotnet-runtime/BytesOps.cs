@@ -140,6 +140,8 @@ public static partial class Runtime
     public static int NextCodePointValue(object iterator) => ((StringCursor)iterator).NextCodePoint();
     public static object? NextItem(object iterator)
     {
+        if (iterator is StrIntMapIterator simIter)
+            return simIter.NextKey();
         if (iterator is PyDictIterator dictIter)
             return dictIter.NextKey();
         if (iterator is PySetIterator setIter)

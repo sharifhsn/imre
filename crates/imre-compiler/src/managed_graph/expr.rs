@@ -553,7 +553,7 @@ impl<'a> Body<'a> {
                 let args = self.eval_operands(xs, flow)?;
                 self.list(&args)
             }
-            E::Dict(entries) => self.dict_literal(entries, flow)?,
+            E::Dict(entries) => self.dict_literal(entries, v.ty, flow)?,
             E::Set { values, .. } => self.set_literal(values, flow)?,
             E::Exception { kind, message } => {
                 let k = self.string_value(exception_name(*kind)?);

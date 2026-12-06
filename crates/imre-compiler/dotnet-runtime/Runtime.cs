@@ -141,6 +141,27 @@ public static partial class Runtime
         ilist.RemoveAt((int)idx);
         return value;
     }
+    public static object? SetSmallItem(object receiver, long idx, object? value)
+    {
+        if (receiver is List<object?> concrete)
+        {
+            int count = concrete.Count;
+            if (idx < 0) idx += count;
+            if ((ulong)idx >= (ulong)count)
+                return Fail("IndexError", "list assignment index out of range");
+            concrete[(int)idx] = value;
+            return null;
+        }
+        return SetSmallItemSlow(receiver, idx, value);
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static object? SetSmallItemSlow(object receiver, long idx, object? value) =>
+        SetItem(receiver, PyInt.Box(idx), value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? SetAtItem(object receiver, PyInt key, object? value) =>
+        key.TryGetInt64(out long idx)
+            ? SetSmallItem(receiver, idx, value)
+            : SetItem(receiver, PyInt.Box(key), value);
     public static object? SetItem(object receiver, object key, object? value)
     {
         if (receiver is List<object?> concrete)
@@ -378,6 +399,28 @@ public static partial class Runtime
         for (long i = 0; i < n; i++)
             sb.Append(source);
         return sb.ToString();
+    }
+    public static object ZeroDivision() => Fail("ZeroDivisionError", "integer division or modulo by zero");
+    public static object RangeZeroStep() => Fail("ValueError", "range() arg 3 must not be zero");
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long FloorDivSmallUnchecked(long x, long y)
+    {
+        long q = x / y;
+        long r = x % y;
+        return (r != 0 && (r ^ y) < 0) ? q - 1 : q;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long ModSmallUnchecked(long x, long y)
+    {
+        long r = x % y;
+        return (r != 0 && (r ^ y) < 0) ? r + y : r;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long ModSmallSafe(long x, long y)
+    {
+        if (y == -1) return 0;
+        long r = x % y;
+        return (r != 0 && (r ^ y) < 0) ? r + y : r;
     }
     public static object FloorDiv(object a, object b) => Divide(PyInt.FromObject(a), PyInt.FromObject(b), false);
     public static object Mod(object a, object b) => Divide(PyInt.FromObject(a), PyInt.FromObject(b), true);

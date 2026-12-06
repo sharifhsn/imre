@@ -9,20 +9,24 @@ namespace Imre.Managed;
 
 public static partial class Runtime
 {
-    private static readonly string[] AsciiChars = CreateAsciiChars();
+    private static class AsciiCharTable
+    {
+        internal static readonly string[] Values = Create();
+
+        private static string[] Create()
+        {
+            var chars = new string[128];
+            for (int i = 0; i < 128; i++)
+                chars[i] = ((char)i).ToString();
+            return chars;
+        }
+    }
+
     internal static readonly object StopSentinel = new();
     private const int DefaultIntMaxStrDigits = 4300;
 
-    private static string[] CreateAsciiChars()
-    {
-        var chars = new string[128];
-        for (int i = 0; i < 128; i++)
-            chars[i] = ((char)i).ToString();
-        return chars;
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static string AsciiCharString(char ch) => AsciiChars[ch];
+    internal static string AsciiCharString(char ch) => AsciiCharTable.Values[ch];
     public static object ToBool(object? value) => Boolean(Truth(value));
     public static object IsNone(object? value) => Boolean(value == null);
     public static object IsPresent(object? value) => Boolean(value != null);

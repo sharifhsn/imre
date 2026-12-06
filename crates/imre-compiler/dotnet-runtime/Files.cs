@@ -472,6 +472,66 @@ public static partial class Runtime
         catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
     }
 
+    public static object? WritePairII(object stream, object p0, PyInt i0, object p1, PyInt i1, object suffix)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            writer.Write((string)p0);
+            WritePyIntCore(writer, i0);
+            writer.Write((string)p1);
+            WritePyIntCore(writer, i1);
+            writer.Write((string)suffix);
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WritePairIT(object stream, object p0, PyInt i0, object p1, object t1, object suffix)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            writer.Write((string)p0);
+            WritePyIntCore(writer, i0);
+            writer.Write((string)p1);
+            writer.Write((string)t1);
+            writer.Write((string)suffix);
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WritePairTI(object stream, object p0, object t0, object p1, PyInt i1, object suffix)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            writer.Write((string)p0);
+            writer.Write((string)t0);
+            writer.Write((string)p1);
+            WritePyIntCore(writer, i1);
+            writer.Write((string)suffix);
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WritePairTT(object stream, object p0, object t0, object p1, object t1, object suffix)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            writer.Write((string)p0);
+            writer.Write((string)t0);
+            writer.Write((string)p1);
+            writer.Write((string)t1);
+            writer.Write((string)suffix);
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
     public static object? WriteValue(object stream, object? value)
     {
         try

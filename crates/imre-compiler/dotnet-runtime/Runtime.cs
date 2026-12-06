@@ -174,7 +174,10 @@ public static partial class Runtime
     public static bool IsStrValue(object? value) => value is string;
     public static bool IsBytesValue(object? value) => value is byte[];
     public static bool IsByteArrayValue(object? value) => value is PyByteArray;
-    public static bool IsIntValue(object? value) => value is PyInt or bool or BigInteger;
+    public static bool IsIntValue(object? value) =>
+        value is PyInt or bool || (value is ValueType && IsBigIntegerSlow(value));
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsBigIntegerSlow(object value) => value is BigInteger;
     public static bool IsBoolValue(object? value) => value is bool;
     public static bool IsNoneValue(object? value) => value is null;
     public static bool IsListValue(object? value) => value is List<object?> or PyIntList;
@@ -241,7 +244,7 @@ public static partial class Runtime
             }
             if (shift > int.MaxValue)
                 return Fail("OverflowError", "Python int too large to convert to C ssize_t");
-            return PyInt.FromBigInteger(new BigInteger(x) << (int)shift);
+            return LeftShiftSlow(a, b);
         }
         return LeftShiftSlow(a, b);
     }

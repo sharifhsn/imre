@@ -87,6 +87,8 @@ fn emit(
     let mut asm = Assembly::default();
     let owner = asm.main_module();
     let support = asm.alloc_string("Imre.Managed");
+    let sys_runtime = asm.alloc_string("System.Runtime");
+    let sys_collections = asm.alloc_string("System.Collections");
     let runtime_name = asm.alloc_string("Imre.Managed.Runtime");
     let runtime = asm.alloc_class_ref(ClassRef::new(runtime_name, Some(support), false, [].into()));
     let py_int_name = asm.alloc_string("Imre.Managed.PyInt");
@@ -98,7 +100,59 @@ fn emit(
         false,
         [].into(),
     ));
-    let record_classes = emit_record_classes(&mut asm, module, support, runtime, py_int, py_int_list)?;
+    let str_int_map_name = asm.alloc_string("Imre.Managed.StrIntMap");
+    let str_int_map = asm.alloc_class_ref(ClassRef::new(
+        str_int_map_name,
+        Some(support),
+        false,
+        [].into(),
+    ));
+    let py_dict_name = asm.alloc_string("Imre.Managed.PyDict");
+    let py_dict = asm.alloc_class_ref(ClassRef::new(
+        py_dict_name,
+        Some(support),
+        false,
+        [].into(),
+    ));
+    let py_set_name = asm.alloc_string("Imre.Managed.PySet");
+    let py_set = asm.alloc_class_ref(ClassRef::new(
+        py_set_name,
+        Some(support),
+        false,
+        [].into(),
+    ));
+    let py_byte_array_name = asm.alloc_string("Imre.Managed.PyByteArray");
+    let py_byte_array = asm.alloc_class_ref(ClassRef::new(
+        py_byte_array_name,
+        Some(support),
+        false,
+        [].into(),
+    ));
+    let list_name = asm.alloc_string("System.Collections.Generic.List");
+    let obj_list = asm.alloc_class_ref(ClassRef::new(
+        list_name,
+        Some(sys_collections),
+        false,
+        [OBJ].into(),
+    ));
+    let string_name = asm.alloc_string("System.String");
+    let string_ref = asm.alloc_class_ref(ClassRef::new(
+        string_name,
+        Some(sys_runtime),
+        false,
+        [].into(),
+    ));
+    let types = ManagedTypes {
+        py_int,
+        py_int_list,
+        str_int_map,
+        py_dict,
+        py_set,
+        py_byte_array,
+        obj_list,
+        string_ref,
+    };
+    let record_classes = emit_record_classes(&mut asm, module, support, runtime, types)?;
     let globals: Vec<_> = (0..module.globals.len())
         .map(|i| asm.add_static(OBJ, format!("_global_{i}"), false, owner, None, false))
         .collect();
@@ -112,7 +166,7 @@ fn emit(
     let all_local_types: Vec<_> = all_functions
         .iter()
         .zip(&function_ranges)
-        .map(|(&f, ranges)| managed_local_types(f, ranges, py_int, py_int_list, &record_classes))
+        .map(|(&f, ranges)| managed_local_types(module, f, ranges, types, &record_classes))
         .collect();
     let mut called_internally = vec![false; module.functions.len()];
     for &f in &all_functions {
@@ -177,20 +231,14 @@ fn emit(
         } else {
             match f.returns {
                 ir::Type::None => Type::Void,
-                ir::Type::Bool => Type::Bool,
-                ir::Type::ListInt => Type::ClassRef(py_int_list),
-                ir::Type::Class(c) => record_classes
-                    .get(c)
-                    .and_then(Option::as_ref)
-                    .map_or(OBJ, |rec| Type::ClassRef(rec.class_ref)),
                 ir::Type::Int => {
                     if returns_all_small(f, &function_ranges[i]) {
                         I64
                     } else {
-                        Type::ClassRef(py_int)
+                        Type::ClassRef(types.py_int)
                     }
                 }
-                _ => OBJ,
+                other => managed_ir_type(module, other, types, &record_classes),
             }
         };
         let split_public = !is_entry
@@ -237,8 +285,7 @@ fn emit(
             &mut asm,
             module,
             runtime,
-            py_int,
-            py_int_list,
+            types,
             &record_classes,
             &refs,
             &method_params,
@@ -271,8 +318,7 @@ fn emit(
                 &mut asm,
                 owner,
                 runtime,
-                py_int,
-                py_int_list,
+                types,
                 &public_name,
                 public_params,
                 refs[i],
@@ -386,11 +432,51 @@ struct StaticValues {
 }
 
 
-fn managed_local_types(
-    f: &ir::Function,
-    ranges: &crate::ranges::RangeFacts<'_>,
+#[derive(Clone, Copy)]
+struct ManagedTypes {
     py_int: Interned<ClassRef>,
     py_int_list: Interned<ClassRef>,
+    str_int_map: Interned<ClassRef>,
+    py_dict: Interned<ClassRef>,
+    py_set: Interned<ClassRef>,
+    py_byte_array: Interned<ClassRef>,
+    obj_list: Interned<ClassRef>,
+    string_ref: Interned<ClassRef>,
+}
+
+fn is_str_int_dict(module: &ir::Module, ty: ir::Type) -> bool {
+    module.types.mapping(ty) == Some((ir::Type::Str, ir::Type::Int))
+}
+
+fn managed_ir_type(
+    module: &ir::Module,
+    ty: ir::Type,
+    types: ManagedTypes,
+    record_classes: &[Option<RecordClassInfo>],
+) -> Type {
+    match ty {
+        ir::Type::Int => Type::ClassRef(types.py_int),
+        ir::Type::Bool => Type::Bool,
+        ir::Type::Str => Type::PlatformString,
+        ir::Type::ListInt => Type::ClassRef(types.py_int_list),
+        ir::Type::List(_) | ir::Type::Tuple(_) => Type::ClassRef(types.obj_list),
+        ir::Type::Dict(_) if is_str_int_dict(module, ty) => Type::ClassRef(types.str_int_map),
+        ir::Type::Dict(_) => Type::ClassRef(types.py_dict),
+        ir::Type::Set(_) => Type::ClassRef(types.py_set),
+        ir::Type::ByteArray => Type::ClassRef(types.py_byte_array),
+        ir::Type::Class(c) => record_classes
+            .get(c)
+            .and_then(Option::as_ref)
+            .map_or(OBJ, |rec| Type::ClassRef(rec.class_ref)),
+        _ => OBJ,
+    }
+}
+
+fn managed_local_types(
+    module: &ir::Module,
+    f: &ir::Function,
+    ranges: &crate::ranges::RangeFacts<'_>,
+    types: ManagedTypes,
     record_classes: &[Option<RecordClassInfo>],
 ) -> Vec<Type> {
     f.locals
@@ -398,14 +484,7 @@ fn managed_local_types(
         .zip(ranges.small_locals(f))
         .map(|(&ty, small)| match ty {
             ir::Type::Int if small => I64,
-            ir::Type::Int => Type::ClassRef(py_int),
-            ir::Type::Bool => Type::Bool,
-            ir::Type::ListInt => Type::ClassRef(py_int_list),
-            ir::Type::Class(c) => record_classes
-                .get(c)
-                .and_then(Option::as_ref)
-                .map_or(OBJ, |rec| Type::ClassRef(rec.class_ref)),
-            _ => OBJ,
+            other => managed_ir_type(module, other, types, record_classes),
         })
         .collect()
 }
@@ -421,8 +500,7 @@ struct Body<'a> {
     method_returns_none: &'a [bool],
     globals: &'a [Interned<StaticFieldDesc>],
     statics: &'a mut StaticValues,
-    py_int: Interned<ClassRef>,
-    py_int_list: Interned<ClassRef>,
+    types: ManagedTypes,
     record_classes: &'a [Option<RecordClassInfo>],
     ranges: crate::ranges::RangeFacts<'a>,
     locals: Vec<Type>,
@@ -440,16 +518,19 @@ fn emit_public_wrapper(
     asm: &mut Assembly,
     owner: cilly::class::ClassDefIdx,
     runtime: Interned<ClassRef>,
-    py_int: Interned<ClassRef>,
-    py_int_list: Interned<ClassRef>,
+    types: ManagedTypes,
     public_name: &str,
     param_names: Vec<Option<Interned<cilly::IString>>>,
     impl_ref: Interned<MethodRef>,
     impl_params: &[Type],
     impl_ret: Type,
 ) {
+    let py_int = types.py_int;
+    let py_int_list = types.py_int_list;
+    let str_int_map = types.str_int_map;
     let py_int_ty = Type::ClassRef(py_int);
     let py_int_list_ty = Type::ClassRef(py_int_list);
+    let str_int_map_ty = Type::ClassRef(str_int_map);
     let mut call_args = Vec::with_capacity(impl_params.len());
     for (i, &target) in impl_params.iter().enumerate() {
         let arg = asm.alloc_node(CILNode::LdArg(i as u32));
@@ -471,6 +552,13 @@ fn emit_public_wrapper(
             let from_method =
                 asm.new_methodref(py_int_list, "FromObject", from_sig, MethodKind::Static, []);
             asm.alloc_node(CILNode::call(from_method, [arg]))
+        } else if target == str_int_map_ty {
+            let from_sig = asm.sig([OBJ], str_int_map_ty);
+            let from_method =
+                asm.new_methodref(str_int_map, "FromObject", from_sig, MethodKind::Static, []);
+            asm.alloc_node(CILNode::call(from_method, [arg]))
+        } else if target == Type::PlatformString {
+            asm.checked_cast(arg, types.string_ref)
         } else if target == Type::Bool {
             asm.unbox_any(arg, Type::Bool)
         } else if let Type::ClassRef(cref) = target

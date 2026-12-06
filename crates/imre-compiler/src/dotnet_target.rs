@@ -37,6 +37,10 @@ const RUNTIME: &[(&str, &str)] = &[
         "Sequences.cs",
         include_str!("../dotnet-runtime/Sequences.cs"),
     ),
+    (
+        "StrIntMap.cs",
+        include_str!("../dotnet-runtime/StrIntMap.cs"),
+    ),
 ];
 
 const CONFIG: &str = r#"{

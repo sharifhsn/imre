@@ -8,6 +8,9 @@ impl<'a> Body<'a> {
             if ty == OBJ {
                 let n = self.none();
                 self.store(i as u32, n);
+            } else if ty == Type::PlatformString {
+                let n = self.asm.alloc_node(Const::Null(self.types.string_ref));
+                self.store(i as u32, n);
             } else if let Type::ClassRef(cref) = ty
                 && !self.asm[cref].is_valuetype()
             {
@@ -90,6 +93,30 @@ impl<'a> Body<'a> {
             self.current = Some(done);
             return;
         }
+        let obj_list = self.obj_list_type();
+        if tbl.ty == obj_list || matches!(table_ty, ir::Type::List(_)) {
+            let list = self.value_as(tbl, obj_list);
+            let value = self.value_as(val, OBJ);
+            let status = if idx.ty == I64 {
+                self.raw(
+                    "ListSetSmallItem",
+                    &[obj_list, I64, OBJ],
+                    OBJ,
+                    vec![list, idx.node, value],
+                )
+            } else {
+                let py_int = self.py_int_type();
+                let key = self.value_as(idx, py_int);
+                self.raw(
+                    "ListSetAtItem",
+                    &[obj_list, py_int, OBJ],
+                    OBJ,
+                    vec![list, key, value],
+                )
+            };
+            self.checked_null_ok(status, flow);
+            return;
+        }
         let receiver = self.value_as(tbl, OBJ);
         let value = self.value_as(val, OBJ);
         let status = if idx.ty == I64 {
@@ -164,7 +191,14 @@ impl<'a> Body<'a> {
                     ir::ItemOrder::Assignment => (evaluated[1], evaluated[2], evaluated[0]),
                     ir::ItemOrder::Display => (evaluated[0], evaluated[1], evaluated[2]),
                 };
-                if matches!(table.ty, ir::Type::Dict(_)) {
+                if self.is_str_int_dict(table.ty) || tbl.ty == self.str_int_map_type() {
+                    self.emit_str_int_set(tbl, idx, val);
+                } else if tbl.ty == self.py_dict_type() {
+                    let py_dict = self.py_dict_type();
+                    let k = self.value_as(idx, OBJ);
+                    let v = self.value_as(val, OBJ);
+                    self.py_dict_call_void("SetObj", &[py_dict, OBJ, OBJ], vec![tbl.node, k, v]);
+                } else if matches!(table.ty, ir::Type::Dict(_)) {
                     let args = self.value_nodes(&[tbl, idx, val]);
                     self.call_void("DictSetVoid", &[OBJ, OBJ, OBJ], args);
                 } else {
@@ -181,6 +215,46 @@ impl<'a> Body<'a> {
                     .indexed_element(table.ty)
                     .or_else(|| self.module.types.mapping(table.ty).map(|(_, value)| value))
                     .ok_or_else(|| format!("augmented item on {:?}", table.ty))?;
+                if self.is_str_int_dict(table.ty)
+                    && element_ty == ir::Type::Int
+                    && rhs.ty == ir::Type::Int
+                    && op == ir::Binary::Add
+                    && is_inline_expr(rhs)
+                {
+                    let [tbl, k] = self.eval_pair(table, key, flow)?;
+                    let k = self.materialize(k);
+                    let right = self.eval(rhs, flow)?;
+                    let sim_ty = self.str_int_map_type();
+                    let map_node = self.value_as(tbl, sim_ty);
+                    let key_str = self.value_as(k, Type::PlatformString);
+                    let ok = if right.ty == I64 {
+                        self.str_int_map_call(
+                            "TryAddInt64",
+                            &[sim_ty, Type::PlatformString, I64],
+                            Type::Bool,
+                            vec![map_node, key_str, right.node],
+                        )
+                    } else {
+                        let py_int = self.py_int_type();
+                        let delta = self.value_as(right, py_int);
+                        self.str_int_map_call(
+                            "TryAddPyInt",
+                            &[sim_ty, Type::PlatformString, py_int],
+                            Type::Bool,
+                            vec![map_node, key_str, delta],
+                        )
+                    };
+                    let bad = self.block();
+                    let done = self.block();
+                    self.branch(ok, done, bad);
+                    self.current = Some(bad);
+                    let key_err = self.value_as(k, Type::PlatformString);
+                    let err =
+                        self.str_int_map_call("KeyError", &[Type::PlatformString], OBJ, vec![key_err]);
+                    self.fail_with(err, flow);
+                    self.current = Some(done);
+                    return Ok(());
+                }
                 if matches!(table.ty, ir::Type::Dict(_))
                     && element_ty == ir::Type::Int
                     && rhs.ty == ir::Type::Int
@@ -214,7 +288,9 @@ impl<'a> Body<'a> {
                 let [tbl, k] = self.eval_pair(table, key, flow)?;
                 let tbl = self.materialize(tbl);
                 let k = self.materialize(k);
-                let old = if matches!(table.ty, ir::Type::Dict(_)) {
+                let old = if self.is_str_int_dict(table.ty) || tbl.ty == self.str_int_map_type() {
+                    self.get_str_int_map(tbl, k, false, flow)
+                } else if matches!(table.ty, ir::Type::Dict(_)) {
                     self.op("DictGet", &[tbl, k], flow)
                 } else if table.ty == ir::Type::ListInt || tbl.ty == self.py_int_list_type() {
                     self.get_int_list(tbl, k, false, flow)
@@ -238,7 +314,9 @@ impl<'a> Body<'a> {
                     false,
                     flow,
                 )?;
-                if matches!(table.ty, ir::Type::Dict(_)) {
+                if self.is_str_int_dict(table.ty) || tbl.ty == self.str_int_map_type() {
+                    self.emit_str_int_set(tbl, k, updated);
+                } else if matches!(table.ty, ir::Type::Dict(_)) {
                     let args = self.value_nodes(&[tbl, k, updated]);
                     self.call_void("DictSetVoid", &[OBJ, OBJ, OBJ], args);
                 } else {
@@ -657,9 +735,25 @@ impl<'a> Body<'a> {
                 let done = self.block();
                 self.test_slot(*ready as u32, write, done);
                 self.current = Some(write);
-                let k = self.value_op("IterCurrentKey", &[iter_val]);
+                let k = if self.local_type(*key as u32) == Type::PlatformString {
+                    let node = self.primitive_values(
+                        "IterCurrentKeyStr",
+                        &[iter_val],
+                        Type::PlatformString,
+                    );
+                    Value::deferred(node, Type::PlatformString)
+                } else {
+                    self.value_op("IterCurrentKey", &[iter_val])
+                };
                 self.store_value(*key as u32, k);
-                let v = self.value_op("IterCurrentValue", &[iter_val]);
+                let val_ty = self.local_type(*val_slot as u32);
+                let v = if val_ty == self.py_int_type() || val_ty == I64 {
+                    let py_int = self.py_int_type();
+                    let node = self.primitive_values("IterCurrentValuePyInt", &[iter_val], py_int);
+                    Value::deferred(node, py_int)
+                } else {
+                    self.value_op("IterCurrentValue", &[iter_val])
+                };
                 self.store_value(*val_slot as u32, v);
                 self.jump(done);
                 self.current = Some(done);

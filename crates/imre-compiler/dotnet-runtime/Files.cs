@@ -7,7 +7,7 @@ public static partial class Runtime
 {
     // Host startup supplies the Python argv, including the logical entry filename.
     public static List<object?> Arguments { get; set; } = new();
-    public static object Argv() => Arguments;
+    public static List<object?> Argv() => Arguments;
     public static void StartProgram()
     {
         Arguments = new List<object?>(Environment.GetCommandLineArgs());
@@ -37,7 +37,7 @@ public static partial class Runtime
         }
         return Input();
     }
-    public static object Split(object text)
+    public static List<object?> Split(object text)
     {
         var input = (string)text;
         var fields = new List<object?>(4);
@@ -142,7 +142,7 @@ public static partial class Runtime
     internal static bool IsSplitSpace(char ch) =>
         ch == ' ' || (ch <= ' ' ? (ch >= '\t' && ch <= '\r') || ch >= '\u001c' : ch >= '\u0080' && char.IsWhiteSpace(ch));
 
-    public static object SplitLines(object text)
+    public static List<object?> SplitLines(object text)
     {
         var input = (string)text;
         var lines = new List<object?>();

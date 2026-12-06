@@ -11,6 +11,28 @@ public sealed class PyByteArray : ICollection, IEnumerable
 {
     private readonly List<byte> data = new();
 
+    public static PyByteArray New() => new();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long Length(PyByteArray ba) => ba.data.Count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool ToBool(PyByteArray ba) => ba.data.Count != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long GetSmallInBounds(PyByteArray ba, long index) => ba.data[(int)index];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? AppendInt64(PyByteArray ba, long value)
+    {
+        if ((ulong)value > 255)
+            return Runtime.Fail("ValueError", "byte must be in range(0, 256)");
+        ba.data.Add((byte)value);
+        return null;
+    }
+
+    public static void ReverseInPlace(PyByteArray ba) => ba.data.Reverse();
+
     public int Count => data.Count;
     public bool IsSynchronized => false;
     public object SyncRoot => ((ICollection)data).SyncRoot;

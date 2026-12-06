@@ -250,12 +250,51 @@ public static partial class Runtime
         catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
     }
 
+    public static object? WriteText2(object stream, object a, object b)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            writer.Write((string)a);
+            writer.Write((string)b);
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WriteText2Lf(object stream, object a, object b)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            writer.Write((string)a);
+            writer.Write((string)b);
+            writer.Write('\n');
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WriteInt64Core(StreamWriter writer, long value)
     {
+        if ((ulong)value < 10)
+        {
+            writer.Write((char)('0' + value));
+            return;
+        }
         Span<char> buf = stackalloc char[24];
         value.TryFormat(buf, out int written, default, CultureInfo.InvariantCulture);
         writer.Write(buf[..written]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WritePyIntCore(StreamWriter writer, PyInt value)
+    {
+        if (value.TryGetInt64(out long small))
+            WriteInt64Core(writer, small);
+        else
+            writer.Write(value.ToString());
     }
 
     public static object? WriteInt64(object stream, long value)
@@ -268,15 +307,85 @@ public static partial class Runtime
         catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
     }
 
-    public static object? WritePyInt(object stream, PyInt value)
+    public static object? WriteInt64Lf(object stream, long value)
     {
         try
         {
             var writer = (StreamWriter)stream;
-            if (value.TryGetInt64(out long small))
-                WriteInt64Core(writer, small);
-            else
-                writer.Write(value.ToString());
+            WriteInt64Core(writer, value);
+            writer.Write('\n');
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WritePrefixInt64(object stream, object prefix, long value)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            writer.Write((string)prefix);
+            WriteInt64Core(writer, value);
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WritePrefixInt64Lf(object stream, object prefix, long value)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            writer.Write((string)prefix);
+            WriteInt64Core(writer, value);
+            writer.Write('\n');
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WritePyInt(object stream, PyInt value)
+    {
+        try
+        {
+            WritePyIntCore((StreamWriter)stream, value);
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WritePyIntLf(object stream, PyInt value)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            WritePyIntCore(writer, value);
+            writer.Write('\n');
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WritePrefixPyInt(object stream, object prefix, PyInt value)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            writer.Write((string)prefix);
+            WritePyIntCore(writer, value);
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WritePrefixPyIntLf(object stream, object prefix, PyInt value)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            writer.Write((string)prefix);
+            WritePyIntCore(writer, value);
+            writer.Write('\n');
             return null;
         }
         catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }

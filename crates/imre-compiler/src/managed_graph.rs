@@ -40,6 +40,16 @@ pub fn compile_application(
                 fixed.prepare_native_sources(graph);
                 crate::tuples::scalarize(&mut fixed.ir.0);
                 crate::verify_after(&fixed.ir.0, "managed tuple scalarization")?;
+                crate::digit_sums::specialize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed digit reduction fusion")?;
+                forward_text_writes(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed text write forwarding")?;
+                crate::list_bounds::specialize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed list bounds specialization")?;
+                crate::range_specialization::specialize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed range specialization")?;
+                crate::reductions::specialize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed reduction specialization")?;
                 image = Some(emit(graph, fixed, name)?);
             }
             Ok(program)
@@ -1194,6 +1204,9 @@ impl<'a> Body<'a> {
                     self.branch(condition, yes, no);
                 }
             }
+            E::Compare(arg_exprs, ops) if arg_exprs.len() == ops.len() + 1 && !ops.is_empty() => {
+                self.branch_compare_chain(arg_exprs, ops, flow, yes, no)?;
+            }
             E::Builtin(Builtin::Bool, args) if let [arg] = args.as_slice() => {
                 self.branch_expr(arg, flow, yes, no)?;
             }
@@ -1222,6 +1235,51 @@ impl<'a> Body<'a> {
             _ => {
                 let condition = self.eval(value, flow)?;
                 self.test_value(condition, yes, no);
+            }
+        }
+        Ok(())
+    }
+    fn branch_compare_chain(
+        &mut self,
+        arg_exprs: &[Expr],
+        ops: &[ast::CmpOp],
+        flow: Flow,
+        yes: u32,
+        no: u32,
+    ) -> Result<()> {
+        let mut prev = self.eval(&arg_exprs[0], flow)?;
+        for (i, &op) in ops.iter().enumerate() {
+            let rhs_expr = &arg_exprs[i + 1];
+            let last = i + 1 == ops.len();
+            let spill_prev = match prev.kind {
+                ValueKind::Pure | ValueKind::Temp(_) => false,
+                ValueKind::Local(_) => expr_mutates_local(rhs_expr),
+                ValueKind::Deferred => !last || !is_inline_expr(rhs_expr),
+            };
+            if spill_prev {
+                prev = self.materialize(prev);
+            }
+            let mut curr = self.eval(rhs_expr, flow)?;
+            if !last && curr.kind == ValueKind::Deferred {
+                curr = self.materialize(curr);
+            }
+            let (condition, invert) =
+                self.compare_condition(op, &arg_exprs[i..=i + 1], &[prev, curr])?;
+            if last {
+                if invert {
+                    self.branch(condition, no, yes);
+                } else {
+                    self.branch(condition, yes, no);
+                }
+            } else {
+                let next = self.block();
+                if invert {
+                    self.branch(condition, no, next);
+                } else {
+                    self.branch(condition, next, no);
+                }
+                self.current = Some(next);
+                prev = curr;
             }
         }
         Ok(())
@@ -1732,17 +1790,34 @@ impl<'a> Body<'a> {
             }
             E::Unary(_, _) => return Err("unsupported unary op".into()),
             E::Compare(arg_exprs, ops) => {
-                let [op] = ops.as_slice() else {
-                    return Err("unsupported comparison chain".into());
-                };
-                let args = self.eval_operands(arg_exprs, flow)?;
-                let (condition, invert) = self.compare_condition(*op, arg_exprs, &args)?;
-                let result = if invert {
-                    self.invert_bool(condition)
+                if let [op] = ops.as_slice() {
+                    let args = self.eval_operands(arg_exprs, flow)?;
+                    let (condition, invert) = self.compare_condition(*op, arg_exprs, &args)?;
+                    let result = if invert {
+                        self.invert_bool(condition)
+                    } else {
+                        condition
+                    };
+                    Value::deferred(result, Type::Bool)
+                } else if arg_exprs.len() == ops.len() + 1 && !ops.is_empty() {
+                    let out = self.slot(Type::Bool);
+                    let yes = self.block();
+                    let no = self.block();
+                    let done = self.block();
+                    self.branch_compare_chain(arg_exprs, ops, flow, yes, no)?;
+                    self.current = Some(yes);
+                    let t = self.asm.alloc_node(Const::Bool(true));
+                    self.store(out, t);
+                    self.jump(done);
+                    self.current = Some(no);
+                    let f = self.asm.alloc_node(Const::Bool(false));
+                    self.store(out, f);
+                    self.jump(done);
+                    self.current = Some(done);
+                    self.temp_value(out)
                 } else {
-                    condition
-                };
-                Value::deferred(result, Type::Bool)
+                    return Err("unsupported comparison chain".into());
+                }
             }
             E::Boolean(and, values) => {
                 let out = self.slot(self.value_type(v.ty));
@@ -2452,7 +2527,28 @@ impl<'a> Body<'a> {
                     Value::deferred(length, I64)
                 }
             }
-            Builtin::SequenceGetInBounds if a.len() == 2 => {
+            Builtin::TryDigitSums(tables) if a.len() == 1 => {
+                let mut flat = [0u8; 20];
+                flat[..10].copy_from_slice(&tables[0]);
+                flat[10..].copy_from_slice(&tables[1]);
+                let table = self.bytes_literal(&flat);
+                let text = self.value_as(a[0], OBJ);
+                let packed = self.raw("TryDigitSums", &[OBJ, OBJ], I64, vec![text, table.node]);
+                Value::deferred(packed, I64)
+            }
+            Builtin::IntBounded { .. } if a.len() == 1 => {
+                if a[0].ty == I64 {
+                    a[0]
+                } else if small {
+                    let unboxed = self.value_as(a[0], I64);
+                    Value::deferred(unboxed, I64)
+                } else {
+                    a[0]
+                }
+            }
+            Builtin::SequenceGetInBounds | Builtin::ListGetBoundedInBounds { .. }
+                if a.len() == 2 =>
+            {
                 // Fixed IR only uses this operation after establishing the index bounds.
                 if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
                     let list = self.value_as(a[0], py_int_list);
@@ -2505,7 +2601,7 @@ impl<'a> Body<'a> {
                     Value::deferred(node, OBJ)
                 }
             }
-            Builtin::ListGet(_) if a.len() == 2 => {
+            Builtin::ListGet(_) | Builtin::ListGetBounded { .. } if a.len() == 2 => {
                 if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
                     self.get_int_list(a[0], a[1], small, flow)
                 } else {
@@ -3263,13 +3359,48 @@ impl<'a> Body<'a> {
         }
         Ok(())
     }
-    fn write_int_call(&mut self, stream: Value, val: Value) -> Node {
+    fn write_int_call(&mut self, stream: Value, val: Value, prefix: Option<&str>, lf: bool) -> Node {
         let stream_node = self.value_as(stream, OBJ);
-        if val.ty == I64 {
-            self.raw("WriteInt64", &[OBJ, I64], OBJ, vec![stream_node, val.node])
+        if let Some(pre) = prefix {
+            let pre_node = self.text(pre);
+            if val.ty == I64 {
+                let name = if lf {
+                    "WritePrefixInt64Lf"
+                } else {
+                    "WritePrefixInt64"
+                };
+                self.raw(
+                    name,
+                    &[OBJ, OBJ, I64],
+                    OBJ,
+                    vec![stream_node, pre_node, val.node],
+                )
+            } else {
+                let py_int = self.py_int_type();
+                let int_node = self.value_as(val, py_int);
+                let name = if lf {
+                    "WritePrefixPyIntLf"
+                } else {
+                    "WritePrefixPyInt"
+                };
+                self.raw(
+                    name,
+                    &[OBJ, OBJ, py_int],
+                    OBJ,
+                    vec![stream_node, pre_node, int_node],
+                )
+            }
+        } else if val.ty == I64 {
+            let name = if lf { "WriteInt64Lf" } else { "WriteInt64" };
+            self.raw(name, &[OBJ, I64], OBJ, vec![stream_node, val.node])
         } else if val.ty == self.py_int_type() {
             let py_int = self.py_int_type();
-            self.raw("WritePyInt", &[OBJ, py_int], OBJ, vec![stream_node, val.node])
+            let name = if lf { "WritePyIntLf" } else { "WritePyInt" };
+            self.raw(name, &[OBJ, py_int], OBJ, vec![stream_node, val.node])
+        } else if lf {
+            let py_int = self.py_int_type();
+            let int_node = self.value_as(val, py_int);
+            self.raw("WritePyIntLf", &[OBJ, py_int], OBJ, vec![stream_node, int_node])
         } else {
             let obj = self.value_as(val, OBJ);
             self.raw("WriteValue", &[OBJ, OBJ], OBJ, vec![stream_node, obj])
@@ -3316,10 +3447,47 @@ impl<'a> Body<'a> {
                 (Some(WritePart::Literal(prev)), WritePart::Literal(next)) => {
                     prev.push_str(&next);
                 }
+                (Some(prev @ WritePart::Literal(_)), WritePart::Text(expr)) => {
+                    let prefix = match std::mem::replace(prev, WritePart::Text(expr)) {
+                        WritePart::Literal(s) => s,
+                        _ => unreachable!(),
+                    };
+                    *prev = WritePart::PrefixText(prefix, expr);
+                }
+                (Some(prev @ WritePart::Literal(_)), WritePart::Int(expr)) => {
+                    let prefix = match std::mem::replace(prev, WritePart::Int(expr)) {
+                        WritePart::Literal(s) => s,
+                        _ => unreachable!(),
+                    };
+                    *prev = WritePart::PrefixInt(prefix, expr);
+                }
                 (Some(prev @ WritePart::Text(_)), WritePart::Literal(next)) if next == "\n" => {
                     if let WritePart::Text(expr) = *prev {
                         *prev = WritePart::TextLf(expr);
                     }
+                }
+                (Some(prev @ WritePart::PrefixText(..)), WritePart::Literal(next))
+                    if next == "\n" =>
+                {
+                    let (prefix, expr) = match std::mem::replace(prev, WritePart::Literal(String::new())) {
+                        WritePart::PrefixText(s, e) => (s, e),
+                        _ => unreachable!(),
+                    };
+                    *prev = WritePart::PrefixTextLf(prefix, expr);
+                }
+                (Some(prev @ WritePart::Int(_)), WritePart::Literal(next)) if next == "\n" => {
+                    if let WritePart::Int(expr) = *prev {
+                        *prev = WritePart::IntLf(expr);
+                    }
+                }
+                (Some(prev @ WritePart::PrefixInt(..)), WritePart::Literal(next))
+                    if next == "\n" =>
+                {
+                    let (prefix, expr) = match std::mem::replace(prev, WritePart::Literal(String::new())) {
+                        WritePart::PrefixInt(s, e) => (s, e),
+                        _ => unreachable!(),
+                    };
+                    *prev = WritePart::PrefixIntLf(prefix, expr);
                 }
                 (_, next) => parts.push(next),
             }
@@ -3342,9 +3510,31 @@ impl<'a> Body<'a> {
                     let [stream, text] = self.eval_pair(stream_expr, expr, flow)?;
                     self.primitive_values("WriteTextLf", &[stream, text], OBJ)
                 }
+                WritePart::PrefixText(prefix, expr) => {
+                    let [stream, text] = self.eval_pair(stream_expr, expr, flow)?;
+                    let pre = self.string_value(prefix);
+                    self.primitive_values("WriteText2", &[stream, pre, text], OBJ)
+                }
+                WritePart::PrefixTextLf(prefix, expr) => {
+                    let [stream, text] = self.eval_pair(stream_expr, expr, flow)?;
+                    let pre = self.string_value(prefix);
+                    self.primitive_values("WriteText2Lf", &[stream, pre, text], OBJ)
+                }
                 WritePart::Int(expr) => {
                     let [stream, val] = self.eval_pair(stream_expr, expr, flow)?;
-                    self.write_int_call(stream, val)
+                    self.write_int_call(stream, val, None, false)
+                }
+                WritePart::IntLf(expr) => {
+                    let [stream, val] = self.eval_pair(stream_expr, expr, flow)?;
+                    self.write_int_call(stream, val, None, true)
+                }
+                WritePart::PrefixInt(prefix, expr) => {
+                    let [stream, val] = self.eval_pair(stream_expr, expr, flow)?;
+                    self.write_int_call(stream, val, Some(prefix), false)
+                }
+                WritePart::PrefixIntLf(prefix, expr) => {
+                    let [stream, val] = self.eval_pair(stream_expr, expr, flow)?;
+                    self.write_int_call(stream, val, Some(prefix), true)
                 }
                 WritePart::Value(expr) => {
                     let [stream, val] = self.eval_pair(stream_expr, expr, flow)?;
@@ -3373,9 +3563,31 @@ impl<'a> Body<'a> {
                     let val = self.eval(expr, flow)?;
                     self.primitive_values("WriteTextLf", &[stream, val], OBJ)
                 }
+                WritePart::PrefixText(prefix, expr) => {
+                    let pre = self.string_value(prefix);
+                    let val = self.eval(expr, flow)?;
+                    self.primitive_values("WriteText2", &[stream, pre, val], OBJ)
+                }
+                WritePart::PrefixTextLf(prefix, expr) => {
+                    let pre = self.string_value(prefix);
+                    let val = self.eval(expr, flow)?;
+                    self.primitive_values("WriteText2Lf", &[stream, pre, val], OBJ)
+                }
                 WritePart::Int(expr) => {
                     let val = self.eval(expr, flow)?;
-                    self.write_int_call(stream, val)
+                    self.write_int_call(stream, val, None, false)
+                }
+                WritePart::IntLf(expr) => {
+                    let val = self.eval(expr, flow)?;
+                    self.write_int_call(stream, val, None, true)
+                }
+                WritePart::PrefixInt(prefix, expr) => {
+                    let val = self.eval(expr, flow)?;
+                    self.write_int_call(stream, val, Some(prefix), false)
+                }
+                WritePart::PrefixIntLf(prefix, expr) => {
+                    let val = self.eval(expr, flow)?;
+                    self.write_int_call(stream, val, Some(prefix), true)
                 }
                 WritePart::Value(expr) => {
                     let val = self.eval(expr, flow)?;
@@ -3580,6 +3792,9 @@ fn is_inline_expr(expr: &Expr) -> bool {
                         | Builtin::SplitLines
                         | Builtin::Len
                         | Builtin::SequenceGetInBounds
+                        | Builtin::ListGetBoundedInBounds { .. }
+                        | Builtin::IntBounded { .. }
+                        | Builtin::TryDigitSums(_)
                         | Builtin::ByteArrayNew
                         | Builtin::DictTryGet(_)
                         | Builtin::DictGetDefault
@@ -3596,7 +3811,12 @@ enum WritePart<'a> {
     Literal(String),
     Text(&'a Expr),
     TextLf(&'a Expr),
+    PrefixText(String, &'a Expr),
+    PrefixTextLf(String, &'a Expr),
     Int(&'a Expr),
+    IntLf(&'a Expr),
+    PrefixInt(String, &'a Expr),
+    PrefixIntLf(String, &'a Expr),
     Value(&'a Expr),
 }
 
@@ -4046,7 +4266,10 @@ fn builtin_can_fail(b: &Builtin, args: &[Expr]) -> bool {
         | Builtin::Split
         | Builtin::SplitLines
         | Builtin::Len
-        | Builtin::SequenceGetInBounds => false,
+        | Builtin::SequenceGetInBounds
+        | Builtin::ListGetBoundedInBounds { .. }
+        | Builtin::IntBounded { .. }
+        | Builtin::TryDigitSums(_) => false,
         Builtin::Slice | Builtin::ListSliceSum if args.len() == 4 => {
             slice_step_const(&args[3]).is_none_or(|s| s == 0)
         }
@@ -4077,4 +4300,134 @@ fn function_has_try(f: &ir::Function) -> bool {
         }
     });
     found
+}
+
+struct TextWriteWrapper {
+    file_parameter: usize,
+    suffix: Option<String>,
+}
+
+/// Forward discarded calls to thin `TextIO.write` wrappers (supporting both `+`
+/// and f-string `FormatJoin`) directly into `Builtin::TextWrite` so streaming
+/// write lowering can format fragments without intermediate string allocations.
+fn forward_text_writes(module: &mut ir::Module) {
+    let wrappers: Vec<_> = module
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(id, function)| {
+            if module.source_frames.get(id).is_some_and(Option::is_some) {
+                None
+            } else {
+                match_text_write_wrapper(function)
+            }
+        })
+        .collect();
+    if !wrappers.iter().any(Option::is_some) {
+        return;
+    }
+    for function in module.functions.iter_mut().chain([&mut module.entry]) {
+        ir::rewrite_statements(&mut function.body, &mut |stmt| {
+            let S::Expr(call) = stmt else {
+                return;
+            };
+            let E::Call(id, args) = &mut call.kind else {
+                return;
+            };
+            let Some(wrapper) = &wrappers[*id] else {
+                return;
+            };
+            if args.values.len() != 2 || args.order[wrapper.file_parameter] != 0 {
+                return;
+            }
+            let text_arg = args.values[1].without_location();
+            if !(text_arg.is_string_concat() || matches!(text_arg.kind, E::Str(_))) {
+                return;
+            }
+            let mut values = std::mem::take(&mut args.values);
+            if let Some(suffix) = &wrapper.suffix {
+                let text = values.pop().unwrap();
+                values.push(Expr {
+                    ty: ir::Type::Str,
+                    kind: E::Binary(
+                        ir::Binary::Add,
+                        Box::new(text),
+                        Box::new(Expr {
+                            ty: ir::Type::Str,
+                            kind: E::Str(suffix.clone()),
+                        }),
+                    ),
+                });
+            }
+            *call = Expr {
+                ty: ir::Type::Int,
+                kind: E::Builtin(Builtin::TextWrite, values),
+            };
+        });
+    }
+}
+
+fn match_text_write_wrapper(function: &ir::Function) -> Option<TextWriteWrapper> {
+    if function.params.len() != 2 || function.returns != ir::Type::None {
+        return None;
+    }
+    let body = match function.body.as_slice() {
+        [body @ .., S::Return(Expr { kind: E::None, .. })] => body,
+        body => body,
+    };
+    let [S::Expr(expr)] = body else {
+        return None;
+    };
+    let E::Builtin(Builtin::TextWrite, args) = &expr.without_location().kind else {
+        return None;
+    };
+    let [file, text] = args.as_slice() else {
+        return None;
+    };
+    let E::Local(file_slot) = file.without_location().kind else {
+        return None;
+    };
+    let (value_slot, suffix) = match_wrapped_text(text, &function.locals)?;
+    let file_parameter = function.params.iter().position(|&slot| slot == file_slot)?;
+    (function.params[1 - file_parameter] == value_slot).then_some(TextWriteWrapper {
+        file_parameter,
+        suffix,
+    })
+}
+
+fn match_wrapped_text(expr: &Expr, locals: &[ir::Type]) -> Option<(usize, Option<String>)> {
+    let inner = expr.without_location();
+    if let Some(slot) = str_local_slot(inner, locals) {
+        return Some((slot, None));
+    }
+    if let Some((left, right)) = inner.string_addends()
+        && let E::Str(suffix) = &right.without_location().kind
+        && let Some(slot) = str_local_slot(left, locals)
+    {
+        return Some((slot, Some(suffix.clone())));
+    }
+    if let E::Builtin(Builtin::FormatJoin, parts) = &inner.kind
+        && let [left, right] = parts.as_slice()
+        && let E::Str(suffix) = &right.without_location().kind
+        && let Some(slot) = str_local_slot(left, locals)
+    {
+        return Some((slot, Some(suffix.clone())));
+    }
+    None
+}
+
+fn str_local_slot(expr: &Expr, locals: &[ir::Type]) -> Option<usize> {
+    match &expr.without_location().kind {
+        E::Local(slot) if locals[*slot] == ir::Type::Str => Some(*slot),
+        E::Builtin(Builtin::Str | Builtin::FormatField(_), args)
+            if let [arg] = args.as_slice()
+                && arg.ty == ir::Type::Str =>
+        {
+            match arg.without_location().kind {
+                E::Local(slot) if locals[slot] == ir::Type::Str => Some(slot),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }

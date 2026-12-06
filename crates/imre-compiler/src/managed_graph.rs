@@ -17,6 +17,7 @@ type Root = Interned<CILRoot>;
 type Slot = u32;
 const OBJ: Type = Type::PlatformObject;
 const I64: Type = Type::Int(cilly::Int::I64);
+const ROOT_FAIL_UNREACHABLE: u32 = u32::MAX;
 
 /// Compile a checked file graph to a .NET application image.
 pub fn compile_application(
@@ -64,11 +65,36 @@ fn emit(
         .map(|i| asm.add_static(OBJ, format!("_global_{i}"), false, owner, None, false))
         .collect();
     let mut statics = StaticValues::default();
+    let all_functions: Vec<&ir::Function> =
+        module.functions.iter().chain([&module.entry]).collect();
+    let function_ranges: Vec<_> = all_functions
+        .iter()
+        .map(|&f| crate::ranges::analyze_functions(std::iter::once(f)))
+        .collect();
+    let all_local_types: Vec<_> = all_functions
+        .iter()
+        .zip(&function_ranges)
+        .map(|(&f, ranges)| managed_local_types(f, ranges, py_int))
+        .collect();
+    let mut called_internally = vec![false; module.functions.len()];
+    for &f in &all_functions {
+        crate::ir::walk_expressions(&f.body, &mut |expr| match &expr.without_location().kind {
+            E::Call(index, _) | E::Construct { initializer: index, .. } => {
+                if let Some(flag) = called_internally.get_mut(*index) {
+                    *flag = true;
+                }
+            }
+            _ => {}
+        });
+    }
+    let can_fail = analyze_can_fail(module, &all_functions, &function_ranges, &all_local_types);
     let mut declarations = Vec::new();
     let mut refs = Vec::new();
     let mut method_params = Vec::new();
-    for (i, f) in module.functions.iter().chain([&module.entry]).enumerate() {
-        let local_types = managed_local_types(f, py_int);
+    let mut method_returns = Vec::new();
+    let mut method_returns_none = Vec::new();
+    for (i, &f) in all_functions.iter().enumerate() {
+        let local_types = &all_local_types[i];
         let def = fixed.declaration_ranges.get(i).and_then(|range| {
             let source = &graph.modules[owners[i]];
             source.parsed.suite().iter().find_map(|s| match s {
@@ -101,22 +127,68 @@ fn emit(
                 Access::Private,
             )
         };
-        let parameter_types = if access == Access::Private {
-            f.params
-                .iter()
-                .map(|&slot| local_types[slot])
-                .collect::<Vec<_>>()
+        let typed_params = f
+            .params
+            .iter()
+            .map(|&slot| local_types[slot])
+            .collect::<Vec<_>>();
+        let returns_none = f.returns == ir::Type::None;
+        let is_entry = i == module.functions.len();
+        let internal_ret = if is_entry || can_fail[i] {
+            OBJ
         } else {
-            vec![OBJ; f.params.len()]
+            match f.returns {
+                ir::Type::None => Type::Void,
+                ir::Type::Bool => Type::Bool,
+                ir::Type::Int => {
+                    if returns_all_small(f, &function_ranges[i]) {
+                        I64
+                    } else {
+                        Type::ClassRef(py_int)
+                    }
+                }
+                _ => OBJ,
+            }
         };
-        refs.push(asm.static_mref(&name, parameter_types.clone(), OBJ));
+        let split_public = !is_entry
+            && access == Access::Public
+            && called_internally[i]
+            && (typed_params.iter().any(|&ty| ty != OBJ) || internal_ret != OBJ);
+        let (impl_name, impl_params, impl_access, parameter_types, ret_type, public_wrapper) =
+            if split_public {
+                (
+                    format!("__imre_impl_{i}"),
+                    vec![None; f.params.len()],
+                    Access::Private,
+                    typed_params,
+                    internal_ret,
+                    Some((name.clone(), params)),
+                )
+            } else if access == Access::Private {
+                (name.clone(), params, Access::Private, typed_params, internal_ret, None)
+            } else {
+                (
+                    name.clone(),
+                    params,
+                    Access::Public,
+                    vec![OBJ; f.params.len()],
+                    OBJ,
+                    None,
+                )
+            };
+        refs.push(asm.static_mref(&impl_name, parameter_types.clone(), ret_type));
         method_params.push(parameter_types);
-        declarations.push((params, access, name));
+        method_returns.push(ret_type);
+        method_returns_none.push(returns_none);
+        declarations.push((impl_params, impl_access, name, public_wrapper));
     }
-    for (i, ((params, access, name), f)) in declarations
-        .into_iter()
-        .zip(module.functions.iter().chain([&module.entry]))
-        .enumerate()
+    for (i, ((((params, access, name, public_wrapper), &f), ranges), local_types)) in
+        declarations
+            .into_iter()
+            .zip(&all_functions)
+            .zip(function_ranges)
+            .zip(all_local_types)
+            .enumerate()
     {
         let body = Body::new(
             &mut asm,
@@ -125,9 +197,17 @@ fn emit(
             py_int,
             &refs,
             &method_params,
+            &method_returns,
+            &can_fail,
+            &method_returns_none,
             &globals,
             &mut statics,
-            f,
+            ranges,
+            local_types,
+            method_returns[i],
+            can_fail[i],
+            method_returns_none[i],
+            function_has_try(f),
         )
         .finish(f, access == Access::Public)
         .map_err(|e| format!("{name}: {e}"))?;
@@ -141,6 +221,19 @@ fn emit(
             body,
             params,
         ));
+        if let Some((public_name, public_params)) = public_wrapper {
+            emit_public_wrapper(
+                &mut asm,
+                owner,
+                runtime,
+                py_int,
+                &public_name,
+                public_params,
+                refs[i],
+                &method_params[i],
+                method_returns[i],
+            );
+        }
     }
     let setup_sig = asm.sig([], Type::Void);
     let setup = asm.new_methodref(runtime, "StartProgram", setup_sig, MethodKind::Static, []);
@@ -246,8 +339,11 @@ struct StaticValues {
     layouts: HashMap<usize, Interned<StaticFieldDesc>>,
 }
 
-fn managed_local_types(f: &ir::Function, py_int: Interned<ClassRef>) -> Vec<Type> {
-    let ranges = crate::ranges::analyze_functions(std::iter::once(f));
+fn managed_local_types(
+    f: &ir::Function,
+    ranges: &crate::ranges::RangeFacts<'_>,
+    py_int: Interned<ClassRef>,
+) -> Vec<Type> {
     f.locals
         .iter()
         .zip(ranges.small_locals(f))
@@ -266,13 +362,19 @@ struct Body<'a> {
     runtime: Interned<ClassRef>,
     methods: &'a [Interned<MethodRef>],
     method_params: &'a [Vec<Type>],
+    method_returns: &'a [Type],
+    method_can_fail: &'a [bool],
+    method_returns_none: &'a [bool],
     globals: &'a [Interned<StaticFieldDesc>],
     statics: &'a mut StaticValues,
     py_int: Interned<ClassRef>,
     ranges: crate::ranges::RangeFacts<'a>,
     locals: Vec<Type>,
-    result: Slot,
-    error: Slot,
+    ret_type: Type,
+    can_fail: bool,
+    result: Option<Slot>,
+    error: Option<Slot>,
+    invalid_fail_edge: bool,
     blocks: Vec<Vec<Root>>,
     current: Option<u32>,
 }
@@ -285,35 +387,65 @@ impl<'a> Body<'a> {
         py_int: Interned<ClassRef>,
         methods: &'a [Interned<MethodRef>],
         method_params: &'a [Vec<Type>],
+        method_returns: &'a [Type],
+        method_can_fail: &'a [bool],
+        method_returns_none: &'a [bool],
         globals: &'a [Interned<StaticFieldDesc>],
         statics: &'a mut StaticValues,
-        f: &'a ir::Function,
+        ranges: crate::ranges::RangeFacts<'a>,
+        mut locals: Vec<Type>,
+        ret_type: Type,
+        can_fail: bool,
+        returns_none: bool,
+        has_try: bool,
     ) -> Self {
-        let ranges = crate::ranges::analyze_functions(std::iter::once(f));
-        let mut locals = managed_local_types(f, py_int);
-        let n = locals.len() as u32;
-        locals.extend([OBJ, OBJ]);
+        let result = if ret_type == Type::Void || returns_none {
+            None
+        } else {
+            let s = locals.len() as u32;
+            locals.push(ret_type);
+            Some(s)
+        };
+        let error = if can_fail || has_try {
+            let s = locals.len() as u32;
+            locals.push(OBJ);
+            Some(s)
+        } else {
+            None
+        };
         Self {
             asm,
             module,
             runtime,
             methods,
             method_params,
+            method_returns,
+            method_can_fail,
+            method_returns_none,
             globals,
             statics,
             py_int,
             ranges,
             locals,
-            result: n,
-            error: n + 1,
+            ret_type,
+            can_fail,
+            result,
+            error,
+            invalid_fail_edge: false,
             blocks: vec![vec![]],
             current: Some(0),
         }
     }
     fn finish(mut self, f: &ir::Function, public: bool) -> Result<MethodImpl> {
+        let fail = if self.can_fail {
+            self.block()
+        } else {
+            ROOT_FAIL_UNREACHABLE
+        };
+        let ret = self.block();
         let flow = Flow {
-            fail: self.block(),
-            ret: self.block(),
+            fail,
+            ret,
             loop_targets: None,
             caught: None,
         };
@@ -327,22 +459,52 @@ impl<'a> Body<'a> {
             } else if public {
                 self.convert(arg, OBJ, target)
             } else {
-                self.convert(arg, target, target)
+                arg
             };
             self.store(*slot as u32, arg);
         }
         self.suite(&f.body, flow)?;
         if self.current.is_some() {
-            let none = self.none();
-            self.store(self.result, none);
+            if let Some(result_slot) = self.result {
+                let default_ty = self.local_type(result_slot);
+                if default_ty == OBJ {
+                    let none = self.none();
+                    self.store(result_slot, none);
+                } else if default_ty == Type::Bool {
+                    let value = self.asm.alloc_node(Const::Bool(false));
+                    self.store(result_slot, value);
+                } else if default_ty == I64 {
+                    let value = self.asm.alloc_node(Const::I64(0));
+                    self.store(result_slot, value);
+                } else {
+                    let addr = self.asm.alloc_node(CILNode::LdLocA(result_slot));
+                    let ty = self.asm.alloc_type(default_ty);
+                    let clear = self.asm.init_obj(addr, ty);
+                    self.push(clear);
+                }
+            }
             self.jump(flow.ret);
         }
-        for (block, slot) in [(flow.fail, self.error), (flow.ret, self.result)] {
-            self.current = Some(block);
-            let node = self.asm.ld_loc(slot);
+        if self.invalid_fail_edge {
+            return Err("internal error: infallible function emitted a failure edge".into());
+        }
+        if self.can_fail {
+            self.current = Some(flow.fail);
+            let node = self.asm.ld_loc(self.error.expect("fallible error slot"));
             let ret = self.asm.alloc_root(CILRoot::Ret(node));
             self.push(ret);
         }
+        self.current = Some(flow.ret);
+        let ret_root = if self.ret_type == Type::Void {
+            self.asm.alloc_root(CILRoot::VoidRet)
+        } else if let Some(result_slot) = self.result {
+            let node = self.asm.ld_loc(result_slot);
+            self.asm.alloc_root(CILRoot::Ret(node))
+        } else {
+            let null = self.none();
+            self.asm.alloc_root(CILRoot::Ret(null))
+        };
+        self.push(ret_root);
 
         Ok(MethodImpl::MethodBody {
             blocks: self
@@ -506,6 +668,13 @@ impl<'a> Body<'a> {
         self.store(dst, n)
     }
     fn jump(&mut self, b: u32) {
+        if b == ROOT_FAIL_UNREACHABLE {
+            if self.current.is_some() {
+                self.invalid_fail_edge = true;
+                self.current = None;
+            }
+            return;
+        }
         if self.current.is_some() {
             let r = self.asm.branch(b, 0, None);
             self.push(r);
@@ -513,9 +682,36 @@ impl<'a> Body<'a> {
         }
     }
     fn branch(&mut self, cond: Node, yes: u32, no: u32) {
+        if yes == ROOT_FAIL_UNREACHABLE || no == ROOT_FAIL_UNREACHABLE {
+            if self.current.is_some() {
+                self.invalid_fail_edge = true;
+                self.current = None;
+            }
+            return;
+        }
         let r = self.asm.branch(yes, 0, Some(BranchCond::True(cond)));
         self.push(r);
         self.jump(no)
+    }
+    fn fail_with(&mut self, node: Node, flow: Flow) {
+        if flow.fail == ROOT_FAIL_UNREACHABLE {
+            self.invalid_fail_edge = true;
+            self.current = None;
+            return;
+        }
+        let error = self.error.expect("error slot");
+        self.store(error, node);
+        self.jump(flow.fail);
+    }
+    fn fail_from(&mut self, slot: Slot, flow: Flow) {
+        if flow.fail == ROOT_FAIL_UNREACHABLE {
+            self.invalid_fail_edge = true;
+            self.current = None;
+            return;
+        }
+        let error = self.error.expect("error slot");
+        self.copy(error, slot);
+        self.jump(flow.fail);
     }
     fn raw(&mut self, name: &str, types: &[Type], out: Type, args: Vec<Node>) -> Node {
         let sig = self.asm.sig(types, out);
@@ -565,8 +761,7 @@ impl<'a> Body<'a> {
         let ok = self.block();
         self.branch(test, bad, ok);
         self.current = Some(bad);
-        self.copy(self.error, s);
-        self.jump(flow.fail);
+        self.fail_from(s, flow);
         self.current = Some(ok);
         self.temp_value(s)
     }
@@ -580,8 +775,7 @@ impl<'a> Body<'a> {
         let ok = self.block();
         self.branch(is_null, ok, bad);
         self.current = Some(bad);
-        self.copy(self.error, s);
-        self.jump(flow.fail);
+        self.fail_from(s, flow);
         self.current = Some(ok);
     }
     fn op(&mut self, name: &str, args: &[Value], flow: Flow) -> Value {
@@ -959,10 +1153,27 @@ impl<'a> Body<'a> {
             .zip(&self.method_params[index])
             .map(|(&value, &ty)| self.value_as(value, ty))
             .collect::<Vec<_>>();
+        let ret_ty = self.method_returns[index];
+        if !self.method_can_fail[index] {
+            if ret_ty == Type::Void {
+                let call = self.asm.alloc_root(CILRoot::call(self.methods[index], args));
+                self.push(call);
+                return Value::pure(self.none(), OBJ);
+            }
+            let n = self
+                .asm
+                .alloc_node(CILNode::call(self.methods[index], args));
+            return Value::deferred(n, ret_ty);
+        }
         let n = self
             .asm
             .alloc_node(CILNode::call(self.methods[index], args));
-        self.checked(n, flow)
+        if self.method_returns_none[index] {
+            self.checked_null_ok(n, flow);
+            Value::pure(self.none(), OBJ)
+        } else {
+            self.checked(n, flow)
+        }
     }
     fn arguments(&mut self, args: &ir::CallArgs, flow: Flow) -> Result<Vec<Value>> {
         if args.order.len() != args.values.len() {
@@ -1119,8 +1330,7 @@ impl<'a> Body<'a> {
                 self.branch(is_zero, bad, ok);
                 self.current = Some(bad);
                 let err = self.raw("ZeroDivision", &[], OBJ, vec![]);
-                self.store(self.error, err);
-                self.jump(flow.fail);
+                self.fail_with(err, flow);
                 self.current = Some(ok);
             }
             if a_nonneg && b_positive {
@@ -1174,8 +1384,7 @@ impl<'a> Body<'a> {
                 self.branch(is_zero, bad, ok);
                 self.current = Some(bad);
                 let err = self.raw("ZeroDivision", &[], OBJ, vec![]);
-                self.store(self.error, err);
-                self.jump(flow.fail);
+                self.fail_with(err, flow);
                 self.current = Some(ok);
             }
             let a_py = self.value_as(a, py_int);
@@ -1206,8 +1415,7 @@ impl<'a> Body<'a> {
             self.branch(non_zero, ok, bad);
             self.current = Some(bad);
             let err = self.raw("ZeroDivision", &[], OBJ, vec![]);
-            self.store(self.error, err);
-            self.jump(flow.fail);
+            self.fail_with(err, flow);
             self.current = Some(ok);
         }
         let a_py = self.value_as(a, py_int);
@@ -1493,7 +1701,8 @@ impl<'a> Body<'a> {
                 let record = self.save(record);
                 let record_val = self.temp_value(record);
                 a.insert(0, record_val);
-                self.call(*initializer, &a, flow);
+                let init_result = self.call(*initializer, &a, flow);
+                self.discard(init_result);
                 record_val
             }
             E::Field(obj, idx) if matches!(obj.ty, ir::Type::Tuple(_)) => {
@@ -2045,7 +2254,11 @@ impl<'a> Body<'a> {
             }
             S::Return(x) => {
                 let v = self.eval(x, flow)?;
-                self.store_value(self.result, v);
+                if let Some(result_slot) = self.result {
+                    self.store_value(result_slot, v);
+                } else {
+                    self.discard(v);
+                }
                 self.jump(flow.ret);
             }
             S::Expr(x) => {
@@ -2156,8 +2369,7 @@ impl<'a> Body<'a> {
                         self.branch(non_zero, head, bad_step);
                         self.current = Some(bad_step);
                         let err = self.raw("RangeZeroStep", &[], OBJ, vec![]);
-                        self.store(self.error, err);
-                        self.jump(flow.fail);
+                        self.fail_with(err, flow);
                     } else {
                         self.jump(head);
                     }
@@ -2403,8 +2615,7 @@ impl<'a> Body<'a> {
                     let e = flow.caught.ok_or("bare raise outside handler")?;
                     self.primitive("Reraise", &[e], OBJ)
                 };
-                self.store(self.error, node);
-                self.jump(flow.fail);
+                self.fail_with(node, flow);
             }
             S::Try {
                 body,
@@ -2439,15 +2650,15 @@ impl<'a> Body<'a> {
                     for (from, to) in exits {
                         self.current = Some(from);
                         let pending = if from == fail {
-                            Some(self.error)
+                            self.error
                         } else if from == ret {
-                            Some(self.result)
+                            self.result
                         } else {
                             None
                         };
                         let saved = pending.map(|s| {
                             let n = self.asm.ld_loc(s);
-                            self.save(n)
+                            self.save_as(n, self.local_type(s))
                         });
                         let caught = if from == fail {
                             let n = self.primitive("ErrorOf", &[saved.unwrap()], OBJ);
@@ -2609,8 +2820,7 @@ impl<'a> Body<'a> {
             }
         }
         self.current = Some(bad);
-        self.copy(self.error, status_slot);
-        self.jump(flow.fail);
+        self.fail_from(status_slot, flow);
         self.current = Some(done);
         Ok(())
     }
@@ -2637,14 +2847,16 @@ impl<'a> Body<'a> {
         self.suite(orelse, flow)?;
         self.jump(done);
         self.current = Some(dispatch);
-        let failure = self.asm.ld_loc(self.error);
+        let failure = self.asm.ld_loc(self.error.expect("try error slot"));
         let saved = self.save(failure);
         let n = self.primitive("ErrorOf", &[saved], OBJ);
         let error = self.save(n);
         let error_val = self.temp_value(error);
+        let mut caught_all = false;
         for h in handlers {
             let handler = self.block();
-            let next = self.block();
+            let is_any = matches!(h.matcher, ir::ExceptionMatcher::Any);
+            let next = if is_any { 0 } else { self.block() };
             let kinds = match &h.matcher {
                 ir::ExceptionMatcher::Any => vec![],
                 ir::ExceptionMatcher::Categories(v) => v.clone(),
@@ -2658,7 +2870,7 @@ impl<'a> Body<'a> {
                 self.branch(cond, handler, mismatch);
                 self.current = Some(mismatch);
             }
-            if matches!(h.matcher, ir::ExceptionMatcher::Any) {
+            if is_any {
                 self.jump(handler)
             } else {
                 self.jump(next)
@@ -2675,10 +2887,15 @@ impl<'a> Body<'a> {
                 },
             )?;
             self.jump(done);
+            if is_any {
+                caught_all = true;
+                break;
+            }
             self.current = Some(next);
         }
-        self.copy(self.error, saved);
-        self.jump(flow.fail);
+        if !caught_all {
+            self.fail_from(saved, flow);
+        }
         self.current = Some(done);
         Ok(())
     }
@@ -2870,4 +3087,398 @@ fn ordered_comparison_method(op: ast::CmpOp) -> Option<&'static str> {
         ast::CmpOp::GtE => "Ge",
         _ => return None,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_public_wrapper(
+    asm: &mut Assembly,
+    owner: cilly::class::ClassDefIdx,
+    runtime: Interned<ClassRef>,
+    py_int: Interned<ClassRef>,
+    public_name: &str,
+    param_names: Vec<Option<Interned<cilly::IString>>>,
+    impl_ref: Interned<MethodRef>,
+    impl_params: &[Type],
+    impl_ret: Type,
+) {
+    let py_int_ty = Type::ClassRef(py_int);
+    let mut call_args = Vec::with_capacity(impl_params.len());
+    for (i, &target) in impl_params.iter().enumerate() {
+        let arg = asm.alloc_node(CILNode::LdArg(i as u32));
+        let converted = if target == py_int_ty || target == I64 {
+            let from_sig = asm.sig([OBJ], py_int_ty);
+            let from_method =
+                asm.new_methodref(py_int, "FromObject", from_sig, MethodKind::Static, []);
+            let parsed = asm.alloc_node(CILNode::call(from_method, [arg]));
+            if target == I64 {
+                let to_sig = asm.sig([py_int_ty], I64);
+                let to_method =
+                    asm.new_methodref(py_int, "ToInt64", to_sig, MethodKind::Static, []);
+                asm.alloc_node(CILNode::call(to_method, [parsed]))
+            } else {
+                parsed
+            }
+        } else if target == Type::Bool {
+            asm.unbox_any(arg, Type::Bool)
+        } else {
+            arg
+        };
+        call_args.push(converted);
+    }
+    let roots = if impl_ret == Type::Void {
+        let call = asm.alloc_root(CILRoot::call(impl_ref, call_args));
+        let object = ClassRef::object(asm);
+        let null = asm.alloc_node(Const::Null(object));
+        let ret = asm.alloc_root(CILRoot::Ret(null));
+        vec![call, ret]
+    } else {
+        let call = asm.alloc_node(CILNode::call(impl_ref, call_args));
+        let boxed = if impl_ret == OBJ || impl_ret == Type::PlatformString {
+            call
+        } else if impl_ret == Type::Bool {
+            let sig = asm.sig([Type::Bool], OBJ);
+            let method = asm.new_methodref(runtime, "Boolean", sig, MethodKind::Static, []);
+            asm.alloc_node(CILNode::call(method, [call]))
+        } else if impl_ret == I64 || impl_ret == py_int_ty {
+            let sig = asm.sig([impl_ret], OBJ);
+            let method = asm.new_methodref(py_int, "Box", sig, MethodKind::Static, []);
+            asm.alloc_node(CILNode::call(method, [call]))
+        } else {
+            asm.box_value(call, impl_ret)
+        };
+        vec![asm.alloc_root(CILRoot::Ret(boxed))]
+    };
+    let public_sig = asm.sig(vec![OBJ; impl_params.len()], OBJ);
+    let public_name = asm.alloc_string(public_name);
+    asm.new_method(MethodDef::new(
+        Access::Public,
+        owner,
+        public_name,
+        public_sig,
+        MethodKind::Static,
+        MethodImpl::MethodBody {
+            blocks: vec![BasicBlock::new(roots, 0, None)],
+            locals: vec![],
+        },
+        param_names,
+    ));
+}
+
+fn analyze_can_fail(
+    module: &ir::Module,
+    functions: &[&ir::Function],
+    ranges: &[crate::ranges::RangeFacts<'_>],
+    local_types: &[Vec<Type>],
+) -> Vec<bool> {
+    let mut can_fail = vec![false; functions.len()];
+    loop {
+        let mut changed = false;
+        for (i, &f) in functions.iter().enumerate() {
+            if !can_fail[i]
+                && suite_can_fail(&f.body, module, &ranges[i], &local_types[i], &can_fail)
+            {
+                can_fail[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    can_fail
+}
+
+fn suite_can_fail(
+    ss: &[S],
+    module: &ir::Module,
+    ranges: &crate::ranges::RangeFacts<'_>,
+    local_types: &[Type],
+    can_fail: &[bool],
+) -> bool {
+    ss.iter()
+        .any(|s| stmt_can_fail(s, module, ranges, local_types, can_fail))
+}
+
+fn stmt_can_fail(
+    s: &S,
+    module: &ir::Module,
+    ranges: &crate::ranges::RangeFacts<'_>,
+    local_types: &[Type],
+    can_fail: &[bool],
+) -> bool {
+    match s {
+        S::Position(..)
+        | S::Clear(_)
+        | S::Move(_, _)
+        | S::Break(_)
+        | S::Continue(_)
+        | S::Exhaust => false,
+        S::Assign(_, x) | S::Return(x) | S::Expr(x) => {
+            expr_can_fail(x, module, ranges, local_types, can_fail)
+        }
+        S::Scope { body, .. } => suite_can_fail(body, module, ranges, local_types, can_fail),
+        S::SetItem(_, table, key, value) => {
+            !matches!(table.ty, ir::Type::Dict(_))
+                || expr_can_fail(table, module, ranges, local_types, can_fail)
+                || expr_can_fail(key, module, ranges, local_types, can_fail)
+                || expr_can_fail(value, module, ranges, local_types, can_fail)
+        }
+        S::AugmentItem(..) => true,
+        S::SetField(obj, _, value) => {
+            expr_can_fail(obj, module, ranges, local_types, can_fail)
+                || expr_can_fail(value, module, ranges, local_types, can_fail)
+        }
+        S::AugmentField(obj, f, op, rhs) => {
+            let ir::Type::Class(class) = obj.ty else {
+                return true;
+            };
+            let field_ty = module.class_fields[class][f.slot()];
+            expr_can_fail(obj, module, ranges, local_types, can_fail)
+                || expr_can_fail(rhs, module, ranges, local_types, can_fail)
+                || binary_op_can_fail(*op, field_ty, rhs.ty, Some(rhs), ranges)
+        }
+        S::If(cond, yes, no) => {
+            expr_can_fail(cond, module, ranges, local_types, can_fail)
+                || suite_can_fail(yes, module, ranges, local_types, can_fail)
+                || suite_can_fail(no, module, ranges, local_types, can_fail)
+        }
+        S::For {
+            cursor,
+            stop,
+            step,
+            args,
+            body,
+            orelse,
+            ..
+        } => {
+            if args
+                .iter()
+                .any(|a| expr_can_fail(a, module, ranges, local_types, can_fail))
+            {
+                return true;
+            }
+            let explicit_step = args.len() == 3;
+            let step_nonzero = if !explicit_step {
+                true
+            } else if let Some(range) = ranges.integer(&args[2]) {
+                range.min > 0 || range.max < 0
+            } else {
+                const_i64(Some(&args[2])).is_some_and(|v| v != 0)
+            };
+            let native_i64 = ranges.range_cursor(s).is_some()
+                && local_types[*cursor] == I64
+                && local_types[*stop] == I64
+                && local_types[*step] == I64;
+            (!native_i64 && !step_nonzero)
+                || suite_can_fail(body, module, ranges, local_types, can_fail)
+                || suite_can_fail(orelse, module, ranges, local_types, can_fail)
+        }
+        S::IterNext { kind, .. } => matches!(kind, ir::IterNextKind::Generic),
+        S::While(cond, body, otherwise) => {
+            expr_can_fail(cond, module, ranges, local_types, can_fail)
+                || suite_can_fail(body, module, ranges, local_types, can_fail)
+                || suite_can_fail(otherwise, module, ranges, local_types, can_fail)
+        }
+        S::Raise(_) => true,
+        S::Try {
+            body,
+            handlers,
+            orelse,
+            finalbody,
+        } => {
+            if !finalbody.is_empty() {
+                return true;
+            }
+            let catches_all = handlers
+                .iter()
+                .any(|h| matches!(h.matcher, ir::ExceptionMatcher::Any));
+            (!catches_all && suite_can_fail(body, module, ranges, local_types, can_fail))
+                || handlers
+                    .iter()
+                    .any(|h| suite_can_fail(&h.body, module, ranges, local_types, can_fail))
+                || suite_can_fail(orelse, module, ranges, local_types, can_fail)
+        }
+        _ => true,
+    }
+}
+
+fn expr_can_fail(
+    expr: &Expr,
+    module: &ir::Module,
+    ranges: &crate::ranges::RangeFacts<'_>,
+    local_types: &[Type],
+    can_fail: &[bool],
+) -> bool {
+    match &expr.without_location().kind {
+        E::Local(_) | E::Int(_) | E::Str(_) | E::Bytes(_) | E::Bool(_) | E::None => false,
+        E::Bind(_, rhs)
+        | E::Present(rhs)
+        | E::Unwrap(rhs)
+        | E::Absent(rhs)
+        | E::Unary(_, rhs) => expr_can_fail(rhs, module, ranges, local_types, can_fail),
+        E::Binary(op, a, b) => {
+            expr_can_fail(a, module, ranges, local_types, can_fail)
+                || expr_can_fail(b, module, ranges, local_types, can_fail)
+                || binary_op_can_fail(*op, a.ty, b.ty, Some(b), ranges)
+        }
+        E::Compare(args, _) | E::Boolean(_, args) | E::List(args) | E::Tuple(args) => args
+            .iter()
+            .any(|a| expr_can_fail(a, module, ranges, local_types, can_fail)),
+        E::BooleanValue(_, left, right, predicate) => {
+            expr_can_fail(left, module, ranges, local_types, can_fail)
+                || expr_can_fail(right, module, ranges, local_types, can_fail)
+                || predicate
+                    .as_ref()
+                    .is_some_and(|p| expr_can_fail(&p.condition, module, ranges, local_types, can_fail))
+        }
+        E::Conditional(c, a, b) => {
+            expr_can_fail(c, module, ranges, local_types, can_fail)
+                || expr_can_fail(a, module, ranges, local_types, can_fail)
+                || expr_can_fail(b, module, ranges, local_types, can_fail)
+        }
+        E::Scope { body, value, .. } => {
+            suite_can_fail(body, module, ranges, local_types, can_fail)
+                || expr_can_fail(value, module, ranges, local_types, can_fail)
+        }
+        E::Call(index, args) | E::Construct { initializer: index, args } => {
+            can_fail.get(*index).copied().unwrap_or(true)
+                || args
+                    .values
+                    .iter()
+                    .any(|a| expr_can_fail(a, module, ranges, local_types, can_fail))
+        }
+        E::Field(obj, _) => {
+            matches!(obj.ty, ir::Type::Tuple(_))
+                || expr_can_fail(obj, module, ranges, local_types, can_fail)
+        }
+        E::Dict(entries) => entries.iter().any(|entry| {
+            entry
+                .key
+                .as_ref()
+                .is_some_and(|k| expr_can_fail(k, module, ranges, local_types, can_fail))
+                || expr_can_fail(&entry.value, module, ranges, local_types, can_fail)
+        }),
+        E::Set { values, .. } => values.iter().any(|item| {
+            let target = item.spread_operand().unwrap_or(item);
+            expr_can_fail(target, module, ranges, local_types, can_fail)
+        }),
+        E::Exception { message, .. } => message
+            .as_deref()
+            .is_some_and(|m| expr_can_fail(m, module, ranges, local_types, can_fail)),
+        E::Builtin(b, args) => {
+            builtin_can_fail(b, args.len())
+                || args
+                    .iter()
+                    .any(|a| expr_can_fail(a, module, ranges, local_types, can_fail))
+        }
+        _ => true,
+    }
+}
+
+fn binary_op_can_fail(
+    op: ir::Binary,
+    a_ty: ir::Type,
+    b_ty: ir::Type,
+    b_expr: Option<&Expr>,
+    ranges: &crate::ranges::RangeFacts<'_>,
+) -> bool {
+    let integers = a_ty == ir::Type::Int && b_ty == ir::Type::Int;
+    match op {
+        ir::Binary::Add
+        | ir::Binary::Subtract
+        | ir::Binary::BitAnd
+        | ir::Binary::BitOr
+        | ir::Binary::BitXor => false,
+        ir::Binary::Multiply => !integers,
+        ir::Binary::FloorDivide | ir::Binary::Modulo => {
+            if !integers {
+                return true;
+            }
+            let b_nonzero = const_i64(b_expr).is_some_and(|c| c != 0)
+                || b_expr
+                    .and_then(|e| ranges.integer(e))
+                    .is_some_and(|r| r.min > 0 || r.max < 0);
+            !b_nonzero
+        }
+        _ => true,
+    }
+}
+
+fn builtin_can_fail(b: &Builtin, arity: usize) -> bool {
+    match b {
+        Builtin::ActiveException
+        | Builtin::GlobalSet(_)
+        | Builtin::GlobalGet(_)
+        | Builtin::IsInstance(_)
+        | Builtin::UnionInject
+        | Builtin::UnionProject
+        | Builtin::DictTryGet(_)
+        | Builtin::DictGetDefault
+        | Builtin::DictSetDefault
+        | Builtin::DictCopy
+        | Builtin::DictContains
+        | Builtin::DictClear
+        | Builtin::DictUpdate
+        | Builtin::DictIter(_)
+        | Builtin::SetAdd
+        | Builtin::SetDiscard
+        | Builtin::SetContains
+        | Builtin::SetIter
+        | Builtin::KeySet
+        | Builtin::KeyUnion
+        | Builtin::KeyIntersection
+        | Builtin::KeyDifference
+        | Builtin::BeginListAppends(_)
+        | Builtin::FinishListAppends(_)
+        | Builtin::RStrip
+        | Builtin::ByteArrayNew
+        | Builtin::ByteArrayReverse
+        | Builtin::ListExtendBuffer
+        | Builtin::ListExtendSnapshot
+        | Builtin::ListExtendUnhinted
+        | Builtin::ExceptionCause
+        | Builtin::ExceptionSuppressContext
+        | Builtin::Encode
+        | Builtin::Append
+        | Builtin::Str
+        | Builtin::FormatField(_)
+        | Builtin::Bool
+        | Builtin::IsNone
+        | Builtin::FormatJoin
+        | Builtin::SysArgv
+        | Builtin::Print
+        | Builtin::Text(ir::TextOperation::StartsWith | ir::TextOperation::Strip(_))
+        | Builtin::StringIter
+        | Builtin::TextEnter
+        | Builtin::Split
+        | Builtin::SplitLines
+        | Builtin::Len
+        | Builtin::SequenceGetInBounds => false,
+        Builtin::DictPop => arity != 3,
+        _ => true,
+    }
+}
+
+fn returns_all_small(f: &ir::Function, ranges: &crate::ranges::RangeFacts<'_>) -> bool {
+    let mut found_return = false;
+    let mut all_small = true;
+    crate::ir::walk_statements(&f.body, &mut |stmt| {
+        if let S::Return(expr) = stmt {
+            found_return = true;
+            if ranges.integer(expr).is_none() {
+                all_small = false;
+            }
+        }
+    });
+    found_return && all_small
+}
+
+fn function_has_try(f: &ir::Function) -> bool {
+    let mut found = false;
+    crate::ir::walk_statements(&f.body, &mut |stmt| {
+        if matches!(stmt, S::Try { .. }) {
+            found = true;
+        }
+    });
+    found
 }

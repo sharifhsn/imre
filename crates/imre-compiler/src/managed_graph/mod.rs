@@ -1,0 +1,519 @@
+//! Emit Imre's fixed, checked module graph through the standalone cilly library.
+use crate::ir::{self, Builtin, Expr, ExprKind as E, Statement as S};
+use cilly::{
+    Access, Assembly, BasicBlock, BranchCond, CILNode, CILRoot, ClassDef, ClassRef, Const,
+    DotnetRuntime, FieldDesc, Interned, MethodDef, MethodImpl, MethodRef, StaticFieldDesc, Type,
+    cilnode::{BinOp, ExtendKind, MethodKind},
+    pe_exporter::export::ExportOptions,
+};
+use ruff_python_ast::{self as ast, Stmt};
+use ruff_text_size::Ranged;
+use std::collections::HashMap;
+use std::path::Path;
+
+type Result<T> = std::result::Result<T, String>;
+type Node = Interned<CILNode>;
+type Root = Interned<CILRoot>;
+type Slot = u32;
+const OBJ: Type = Type::PlatformObject;
+const I64: Type = Type::Int(cilly::Int::I64);
+const ROOT_FAIL_UNREACHABLE: u32 = u32::MAX;
+
+
+mod analysis;
+mod body;
+mod branch;
+mod builtins;
+mod expr;
+mod records;
+mod stmt;
+mod text_writes;
+
+use analysis::*;
+use records::{RecordClassInfo, emit_record_classes};
+use text_writes::forward_text_writes;
+
+/// Compile a checked file graph to a .NET application image.
+pub fn compile_application(
+    entry: &Path,
+    root: Option<&Path>,
+    name: &str,
+    options: &crate::CompileOptions,
+) -> Result<Vec<u8>> {
+    let mut image = None;
+    crate::object_fallback(
+        None,
+        crate::ProgramEntry::File(entry, root),
+        options,
+        Default::default(),
+        None,
+        |graph, cache, err| {
+            graph.session.explicit_check = true;
+            let mut program = crate::checked_lower_with(graph, cache, err)?;
+            if let crate::CheckedProgram::Native(fixed) = &mut program {
+                fixed.prepare_native_sources(graph);
+                crate::tuples::scalarize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed tuple scalarization")?;
+                crate::digit_sums::specialize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed digit reduction fusion")?;
+                forward_text_writes(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed text write forwarding")?;
+                crate::list_bounds::specialize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed list bounds specialization")?;
+                crate::range_specialization::specialize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed range specialization")?;
+                crate::reductions::specialize(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed reduction specialization")?;
+                image = Some(emit(graph, fixed, name)?);
+            }
+            Ok(program)
+        },
+    )?;
+    image.ok_or_else(|| "a fixed checked graph is required".into())
+}
+
+fn emit(
+    graph: &crate::modules::SourceGraph,
+    fixed: &crate::FixedProgram,
+    name: &str,
+) -> Result<Vec<u8>> {
+    let (module, owners) = &fixed.ir;
+    let mut asm = Assembly::default();
+    let owner = asm.main_module();
+    let support = asm.alloc_string("Imre.Managed");
+    let runtime_name = asm.alloc_string("Imre.Managed.Runtime");
+    let runtime = asm.alloc_class_ref(ClassRef::new(runtime_name, Some(support), false, [].into()));
+    let py_int_name = asm.alloc_string("Imre.Managed.PyInt");
+    let py_int = asm.alloc_class_ref(ClassRef::new(py_int_name, Some(support), true, [].into()));
+    let py_int_list_name = asm.alloc_string("Imre.Managed.PyIntList");
+    let py_int_list = asm.alloc_class_ref(ClassRef::new(
+        py_int_list_name,
+        Some(support),
+        false,
+        [].into(),
+    ));
+    let record_classes = emit_record_classes(&mut asm, module, support, runtime, py_int, py_int_list)?;
+    let globals: Vec<_> = (0..module.globals.len())
+        .map(|i| asm.add_static(OBJ, format!("_global_{i}"), false, owner, None, false))
+        .collect();
+    let mut statics = StaticValues::default();
+    let all_functions: Vec<&ir::Function> =
+        module.functions.iter().chain([&module.entry]).collect();
+    let function_ranges: Vec<_> = all_functions
+        .iter()
+        .map(|&f| crate::ranges::analyze_functions(std::iter::once(f)))
+        .collect();
+    let all_local_types: Vec<_> = all_functions
+        .iter()
+        .zip(&function_ranges)
+        .map(|(&f, ranges)| managed_local_types(f, ranges, py_int, py_int_list, &record_classes))
+        .collect();
+    let mut called_internally = vec![false; module.functions.len()];
+    for &f in &all_functions {
+        crate::ir::walk_expressions(&f.body, &mut |expr| match &expr.without_location().kind {
+            E::Call(index, _) | E::Construct { initializer: index, .. } => {
+                if let Some(flag) = called_internally.get_mut(*index) {
+                    *flag = true;
+                }
+            }
+            _ => {}
+        });
+    }
+    let can_fail = analyze_can_fail(module, &all_functions, &function_ranges, &all_local_types);
+    let mut declarations = Vec::new();
+    let mut refs = Vec::new();
+    let mut method_params = Vec::new();
+    let mut method_returns = Vec::new();
+    let mut method_returns_none = Vec::new();
+    for (i, &f) in all_functions.iter().enumerate() {
+        let local_types = &all_local_types[i];
+        let def = fixed.declaration_ranges.get(i).and_then(|range| {
+            let source = &graph.modules[owners[i]];
+            source.parsed.suite().iter().find_map(|s| match s {
+                Stmt::FunctionDef(d) if d.range() == *range => Some(d),
+                _ => None,
+            })
+        });
+        let (name, params, access) = if i == module.functions.len() {
+            ("__module_entry".to_owned(), vec![], Access::Public)
+        } else if let Some(d) = def.filter(|_| owners[i] == graph.entry) {
+            let n = d.name.to_string();
+            if matches!(n.as_str(), "entrypoint" | "__module_entry") || n.starts_with("__imre_") {
+                return Err(format!("reserved export name {n}"));
+            }
+            let params = d
+                .parameters
+                .posonlyargs
+                .iter()
+                .chain(&d.parameters.args)
+                .map(|p| Some(asm.alloc_string(p.name().to_string())))
+                .collect::<Vec<_>>();
+            if params.len() != f.params.len() {
+                return Err(format!("unsupported public signature {n}"));
+            }
+            (n, params, Access::Public)
+        } else {
+            (
+                format!("__imre_{i}"),
+                vec![None; f.params.len()],
+                Access::Private,
+            )
+        };
+        let typed_params = f
+            .params
+            .iter()
+            .map(|&slot| local_types[slot])
+            .collect::<Vec<_>>();
+        let returns_none = f.returns == ir::Type::None;
+        let is_entry = i == module.functions.len();
+        let internal_ret = if is_entry || can_fail[i] {
+            OBJ
+        } else {
+            match f.returns {
+                ir::Type::None => Type::Void,
+                ir::Type::Bool => Type::Bool,
+                ir::Type::ListInt => Type::ClassRef(py_int_list),
+                ir::Type::Class(c) => record_classes
+                    .get(c)
+                    .and_then(Option::as_ref)
+                    .map_or(OBJ, |rec| Type::ClassRef(rec.class_ref)),
+                ir::Type::Int => {
+                    if returns_all_small(f, &function_ranges[i]) {
+                        I64
+                    } else {
+                        Type::ClassRef(py_int)
+                    }
+                }
+                _ => OBJ,
+            }
+        };
+        let split_public = !is_entry
+            && access == Access::Public
+            && called_internally[i]
+            && (typed_params.iter().any(|&ty| ty != OBJ) || internal_ret != OBJ);
+        let (impl_name, impl_params, impl_access, parameter_types, ret_type, public_wrapper) =
+            if split_public {
+                (
+                    format!("__imre_impl_{i}"),
+                    vec![None; f.params.len()],
+                    Access::Private,
+                    typed_params,
+                    internal_ret,
+                    Some((name.clone(), params)),
+                )
+            } else if access == Access::Private {
+                (name.clone(), params, Access::Private, typed_params, internal_ret, None)
+            } else {
+                (
+                    name.clone(),
+                    params,
+                    Access::Public,
+                    vec![OBJ; f.params.len()],
+                    OBJ,
+                    None,
+                )
+            };
+        refs.push(asm.static_mref(&impl_name, parameter_types.clone(), ret_type));
+        method_params.push(parameter_types);
+        method_returns.push(ret_type);
+        method_returns_none.push(returns_none);
+        declarations.push((impl_params, impl_access, name, public_wrapper));
+    }
+    for (i, ((((params, access, name, public_wrapper), &f), ranges), local_types)) in
+        declarations
+            .into_iter()
+            .zip(&all_functions)
+            .zip(function_ranges)
+            .zip(all_local_types)
+            .enumerate()
+    {
+        let body = Body::new(
+            &mut asm,
+            module,
+            runtime,
+            py_int,
+            py_int_list,
+            &record_classes,
+            &refs,
+            &method_params,
+            &method_returns,
+            &can_fail,
+            &method_returns_none,
+            &globals,
+            &mut statics,
+            ranges,
+            local_types,
+            method_returns[i],
+            can_fail[i],
+            method_returns_none[i],
+            function_has_try(f),
+        )
+        .finish(f, access == Access::Public)
+        .map_err(|e| format!("{name}: {e}"))?;
+        let reference = &asm[refs[i]];
+        asm.new_method(MethodDef::new(
+            access,
+            owner,
+            reference.name(),
+            reference.sig(),
+            MethodKind::Static,
+            body,
+            params,
+        ));
+        if let Some((public_name, public_params)) = public_wrapper {
+            emit_public_wrapper(
+                &mut asm,
+                owner,
+                runtime,
+                py_int,
+                py_int_list,
+                &public_name,
+                public_params,
+                refs[i],
+                &method_params[i],
+                method_returns[i],
+            );
+        }
+    }
+    let setup_sig = asm.sig([], Type::Void);
+    let setup = asm.new_methodref(runtime, "StartProgram", setup_sig, MethodKind::Static, []);
+    let int32 = Type::Int(cilly::Int::I32);
+    let finish_sig = asm.sig([OBJ], int32);
+    let finish = asm.new_methodref(runtime, "FinishProgram", finish_sig, MethodKind::Static, []);
+    let setup = asm.alloc_root(CILRoot::call(setup, []));
+    let entry = asm.alloc_node(CILNode::call(refs[module.functions.len()], []));
+    let status = asm.alloc_node(CILNode::call(finish, [entry]));
+    let ret = asm.alloc_root(CILRoot::Ret(status));
+    let main_sig = asm.sig([], int32);
+    let main = MethodDef::from_blocks(
+        Access::Private,
+        owner,
+        "entrypoint",
+        main_sig,
+        MethodKind::Static,
+        vec![BasicBlock::new(vec![setup, ret], 0, None)],
+        vec![],
+        vec![],
+        &mut asm,
+    );
+    asm.new_method(main);
+
+    let options = ExportOptions {
+        runtime: DotnetRuntime::Net11,
+        is_dll: false,
+        assembly_name: name.into(),
+        module_name: format!("{name}.dll"),
+        public_module_full_name: Some("PythonModule".into()),
+        pdb_file_name: String::new(),
+    };
+    asm.opt(&mut asm.default_fuel());
+    let (image, _) = asm
+        .verify_for_export()
+        .map_err(|e| e.to_string())?
+        .try_render_pe(&options)
+        .map_err(|e| e.to_string())?;
+    Ok(image)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueKind {
+    /// Immutable constant with no side effects.
+    Pure,
+    /// Direct read of a local variable slot.
+    Local(Slot),
+    /// Materialized temporary slot that cannot be mutated by later expressions.
+    Temp(Slot),
+    /// Unmaterialized expression node that has not been spilled to a local.
+    Deferred,
+}
+
+#[derive(Clone, Copy)]
+struct Value {
+    node: Node,
+    ty: Type,
+    kind: ValueKind,
+}
+
+impl Value {
+    fn pure(node: Node, ty: Type) -> Self {
+        Self {
+            node,
+            ty,
+            kind: ValueKind::Pure,
+        }
+    }
+    fn local(node: Node, ty: Type, slot: Slot) -> Self {
+        Self {
+            node,
+            ty,
+            kind: ValueKind::Local(slot),
+        }
+    }
+    fn temp(node: Node, ty: Type, slot: Slot) -> Self {
+        Self {
+            node,
+            ty,
+            kind: ValueKind::Temp(slot),
+        }
+    }
+    fn deferred(node: Node, ty: Type) -> Self {
+        Self {
+            node,
+            ty,
+            kind: ValueKind::Deferred,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Flow {
+    fail: u32,
+    ret: u32,
+    loop_targets: Option<(u32, u32, u32)>,
+    caught: Option<Slot>,
+}
+#[derive(Default)]
+struct StaticValues {
+    integers: HashMap<String, Interned<StaticFieldDesc>>,
+    bytes: HashMap<Vec<u8>, Interned<StaticFieldDesc>>,
+    layouts: HashMap<usize, Interned<StaticFieldDesc>>,
+}
+
+
+fn managed_local_types(
+    f: &ir::Function,
+    ranges: &crate::ranges::RangeFacts<'_>,
+    py_int: Interned<ClassRef>,
+    py_int_list: Interned<ClassRef>,
+    record_classes: &[Option<RecordClassInfo>],
+) -> Vec<Type> {
+    f.locals
+        .iter()
+        .zip(ranges.small_locals(f))
+        .map(|(&ty, small)| match ty {
+            ir::Type::Int if small => I64,
+            ir::Type::Int => Type::ClassRef(py_int),
+            ir::Type::Bool => Type::Bool,
+            ir::Type::ListInt => Type::ClassRef(py_int_list),
+            ir::Type::Class(c) => record_classes
+                .get(c)
+                .and_then(Option::as_ref)
+                .map_or(OBJ, |rec| Type::ClassRef(rec.class_ref)),
+            _ => OBJ,
+        })
+        .collect()
+}
+
+struct Body<'a> {
+    asm: &'a mut Assembly,
+    module: &'a ir::Module,
+    runtime: Interned<ClassRef>,
+    methods: &'a [Interned<MethodRef>],
+    method_params: &'a [Vec<Type>],
+    method_returns: &'a [Type],
+    method_can_fail: &'a [bool],
+    method_returns_none: &'a [bool],
+    globals: &'a [Interned<StaticFieldDesc>],
+    statics: &'a mut StaticValues,
+    py_int: Interned<ClassRef>,
+    py_int_list: Interned<ClassRef>,
+    record_classes: &'a [Option<RecordClassInfo>],
+    ranges: crate::ranges::RangeFacts<'a>,
+    locals: Vec<Type>,
+    ret_type: Type,
+    can_fail: bool,
+    result: Option<Slot>,
+    error: Option<Slot>,
+    invalid_fail_edge: bool,
+    blocks: Vec<Vec<Root>>,
+    current: Option<u32>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_public_wrapper(
+    asm: &mut Assembly,
+    owner: cilly::class::ClassDefIdx,
+    runtime: Interned<ClassRef>,
+    py_int: Interned<ClassRef>,
+    py_int_list: Interned<ClassRef>,
+    public_name: &str,
+    param_names: Vec<Option<Interned<cilly::IString>>>,
+    impl_ref: Interned<MethodRef>,
+    impl_params: &[Type],
+    impl_ret: Type,
+) {
+    let py_int_ty = Type::ClassRef(py_int);
+    let py_int_list_ty = Type::ClassRef(py_int_list);
+    let mut call_args = Vec::with_capacity(impl_params.len());
+    for (i, &target) in impl_params.iter().enumerate() {
+        let arg = asm.alloc_node(CILNode::LdArg(i as u32));
+        let converted = if target == py_int_ty || target == I64 {
+            let from_sig = asm.sig([OBJ], py_int_ty);
+            let from_method =
+                asm.new_methodref(py_int, "FromObject", from_sig, MethodKind::Static, []);
+            let parsed = asm.alloc_node(CILNode::call(from_method, [arg]));
+            if target == I64 {
+                let to_sig = asm.sig([py_int_ty], I64);
+                let to_method =
+                    asm.new_methodref(py_int, "ToInt64", to_sig, MethodKind::Static, []);
+                asm.alloc_node(CILNode::call(to_method, [parsed]))
+            } else {
+                parsed
+            }
+        } else if target == py_int_list_ty {
+            let from_sig = asm.sig([OBJ], py_int_list_ty);
+            let from_method =
+                asm.new_methodref(py_int_list, "FromObject", from_sig, MethodKind::Static, []);
+            asm.alloc_node(CILNode::call(from_method, [arg]))
+        } else if target == Type::Bool {
+            asm.unbox_any(arg, Type::Bool)
+        } else if let Type::ClassRef(cref) = target
+            && !asm[cref].is_valuetype()
+        {
+            asm.checked_cast(arg, cref)
+        } else {
+            arg
+        };
+        call_args.push(converted);
+    }
+    let roots = if impl_ret == Type::Void {
+        let call = asm.alloc_root(CILRoot::call(impl_ref, call_args));
+        let object = ClassRef::object(asm);
+        let null = asm.alloc_node(Const::Null(object));
+        let ret = asm.alloc_root(CILRoot::Ret(null));
+        vec![call, ret]
+    } else {
+        let call = asm.alloc_node(CILNode::call(impl_ref, call_args));
+        let boxed = if impl_ret == OBJ
+            || impl_ret == Type::PlatformString
+            || matches!(impl_ret, Type::ClassRef(cref) if !asm[cref].is_valuetype())
+        {
+            call
+        } else if impl_ret == Type::Bool {
+            let sig = asm.sig([Type::Bool], OBJ);
+            let method = asm.new_methodref(runtime, "Boolean", sig, MethodKind::Static, []);
+            asm.alloc_node(CILNode::call(method, [call]))
+        } else if impl_ret == I64 || impl_ret == py_int_ty {
+            let sig = asm.sig([impl_ret], OBJ);
+            let method = asm.new_methodref(py_int, "Box", sig, MethodKind::Static, []);
+            asm.alloc_node(CILNode::call(method, [call]))
+        } else {
+            asm.box_value(call, impl_ret)
+        };
+        vec![asm.alloc_root(CILRoot::Ret(boxed))]
+    };
+    let public_sig = asm.sig(vec![OBJ; impl_params.len()], OBJ);
+    let public_name = asm.alloc_string(public_name);
+    asm.new_method(MethodDef::new(
+        Access::Public,
+        owner,
+        public_name,
+        public_sig,
+        MethodKind::Static,
+        MethodImpl::MethodBody {
+            blocks: vec![BasicBlock::new(roots, 0, None)],
+            locals: vec![],
+        },
+        param_names,
+    ));
+}

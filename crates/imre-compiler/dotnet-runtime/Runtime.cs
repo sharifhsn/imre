@@ -16,19 +16,9 @@ internal sealed class RecordShape(string className, string[] names)
     public string[] Names { get; } = names;
 }
 
-public sealed class Instance(string className)
+public class Instance(string className)
 {
-    internal static readonly object Unset = new();
-    internal RecordShape? Shape { get; }
-    internal object?[]? Indexed { get; private set; }
     private volatile Dictionary<string, object?>? fields;
-
-    internal Instance(RecordShape shape) : this(shape.ClassName)
-    {
-        Shape = shape;
-        Indexed = new object?[shape.Names.Length];
-        Array.Fill(Indexed, Unset);
-    }
 
     public string ClassName { get; } = className;
     public Dictionary<string, object?> Fields
@@ -44,16 +34,41 @@ public sealed class Instance(string className)
 
                 // Keep the public mutable map as the source of truth if it is accessed.
                 var named = new Dictionary<string, object?>();
-                if (Indexed is { } values && Shape is { } shape)
-                {
-                    for (int i = 0; i < values.Length; i++)
-                        if (!ReferenceEquals(values[i], Unset))
-                            named.Add(shape.Names[i], values[i]);
-                    Indexed = null;
-                }
+                PopulateFields(named);
                 fields = named;
                 return named;
             }
+        }
+    }
+
+    public virtual void PopulateFields(object map) { }
+
+    public static void AddField(object map, string name, object? value) =>
+        ((Dictionary<string, object?>)map)[name] = value;
+}
+
+internal sealed class IndexedInstance : Instance
+{
+    internal static readonly object Unset = new();
+    internal RecordShape Shape { get; }
+    internal object?[]? Indexed { get; private set; }
+
+    internal IndexedInstance(RecordShape shape) : base(shape.ClassName)
+    {
+        Shape = shape;
+        Indexed = new object?[shape.Names.Length];
+        Array.Fill(Indexed, Unset);
+    }
+
+    public override void PopulateFields(object map)
+    {
+        if (Indexed is { } values)
+        {
+            var named = (Dictionary<string, object?>)map;
+            for (int i = 0; i < values.Length; i++)
+                if (!ReferenceEquals(values[i], Unset))
+                    named.Add(Shape.Names[i], values[i]);
+            Indexed = null;
         }
     }
 }
@@ -70,28 +85,26 @@ public static partial class Runtime
     public static object Boolean(bool value) => value ? True : False;
     public static object RecordLayout(string className, string fields) =>
         new RecordShape(className, fields.Length == 0 ? Array.Empty<string>() : fields.Split('\0'));
-    public static object RecordWithLayout(object layout) => new Instance((RecordShape)layout);
+    public static object RecordWithLayout(object layout) => new IndexedInstance((RecordShape)layout);
     public static object? FieldAt(object record, object layout, int slot)
     {
-        var instance = (Instance)record;
         var shape = (RecordShape)layout;
-        if (ReferenceEquals(instance.Shape, shape) && instance.Indexed is { } values)
+        if (record is IndexedInstance indexed && ReferenceEquals(indexed.Shape, shape) && indexed.Indexed is { } values)
         {
             object? value = values[slot];
-            if (!ReferenceEquals(value, Instance.Unset))
+            if (!ReferenceEquals(value, IndexedInstance.Unset))
                 return value;
             throw new KeyNotFoundException(shape.Names[slot]);
         }
-        return instance.Fields[shape.Names[slot]];
+        return ((Instance)record).Fields[shape.Names[slot]];
     }
     public static object? SetFieldAt(object record, object layout, int slot, object? value)
     {
-        var instance = (Instance)record;
         var shape = (RecordShape)layout;
-        if (ReferenceEquals(instance.Shape, shape) && instance.Indexed is { } values)
+        if (record is IndexedInstance indexed && ReferenceEquals(indexed.Shape, shape) && indexed.Indexed is { } values)
             values[slot] = value;
         else
-            instance.Fields[shape.Names[slot]] = value;
+            ((Instance)record).Fields[shape.Names[slot]] = value;
         return null;
     }
     public static object Record(string name) => new Instance(name);

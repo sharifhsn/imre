@@ -44,11 +44,18 @@ impl<'a> Body<'a> {
         table_ty: ir::Type,
         tbl: Value,
         idx: Value,
+        key_expr: Option<&Expr>,
         val: Value,
         flow: Flow,
     ) {
         let py_int_list = self.py_int_list_type();
         if tbl.ty == py_int_list || table_ty == ir::Type::ListInt {
+            if self.spec_mode && idx.ty == I64 && val.ty == I64 {
+                let nonneg = is_nonneg_expr(key_expr, &self.ranges);
+                let is_zero = const_i64(key_expr) == Some(0);
+                self.spec_set_int_list(tbl, idx, val, nonneg, is_zero, flow);
+                return;
+            }
             let py_int = self.py_int_type();
             let list = self.value_as(tbl, py_int_list);
             let ok = if idx.ty == I64 && val.ty == I64 {
@@ -173,7 +180,9 @@ impl<'a> Body<'a> {
                     let needs_spill = match val.kind {
                         ValueKind::Pure | ValueKind::Temp(_) => false,
                         ValueKind::Local(_) => rest.iter().any(|e| expr_mutates_local(e)),
-                        ValueKind::Deferred => rest.iter().any(|next| !is_inline_expr(next)),
+                        ValueKind::Deferred => {
+                            rest.iter().any(|next| !self.is_inline_expr_in_mode(next))
+                        }
                     };
                     if needs_spill {
                         val = self.materialize(val);
@@ -202,7 +211,7 @@ impl<'a> Body<'a> {
                     let args = self.value_nodes(&[tbl, idx, val]);
                     self.call_void("DictSetVoid", &[OBJ, OBJ, OBJ], args);
                 } else {
-                    self.emit_set_item(table.ty, tbl, idx, val, flow);
+                    self.emit_set_item(table.ty, tbl, idx, Some(key), val, flow);
                 }
             }
             S::AugmentItem(table, key, update, rhs) => {
@@ -259,7 +268,7 @@ impl<'a> Body<'a> {
                     && element_ty == ir::Type::Int
                     && rhs.ty == ir::Type::Int
                     && op == ir::Binary::Add
-                    && is_inline_expr(rhs)
+                    && self.is_inline_expr_in_mode(rhs)
                 {
                     let [tbl, k] = self.eval_pair(table, key, flow)?;
                     let right = self.eval(rhs, flow)?;
@@ -289,15 +298,30 @@ impl<'a> Body<'a> {
                 let tbl = self.materialize(tbl);
                 let k = self.materialize(k);
                 let old = if self.is_str_int_dict(table.ty) || tbl.ty == self.str_int_map_type() {
-                    self.get_str_int_map(tbl, k, false, flow)
+                    let v = self.get_str_int_map(tbl, k, false, flow);
+                    if self.spec_mode && element_ty == ir::Type::Int {
+                        self.spec_unbox_int(v)
+                    } else {
+                        v
+                    }
                 } else if matches!(table.ty, ir::Type::Dict(_)) {
-                    self.op("DictGet", &[tbl, k], flow)
+                    let v = self.op("DictGet", &[tbl, k], flow);
+                    if self.spec_mode && element_ty == ir::Type::Int {
+                        self.spec_unbox_int(v)
+                    } else {
+                        v
+                    }
                 } else if table.ty == ir::Type::ListInt || tbl.ty == self.py_int_list_type() {
-                    self.get_int_list(tbl, k, false, flow)
+                    self.get_int_list_expr(tbl, k, Some(key), false, flow)
                 } else {
-                    self.get(tbl, k, flow)
+                    let v = self.get(tbl, k, flow);
+                    if self.spec_mode && element_ty == ir::Type::Int {
+                        self.spec_unbox_int(v)
+                    } else {
+                        v
+                    }
                 };
-                let old = if is_inline_expr(rhs) {
+                let old = if self.is_inline_expr_in_mode(rhs) {
                     old
                 } else {
                     self.materialize(old)
@@ -320,7 +344,7 @@ impl<'a> Body<'a> {
                     let args = self.value_nodes(&[tbl, k, updated]);
                     self.call_void("DictSetVoid", &[OBJ, OBJ, OBJ], args);
                 } else {
-                    self.emit_set_item(table.ty, tbl, k, updated, flow);
+                    self.emit_set_item(table.ty, tbl, k, Some(key), updated, flow);
                 }
             }
             S::SetField(obj, f, value) => {
@@ -379,7 +403,10 @@ impl<'a> Body<'a> {
                     let object = self.value_as(o, rec_ty);
                     let old_node = self.asm.ld_field(object, field);
                     let mut old = Value::deferred(old_node, field_clr_ty);
-                    if !is_inline_expr(rhs) {
+                    if self.spec_mode && field_ir_ty == ir::Type::Int {
+                        old = self.spec_unbox_int(old);
+                    }
+                    if !self.is_inline_expr_in_mode(rhs) {
                         old = self.materialize(old);
                     }
                     let right = self.eval(rhs, flow)?;
@@ -411,7 +438,10 @@ impl<'a> Body<'a> {
                         vec![object, layout, slot],
                     );
                     let mut old = Value::deferred(old_node, OBJ);
-                    if !is_inline_expr(rhs) {
+                    if self.spec_mode && field_ir_ty == ir::Type::Int {
+                        old = self.spec_unbox_int(old);
+                    }
+                    if !self.is_inline_expr_in_mode(rhs) {
                         old = self.materialize(old);
                     }
                     let right = self.eval(rhs, flow)?;
@@ -525,7 +555,8 @@ impl<'a> Body<'a> {
                         _ => None,
                     }
                 };
-                let native_i64 = self.ranges.range_cursor(s).is_some()
+                let range_proven = self.ranges.range_cursor(s).is_some();
+                let native_i64 = (range_proven || self.spec_mode)
                     && self.local_type(cursor_slot) == I64
                     && self.local_type(stop_slot) == I64
                     && self.local_type(step_slot) == I64;
@@ -535,6 +566,17 @@ impl<'a> Body<'a> {
                 let exhausted = self.block();
                 let end = self.block();
                 let pos_slot = if native_i64 {
+                    if step_sign.is_none() && !range_proven {
+                        let step_val = self.local_value(step_slot);
+                        let non_zero = self.truth_value(step_val);
+                        let ok_step = self.block();
+                        let bad_step = self.block();
+                        self.branch(non_zero, ok_step, bad_step);
+                        self.current = Some(bad_step);
+                        let err = self.raw("RangeZeroStep", &[], OBJ, vec![]);
+                        self.fail_with(err, flow);
+                        self.current = Some(ok_step);
+                    }
                     let pos = if step_sign.is_none() {
                         let step_node = self.asm.ld_loc(step_slot);
                         let zero = self.asm.alloc_node(Const::I64(0));
@@ -618,14 +660,29 @@ impl<'a> Body<'a> {
                 self.jump(bump);
                 self.current = Some(bump);
                 if native_i64 {
-                    let cur = self.asm.ld_loc(cursor_slot);
-                    let inc = if !explicit_step {
-                        self.asm.alloc_node(Const::I64(1))
+                    let bump_safe = range_proven
+                        || !explicit_step
+                        || matches!(const_i64(Some(&args[2])), Some(1 | -1));
+                    if bump_safe {
+                        let cur = self.asm.ld_loc(cursor_slot);
+                        let inc = if !explicit_step {
+                            self.asm.alloc_node(Const::I64(1))
+                        } else {
+                            self.asm.ld_loc(step_slot)
+                        };
+                        let sum = self.asm.alloc_node(CILNode::BinOp(cur, inc, BinOp::Add));
+                        self.store(cursor_slot, sum);
                     } else {
-                        self.asm.ld_loc(step_slot)
-                    };
-                    let sum = self.asm.alloc_node(CILNode::BinOp(cur, inc, BinOp::Add));
-                    self.store(cursor_slot, sum);
+                        let cur_val = self.local_value(cursor_slot);
+                        let inc_val = self.local_value(step_slot);
+                        let sum = self.spec_checked_add(
+                            cur_val,
+                            None,
+                            inc_val,
+                            const_i64(args.get(2)),
+                        );
+                        self.store_value(cursor_slot, sum);
+                    }
                 } else if !explicit_step {
                     let cur = self.local_value(cursor_slot);
                     let next = self.integer_arithmetic("Inc", &[cur]);
@@ -795,7 +852,7 @@ impl<'a> Body<'a> {
                         let needs_spill = match e.kind {
                             ValueKind::Pure | ValueKind::Temp(_) => false,
                             ValueKind::Local(_) => expr_mutates_local(c),
-                            ValueKind::Deferred => !is_inline_expr(c),
+                            ValueKind::Deferred => !self.is_inline_expr_in_mode(c),
                         };
                         if needs_spill {
                             e = self.materialize(e);

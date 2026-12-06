@@ -371,6 +371,13 @@ impl<'a> Body<'a> {
                         vec![a[0].node, a[1].node],
                     );
                     Value::pure(self.none(), OBJ)
+                } else if self.spec_mode && args[0].ty == ir::Type::ListInt {
+                    let dst = self.ensure_reusable_int_list(a[0]);
+                    let res = self.primitive_values("ListExtendSnapshot", &[dst, a[1]], OBJ);
+                    let pop = self.asm.alloc_root(CILRoot::Pop(res));
+                    self.push(pop);
+                    let _ = self.spec_check_int_list(dst);
+                    Value::pure(self.none(), OBJ)
                 } else if a[0].ty == obj_list && a[1].ty == obj_list {
                     self.call_void(
                         "ListExtend",
@@ -404,6 +411,10 @@ impl<'a> Body<'a> {
             Builtin::Append if a.len() == 2 => {
                 let obj_list = self.obj_list_type();
                 if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
+                    if self.spec_mode && a[1].ty == I64 {
+                        self.spec_append_int_list(a[0], a[1]);
+                        return Ok(Value::pure(self.none(), OBJ));
+                    }
                     let list = self.value_as(a[0], py_int_list);
                     if a[1].ty == I64 {
                         self.py_int_list_call_void(
@@ -432,6 +443,9 @@ impl<'a> Body<'a> {
             Builtin::Pop if a.len() == 1 => {
                 let obj_list = self.obj_list_type();
                 if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
+                    if self.spec_mode {
+                        return Ok(self.spec_pop_int_list(a[0], flow));
+                    }
                     let list = self.ensure_reusable_int_list(a[0]);
                     let has_items = self.py_int_list_call(
                         "HasItems",
@@ -503,7 +517,7 @@ impl<'a> Body<'a> {
                     self.fail_with(err, flow);
                     self.current = Some(ok);
                     let idx_ok = self.asm.ld_loc(idx_slot);
-                    if small {
+                    if small || self.spec_mode {
                         let node = self.py_int_list_call(
                             "PopAtUnsafeInt64",
                             &[py_int_list, i32_type],
@@ -832,7 +846,7 @@ impl<'a> Body<'a> {
                 let py_set = self.py_set_type();
                 let ba_ty = self.py_byte_array_type();
                 let length = if a[0].ty == py_int_list {
-                    self.py_int_list_call("Length", &[py_int_list], I64, vec![a[0].node])
+                    self.inline_int_list_len(a[0].node).node
                 } else if a[0].ty == obj_list {
                     self.raw("ListLength", &[obj_list], I64, vec![a[0].node])
                 } else if a[0].ty == sim_ty {
@@ -880,6 +894,9 @@ impl<'a> Body<'a> {
                 let ba_ty = self.py_byte_array_type();
                 // Fixed IR only uses this operation after establishing the index bounds.
                 if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
+                    if self.spec_mode && a[1].ty == I64 {
+                        return Ok(self.spec_get_int_list_in_bounds(a[0], a[1]));
+                    }
                     let list = self.value_as(a[0], py_int_list);
                     if small {
                         let node = if a[1].ty == I64 {
@@ -961,7 +978,7 @@ impl<'a> Body<'a> {
             }
             Builtin::ListGet(_) | Builtin::ListGetBounded { .. } if a.len() == 2 => {
                 if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
-                    self.get_int_list(a[0], a[1], small, flow)
+                    self.get_int_list_expr(a[0], a[1], Some(&args[1]), small, flow)
                 } else {
                     self.get(a[0], a[1], flow)
                 }

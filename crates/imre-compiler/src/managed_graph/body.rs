@@ -8,26 +8,33 @@ impl<'a> Body<'a> {
         module: &'a ir::Module,
         runtime: Interned<ClassRef>,
         types: ManagedTypes,
+        fields: RuntimeFields,
         record_classes: &'a [Option<RecordClassInfo>],
         methods: &'a [Interned<MethodRef>],
         method_params: &'a [Vec<Type>],
         method_returns: &'a [Type],
         method_can_fail: &'a [bool],
         method_returns_none: &'a [bool],
+        spec_plans: &'a [Option<SpecFunctionInfo>],
         globals: &'a [Interned<StaticFieldDesc>],
         statics: &'a mut StaticValues,
         ranges: crate::ranges::RangeFacts<'a>,
         mut locals: Vec<Type>,
         ret_type: Type,
+        spec_ret_val_ty: Type,
         can_fail: bool,
         returns_none: bool,
         has_try: bool,
+        spec_mode: bool,
+        spec_has_deopt: bool,
+        spec_out_result_arg: Option<u32>,
     ) -> Self {
-        let result = if ret_type == Type::Void || returns_none {
+        let result_ty = if spec_mode { spec_ret_val_ty } else { ret_type };
+        let result = if result_ty == Type::Void || returns_none {
             None
         } else {
             let s = locals.len() as u32;
-            locals.push(ret_type);
+            locals.push(result_ty);
             Some(s)
         };
         let error = if can_fail || has_try {
@@ -46,14 +53,22 @@ impl<'a> Body<'a> {
             method_returns,
             method_can_fail,
             method_returns_none,
+            spec_plans,
             globals,
             statics,
             types,
+            fields,
             record_classes,
             ranges,
             locals,
             ret_type,
+            spec_ret_val_ty,
             can_fail,
+            returns_none,
+            spec_mode,
+            spec_has_deopt,
+            spec_deopt: None,
+            spec_out_result_arg,
             result,
             error,
             invalid_fail_edge: false,
@@ -68,6 +83,11 @@ impl<'a> Body<'a> {
             ROOT_FAIL_UNREACHABLE
         };
         let ret = self.block();
+        self.spec_deopt = if self.spec_mode && self.spec_has_deopt {
+            Some(self.block())
+        } else {
+            None
+        };
         let flow = Flow {
             fail,
             ret,
@@ -127,8 +147,51 @@ impl<'a> Body<'a> {
             let ret = self.asm.alloc_root(CILRoot::Ret(node));
             self.push(ret);
         }
+        if let Some(deopt_bb) = self.spec_deopt {
+            self.current = Some(deopt_bb);
+            let deopt_ret = if self.ret_type == Type::Bool {
+                let f = self.asm.alloc_node(Const::Bool(false));
+                self.asm.alloc_root(CILRoot::Ret(f))
+            } else {
+                let sentinel = self
+                    .asm
+                    .alloc_node(CILNode::LdStaticField(self.fields.deopt_sentinel));
+                self.asm.alloc_root(CILRoot::Ret(sentinel))
+            };
+            self.push(deopt_ret);
+        }
         self.current = Some(flow.ret);
-        let ret_root = if self.ret_type == Type::Void {
+        let ret_root = if self.spec_mode {
+            if let Some(out_arg) = self.spec_out_result_arg {
+                let result_slot = self.result.expect("spec out-result slot");
+                let addr = self.asm.alloc_node(CILNode::LdArg(out_arg));
+                let val = self.asm.ld_loc(result_slot);
+                let stind = self.asm.alloc_root(CILRoot::StInd(Box::new((
+                    addr,
+                    val,
+                    self.spec_ret_val_ty,
+                    false,
+                ))));
+                self.push(stind);
+                let ok = if self.ret_type == Type::Bool {
+                    self.asm.alloc_node(Const::Bool(true))
+                } else {
+                    self.none()
+                };
+                self.asm.alloc_root(CILRoot::Ret(ok))
+            } else if self.ret_type == Type::Void {
+                self.asm.alloc_root(CILRoot::VoidRet)
+            } else if self.ret_type == Type::Bool && self.returns_none {
+                let t = self.asm.alloc_node(Const::Bool(true));
+                self.asm.alloc_root(CILRoot::Ret(t))
+            } else if let Some(result_slot) = self.result {
+                let node = self.asm.ld_loc(result_slot);
+                self.asm.alloc_root(CILRoot::Ret(node))
+            } else {
+                let null = self.none();
+                self.asm.alloc_root(CILRoot::Ret(null))
+            }
+        } else if self.ret_type == Type::Void {
             self.asm.alloc_root(CILRoot::VoidRet)
         } else if let Some(result_slot) = self.result {
             let node = self.asm.ld_loc(result_slot);
@@ -186,7 +249,10 @@ impl<'a> Body<'a> {
         self.locals[slot as usize]
     }
     pub(super) fn value_type(&self, ty: ir::Type) -> Type {
-        managed_ir_type(self.module, ty, self.types, self.record_classes)
+        match ty {
+            ir::Type::Int if self.spec_mode => I64,
+            _ => managed_ir_type(self.module, ty, self.types, self.record_classes),
+        }
     }
     pub(super) fn from_object_py_int(&mut self, value: Node) -> Node {
         let py_int = self.py_int_type();
@@ -329,7 +395,20 @@ impl<'a> Body<'a> {
         if value.kind == ValueKind::Local(dst) {
             return;
         }
-        let node = self.value_as(value, self.local_type(dst));
+        let dst_ty = self.local_type(dst);
+        let value = if self.spec_mode {
+            if dst_ty == I64 && value.ty != I64 {
+                self.spec_unbox_int(value)
+            } else if dst_ty == self.py_int_list_type() && value.ty != dst_ty {
+                let converted = self.value_as(value, dst_ty);
+                self.spec_check_int_list(Value::deferred(converted, dst_ty))
+            } else {
+                value
+            }
+        } else {
+            value
+        };
+        let node = self.value_as(value, dst_ty);
         self.store(dst, node);
     }
     pub(super) fn discard(&mut self, value: Value) {
@@ -887,7 +966,28 @@ impl<'a> Body<'a> {
             self.temp_value(slot)
         }
     }
-    pub(super) fn get_int_list(&mut self, receiver: Value, index: Value, small: bool, flow: Flow) -> Value {
+    pub(super) fn get_int_list(
+        &mut self,
+        receiver: Value,
+        index: Value,
+        small: bool,
+        flow: Flow,
+    ) -> Value {
+        self.get_int_list_expr(receiver, index, None, small, flow)
+    }
+    pub(super) fn get_int_list_expr(
+        &mut self,
+        receiver: Value,
+        index: Value,
+        index_expr: Option<&Expr>,
+        small: bool,
+        flow: Flow,
+    ) -> Value {
+        if self.spec_mode && index.ty == I64 {
+            let nonneg = is_nonneg_expr(index_expr, &self.ranges);
+            let is_zero = const_i64(index_expr) == Some(0);
+            return self.spec_get_int_list(receiver, index, nonneg, is_zero, flow);
+        }
         let py_int_list = self.py_int_list_type();
         let py_int = self.py_int_type();
         let i32_type = Type::Int(cilly::Int::I32);
@@ -991,6 +1091,11 @@ impl<'a> Body<'a> {
         self.checked(value, flow)
     }
     pub(super) fn call(&mut self, index: usize, values: &[Value], flow: Flow) -> Value {
+        if self.spec_mode
+            && let Some(val) = self.spec_call(index, values, flow)
+        {
+            return val;
+        }
         let args = values
             .iter()
             .zip(&self.method_params[index])
@@ -1041,7 +1146,7 @@ impl<'a> Body<'a> {
             let needs_spill = match val.kind {
                 ValueKind::Pure | ValueKind::Temp(_) => false,
                 ValueKind::Local(_) => rest.iter().any(expr_mutates_local),
-                ValueKind::Deferred => rest.iter().any(|next| !is_inline_expr(next)),
+                ValueKind::Deferred => rest.iter().any(|next| !self.is_inline_expr_in_mode(next)),
             };
             if needs_spill {
                 val = self.materialize(val);
@@ -1055,7 +1160,7 @@ impl<'a> Body<'a> {
         let needs_spill = match first.kind {
             ValueKind::Pure | ValueKind::Temp(_) => false,
             ValueKind::Local(_) => expr_mutates_local(b),
-            ValueKind::Deferred => !is_inline_expr(b),
+            ValueKind::Deferred => !self.is_inline_expr_in_mode(b),
         };
         if needs_spill {
             first = self.materialize(first);

@@ -16,6 +16,8 @@ public static partial class Runtime
     // Keep the boxed ABI while sharing Python's two boolean values.
     private static readonly object True = true;
     private static readonly object False = false;
+    // Sentinel returned by speculative Int64 fast-path clones when a 64-bit overflow or big-int requires fallback.
+    public static readonly object DeoptSentinel = new object();
     public static object Boolean(bool value) => value ? True : False;
     public static object RecordLayout(string className, string fields) =>
         new RecordShape(className, fields.Length == 0 ? Array.Empty<string>() : fields.Split('\0'));

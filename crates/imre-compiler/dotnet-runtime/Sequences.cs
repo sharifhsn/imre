@@ -223,6 +223,40 @@ public static partial class Runtime
             return PyInt.Box(PyInt.FromBigInteger(integer));
         return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(text)}");
     }
+    public static long TryDigitSums(object textObj, object tablesObj)
+    {
+        string text = (string)textObj;
+        int len = text.Length;
+        if (len == 0)
+            return 0;
+        if ((((uint)len + 1u) >> 1) > (uint)(int.MaxValue / 255))
+            return -1;
+        byte[] tables = (byte[])tablesObj;
+        ref byte t0 = ref MemoryMarshal.GetArrayDataReference(tables);
+        ref byte t1 = ref Unsafe.Add(ref t0, 10);
+        ref char chars = ref MemoryMarshal.GetReference(text.AsSpan());
+        long sum0 = 0;
+        long sum1 = 0;
+        int i = 0;
+        if ((len & 1) != 0)
+        {
+            uint first = (uint)(chars - '0');
+            if (first > 9)
+                return -1;
+            sum0 = Unsafe.Add(ref t0, (nint)first);
+            i = 1;
+        }
+        for (; i < len; i += 2)
+        {
+            uint a = (uint)(Unsafe.Add(ref chars, i) - '0');
+            uint b = (uint)(Unsafe.Add(ref chars, i + 1) - '0');
+            if (a > 9 || b > 9)
+                return -1;
+            sum1 += Unsafe.Add(ref t1, (nint)a);
+            sum0 += Unsafe.Add(ref t0, (nint)b);
+        }
+        return (sum1 << 31) | sum0;
+    }
     public static object DigitList(object value)
     {
         string text = (string)value;

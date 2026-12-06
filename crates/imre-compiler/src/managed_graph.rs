@@ -61,6 +61,13 @@ fn emit(
     let runtime = asm.alloc_class_ref(ClassRef::new(runtime_name, Some(support), false, [].into()));
     let py_int_name = asm.alloc_string("Imre.Managed.PyInt");
     let py_int = asm.alloc_class_ref(ClassRef::new(py_int_name, Some(support), true, [].into()));
+    let py_int_list_name = asm.alloc_string("Imre.Managed.PyIntList");
+    let py_int_list = asm.alloc_class_ref(ClassRef::new(
+        py_int_list_name,
+        Some(support),
+        false,
+        [].into(),
+    ));
     let globals: Vec<_> = (0..module.globals.len())
         .map(|i| asm.add_static(OBJ, format!("_global_{i}"), false, owner, None, false))
         .collect();
@@ -74,7 +81,7 @@ fn emit(
     let all_local_types: Vec<_> = all_functions
         .iter()
         .zip(&function_ranges)
-        .map(|(&f, ranges)| managed_local_types(f, ranges, py_int))
+        .map(|(&f, ranges)| managed_local_types(f, ranges, py_int, py_int_list))
         .collect();
     let mut called_internally = vec![false; module.functions.len()];
     for &f in &all_functions {
@@ -140,6 +147,7 @@ fn emit(
             match f.returns {
                 ir::Type::None => Type::Void,
                 ir::Type::Bool => Type::Bool,
+                ir::Type::ListInt => Type::ClassRef(py_int_list),
                 ir::Type::Int => {
                     if returns_all_small(f, &function_ranges[i]) {
                         I64
@@ -195,6 +203,7 @@ fn emit(
             module,
             runtime,
             py_int,
+            py_int_list,
             &refs,
             &method_params,
             &method_returns,
@@ -227,6 +236,7 @@ fn emit(
                 owner,
                 runtime,
                 py_int,
+                py_int_list,
                 &public_name,
                 public_params,
                 refs[i],
@@ -343,6 +353,7 @@ fn managed_local_types(
     f: &ir::Function,
     ranges: &crate::ranges::RangeFacts<'_>,
     py_int: Interned<ClassRef>,
+    py_int_list: Interned<ClassRef>,
 ) -> Vec<Type> {
     f.locals
         .iter()
@@ -351,6 +362,7 @@ fn managed_local_types(
             ir::Type::Int if small => I64,
             ir::Type::Int => Type::ClassRef(py_int),
             ir::Type::Bool => Type::Bool,
+            ir::Type::ListInt => Type::ClassRef(py_int_list),
             _ => OBJ,
         })
         .collect()
@@ -368,6 +380,7 @@ struct Body<'a> {
     globals: &'a [Interned<StaticFieldDesc>],
     statics: &'a mut StaticValues,
     py_int: Interned<ClassRef>,
+    py_int_list: Interned<ClassRef>,
     ranges: crate::ranges::RangeFacts<'a>,
     locals: Vec<Type>,
     ret_type: Type,
@@ -385,6 +398,7 @@ impl<'a> Body<'a> {
         module: &'a ir::Module,
         runtime: Interned<ClassRef>,
         py_int: Interned<ClassRef>,
+        py_int_list: Interned<ClassRef>,
         methods: &'a [Interned<MethodRef>],
         method_params: &'a [Vec<Type>],
         method_returns: &'a [Type],
@@ -425,6 +439,7 @@ impl<'a> Body<'a> {
             globals,
             statics,
             py_int,
+            py_int_list,
             ranges,
             locals,
             ret_type,
@@ -470,6 +485,9 @@ impl<'a> Body<'a> {
                 if default_ty == OBJ {
                     let none = self.none();
                     self.store(result_slot, none);
+                } else if default_ty == self.py_int_list_type() {
+                    let null = self.asm.alloc_node(Const::Null(self.py_int_list));
+                    self.store(result_slot, null);
                 } else if default_ty == Type::Bool {
                     let value = self.asm.alloc_node(Const::Bool(false));
                     self.store(result_slot, value);
@@ -528,6 +546,9 @@ impl<'a> Body<'a> {
     fn py_int_type(&self) -> Type {
         Type::ClassRef(self.py_int)
     }
+    fn py_int_list_type(&self) -> Type {
+        Type::ClassRef(self.py_int_list)
+    }
     fn local_type(&self, slot: Slot) -> Type {
         self.locals[slot as usize]
     }
@@ -535,6 +556,7 @@ impl<'a> Body<'a> {
         match ty {
             ir::Type::Int => self.py_int_type(),
             ir::Type::Bool => Type::Bool,
+            ir::Type::ListInt => self.py_int_list_type(),
             _ => OBJ,
         }
     }
@@ -546,13 +568,28 @@ impl<'a> Body<'a> {
             .new_methodref(self.py_int, "FromObject", sig, MethodKind::Static, []);
         self.asm.alloc_node(CILNode::call(method, [value]))
     }
+    fn from_object_py_int_list(&mut self, value: Node) -> Node {
+        let py_int_list = self.py_int_list_type();
+        let sig = self.asm.sig([OBJ], py_int_list);
+        let method = self.asm.new_methodref(
+            self.py_int_list,
+            "FromObject",
+            sig,
+            MethodKind::Static,
+            [],
+        );
+        self.asm.alloc_node(CILNode::call(method, [value]))
+    }
     fn convert(&mut self, value: Node, from: Type, to: Type) -> Node {
         if from == to {
             return value;
         }
         let py_int = self.py_int_type();
+        let py_int_list = self.py_int_list_type();
         match (from, to) {
             (Type::PlatformString, OBJ) => value,
+            (from, OBJ) if from == py_int_list => value,
+            (OBJ, to) if to == py_int_list => self.from_object_py_int_list(value),
             (Type::Bool, OBJ) => self.raw("Boolean", &[Type::Bool], OBJ, vec![value]),
             (OBJ, Type::Bool) => self.asm.unbox_any(value, Type::Bool),
             (I64, OBJ) => {
@@ -917,6 +954,86 @@ impl<'a> Body<'a> {
             .new_methodref(self.py_int, name, signature, MethodKind::Static, []);
         self.asm.alloc_node(CILNode::call(method, args))
     }
+    fn py_int_list_call(&mut self, name: &str, types: &[Type], out: Type, args: Vec<Node>) -> Node {
+        let signature = self.asm.sig(types, out);
+        let method =
+            self.asm
+                .new_methodref(self.py_int_list, name, signature, MethodKind::Static, []);
+        self.asm.alloc_node(CILNode::call(method, args))
+    }
+    fn py_int_list_call_void(&mut self, name: &str, types: &[Type], args: Vec<Node>) {
+        let signature = self.asm.sig(types, Type::Void);
+        let method =
+            self.asm
+                .new_methodref(self.py_int_list, name, signature, MethodKind::Static, []);
+        let call = self.asm.alloc_root(CILRoot::call(method, args));
+        self.push(call);
+    }
+    fn ensure_reusable_int_list(&mut self, receiver: Value) -> Value {
+        let py_int_list = self.py_int_list_type();
+        if receiver.ty == py_int_list {
+            if receiver.kind == ValueKind::Deferred {
+                self.materialize(receiver)
+            } else {
+                receiver
+            }
+        } else {
+            let converted = self.value_as(receiver, py_int_list);
+            let slot = self.save_as(converted, py_int_list);
+            self.temp_value(slot)
+        }
+    }
+    fn get_int_list(&mut self, receiver: Value, index: Value, small: bool, flow: Flow) -> Value {
+        let py_int_list = self.py_int_list_type();
+        let py_int = self.py_int_type();
+        let i32_type = Type::Int(cilly::Int::I32);
+        let list = self.ensure_reusable_int_list(receiver);
+        let resolved = if index.ty == I64 {
+            self.py_int_list_call(
+                "ResolveIndex",
+                &[py_int_list, I64],
+                i32_type,
+                vec![list.node, index.node],
+            )
+        } else {
+            let idx = self.value_as(index, py_int);
+            self.py_int_list_call(
+                "ResolveIndexPyInt",
+                &[py_int_list, py_int],
+                i32_type,
+                vec![list.node, idx],
+            )
+        };
+        let idx_slot = self.save_as(resolved, i32_type);
+        let idx_node = self.asm.ld_loc(idx_slot);
+        let zero = self.asm.alloc_node(Const::I32(0));
+        let invalid = self.asm.alloc_node(CILNode::BinOp(idx_node, zero, BinOp::Lt));
+        let bad = self.block();
+        let ok = self.block();
+        self.branch(invalid, bad, ok);
+        self.current = Some(bad);
+        let err = self.py_int_list_call("IndexOutOfRange", &[], OBJ, vec![]);
+        self.fail_with(err, flow);
+        self.current = Some(ok);
+        let idx_ok = self.asm.ld_loc(idx_slot);
+        if small {
+            let node = self.py_int_list_call(
+                "GetUnsafeInt64",
+                &[py_int_list, i32_type],
+                I64,
+                vec![list.node, idx_ok],
+            );
+            Value::deferred(node, I64)
+        } else {
+            let node = self.py_int_list_call(
+                "GetUnsafe",
+                &[py_int_list, i32_type],
+                py_int,
+                vec![list.node, idx_ok],
+            );
+            Value::deferred(node, py_int)
+        }
+    }
     fn integer_operator(&mut self, name: &str, args: &[Value], result: Type) -> Node {
         let ty = self.py_int_type();
         let args = args
@@ -940,6 +1057,9 @@ impl<'a> Body<'a> {
         self.checked(n, flow)
     }
     fn get(&mut self, receiver: Value, index: Value, flow: Flow) -> Value {
+        if receiver.ty == self.py_int_list_type() {
+            return self.get_int_list(receiver, index, false, flow);
+        }
         let receiver = self.value_as(receiver, OBJ);
         let value = if index.ty == I64 {
             self.raw("GetSmallAt", &[OBJ, I64], OBJ, vec![receiver, index.node])
@@ -987,6 +1107,9 @@ impl<'a> Body<'a> {
                     self.asm
                         .new_methodref(self.py_int, "ToBool", sig, MethodKind::Static, []);
                 self.asm.alloc_node(CILNode::call(method, [value.node]))
+            }
+            ty if ty == self.py_int_list_type() => {
+                self.py_int_list_call("ToBool", &[ty], Type::Bool, vec![value.node])
             }
             _ => self.primitive_values("Truth", &[value], Type::Bool),
         }
@@ -1228,6 +1351,33 @@ impl<'a> Body<'a> {
             let append = self.primitive_values("Append", &[list_val, arg], OBJ);
             let pop = self.asm.alloc_root(CILRoot::Pop(append));
             self.push(pop);
+        }
+        list_val
+    }
+    fn int_list(&mut self, args: &[Value]) -> Value {
+        let py_int_list = self.py_int_list_type();
+        if args.is_empty() {
+            let n = self.py_int_list_call("New", &[], py_int_list, vec![]);
+            return Value::deferred(n, py_int_list);
+        }
+        let i32_type = Type::Int(cilly::Int::I32);
+        let cap = self.asm.alloc_node(Const::I32(args.len() as i32));
+        let n = self.py_int_list_call("WithCapacity", &[i32_type], py_int_list, vec![cap]);
+        let list = self.save_as(n, py_int_list);
+        let list_val = self.temp_value(list);
+        let py_int = self.py_int_type();
+        for &arg in args {
+            let recv = self.value_as(list_val, py_int_list);
+            if arg.ty == I64 {
+                self.py_int_list_call_void("AppendInt64", &[py_int_list, I64], vec![recv, arg.node]);
+            } else {
+                let elem = self.value_as(arg, py_int);
+                self.py_int_list_call_void(
+                    "AppendPyInt",
+                    &[py_int_list, py_int],
+                    vec![recv, elem],
+                );
+            }
         }
         list_val
     }
@@ -1542,6 +1692,10 @@ impl<'a> Body<'a> {
                 )?
             }
             E::Unary(ast::UnaryOp::USub, x) if x.ty == ir::Type::Int => {
+                if let Some(c) = const_i64(Some(v)) {
+                    let constant = self.asm.alloc_node(Const::I64(c));
+                    return Ok(Value::pure(constant, I64));
+                }
                 let x = self.eval(x, flow)?;
                 if small && x.ty == I64 {
                     let zero = self.asm.alloc_node(Const::I64(0));
@@ -1723,6 +1877,10 @@ impl<'a> Body<'a> {
                 );
                 Value::deferred(value, OBJ)
             }
+            E::List(xs) if v.ty == ir::Type::ListInt => {
+                let args = self.eval_operands(xs, flow)?;
+                self.int_list(&args)
+            }
             E::List(xs) | E::Tuple(xs) => {
                 let args = self.eval_operands(xs, flow)?;
                 self.list(&args)
@@ -1739,7 +1897,7 @@ impl<'a> Body<'a> {
                 let n = self.primitive_values("Exception", &[k, msg], OBJ);
                 Value::deferred(n, OBJ)
             }
-            E::Builtin(b, args) => self.builtin(b, args, v.ty, flow)?,
+            E::Builtin(b, args) => self.builtin(b, args, v.ty, small, flow)?,
             _ => {
                 return Err(format!(
                     "unsupported expression {:?} ({:?})",
@@ -1749,8 +1907,17 @@ impl<'a> Body<'a> {
             }
         })
     }
-    fn builtin(&mut self, b: &Builtin, args: &[Expr], ty: ir::Type, flow: Flow) -> Result<Value> {
+    fn builtin(
+        &mut self,
+        b: &Builtin,
+        args: &[Expr],
+        ty: ir::Type,
+        small: bool,
+        flow: Flow,
+    ) -> Result<Value> {
         let a = self.eval_operands(args, flow)?;
+        let py_int = self.py_int_type();
+        let py_int_list = self.py_int_list_type();
         Ok(match b {
             Builtin::ActiveException if a.len() == 0 => {
                 let caught = flow.caught.ok_or("active exception outside handler")?;
@@ -1837,16 +2004,43 @@ impl<'a> Body<'a> {
             Builtin::BeginListAppends(_) | Builtin::FinishListAppends(_) if a.is_empty() => {
                 Value::pure(self.none(), OBJ)
             }
-            Builtin::DictGatherStrInt if a.len() == 2 => self.op("DictGatherStrInt", &a, flow),
-            Builtin::DictGatherBytesInt if a.len() == 2 => self.op("DictGatherBytesInt", &a, flow),
+            Builtin::DictGatherStrInt if a.len() == 2 => {
+                let res = self.op("DictGatherStrInt", &a, flow);
+                let list = self.value_as(res, py_int_list);
+                Value::deferred(list, py_int_list)
+            }
+            Builtin::DictGatherBytesInt if a.len() == 2 => {
+                let res = self.op("DictGatherBytesInt", &a, flow);
+                let list = self.value_as(res, py_int_list);
+                Value::deferred(list, py_int_list)
+            }
             Builtin::RStrip if a.len() == 1 => self.value_op("RStripDefault", &a),
             Builtin::RStrip if a.len() == 2 => self.value_op("RStrip", &a),
             Builtin::ByteArrayNew if a.is_empty() => self.value_op("ByteArrayNew", &[]),
             Builtin::ByteArrayAppend if a.len() == 2 => self.op("ByteArrayAppend", &a, flow),
             Builtin::ByteArrayExtend if a.len() == 2 => self.op("ByteArrayExtend", &a, flow),
             Builtin::ByteArrayReverse if a.len() == 1 => self.value_op("ByteArrayReverse", &a),
-            Builtin::ListExtendBuffer if a.len() == 1 => self.value_op("ListExtendBuffer", &a),
-            Builtin::ListExtendSnapshot if a.len() == 2 => self.value_op("ListExtendSnapshot", &a),
+            Builtin::ListExtendBuffer if a.len() == 1 => {
+                if ty == ir::Type::ListInt || a[0].ty == py_int_list {
+                    self.discard(a[0]);
+                    let node = self.py_int_list_call("New", &[], py_int_list, vec![]);
+                    Value::deferred(node, py_int_list)
+                } else {
+                    self.value_op("ListExtendBuffer", &a)
+                }
+            }
+            Builtin::ListExtendSnapshot if a.len() == 2 => {
+                if a[0].ty == py_int_list && a[1].ty == py_int_list {
+                    self.py_int_list_call_void(
+                        "Extend",
+                        &[py_int_list, py_int_list],
+                        vec![a[0].node, a[1].node],
+                    );
+                    Value::pure(self.none(), OBJ)
+                } else {
+                    self.value_op("ListExtendSnapshot", &a)
+                }
+            }
             Builtin::ListExtendUnhinted if a.len() == 1 => self.value_op("ListExtendUnhinted", &a),
             Builtin::ExceptionCause if a.len() == 1 => self.value_op("Cause", &a),
             Builtin::ExceptionSuppressContext if a.len() == 1 => {
@@ -1866,12 +2060,146 @@ impl<'a> Body<'a> {
             Builtin::BinaryWrite if a.len() == 2 => self.op("WriteBytes", &a, flow),
             Builtin::Encode if a.len() == 1 => self.value_op("Encode", &a),
             Builtin::Decode if a.len() == 1 => self.op("Decode", &a, flow),
-            Builtin::Append if a.len() == 2 => self.value_op("Append", &a),
-            Builtin::Pop if a.len() == 1 => self.op("Pop", &a, flow),
-            Builtin::Pop if a.len() == 2 => self.op("PopAt", &a, flow),
+            Builtin::Append if a.len() == 2 => {
+                if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
+                    let list = self.value_as(a[0], py_int_list);
+                    if a[1].ty == I64 {
+                        self.py_int_list_call_void(
+                            "AppendInt64",
+                            &[py_int_list, I64],
+                            vec![list, a[1].node],
+                        );
+                    } else {
+                        let elem = self.value_as(a[1], py_int);
+                        self.py_int_list_call_void(
+                            "AppendPyInt",
+                            &[py_int_list, py_int],
+                            vec![list, elem],
+                        );
+                    }
+                    Value::pure(self.none(), OBJ)
+                } else {
+                    self.value_op("Append", &a)
+                }
+            }
+            Builtin::Pop if a.len() == 1 => {
+                if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
+                    let list = self.ensure_reusable_int_list(a[0]);
+                    let has_items = self.py_int_list_call(
+                        "HasItems",
+                        &[py_int_list],
+                        Type::Bool,
+                        vec![list.node],
+                    );
+                    let bad = self.block();
+                    let ok = self.block();
+                    self.branch(has_items, ok, bad);
+                    self.current = Some(bad);
+                    let err = self.py_int_list_call("PopEmpty", &[], OBJ, vec![]);
+                    self.fail_with(err, flow);
+                    self.current = Some(ok);
+                    if small {
+                        let node = self.py_int_list_call(
+                            "PopUnsafeInt64",
+                            &[py_int_list],
+                            I64,
+                            vec![list.node],
+                        );
+                        Value::deferred(node, I64)
+                    } else {
+                        let node = self.py_int_list_call(
+                            "PopUnsafe",
+                            &[py_int_list],
+                            py_int,
+                            vec![list.node],
+                        );
+                        Value::deferred(node, py_int)
+                    }
+                } else {
+                    self.op("Pop", &a, flow)
+                }
+            }
+            Builtin::Pop if a.len() == 2 => {
+                if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
+                    let i32_type = Type::Int(cilly::Int::I32);
+                    let list = self.ensure_reusable_int_list(a[0]);
+                    let resolved = if a[1].ty == I64 {
+                        self.py_int_list_call(
+                            "ResolveIndex",
+                            &[py_int_list, I64],
+                            i32_type,
+                            vec![list.node, a[1].node],
+                        )
+                    } else {
+                        let idx = self.value_as(a[1], py_int);
+                        self.py_int_list_call(
+                            "ResolveIndexPyInt",
+                            &[py_int_list, py_int],
+                            i32_type,
+                            vec![list.node, idx],
+                        )
+                    };
+                    let idx_slot = self.save_as(resolved, i32_type);
+                    let idx_node = self.asm.ld_loc(idx_slot);
+                    let zero = self.asm.alloc_node(Const::I32(0));
+                    let invalid = self.asm.alloc_node(CILNode::BinOp(idx_node, zero, BinOp::Lt));
+                    let bad = self.block();
+                    let ok = self.block();
+                    self.branch(invalid, bad, ok);
+                    self.current = Some(bad);
+                    let err = self.py_int_list_call("PopIndexOutOfRange", &[], OBJ, vec![]);
+                    self.fail_with(err, flow);
+                    self.current = Some(ok);
+                    let idx_ok = self.asm.ld_loc(idx_slot);
+                    if small {
+                        let node = self.py_int_list_call(
+                            "PopAtUnsafeInt64",
+                            &[py_int_list, i32_type],
+                            I64,
+                            vec![list.node, idx_ok],
+                        );
+                        Value::deferred(node, I64)
+                    } else {
+                        let node = self.py_int_list_call(
+                            "PopAtUnsafe",
+                            &[py_int_list, i32_type],
+                            py_int,
+                            vec![list.node, idx_ok],
+                        );
+                        Value::deferred(node, py_int)
+                    }
+                } else {
+                    self.op("PopAt", &a, flow)
+                }
+            }
             Builtin::Input if a.is_empty() => self.op("Input", &[], flow),
             Builtin::Input if a.len() == 1 => self.op("InputPrompt", &a, flow),
-            Builtin::Repeat if a.len() == 2 => self.op("Repeat", &a, flow),
+            Builtin::Repeat if a.len() == 2 => {
+                if ty == ir::Type::ListInt {
+                    let n = if a[0].ty == I64 && a[1].ty == I64 {
+                        self.py_int_list_call(
+                            "RepeatInt64",
+                            &[I64, I64],
+                            OBJ,
+                            vec![a[0].node, a[1].node],
+                        )
+                    } else {
+                        let item = self.value_as(a[0], py_int);
+                        let times = self.value_as(a[1], py_int);
+                        self.py_int_list_call(
+                            "RepeatPyInt",
+                            &[py_int, py_int],
+                            OBJ,
+                            vec![item, times],
+                        )
+                    };
+                    let checked = self.checked(n, flow);
+                    let list = self.value_as(checked, py_int_list);
+                    Value::deferred(list, py_int_list)
+                } else {
+                    self.op("Repeat", &a, flow)
+                }
+            }
             Builtin::Str | Builtin::FormatField(_) if a.len() == 1 => {
                 if a[0].ty == self.py_int_type() {
                     let sig = self.asm.sig([self.py_int_type()], Type::PlatformString);
@@ -1942,9 +2270,145 @@ impl<'a> Body<'a> {
                     Value::deferred(node, Type::PlatformString)
                 }
             },
-            Builtin::Slice if a.len() == 4 => self.op("Slice", &a, flow),
-            Builtin::ListSliceSum if a.len() == 4 => self.op("SliceSum", &a, flow),
-            Builtin::StringIntList(_) if a.len() == 1 => self.op("DigitList", &a, flow),
+            Builtin::Slice if a.len() == 4 => {
+                let step_const = slice_step_const(&args[3]).filter(|&s| s != 0);
+                if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
+                    if let Some(step) = step_const {
+                        let list = self.value_as(a[0], py_int_list);
+                        self.discard(a[3]);
+                        let start_none = matches!(args[1].without_location().kind, E::None);
+                        let stop_none = matches!(args[2].without_location().kind, E::None);
+                        let node = if (start_none || a[1].ty == I64) && (stop_none || a[2].ty == I64)
+                        {
+                            let has_start = self.asm.alloc_node(Const::Bool(!start_none));
+                            let start_val = if start_none {
+                                self.asm.alloc_node(Const::I64(0))
+                            } else {
+                                a[1].node
+                            };
+                            let has_stop = self.asm.alloc_node(Const::Bool(!stop_none));
+                            let stop_val = if stop_none {
+                                self.asm.alloc_node(Const::I64(0))
+                            } else {
+                                a[2].node
+                            };
+                            let step_val = self.asm.alloc_node(Const::I64(step));
+                            self.py_int_list_call(
+                                "SliceSmall",
+                                &[py_int_list, Type::Bool, I64, Type::Bool, I64, I64],
+                                py_int_list,
+                                vec![list, has_start, start_val, has_stop, stop_val, step_val],
+                            )
+                        } else {
+                            let start = self.value_as(a[1], OBJ);
+                            let stop = self.value_as(a[2], OBJ);
+                            let step_val = self.asm.alloc_node(Const::I64(step));
+                            self.py_int_list_call(
+                                "SliceStep",
+                                &[py_int_list, OBJ, OBJ, I64],
+                                py_int_list,
+                                vec![list, start, stop, step_val],
+                            )
+                        };
+                        Value::deferred(node, py_int_list)
+                    } else {
+                        let res = self.op("Slice", &a, flow);
+                        let list = self.value_as(res, py_int_list);
+                        Value::deferred(list, py_int_list)
+                    }
+                } else if let Some(step) = step_const {
+                    self.discard(a[3]);
+                    let src = self.value_as(a[0], OBJ);
+                    let start = self.value_as(a[1], OBJ);
+                    let stop = self.value_as(a[2], OBJ);
+                    let step_val = self.asm.alloc_node(Const::I64(step));
+                    let node = self.raw(
+                        "SliceStep",
+                        &[OBJ, OBJ, OBJ, I64],
+                        OBJ,
+                        vec![src, start, stop, step_val],
+                    );
+                    Value::deferred(node, OBJ)
+                } else {
+                    self.op("Slice", &a, flow)
+                }
+            }
+            Builtin::ListSliceSum if a.len() == 4 => {
+                let step_const = slice_step_const(&args[3]).filter(|&s| s != 0);
+                if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
+                    if let Some(step) = step_const {
+                        let list = self.value_as(a[0], py_int_list);
+                        self.discard(a[3]);
+                        let start_none = matches!(args[1].without_location().kind, E::None);
+                        let stop_none = matches!(args[2].without_location().kind, E::None);
+                        let sum_node =
+                            if (start_none || a[1].ty == I64) && (stop_none || a[2].ty == I64) {
+                                let has_start = self.asm.alloc_node(Const::Bool(!start_none));
+                                let start_val = if start_none {
+                                    self.asm.alloc_node(Const::I64(0))
+                                } else {
+                                    a[1].node
+                                };
+                                let has_stop = self.asm.alloc_node(Const::Bool(!stop_none));
+                                let stop_val = if stop_none {
+                                    self.asm.alloc_node(Const::I64(0))
+                                } else {
+                                    a[2].node
+                                };
+                                let step_val = self.asm.alloc_node(Const::I64(step));
+                                self.py_int_list_call(
+                                    "SliceSumSmall",
+                                    &[py_int_list, Type::Bool, I64, Type::Bool, I64, I64],
+                                    py_int,
+                                    vec![list, has_start, start_val, has_stop, stop_val, step_val],
+                                )
+                            } else {
+                                let start = self.value_as(a[1], OBJ);
+                                let stop = self.value_as(a[2], OBJ);
+                                let step_val = self.asm.alloc_node(Const::I64(step));
+                                self.py_int_list_call(
+                                    "SliceSumStep",
+                                    &[py_int_list, OBJ, OBJ, I64],
+                                    py_int,
+                                    vec![list, start, stop, step_val],
+                                )
+                            };
+                        if small {
+                            let i64_node = self.convert(sum_node, py_int, I64);
+                            Value::deferred(i64_node, I64)
+                        } else {
+                            Value::deferred(sum_node, py_int)
+                        }
+                    } else {
+                        self.op("SliceSum", &a, flow)
+                    }
+                } else if let Some(step) = step_const {
+                    self.discard(a[3]);
+                    let src = self.value_as(a[0], OBJ);
+                    let start = self.value_as(a[1], OBJ);
+                    let stop = self.value_as(a[2], OBJ);
+                    let step_val = self.asm.alloc_node(Const::I64(step));
+                    let sum_node = self.raw(
+                        "SliceSumStep",
+                        &[OBJ, OBJ, OBJ, I64],
+                        py_int,
+                        vec![src, start, stop, step_val],
+                    );
+                    if small {
+                        let i64_node = self.convert(sum_node, py_int, I64);
+                        Value::deferred(i64_node, I64)
+                    } else {
+                        Value::deferred(sum_node, py_int)
+                    }
+                } else {
+                    self.op("SliceSum", &a, flow)
+                }
+            }
+            Builtin::StringIntList(_) if a.len() == 1 => {
+                let res = self.op("DigitList", &a, flow);
+                let list = self.value_as(res, py_int_list);
+                Value::deferred(list, py_int_list)
+            }
             Builtin::SysArgv if a.len() == 0 => self.value_op("Argv", &a),
             Builtin::Print if a.len() == 1 => self.value_op("Print", &a),
             Builtin::Text(ir::TextOperation::StartsWith) if a.len() == 2 => {
@@ -1979,22 +2443,75 @@ impl<'a> Body<'a> {
             Builtin::Split if a.len() == 1 => self.value_op("Split", &a),
             Builtin::SplitLines if a.len() == 1 => self.value_op("SplitLines", &a),
             Builtin::Len if a.len() == 1 => {
-                let length = self.primitive_values("LengthValue", &a, I64);
-                Value::deferred(length, I64)
+                if a[0].ty == py_int_list {
+                    let length =
+                        self.py_int_list_call("Length", &[py_int_list], I64, vec![a[0].node]);
+                    Value::deferred(length, I64)
+                } else {
+                    let length = self.primitive_values("LengthValue", &a, I64);
+                    Value::deferred(length, I64)
+                }
             }
             Builtin::SequenceGetInBounds if a.len() == 2 => {
                 // Fixed IR only uses this operation after establishing the index bounds.
-                let (method, ty) = if a[1].ty == I64 {
-                    ("GetSmallInBounds", I64)
+                if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
+                    let list = self.value_as(a[0], py_int_list);
+                    if small {
+                        let node = if a[1].ty == I64 {
+                            self.py_int_list_call(
+                                "GetSmallInBoundsInt64",
+                                &[py_int_list, I64],
+                                I64,
+                                vec![list, a[1].node],
+                            )
+                        } else {
+                            let index = self.value_as(a[1], py_int);
+                            self.py_int_list_call(
+                                "GetInBoundsInt64",
+                                &[py_int_list, py_int],
+                                I64,
+                                vec![list, index],
+                            )
+                        };
+                        Value::deferred(node, I64)
+                    } else {
+                        let node = if a[1].ty == I64 {
+                            self.py_int_list_call(
+                                "GetSmallInBounds",
+                                &[py_int_list, I64],
+                                py_int,
+                                vec![list, a[1].node],
+                            )
+                        } else {
+                            let index = self.value_as(a[1], py_int);
+                            self.py_int_list_call(
+                                "GetInBounds",
+                                &[py_int_list, py_int],
+                                py_int,
+                                vec![list, index],
+                            )
+                        };
+                        Value::deferred(node, py_int)
+                    }
                 } else {
-                    ("GetInBounds", self.py_int_type())
-                };
-                let receiver = self.value_as(a[0], OBJ);
-                let index = self.value_as(a[1], ty);
-                let node = self.raw(method, &[OBJ, ty], OBJ, vec![receiver, index]);
-                Value::deferred(node, OBJ)
+                    let (method, ty) = if a[1].ty == I64 {
+                        ("GetSmallInBounds", I64)
+                    } else {
+                        ("GetInBounds", py_int)
+                    };
+                    let receiver = self.value_as(a[0], OBJ);
+                    let index = self.value_as(a[1], ty);
+                    let node = self.raw(method, &[OBJ, ty], OBJ, vec![receiver, index]);
+                    Value::deferred(node, OBJ)
+                }
             }
-            Builtin::ListGet(_) if a.len() == 2 => self.get(a[0], a[1], flow),
+            Builtin::ListGet(_) if a.len() == 2 => {
+                if a[0].ty == py_int_list || args[0].ty == ir::Type::ListInt {
+                    self.get_int_list(a[0], a[1], small, flow)
+                } else {
+                    self.get(a[0], a[1], flow)
+                }
+            }
             _ => {
                 return Err(format!(
                     "unsupported builtin {:?}, {} operands",
@@ -2009,6 +2526,9 @@ impl<'a> Body<'a> {
             let ty = self.local_type(i as u32);
             if ty == OBJ {
                 let n = self.none();
+                self.store(i as u32, n);
+            } else if ty == self.py_int_list_type() {
+                let n = self.asm.alloc_node(Const::Null(self.py_int_list));
                 self.store(i as u32, n);
             } else if ty == Type::Bool {
                 let value = self.asm.alloc_node(Const::Bool(false));
@@ -2033,7 +2553,60 @@ impl<'a> Body<'a> {
         }
         Ok(())
     }
-    fn emit_set_item(&mut self, tbl: Value, idx: Value, val: Value, flow: Flow) {
+    fn emit_set_item(
+        &mut self,
+        table_ty: ir::Type,
+        tbl: Value,
+        idx: Value,
+        val: Value,
+        flow: Flow,
+    ) {
+        let py_int_list = self.py_int_list_type();
+        if tbl.ty == py_int_list || table_ty == ir::Type::ListInt {
+            let py_int = self.py_int_type();
+            let list = self.value_as(tbl, py_int_list);
+            let ok = if idx.ty == I64 && val.ty == I64 {
+                self.py_int_list_call(
+                    "TrySetSmallInt64",
+                    &[py_int_list, I64, I64],
+                    Type::Bool,
+                    vec![list, idx.node, val.node],
+                )
+            } else if idx.ty == I64 {
+                let value = self.value_as(val, py_int);
+                self.py_int_list_call(
+                    "TrySetSmall",
+                    &[py_int_list, I64, py_int],
+                    Type::Bool,
+                    vec![list, idx.node, value],
+                )
+            } else if val.ty == I64 {
+                let key = self.value_as(idx, py_int);
+                self.py_int_list_call(
+                    "TrySetPyIntInt64",
+                    &[py_int_list, py_int, I64],
+                    Type::Bool,
+                    vec![list, key, val.node],
+                )
+            } else {
+                let key = self.value_as(idx, py_int);
+                let value = self.value_as(val, py_int);
+                self.py_int_list_call(
+                    "TrySetPyInt",
+                    &[py_int_list, py_int, py_int],
+                    Type::Bool,
+                    vec![list, key, value],
+                )
+            };
+            let bad = self.block();
+            let done = self.block();
+            self.branch(ok, done, bad);
+            self.current = Some(bad);
+            let err = self.py_int_list_call("AssignIndexOutOfRange", &[], OBJ, vec![]);
+            self.fail_with(err, flow);
+            self.current = Some(done);
+            return;
+        }
         let receiver = self.value_as(tbl, OBJ);
         let value = self.value_as(val, OBJ);
         let status = if idx.ty == I64 {
@@ -2112,7 +2685,7 @@ impl<'a> Body<'a> {
                     let args = self.value_nodes(&[tbl, idx, val]);
                     self.call_void("DictSetVoid", &[OBJ, OBJ, OBJ], args);
                 } else {
-                    self.emit_set_item(tbl, idx, val, flow);
+                    self.emit_set_item(table.ty, tbl, idx, val, flow);
                 }
             }
             S::AugmentItem(table, key, update, rhs) => {
@@ -2160,6 +2733,8 @@ impl<'a> Body<'a> {
                 let k = self.materialize(k);
                 let old = if matches!(table.ty, ir::Type::Dict(_)) {
                     self.op("DictGet", &[tbl, k], flow)
+                } else if table.ty == ir::Type::ListInt || tbl.ty == self.py_int_list_type() {
+                    self.get_int_list(tbl, k, false, flow)
                 } else {
                     self.get(tbl, k, flow)
                 };
@@ -2179,7 +2754,7 @@ impl<'a> Body<'a> {
                     let args = self.value_nodes(&[tbl, k, updated]);
                     self.call_void("DictSetVoid", &[OBJ, OBJ, OBJ], args);
                 } else {
-                    self.emit_set_item(tbl, k, updated, flow);
+                    self.emit_set_item(table.ty, tbl, k, updated, flow);
                 }
             }
             S::SetField(obj, f, value) => {
@@ -2919,6 +3494,14 @@ fn const_i64(expr: Option<&Expr>) -> Option<i64> {
     }
 }
 
+fn slice_step_const(expr: &Expr) -> Option<i64> {
+    if matches!(expr.without_location().kind, E::None) {
+        Some(1)
+    } else {
+        const_i64(Some(expr))
+    }
+}
+
 fn expr_mutates_local(expr: &Expr) -> bool {
     match &expr.without_location().kind {
         E::Int(_) | E::Float(_) | E::Bool(_) | E::Str(_) | E::Bytes(_) | E::None | E::Local(_) => {
@@ -3095,6 +3678,7 @@ fn emit_public_wrapper(
     owner: cilly::class::ClassDefIdx,
     runtime: Interned<ClassRef>,
     py_int: Interned<ClassRef>,
+    py_int_list: Interned<ClassRef>,
     public_name: &str,
     param_names: Vec<Option<Interned<cilly::IString>>>,
     impl_ref: Interned<MethodRef>,
@@ -3102,6 +3686,7 @@ fn emit_public_wrapper(
     impl_ret: Type,
 ) {
     let py_int_ty = Type::ClassRef(py_int);
+    let py_int_list_ty = Type::ClassRef(py_int_list);
     let mut call_args = Vec::with_capacity(impl_params.len());
     for (i, &target) in impl_params.iter().enumerate() {
         let arg = asm.alloc_node(CILNode::LdArg(i as u32));
@@ -3118,6 +3703,11 @@ fn emit_public_wrapper(
             } else {
                 parsed
             }
+        } else if target == py_int_list_ty {
+            let from_sig = asm.sig([OBJ], py_int_list_ty);
+            let from_method =
+                asm.new_methodref(py_int_list, "FromObject", from_sig, MethodKind::Static, []);
+            asm.alloc_node(CILNode::call(from_method, [arg]))
         } else if target == Type::Bool {
             asm.unbox_any(arg, Type::Bool)
         } else {
@@ -3133,7 +3723,10 @@ fn emit_public_wrapper(
         vec![call, ret]
     } else {
         let call = asm.alloc_node(CILNode::call(impl_ref, call_args));
-        let boxed = if impl_ret == OBJ || impl_ret == Type::PlatformString {
+        let boxed = if impl_ret == OBJ
+            || impl_ret == Type::PlatformString
+            || impl_ret == py_int_list_ty
+        {
             call
         } else if impl_ret == Type::Bool {
             let sig = asm.sig([Type::Bool], OBJ);
@@ -3366,7 +3959,7 @@ fn expr_can_fail(
             .as_deref()
             .is_some_and(|m| expr_can_fail(m, module, ranges, local_types, can_fail)),
         E::Builtin(b, args) => {
-            builtin_can_fail(b, args.len())
+            builtin_can_fail(b, args)
                 || args
                     .iter()
                     .any(|a| expr_can_fail(a, module, ranges, local_types, can_fail))
@@ -3404,7 +3997,7 @@ fn binary_op_can_fail(
     }
 }
 
-fn builtin_can_fail(b: &Builtin, arity: usize) -> bool {
+fn builtin_can_fail(b: &Builtin, args: &[Expr]) -> bool {
     match b {
         Builtin::ActiveException
         | Builtin::GlobalSet(_)
@@ -3454,7 +4047,10 @@ fn builtin_can_fail(b: &Builtin, arity: usize) -> bool {
         | Builtin::SplitLines
         | Builtin::Len
         | Builtin::SequenceGetInBounds => false,
-        Builtin::DictPop => arity != 3,
+        Builtin::Slice | Builtin::ListSliceSum if args.len() == 4 => {
+            slice_step_const(&args[3]).is_none_or(|s| s == 0)
+        }
+        Builtin::DictPop => args.len() != 3,
         _ => true,
     }
 }

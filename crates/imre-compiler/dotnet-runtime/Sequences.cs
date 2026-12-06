@@ -225,11 +225,34 @@ public static partial class Runtime
     }
     public static object DigitList(object value)
     {
-        var list = new List<object?>();
-        foreach (var ch in ((string)value).EnumerateRunes()) {
+        string text = (string)value;
+        int len = text.Length;
+        if (len == 0)
+            return new PyIntList();
+        long[] data = new long[len];
+        for (int i = 0; i < len; i++)
+        {
+            uint d = (uint)(text[i] - '0');
+            if (d > 9)
+                return DigitListSlow(text, data, i);
+            data[i] = d;
+        }
+        return new PyIntList(data, len);
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static object DigitListSlow(string text, long[] prefix, int start)
+    {
+        char bad = text[start];
+        if (bad < 128)
+            return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(AsciiCharString(bad))}");
+        var list = new PyIntList(text.Length);
+        for (int i = 0; i < start; i++)
+            PyIntList.AppendInt64(list, prefix[i]);
+        foreach (Rune ch in text.AsSpan(start).EnumerateRunes())
+        {
             if (Rune.GetUnicodeCategory(ch) != UnicodeCategory.DecimalDigitNumber)
-                return Fail("ValueError",$"invalid literal for int() with base 10: {Repr(ch.ToString())}");
-            list.Add(new PyInt((int)Rune.GetNumericValue(ch)));
+                return Fail("ValueError", $"invalid literal for int() with base 10: {Repr(ch.ToString())}");
+            PyIntList.AppendInt64(list, (int)Rune.GetNumericValue(ch));
         }
         return list;
     }
@@ -264,39 +287,237 @@ public static partial class Runtime
         if (source is string ascii && stop is null && step is null
             && start is PyInt offset && offset.TryGetInt64(out long off) && off >= 0 && Ascii.IsValid(ascii))
             return off >= ascii.Length ? string.Empty : ascii[(int)off..];
-
-        return SliceSlow(source, start, stop, step);
+        if (source is PyIntList intList)
+            return intList.SliceObj(start, stop, step);
+        if (source is List<object?> list)
+        {
+            if (!PyIntList.TryResolveSliceObj(list.Count, start, stop, step, out int first, out int take, out int stride))
+                return Fail("ValueError", "slice step cannot be zero");
+            return SliceListResolved(list, first, take, stride);
+        }
+        if (source is string text)
+            return SliceStringObj(text, start, stop, step);
+        if (source is byte[] bytes)
+        {
+            if (!PyIntList.TryResolveSliceObj(bytes.Length, start, stop, step, out int first, out int take, out int stride))
+                return Fail("ValueError", "slice step cannot be zero");
+            return SliceBytesResolved(bytes, first, take, stride);
+        }
+        return SliceIListSlow((IList)source, start, stop, step);
+    }
+    public static object SliceStep(object source, object? start, object? stop, long step)
+    {
+        if (source is string ascii && stop is null && step == 1
+            && start is PyInt offset && offset.TryGetInt64(out long off) && off >= 0 && Ascii.IsValid(ascii))
+            return off >= ascii.Length ? string.Empty : ascii[(int)off..];
+        if (source is PyIntList intList)
+            return PyIntList.SliceStep(intList, start, stop, step);
+        bool reverse = step < 0;
+        if (source is List<object?> list)
+        {
+            int len = list.Count;
+            int first = PyIntList.ClampObjectBound(start, len, reverse, reverse ? len - 1 : 0);
+            int last = PyIntList.ClampObjectBound(stop, len, reverse, reverse ? -1 : len);
+            int take = PyIntList.ComputeSliceCount(first, last, step, out int stride);
+            return SliceListResolved(list, first, take, stride);
+        }
+        if (source is string text)
+            return SliceStringStep(text, start, stop, step);
+        if (source is byte[] bytes)
+        {
+            int len = bytes.Length;
+            int first = PyIntList.ClampObjectBound(start, len, reverse, reverse ? len - 1 : 0);
+            int last = PyIntList.ClampObjectBound(stop, len, reverse, reverse ? -1 : len);
+            int take = PyIntList.ComputeSliceCount(first, last, step, out int stride);
+            return SliceBytesResolved(bytes, first, take, stride);
+        }
+        var ilist = (IList)source;
+        int count = ilist.Count;
+        int f = PyIntList.ClampObjectBound(start, count, reverse, reverse ? count - 1 : 0);
+        int l = PyIntList.ClampObjectBound(stop, count, reverse, reverse ? -1 : count);
+        int t = PyIntList.ComputeSliceCount(f, l, step, out int st);
+        var outList = new List<object?>(t);
+        for (int i = 0, idx = f; i < t; i++, idx += st)
+            outList.Add(ilist[idx]);
+        return outList;
+    }
+    private static List<object?> SliceListResolved(List<object?> list, int first, int take, int stride)
+    {
+        if (take == 0) return new List<object?>();
+        var result = new List<object?>(take);
+        CollectionsMarshal.SetCount(result, take);
+        ReadOnlySpan<object?> src = CollectionsMarshal.AsSpan(list);
+        Span<object?> dst = CollectionsMarshal.AsSpan(result);
+        if (stride == 1)
+        {
+            src.Slice(first, take).CopyTo(dst);
+        }
+        else
+        {
+            int idx = first;
+            for (int i = 0; i < take; i++, idx += stride)
+                dst[i] = src[idx];
+        }
+        return result;
+    }
+    private static byte[] SliceBytesResolved(byte[] bytes, int first, int take, int stride)
+    {
+        if (take == 0) return Array.Empty<byte>();
+        byte[] result = new byte[take];
+        if (stride == 1)
+        {
+            Buffer.BlockCopy(bytes, first, result, 0, take);
+        }
+        else
+        {
+            int idx = first;
+            for (int i = 0; i < take; i++, idx += stride)
+                result[i] = bytes[idx];
+        }
+        return result;
+    }
+    private static object SliceStringObj(string text, object? start, object? stop, object? step)
+    {
+        if (Ascii.IsValid(text))
+        {
+            if (!PyIntList.TryResolveSliceObj(text.Length, start, stop, step, out int first, out int take, out int stride))
+                return Fail("ValueError", "slice step cannot be zero");
+            return SliceAsciiResolved(text, first, take, stride);
+        }
+        return SliceUnicodeStringObj(text, start, stop, step);
+    }
+    private static string SliceStringStep(string text, object? start, object? stop, long step)
+    {
+        bool reverse = step < 0;
+        if (Ascii.IsValid(text))
+        {
+            int len = text.Length;
+            int first = PyIntList.ClampObjectBound(start, len, reverse, reverse ? len - 1 : 0);
+            int last = PyIntList.ClampObjectBound(stop, len, reverse, reverse ? -1 : len);
+            int take = PyIntList.ComputeSliceCount(first, last, step, out int stride);
+            return SliceAsciiResolved(text, first, take, stride);
+        }
+        return SliceUnicodeStringStep(text, start, stop, step);
+    }
+    private static string SliceAsciiResolved(string text, int first, int take, int stride)
+    {
+        if (take == 0) return string.Empty;
+        if (stride == 1) return text.Substring(first, take);
+        return string.Create(take, (text, first, stride), static (dst, state) =>
+        {
+            string s = state.text;
+            int idx = state.first;
+            int step = state.stride;
+            for (int i = 0; i < dst.Length; i++, idx += step)
+                dst[i] = s[idx];
+        });
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static object SliceSlow(object source, object? start, object? stop, object? step)
+    private static object SliceUnicodeStringObj(string text, object? start, object? stop, object? step)
     {
-        var chars = (source as string)?.EnumerateRunes().ToArray();
-        int length = chars?.Length ?? ((IList)source).Count;
-        BigInteger stride = step is null ? BigInteger.One : PyInt.FromObject(step).ToBigInteger();
-        if (stride.IsZero) return Fail("ValueError", "slice step cannot be zero");
-        bool reverse = stride.Sign < 0;
-        BigInteger Bound(object? v, int fallback) {
-            if (v is null) return fallback;
-            BigInteger i = PyInt.FromObject(v).ToBigInteger();
-            if (i.Sign < 0) i += length;
-            return BigInteger.Clamp(i, reverse ? -1 : 0, reverse ? length - 1 : length);
-        }
-        BigInteger first = Bound(start, reverse ? length - 1 : 0), last = Bound(stop, reverse ? -1 : length);
-        var text = new StringBuilder();
-        var list = new List<object?>();
-        for (BigInteger i = first; reverse ? i > last : i < last; i += stride) {
-            if (chars != null) text.Append(chars[(int)i]); else list.Add(((IList)source)[(int)i]);
-        }
-        return chars != null ? text.ToString() : list;
+        var runes = new List<Rune>(text.Length);
+        foreach (Rune r in text.EnumerateRunes())
+            runes.Add(r);
+        if (!PyIntList.TryResolveSliceObj(runes.Count, start, stop, step, out int first, out int take, out int stride))
+            return Fail("ValueError", "slice step cannot be zero");
+        return BuildRuneSlice(runes, first, take, stride);
     }
-    public static object SliceSum(object source, object? start, object? stop, object? step) {
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string SliceUnicodeStringStep(string text, object? start, object? stop, long step)
+    {
+        var runes = new List<Rune>(text.Length);
+        foreach (Rune r in text.EnumerateRunes())
+            runes.Add(r);
+        bool reverse = step < 0;
+        int len = runes.Count;
+        int first = PyIntList.ClampObjectBound(start, len, reverse, reverse ? len - 1 : 0);
+        int last = PyIntList.ClampObjectBound(stop, len, reverse, reverse ? -1 : len);
+        int take = PyIntList.ComputeSliceCount(first, last, step, out int stride);
+        return BuildRuneSlice(runes, first, take, stride);
+    }
+    private static string BuildRuneSlice(List<Rune> runes, int first, int take, int stride)
+    {
+        if (take == 0) return string.Empty;
+        var sb = new StringBuilder(take);
+        Span<char> buf = stackalloc char[2];
+        int idx = first;
+        for (int i = 0; i < take; i++, idx += stride)
+        {
+            int written = runes[idx].EncodeToUtf16(buf);
+            sb.Append(buf[..written]);
+        }
+        return sb.ToString();
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static object SliceIListSlow(IList source, object? start, object? stop, object? step)
+    {
+        if (!PyIntList.TryResolveSliceObj(source.Count, start, stop, step, out int first, out int take, out int stride))
+            return Fail("ValueError", "slice step cannot be zero");
+        var list = new List<object?>(take);
+        for (int i = 0, idx = first; i < take; i++, idx += stride)
+            list.Add(source[idx]);
+        return list;
+    }
+    public static object SliceSum(object source, object? start, object? stop, object? step)
+    {
+        if (source is PyIntList intList)
+            return intList.SliceSumObj(start, stop, step);
+        if (source is List<object?> list)
+        {
+            if (!PyIntList.TryResolveSliceObj(list.Count, start, stop, step, out int first, out int take, out int stride))
+                return Fail("ValueError", "slice step cannot be zero");
+            return PyInt.Box(SliceSumListResolved(list, first, take, stride));
+        }
         var result = Slice(source, start, stop, step);
         if (result is Failure) return result;
-        var list = (IList)result;
+        var ilist = (IList)result;
         PyInt total = default;
-        for (int i = 0; i < list.Count; i++)
-            total = PyInt.Add(total, PyInt.FromObject(list[i]!));
+        for (int i = 0; i < ilist.Count; i++)
+            total = PyInt.Add(total, PyInt.FromObject(ilist[i]!));
+        return PyInt.Box(total);
+    }
+    public static PyInt SliceSumStep(object source, object? start, object? stop, long step)
+    {
+        if (source is PyIntList intList)
+            return PyIntList.SliceSumStep(intList, start, stop, step);
+        if (source is List<object?> list)
+        {
+            bool reverse = step < 0;
+            int len = list.Count;
+            int first = PyIntList.ClampObjectBound(start, len, reverse, reverse ? len - 1 : 0);
+            int last = PyIntList.ClampObjectBound(stop, len, reverse, reverse ? -1 : len);
+            int take = PyIntList.ComputeSliceCount(first, last, step, out int stride);
+            return SliceSumListResolved(list, first, take, stride);
+        }
+        var ilist = (IList)SliceStep(source, start, stop, step);
+        PyInt total = default;
+        for (int i = 0; i < ilist.Count; i++)
+            total = PyInt.Add(total, PyInt.FromObject(ilist[i]!));
         return total;
+    }
+    private static PyInt SliceSumListResolved(List<object?> list, int first, int take, int stride)
+    {
+        if (take == 0) return default;
+        ReadOnlySpan<object?> src = CollectionsMarshal.AsSpan(list);
+        long acc = 0;
+        int idx = first;
+        for (int n = 0; n < take; n++, idx += stride)
+        {
+            if (src[idx] is PyInt pi && pi.TryGetInt64(out long v))
+            {
+                long next = unchecked(acc + v);
+                if (((acc ^ next) & (v ^ next)) >= 0)
+                {
+                    acc = next;
+                    continue;
+                }
+            }
+            PyInt total = new PyInt(acc);
+            for (int k = n; k < take; k++, idx += stride)
+                total = PyInt.Add(total, PyInt.FromObject(src[idx]!));
+            return total;
+        }
+        return new PyInt(acc);
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static string Concat2(object a, object b) => string.Concat((string)a, (string)b);
@@ -401,6 +622,8 @@ public static partial class Runtime
                 dst.AddRange(other.AsSpan());
             return null;
         }
+        if (source is PyIntList intList)
+            return intList.ExtendByteArray(dst);
         foreach (object? item in (IEnumerable)source)
         {
             object? status = ByteArrayAppend(dst, item!);
@@ -417,6 +640,7 @@ public static partial class Runtime
     {
         if (value is byte[] bytes) return bytes;
         if (value is PyByteArray ba) return ba.ToArray();
+        if (value is PyIntList intList) return intList.ToBytes();
         if (value is List<object?> list)
         {
             int len = list.Count;
@@ -468,12 +692,23 @@ public static partial class Runtime
         }
         return result;
     }
-    public static object ListExtendBuffer(object _target) => new List<object?>();
+    public static object ListExtendBuffer(object target) => target is PyIntList ? new PyIntList() : new List<object?>();
     public static object? ListExtendSnapshot(object target, object snapshot)
     {
         if (target is List<object?> dst && snapshot is List<object?> src)
         {
             dst.AddRange(src);
+            return null;
+        }
+        if (target is PyIntList intDst)
+        {
+            if (snapshot is PyIntList intSrc)
+            {
+                intDst.AddRange(intSrc);
+                return null;
+            }
+            foreach (object? item in (IEnumerable)snapshot)
+                PyIntList.AppendPyInt(intDst, PyInt.FromObject(item!));
             return null;
         }
         var d = (IList)target;

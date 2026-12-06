@@ -64,10 +64,18 @@ internal sealed class PyKeyComparer : IEqualityComparer<object>
     }
 }
 
+internal sealed class AsciiIntCache
+{
+    public readonly long[] Values = new long[128];
+    public readonly byte[] State = new byte[128]; // 0 = missing, 1 = small Int64, 2 = big PyInt
+    public readonly object?[] Raw = new object?[128];
+    public bool AllSmall = true;
+}
+
 public sealed class PyDict : IDictionary, ICollection, IEnumerable
 {
     private readonly OrderedDictionary<object, object?> entries;
-    private object?[]? asciiIntCache;
+    private AsciiIntCache? asciiIntCache;
     private int sizeVersion;
 
     public PyDict() => entries = new OrderedDictionary<object, object?>(PyKeyComparer.Instance);
@@ -290,7 +298,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
     public IDictionaryEnumerator GetEnumerator() => ((IDictionary)entries).GetEnumerator();
     IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable)entries).GetEnumerator();
 
-    internal object?[] GetAsciiIntCache()
+    internal AsciiIntCache GetAsciiIntCache()
     {
         if (asciiIntCache is { } cached)
             return cached;
@@ -298,16 +306,30 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private object?[] BuildAsciiIntCache()
+    private AsciiIntCache BuildAsciiIntCache()
     {
-        var table = new object?[128];
+        var cache = new AsciiIntCache();
         foreach (var kv in entries)
         {
             if (kv.Key is string key && key.Length == 1 && key[0] < 128 && kv.Value is not null)
-                table[key[0]] = kv.Value;
+            {
+                char ch = key[0];
+                cache.Raw[ch] = kv.Value;
+                PyInt pi = PyInt.FromObject(kv.Value);
+                if (pi.TryGetInt64(out long small))
+                {
+                    cache.Values[ch] = small;
+                    cache.State[ch] = 1;
+                }
+                else
+                {
+                    cache.State[ch] = 2;
+                    cache.AllSmall = false;
+                }
+            }
         }
-        asciiIntCache = table;
-        return table;
+        asciiIntCache = cache;
+        return cache;
     }
 }
 
@@ -752,23 +774,25 @@ public static partial class Runtime
         string text = (string)textObj;
         var dict = (PyDict)dictObj;
         if (text.Length == 0)
-            return new List<object?>();
+            return new PyIntList();
         if (Ascii.IsValid(text))
         {
-            object?[] cache = dict.GetAsciiIntCache();
-            int len = text.Length;
-            var result = new List<object?>(len);
-            CollectionsMarshal.SetCount(result, len);
-            Span<object?> dst = CollectionsMarshal.AsSpan(result);
-            for (int i = 0; i < len; i++)
+            AsciiIntCache cache = dict.GetAsciiIntCache();
+            if (cache.AllSmall)
             {
-                char ch = text[i];
-                object? value = cache[ch];
-                if (value is null)
-                    return Fail("KeyError", Repr(AsciiCharString(ch)));
-                dst[i] = value;
+                int len = text.Length;
+                long[] dst = new long[len];
+                long[] values = cache.Values;
+                byte[] state = cache.State;
+                for (int i = 0; i < len; i++)
+                {
+                    char ch = text[i];
+                    if (state[ch] == 0)
+                        return Fail("KeyError", Repr(AsciiCharString(ch)));
+                    dst[i] = values[ch];
+                }
+                return new PyIntList(dst, len);
             }
-            return result;
         }
         return DictGatherStrIntSlow(text, dict);
     }
@@ -776,23 +800,24 @@ public static partial class Runtime
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static object DictGatherStrIntSlow(string text, PyDict dict)
     {
-        object?[] cache = dict.GetAsciiIntCache();
-        var result = new List<object?>(text.Length);
+        AsciiIntCache cache = dict.GetAsciiIntCache();
+        object?[] raw = cache.Raw;
+        var result = new PyIntList(text.Length);
         foreach (Rune rune in text.EnumerateRunes())
         {
             if (rune.Value < 128)
             {
-                object? value = cache[rune.Value];
+                object? value = raw[rune.Value];
                 if (value is null)
                     return Fail("KeyError", Repr(AsciiCharString((char)rune.Value)));
-                result.Add(value);
+                PyIntList.AppendPyInt(result, PyInt.FromObject(value));
             }
             else
             {
                 string key = rune.ToString();
                 if (!dict.TryGet(key, out object? value))
                     return Fail("KeyError", Repr(key));
-                result.Add(value);
+                PyIntList.AppendPyInt(result, PyInt.FromObject(value!));
             }
         }
         return result;
@@ -804,22 +829,24 @@ public static partial class Runtime
         var dict = (PyDict)dictObj;
         int len = bytes.Length;
         if (len == 0)
-            return new List<object?>();
+            return new PyIntList();
         if (Ascii.IsValid(bytes))
         {
-            object?[] cache = dict.GetAsciiIntCache();
-            var result = new List<object?>(len);
-            CollectionsMarshal.SetCount(result, len);
-            Span<object?> dst = CollectionsMarshal.AsSpan(result);
-            for (int i = 0; i < len; i++)
+            AsciiIntCache cache = dict.GetAsciiIntCache();
+            if (cache.AllSmall)
             {
-                byte b = bytes[i];
-                object? value = cache[b];
-                if (value is null)
-                    return Fail("KeyError", Repr(AsciiCharString((char)b)));
-                dst[i] = value;
+                long[] dst = new long[len];
+                long[] values = cache.Values;
+                byte[] state = cache.State;
+                for (int i = 0; i < len; i++)
+                {
+                    byte b = bytes[i];
+                    if (state[b] == 0)
+                        return Fail("KeyError", Repr(AsciiCharString((char)b)));
+                    dst[i] = values[b];
+                }
+                return new PyIntList(dst, len);
             }
-            return result;
         }
         return DictGatherBytesIntSlow(bytes, dict);
     }
@@ -827,18 +854,19 @@ public static partial class Runtime
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static object DictGatherBytesIntSlow(byte[] bytes, PyDict dict)
     {
-        object?[] cache = dict.GetAsciiIntCache();
-        var result = new List<object?>(bytes.Length);
+        AsciiIntCache cache = dict.GetAsciiIntCache();
+        object?[] raw = cache.Raw;
+        var result = new PyIntList(bytes.Length);
         ReadOnlySpan<byte> span = bytes;
         while (!span.IsEmpty)
         {
             byte first = span[0];
             if (first < 128)
             {
-                object? value = cache[first];
+                object? value = raw[first];
                 if (value is null)
                     return Fail("KeyError", Repr(AsciiCharString((char)first)));
-                result.Add(value);
+                PyIntList.AppendPyInt(result, PyInt.FromObject(value));
                 span = span[1..];
             }
             else
@@ -847,7 +875,7 @@ public static partial class Runtime
                 string key = rune.ToString();
                 if (!dict.TryGet(key, out object? value))
                     return Fail("KeyError", Repr(key));
-                result.Add(value);
+                PyIntList.AppendPyInt(result, PyInt.FromObject(value!));
                 span = span[consumed..];
             }
         }

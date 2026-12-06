@@ -106,6 +106,8 @@ public static partial class Runtime
     {
         if (list is List<object?> concrete)
             concrete.Add(item);
+        else if (list is PyIntList intList)
+            PyIntList.AppendPyInt(intList, PyInt.FromObject(item!));
         else
             ((IList)list).Add(item);
         return null;
@@ -120,6 +122,8 @@ public static partial class Runtime
             concrete.RemoveAt(last);
             return item;
         }
+        if (list is PyIntList intList)
+            return intList.PopBoxed();
         var ilist = (IList)list;
         if (ilist.Count == 0) return Fail("IndexError", "pop from empty list");
         int idx = ilist.Count - 1;
@@ -226,7 +230,7 @@ public static partial class Runtime
     public static bool IsIntValue(object? value) => value is PyInt or bool or BigInteger;
     public static bool IsBoolValue(object? value) => value is bool;
     public static bool IsNoneValue(object? value) => value is null;
-    public static bool IsListValue(object? value) => value is List<object?>;
+    public static bool IsListValue(object? value) => value is List<object?> or PyIntList;
     public static bool IsDictValue(object? value) => value is PyDict or IDictionary;
     public static bool IsSetValue(object? value) => value is PySet;
     public static object Reraise(object error) => new Failure((ExceptionValue)error);
@@ -260,11 +264,11 @@ public static partial class Runtime
             _ => false
         };
     }
-    private static Failure Fail(string kind, string message) => new(new ExceptionValue(kind,message));
+    internal static Failure Fail(string kind, string message) => new(new ExceptionValue(kind,message));
     public static bool Truth(object? x) => x switch {
         null => false, bool b => b, PyInt i => i.IsNonZero, string s => s.Length != 0,
         byte[] bytes => bytes.Length != 0, PyDict dict => dict.Count != 0, PySet set => set.Count != 0,
-        PyByteArray ba => ba.Count != 0, ICollection a => a.Count != 0, _ => TruthOther(x)
+        PyByteArray ba => ba.Count != 0, PyIntList il => il.Count != 0, ICollection a => a.Count != 0, _ => TruthOther(x)
     };
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool TruthOther(object x) => x is BigInteger bi ? !bi.IsZero : true;
@@ -337,6 +341,7 @@ public static partial class Runtime
             Buffer.BlockCopy(bb, 0, combined, ba.Length, bb.Length);
             return combined;
         }
+        if (a is PyIntList intListA) return PyIntList.Concat(intListA, PyIntList.FromObject(b));
         return PyInt.Add(PyInt.FromObject(a), PyInt.FromObject(b));
     }
     public static object Sub(object a, object b) => PyInt.Sub(PyInt.FromObject(a), PyInt.FromObject(b));
@@ -344,6 +349,8 @@ public static partial class Runtime
     {
         if (a is byte[] ba) return RepeatBytes(ba, PyInt.FromObject(b));
         if (b is byte[] bb) return RepeatBytes(bb, PyInt.FromObject(a));
+        if (a is PyIntList ila) return ila.Repeat(PyInt.FromObject(b));
+        if (b is PyIntList ilb) return ilb.Repeat(PyInt.FromObject(a));
         if (a is IList la) return RepeatList(la, PyInt.FromObject(b));
         if (b is IList lb) return RepeatList(lb, PyInt.FromObject(a));
         if (a is string sa) return RepeatString(sa, PyInt.FromObject(b));
@@ -483,6 +490,10 @@ public static partial class Runtime
             return b is PySet setB && setA.SetEquals(setB);
         if (a is PyDict dictA)
             return b is PyDict dictB && dictA.DictEquals(dictB);
+        if (a is PyIntList listA)
+            return listA.ListEquals(b);
+        if (b is PyIntList listB)
+            return listB.ListEquals(a);
         return a.Equals(b);
     }
     public static object Eq(object? a, object? b) => Boolean(EqValue(a, b));
@@ -500,6 +511,7 @@ public static partial class Runtime
         if (seq is PyDict dict) return dict.Count;
         if (seq is PySet set) return set.Count;
         if (seq is PyByteArray ba) return ba.Count;
+        if (seq is PyIntList intList) return intList.Count;
         return ((ICollection)seq).Count;
     }
     public static long LengthValue(object seq) => Length(seq);
@@ -510,6 +522,7 @@ public static partial class Runtime
         if (seq is byte[] bytes) return PyInt.Box(bytes[(int)index]);
         if (seq is PyByteArray ba) return PyInt.Box(ba[(int)index]);
         if (seq is string s) return GetSmallAt(s, index);
+        if (seq is PyIntList intList) return PyInt.Box(PyIntList.GetSmallInBounds(intList, index));
         return ((IList)seq)[(int)index];
     }
     public static object? GetInBounds(object seq, PyInt index) =>
@@ -553,6 +566,8 @@ public static partial class Runtime
                 return Fail("IndexError", "bytearray index out of range");
             return PyInt.Box(ba[(int)idx]);
         }
+        if (seq is PyIntList intList)
+            return intList.GetBoxedAt(idx);
         var list = (IList)seq;
         int count = list.Count;
         if (idx < 0) idx += count;

@@ -462,6 +462,9 @@ fn builtin_can_fail(b: &Builtin, args: &[Expr]) -> bool {
         | Builtin::StringIter
         | Builtin::TextEnter
         | Builtin::Split
+        | Builtin::SplitIntSource(_)
+        | Builtin::SplitTextSource(_)
+        | Builtin::SplitTextLen
         | Builtin::SplitLines
         | Builtin::Len
         | Builtin::SequenceGetInBounds

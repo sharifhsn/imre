@@ -536,6 +536,25 @@ impl<'a> Body<'a> {
             Builtin::TextFlush if a.len() == 1 => self.op("Flush", &a, flow),
             Builtin::TextClose if a.len() == 1 => self.op("Close", &a, flow),
             Builtin::Split if a.len() == 1 => self.value_op("Split", &a),
+            Builtin::SplitIntSource(_) | Builtin::SplitTextSource(_) if a.len() == 1 => a[0],
+            Builtin::SplitTextLen if a.len() == 1 => {
+                let count = self.primitive_values("SplitTextLen", &a, I64);
+                Value::deferred(count, I64)
+            }
+            Builtin::SplitTextField(idx, _) if a.len() == 1 => {
+                let text = self.value_as(a[0], OBJ);
+                let i32_type = Type::Int(cilly::Int::I32);
+                let idx_node = self.asm.alloc_node(Const::I32(*idx as i32));
+                let node = self.raw("SplitTextField", &[OBJ, i32_type], OBJ, vec![text, idx_node]);
+                self.checked(node, flow)
+            }
+            Builtin::SplitIntField(idx, _) | Builtin::SplitIntCached(idx, _) if a.len() == 1 => {
+                let text = self.value_as(a[0], OBJ);
+                let i32_type = Type::Int(cilly::Int::I32);
+                let idx_node = self.asm.alloc_node(Const::I32(*idx as i32));
+                let node = self.raw("SplitIntField", &[OBJ, i32_type], OBJ, vec![text, idx_node]);
+                self.checked(node, flow)
+            }
             Builtin::SplitLines if a.len() == 1 => self.value_op("SplitLines", &a),
             Builtin::Len if a.len() == 1 => {
                 if a[0].ty == py_int_list {

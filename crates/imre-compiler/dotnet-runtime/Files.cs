@@ -40,9 +40,10 @@ public static partial class Runtime
     public static object Split(object text)
     {
         var input = (string)text;
-        var fields = new List<object?>();
+        var fields = new List<object?>(4);
         int start = 0;
-        while (start < input.Length)
+        int len = input.Length;
+        while (start < len)
         {
             if (IsSplitSpace(input[start]))
             {
@@ -50,12 +51,92 @@ public static partial class Runtime
                 continue;
             }
             int end = start + 1;
-            while (end < input.Length && !IsSplitSpace(input[end]))
+            while (end < len && !IsSplitSpace(input[end]))
                 end++;
-            fields.Add(input[start..end]);
+            fields.Add(input.Substring(start, end - start));
             start = end;
         }
         return fields;
+    }
+    public static long SplitTextLen(object text)
+    {
+        string input = (string)text;
+        int len = input.Length;
+        int pos = 0;
+        long count = 0;
+        while (pos < len)
+        {
+            while (pos < len && IsSplitSpace(input[pos]))
+                pos++;
+            if (pos >= len) break;
+            count++;
+            pos++;
+            while (pos < len && !IsSplitSpace(input[pos]))
+                pos++;
+        }
+        return count;
+    }
+    private static bool TryFindSplitField(string input, int index, out int fieldStart, out int fieldEnd)
+    {
+        int len = input.Length;
+        int pos = 0;
+        int current = 0;
+        while (pos < len)
+        {
+            while (pos < len && IsSplitSpace(input[pos]))
+                pos++;
+            if (pos >= len) break;
+            int start = pos;
+            pos++;
+            while (pos < len && !IsSplitSpace(input[pos]))
+                pos++;
+            if (current == index)
+            {
+                fieldStart = start;
+                fieldEnd = pos;
+                return true;
+            }
+            current++;
+        }
+        fieldStart = 0;
+        fieldEnd = 0;
+        return false;
+    }
+    public static object SplitTextField(object text, int index)
+    {
+        string input = (string)text;
+        if (!TryFindSplitField(input, index, out int start, out int end))
+            return Fail("IndexError", "list index out of range");
+        return input.Substring(start, end - start);
+    }
+    public static object SplitIntField(object text, int index)
+    {
+        string input = (string)text;
+        if (!TryFindSplitField(input, index, out int start, out int end))
+            return Fail("IndexError", "list index out of range");
+        int len = end - start;
+        if (len > 0 && len <= 18)
+        {
+            int i = start;
+            bool negative = false;
+            char first = input[i];
+            if (first == '-') { negative = true; i++; }
+            else if (first == '+') { i++; }
+            if (i < end)
+            {
+                long acc = 0;
+                bool clean = true;
+                for (; i < end; i++)
+                {
+                    uint d = (uint)(input[i] - '0');
+                    if (d > 9) { clean = false; break; }
+                    acc = acc * 10 + d;
+                }
+                if (clean)
+                    return PyInt.Box(negative ? -acc : acc);
+            }
+        }
+        return ToInt(input.Substring(start, len));
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool IsSplitSpace(char ch) =>

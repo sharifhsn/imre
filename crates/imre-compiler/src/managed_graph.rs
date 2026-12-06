@@ -66,7 +66,9 @@ fn emit(
     let mut statics = StaticValues::default();
     let mut declarations = Vec::new();
     let mut refs = Vec::new();
+    let mut method_params = Vec::new();
     for (i, f) in module.functions.iter().chain([&module.entry]).enumerate() {
+        let local_types = managed_local_types(f, py_int);
         let def = fixed.declaration_ranges.get(i).and_then(|range| {
             let source = &graph.modules[owners[i]];
             source.parsed.suite().iter().find_map(|s| match s {
@@ -99,7 +101,16 @@ fn emit(
                 Access::Private,
             )
         };
-        refs.push(asm.static_mref(&name, vec![OBJ; f.params.len()], OBJ));
+        let parameter_types = if access == Access::Private {
+            f.params
+                .iter()
+                .map(|&slot| local_types[slot])
+                .collect::<Vec<_>>()
+        } else {
+            vec![OBJ; f.params.len()]
+        };
+        refs.push(asm.static_mref(&name, parameter_types.clone(), OBJ));
+        method_params.push(parameter_types);
         declarations.push((params, access, name));
     }
     for (i, ((params, access, name), f)) in declarations
@@ -113,6 +124,7 @@ fn emit(
             runtime,
             py_int,
             &refs,
+            &method_params,
             &globals,
             &mut statics,
             f,
@@ -234,11 +246,26 @@ struct StaticValues {
     layouts: HashMap<usize, Interned<StaticFieldDesc>>,
 }
 
+fn managed_local_types(f: &ir::Function, py_int: Interned<ClassRef>) -> Vec<Type> {
+    let ranges = crate::ranges::analyze_functions(std::iter::once(f));
+    f.locals
+        .iter()
+        .zip(ranges.small_locals(f))
+        .map(|(&ty, small)| match ty {
+            ir::Type::Int if small => I64,
+            ir::Type::Int => Type::ClassRef(py_int),
+            ir::Type::Bool => Type::Bool,
+            _ => OBJ,
+        })
+        .collect()
+}
+
 struct Body<'a> {
     asm: &'a mut Assembly,
     module: &'a ir::Module,
     runtime: Interned<ClassRef>,
     methods: &'a [Interned<MethodRef>],
+    method_params: &'a [Vec<Type>],
     globals: &'a [Interned<StaticFieldDesc>],
     statics: &'a mut StaticValues,
     py_int: Interned<ClassRef>,
@@ -257,23 +284,13 @@ impl<'a> Body<'a> {
         runtime: Interned<ClassRef>,
         py_int: Interned<ClassRef>,
         methods: &'a [Interned<MethodRef>],
+        method_params: &'a [Vec<Type>],
         globals: &'a [Interned<StaticFieldDesc>],
         statics: &'a mut StaticValues,
         f: &'a ir::Function,
     ) -> Self {
         let ranges = crate::ranges::analyze_functions(std::iter::once(f));
-        let small = ranges.small_locals(f);
-        let mut locals = f
-            .locals
-            .iter()
-            .zip(small)
-            .map(|(&ty, small)| match ty {
-                ir::Type::Int if small => I64,
-                ir::Type::Int => Type::ClassRef(py_int),
-                ir::Type::Bool => Type::Bool,
-                _ => OBJ,
-            })
-            .collect::<Vec<_>>();
+        let mut locals = managed_local_types(f, py_int);
         let n = locals.len() as u32;
         locals.extend([OBJ, OBJ]);
         Self {
@@ -281,6 +298,7 @@ impl<'a> Body<'a> {
             module,
             runtime,
             methods,
+            method_params,
             globals,
             statics,
             py_int,
@@ -306,8 +324,10 @@ impl<'a> Body<'a> {
             let arg = if public && (target == py_int || target == I64) {
                 let parsed = self.from_object_py_int(arg);
                 self.convert(parsed, py_int, target)
-            } else {
+            } else if public {
                 self.convert(arg, OBJ, target)
+            } else {
+                self.convert(arg, target, target)
             };
             self.store(*slot as u32, arg);
         }
@@ -934,7 +954,11 @@ impl<'a> Body<'a> {
         Ok((self.record_layout(class), slot))
     }
     fn call(&mut self, index: usize, values: &[Value], flow: Flow) -> Value {
-        let args = self.value_nodes(values);
+        let args = values
+            .iter()
+            .zip(&self.method_params[index])
+            .map(|(&value, &ty)| self.value_as(value, ty))
+            .collect::<Vec<_>>();
         let n = self
             .asm
             .alloc_node(CILNode::call(self.methods[index], args));

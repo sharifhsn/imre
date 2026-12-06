@@ -149,7 +149,7 @@ public readonly struct PyInt : IEquatable<PyInt>
             if (r != 0 && (r ^ y) < 0) q--;
             return new PyInt(q);
         }
-        return FloorDivBig(a, new BigInteger(y));
+        return FloorDivSmallBig(a, y);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -174,7 +174,7 @@ public readonly struct PyInt : IEquatable<PyInt>
             if (r != 0 && (r ^ b.small) < 0) q--;
             return new PyInt(q);
         }
-        return FloorDivBig(a, b.ToBigInteger());
+        return FloorDivPairBig(a, b);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -187,7 +187,7 @@ public readonly struct PyInt : IEquatable<PyInt>
             if (r != 0 && (r ^ b.small) < 0) r += b.small;
             return new PyInt(r);
         }
-        return ModBig(a, b.ToBigInteger());
+        return ModPairBig(a, b);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -200,7 +200,7 @@ public readonly struct PyInt : IEquatable<PyInt>
             if (r != 0 && (r ^ y) < 0) q--;
             return new PyInt(q);
         }
-        return FloorDivBig(new PyInt(x), new BigInteger(y));
+        return FloorDivSmallPairBig(x, y);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -336,6 +336,18 @@ public readonly struct PyInt : IEquatable<PyInt>
         if (r.Sign < 0) r += by;
         return (long)r;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PyInt FloorDivSmallBig(PyInt a, long y) => FloorDivBig(a, new BigInteger(y));
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PyInt FloorDivPairBig(PyInt a, PyInt b) => FloorDivBig(a, b.ToBigInteger());
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PyInt ModPairBig(PyInt a, PyInt b) => ModBig(a, b.ToBigInteger());
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PyInt FloorDivSmallPairBig(long x, long y) => FloorDivBig(new PyInt(x), new BigInteger(y));
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static PyInt FloorDivBig(PyInt a, BigInteger y)

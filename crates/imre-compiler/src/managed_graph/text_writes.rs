@@ -187,13 +187,80 @@ impl<'a> Body<'a> {
             self.checked_null_ok(status, flow);
             return Ok(());
         }
+        // Coalesce adjacent text/int write fragments into general 2-value calls so
+        // multi-part f-string / FormatJoin writes cut try/catch & failure-branch
+        // overhead in half for any part count or type combination.
+        let mut ops: Vec<WriteOp<'_>> = Vec::with_capacity(parts.len());
+        let mut idx = 0;
+        while idx < parts.len() {
+            if idx + 1 < parts.len() {
+                if let (Some((p0, a0, lf0)), Some((p1, a1, lf1))) = (
+                    as_pair_atom(&parts[idx]),
+                    as_pair_atom(&parts[idx + 1]),
+                ) {
+                    let mid = if lf0 {
+                        let mut s = String::with_capacity(1 + p1.len());
+                        s.push('\n');
+                        s.push_str(p1);
+                        s
+                    } else {
+                        p1.to_string()
+                    };
+                    let mut suffix = if lf1 { "\n".to_string() } else { String::new() };
+                    idx += 2;
+                    if idx < parts.len() {
+                        if let WritePart::Literal(lit) = &parts[idx] {
+                            suffix.push_str(lit);
+                            idx += 1;
+                        }
+                    }
+                    ops.push(WriteOp::Pair {
+                        p0: p0.to_string(),
+                        a0,
+                        p1: mid,
+                        a1,
+                        suffix,
+                    });
+                    continue;
+                }
+            }
+            ops.push(WriteOp::Single(&parts[idx]));
+            idx += 1;
+        }
         let stream = self.eval(stream_expr, flow)?;
+        if let [op] = ops.as_slice() {
+            let stream = self.materialize(stream);
+            let status = self.emit_write_op(stream, op, flow)?;
+            self.checked_null_ok(status, flow);
+            return Ok(());
+        }
         let stream = self.materialize(stream);
         let status_slot = self.slot(OBJ);
         let bad = self.block();
         let done = self.block();
-        for (i, part) in parts.iter().enumerate() {
-            let status = match part {
+        for (i, op) in ops.iter().enumerate() {
+            let status = self.emit_write_op(stream, op, flow)?;
+            self.store(status_slot, status);
+            let loaded = self.asm.ld_loc(status_slot);
+            let null = self.none();
+            let is_null = self.asm.alloc_node(CILNode::BinOp(loaded, null, BinOp::Eq));
+            if i + 1 == ops.len() {
+                self.branch(is_null, done, bad);
+            } else {
+                let next = self.block();
+                self.branch(is_null, next, bad);
+                self.current = Some(next);
+            }
+        }
+        self.current = Some(bad);
+        self.fail_from(status_slot, flow);
+        self.current = Some(done);
+        Ok(())
+    }
+
+    fn emit_write_op(&mut self, stream: Value, op: &WriteOp<'_>, flow: Flow) -> Result<Node> {
+        match op {
+            WriteOp::Single(part) => Ok(match part {
                 WritePart::Literal(s) => {
                     let text = self.string_value(s);
                     self.primitive_values("WriteVoid", &[stream, text], OBJ)
@@ -236,23 +303,68 @@ impl<'a> Body<'a> {
                     let val = self.eval(expr, flow)?;
                     self.primitive_values("WriteValue", &[stream, val], OBJ)
                 }
-            };
-            self.store(status_slot, status);
-            let loaded = self.asm.ld_loc(status_slot);
-            let null = self.none();
-            let is_null = self.asm.alloc_node(CILNode::BinOp(loaded, null, BinOp::Eq));
-            if i + 1 == parts.len() {
-                self.branch(is_null, done, bad);
-            } else {
-                let next = self.block();
-                self.branch(is_null, next, bad);
-                self.current = Some(next);
+            }),
+            WriteOp::Pair { p0, a0, p1, a1, suffix } => {
+                let v0 = self.eval(a0.expr(), flow)?;
+                let v0 = self.materialize(v0);
+                let v1 = self.eval(a1.expr(), flow)?;
+                let py_int = self.py_int_type();
+                let (name, t0, t1) = match (a0, a1) {
+                    (PairAtom::Int(_), PairAtom::Int(_)) => ("WritePairII", py_int, py_int),
+                    (PairAtom::Int(_), PairAtom::Text(_)) => ("WritePairIT", py_int, OBJ),
+                    (PairAtom::Text(_), PairAtom::Int(_)) => ("WritePairTI", OBJ, py_int),
+                    (PairAtom::Text(_), PairAtom::Text(_)) => ("WritePairTT", OBJ, OBJ),
+                };
+                let args = vec![
+                    self.value_as(stream, OBJ),
+                    self.text(p0),
+                    self.value_as(v0, t0),
+                    self.text(p1),
+                    self.value_as(v1, t1),
+                    self.text(suffix),
+                ];
+                Ok(self.raw(name, &[OBJ, OBJ, t0, OBJ, t1, OBJ], OBJ, args))
             }
         }
-        self.current = Some(bad);
-        self.fail_from(status_slot, flow);
-        self.current = Some(done);
-        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PairAtom<'a> {
+    Int(&'a Expr),
+    Text(&'a Expr),
+}
+
+impl<'a> PairAtom<'a> {
+    fn expr(self) -> &'a Expr {
+        match self {
+            PairAtom::Int(e) | PairAtom::Text(e) => e,
+        }
+    }
+}
+
+enum WriteOp<'a> {
+    Single(&'a WritePart<'a>),
+    Pair {
+        p0: String,
+        a0: PairAtom<'a>,
+        p1: String,
+        a1: PairAtom<'a>,
+        suffix: String,
+    },
+}
+
+fn as_pair_atom<'a>(part: &'a WritePart<'a>) -> Option<(&'a str, PairAtom<'a>, bool)> {
+    match part {
+        WritePart::Int(e) => Some(("", PairAtom::Int(e), false)),
+        WritePart::IntLf(e) => Some(("", PairAtom::Int(e), true)),
+        WritePart::PrefixInt(p, e) => Some((p.as_str(), PairAtom::Int(e), false)),
+        WritePart::PrefixIntLf(p, e) => Some((p.as_str(), PairAtom::Int(e), true)),
+        WritePart::Text(e) => Some(("", PairAtom::Text(e), false)),
+        WritePart::TextLf(e) => Some(("", PairAtom::Text(e), true)),
+        WritePart::PrefixText(p, e) => Some((p.as_str(), PairAtom::Text(e), false)),
+        WritePart::PrefixTextLf(p, e) => Some((p.as_str(), PairAtom::Text(e), true)),
+        WritePart::Literal(_) | WritePart::Value(_) => None,
     }
 }
 

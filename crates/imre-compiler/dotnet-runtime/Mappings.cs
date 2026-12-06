@@ -42,6 +42,19 @@ internal sealed class PyKeyComparer : IEqualityComparer<object>
         }
         if (x is byte[] bax && y is byte[] bay)
             return bax.AsSpan().SequenceEqual(bay);
+        if (x is List<object?> listX && y is List<object?> listY)
+        {
+            if (listX.Count != listY.Count) return false;
+            for (int i = 0; i < listX.Count; i++)
+            {
+                if (!Runtime.EqValue(listX[i], listY[i])) return false;
+            }
+            return true;
+        }
+        if (x is PyIntList intListX)
+            return intListX.ListEquals(y);
+        if (y is PyIntList intListY)
+            return intListY.ListEquals(x);
         return x.Equals(y);
     }
 
@@ -58,6 +71,23 @@ internal sealed class PyKeyComparer : IEqualityComparer<object>
         {
             var hash = new HashCode();
             hash.AddBytes(bytes);
+            return hash.ToHashCode();
+        }
+        if (obj is List<object?> list)
+        {
+            var hash = new HashCode();
+            hash.Add(list.Count);
+            for (int i = 0; i < list.Count; i++)
+                hash.Add(Instance.GetHashCode(Normalize(list[i])));
+            return hash.ToHashCode();
+        }
+        if (obj is PyIntList intList)
+        {
+            var hash = new HashCode();
+            int n = intList.Count;
+            hash.Add(n);
+            for (int i = 0; i < n; i++)
+                hash.Add(PyIntList.GetUnsafe(intList, i).GetHashCode());
             return hash.ToHashCode();
         }
         return obj.GetHashCode();

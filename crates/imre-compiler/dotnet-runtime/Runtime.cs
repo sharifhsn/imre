@@ -363,9 +363,9 @@ public static partial class Runtime
             return times.IsPositive ? Fail("OverflowError", "cannot fit 'int' into an index-sized integer") : Array.Empty<byte>();
         if (n <= 0 || source.Length == 0) return Array.Empty<byte>();
         if (n == 1) return source;
-        long total = source.Length * n;
-        if (total > int.MaxValue) return Fail("OverflowError", "repeated bytes are too long");
-        var result = new byte[(int)total];
+        if (n > int.MaxValue / source.Length) return Fail("OverflowError", "repeated bytes are too long");
+        int total = (int)(source.Length * n);
+        var result = new byte[total];
         int offset = 0;
         for (long i = 0; i < n; i++)
         {
@@ -379,9 +379,9 @@ public static partial class Runtime
         if (!times.TryGetInt64(out long n))
             return times.IsPositive ? Fail("OverflowError", "cannot fit 'int' into an index-sized integer") : new List<object?>();
         if (n <= 0 || source.Count == 0) return new List<object?>();
-        long total = source.Count * n;
-        if (total > int.MaxValue) return Fail("OverflowError", "cannot fit 'int' into an index-sized integer");
-        var result = new List<object?>((int)total);
+        if (n > int.MaxValue / source.Count) return Fail("OverflowError", "cannot fit 'int' into an index-sized integer");
+        int total = (int)(source.Count * n);
+        var result = new List<object?>(total);
         if (source is List<object?> concrete)
         {
             for (long i = 0; i < n; i++)
@@ -400,9 +400,9 @@ public static partial class Runtime
         if (!times.TryGetInt64(out long n))
             return times.IsPositive ? Fail("OverflowError", "cannot fit 'int' into an index-sized integer") : string.Empty;
         if (n <= 0 || source.Length == 0) return string.Empty;
-        long total = source.Length * n;
-        if (total > int.MaxValue) return Fail("OverflowError", "cannot fit 'int' into an index-sized integer");
-        var sb = new StringBuilder((int)total);
+        if (n > int.MaxValue / source.Length) return Fail("OverflowError", "cannot fit 'int' into an index-sized integer");
+        int total = (int)(source.Length * n);
+        var sb = new StringBuilder(total);
         for (long i = 0; i < n; i++)
             sb.Append(source);
         return sb.ToString();
@@ -494,6 +494,15 @@ public static partial class Runtime
             return listA.ListEquals(b);
         if (b is PyIntList listB)
             return listB.ListEquals(a);
+        if (a is List<object?> objListA && b is List<object?> objListB)
+        {
+            if (objListA.Count != objListB.Count) return false;
+            for (int i = 0; i < objListA.Count; i++)
+            {
+                if (!EqValue(objListA[i], objListB[i])) return false;
+            }
+            return true;
+        }
         return a.Equals(b);
     }
     public static object Eq(object? a, object? b) => Boolean(EqValue(a, b));

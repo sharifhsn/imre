@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Imre.Managed;
@@ -8,7 +10,7 @@ public static partial class Runtime
     public static object Argv() => Arguments;
     public static void StartProgram()
     {
-        Arguments = Environment.GetCommandLineArgs().Cast<object?>().ToList();
+        Arguments = new List<object?>(Environment.GetCommandLineArgs());
     }
     public static int FinishProgram(object? result)
     {
@@ -55,7 +57,9 @@ public static partial class Runtime
         }
         return fields;
     }
-    internal static bool IsSplitSpace(char ch) => char.IsWhiteSpace(ch) || ch is >= '\u001c' and <= '\u001f';
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsSplitSpace(char ch) =>
+        ch == ' ' || (ch <= ' ' ? (ch >= '\t' && ch <= '\r') || ch >= '\u001c' : ch >= '\u0080' && char.IsWhiteSpace(ch));
 
     public static object SplitLines(object text)
     {
@@ -77,33 +81,75 @@ public static partial class Runtime
             lines.Add(input[start..]);
         return lines;
     }
-    private static readonly UTF8Encoding Utf8 = new(false,true);
-    private static object? Io(Func<object?> action) {
-        try { return action(); }
-        catch(DecoderFallbackException e) { return Fail("UnicodeDecodeError",e.Message); }
-        catch(IOException e) { return Fail("OSError",e.Message); }
-        catch(UnauthorizedAccessException e) { return Fail("OSError",e.Message); }
-        catch(ArgumentException e) { return Fail("ValueError",e.Message); }
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private const int IoBufferSize = 8192;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryMapIoError(Exception e, out Failure? failure)
+    {
+        failure = e switch
+        {
+            DecoderFallbackException => Fail("UnicodeDecodeError", e.Message),
+            IOException => Fail("OSError", e.Message),
+            UnauthorizedAccessException => Fail("OSError", e.Message),
+            ArgumentException => Fail("ValueError", e.Message),
+            _ => null
+        };
+        return failure is not null;
     }
-    private static object Open(object path, object encoding, bool write) => Io(()=>{
-        if (!string.Equals((string)encoding,"utf-8",StringComparison.OrdinalIgnoreCase))
-            return Fail("LookupError","unsupported encoding");
-        if ((string)path == "") return Fail("OSError","empty file name");
-        return write ? (object)new StreamWriter((string)path,false,Utf8) :
-            new StreamReader((string)path,Utf8,detectEncodingFromByteOrderMarks:false);
-    })!;
-    public static object? OpenBytesRead(object path) => Io(()=>File.OpenRead((string)path));
-    public static object? OpenBytesWrite(object path) => Io(()=>File.Create((string)path));
-    public static object? ReadBytes(object stream) => Io(()=>{
-        using var data = new MemoryStream();
-        ((Stream)stream).CopyTo(data);
-        return data.ToArray();
-    });
-    public static object? WriteBytes(object stream, object payload) => Io(()=>{
-        var data=(byte[])payload;
-        ((Stream)stream).Write(data);
-        return new PyInt(data.Length);
-    });
+
+    private static object Open(object path, object encoding, bool write)
+    {
+        try
+        {
+            if (!string.Equals((string)encoding, "utf-8", StringComparison.OrdinalIgnoreCase))
+                return Fail("LookupError", "unsupported encoding");
+            string filePath = (string)path;
+            if (filePath.Length == 0)
+                return Fail("OSError", "empty file name");
+            return write
+                ? new StreamWriter(filePath, false, Utf8, IoBufferSize)
+                : new StreamReader(filePath, Utf8, detectEncodingFromByteOrderMarks: false, bufferSize: IoBufferSize);
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure))
+        {
+            return failure!;
+        }
+    }
+
+    public static object? OpenBytesRead(object path)
+    {
+        try { return File.OpenRead((string)path); }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? OpenBytesWrite(object path)
+    {
+        try { return File.Create((string)path); }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? ReadBytes(object stream)
+    {
+        try
+        {
+            using var data = new MemoryStream();
+            ((Stream)stream).CopyTo(data);
+            return data.ToArray();
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WriteBytes(object stream, object payload)
+    {
+        try
+        {
+            var data = (byte[])payload;
+            ((Stream)stream).Write(data);
+            return PyInt.Box(data.Length);
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
     public static object Encode(object text) => Utf8.GetBytes((string)text);
     public static object BytesValidateUtf8(object payload)
     {
@@ -145,11 +191,115 @@ public static partial class Runtime
         }
         throw new InvalidOperationException("UTF-8 validation failed without locating an invalid sequence");
     }
-    public static object OpenRead(object path,object encoding) => Open(path,encoding,false);
-    public static object OpenWrite(object path,object encoding) => Open(path,encoding,true);
+    public static object OpenRead(object path, object encoding) => Open(path, encoding, false);
+    public static object OpenWrite(object path, object encoding) => Open(path, encoding, true);
     public static object? Enter(object stream) => null;
-    public static object? Close(object stream) => Io(()=>{ ((IDisposable)stream).Dispose(); return null; });
-    public static object? Flush(object stream) => Io(()=>{ ((StreamWriter)stream).Flush(); return null; });
-    public static object? Read(object stream) => Io(()=>((StreamReader)stream).ReadToEnd().Replace("\r\n","\n").Replace('\r','\n'));
-    public static object? Write(object stream, object text) => Io(()=>{((StreamWriter)stream).Write((string)text);return Len(text);});
+
+    public static object? Close(object stream)
+    {
+        try { ((IDisposable)stream).Dispose(); return null; }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? Flush(object stream)
+    {
+        try { ((StreamWriter)stream).Flush(); return null; }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? Read(object stream)
+    {
+        try
+        {
+            string text = ((StreamReader)stream).ReadToEnd();
+            return text.IndexOf('\r') < 0 ? text : text.Replace("\r\n", "\n").Replace('\r', '\n');
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? Write(object stream, object text)
+    {
+        try
+        {
+            string s = (string)text;
+            ((StreamWriter)stream).Write(s);
+            return Len(s);
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WriteVoid(object stream, object text)
+    {
+        try
+        {
+            ((StreamWriter)stream).Write((string)text);
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WriteTextLf(object stream, object text)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            writer.Write((string)text);
+            writer.Write('\n');
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteInt64Core(StreamWriter writer, long value)
+    {
+        Span<char> buf = stackalloc char[24];
+        value.TryFormat(buf, out int written, default, CultureInfo.InvariantCulture);
+        writer.Write(buf[..written]);
+    }
+
+    public static object? WriteInt64(object stream, long value)
+    {
+        try
+        {
+            WriteInt64Core((StreamWriter)stream, value);
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WritePyInt(object stream, PyInt value)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            if (value.TryGetInt64(out long small))
+                WriteInt64Core(writer, small);
+            else
+                writer.Write(value.ToString());
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
+
+    public static object? WriteValue(object stream, object? value)
+    {
+        try
+        {
+            var writer = (StreamWriter)stream;
+            if (value is string s)
+                writer.Write(s);
+            else if (value is PyInt pi)
+            {
+                if (pi.TryGetInt64(out long small))
+                    WriteInt64Core(writer, small);
+                else
+                    writer.Write(pi.ToString());
+            }
+            else
+                writer.Write((string)Stringify(value));
+            return null;
+        }
+        catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+    }
 }

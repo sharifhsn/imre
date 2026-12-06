@@ -102,7 +102,14 @@ public static partial class Runtime
         return null;
     }
     public static object NewList() => new List<object?>();
-    public static object? Append(object list, object? item) { ((IList)list).Add(item); return null; }
+    public static object? Append(object list, object? item)
+    {
+        if (list is List<object?> concrete)
+            concrete.Add(item);
+        else
+            ((IList)list).Add(item);
+        return null;
+    }
     public static object? Pop(object list)
     {
         if (list is List<object?> concrete)

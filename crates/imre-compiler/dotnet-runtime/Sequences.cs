@@ -103,7 +103,7 @@ public static partial class Runtime
     public static object ToBool(object? value) => Boolean(Truth(value));
     public static object IsNone(object? value) => Boolean(value == null);
     public static object IsPresent(object? value) => Boolean(value != null);
-    public static string StringifyInt64(long value) => value.ToString(CultureInfo.InvariantCulture);
+    public static string StringifyInt64(long value) => PyInt.FormatInt64(value);
     public static object Stringify(object? value) => value switch {
         null => "None", bool flag => flag ? "True" : "False", string text => text,
         PyInt number => number.ToString(),
@@ -298,7 +298,34 @@ public static partial class Runtime
             total = PyInt.Add(total, PyInt.FromObject(list[i]!));
         return total;
     }
-    public static object JoinText(object values) => string.Concat(((IList)values).Cast<string>());
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static string Concat2(object a, object b) => string.Concat((string)a, (string)b);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static string Concat3(object a, object b, object c) => string.Concat((string)a, (string)b, (string)c);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static string Concat4(object a, object b, object c, object d) => string.Concat((string)a, (string)b, (string)c, (string)d);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object NewTextArray(int length) => new string[length];
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void SetTextItem(object array, int index, object value) => ((string[])array)[index] = (string)value;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static string ConcatArray(object values) => string.Concat((string[])values);
+    public static object JoinText(object values)
+    {
+        if (values is List<object?> list)
+        {
+            ReadOnlySpan<object?> items = CollectionsMarshal.AsSpan(list);
+            var arr = new string[items.Length];
+            for (int i = 0; i < items.Length; i++)
+                arr[i] = (string)items[i]!;
+            return string.Concat(arr);
+        }
+        var ilist = (IList)values;
+        var parts = new string[ilist.Count];
+        for (int i = 0; i < parts.Length; i++)
+            parts[i] = (string)ilist[i]!;
+        return string.Concat(parts);
+    }
     public static bool StartsWithValue(object text, object prefix) => ((string)text).StartsWith((string)prefix, StringComparison.Ordinal);
     public static object StartsWith(object text, object prefix) => Boolean(StartsWithValue(text, prefix));
     public static object RStripDefault(object text) => StripText((string)text, null, left: false, right: true);

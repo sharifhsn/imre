@@ -16,11 +16,18 @@ internal sealed class PyKeyComparer : IEqualityComparer<object>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static object? Denormalize(object key) => ReferenceEquals(key, NullKey) ? null : key;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public new bool Equals(object? x, object? y)
     {
         if (ReferenceEquals(x, y)) return true;
         if (x is null || y is null) return false;
-        if (x is string sx && y is string sy) return string.Equals(sx, sy, StringComparison.Ordinal);
+        if (x is string sx) return y is string sy && sx == sy;
+        return EqualsOther(x, y);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool EqualsOther(object x, object y)
+    {
         if (x is PyInt ix)
         {
             if (y is PyInt iy) return PyInt.Eq(ix, iy);
@@ -38,9 +45,13 @@ internal sealed class PyKeyComparer : IEqualityComparer<object>
         return x.Equals(y);
     }
 
-    public int GetHashCode(object obj)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int GetHashCode(object obj) =>
+        obj is string s ? s.GetHashCode() : GetHashCodeOther(obj);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int GetHashCodeOther(object obj)
     {
-        if (obj is string s) return StringComparer.Ordinal.GetHashCode(s);
         if (obj is PyInt pi) return pi.GetHashCode();
         if (obj is bool b) return (b ? 1L : 0L).GetHashCode();
         if (obj is byte[] bytes)
@@ -55,9 +66,12 @@ internal sealed class PyKeyComparer : IEqualityComparer<object>
 
 public sealed class PyDict : IDictionary, ICollection, IEnumerable
 {
-    private readonly OrderedDictionary<object, object?> entries = new(PyKeyComparer.Instance);
+    private readonly OrderedDictionary<object, object?> entries;
     private object?[]? asciiIntCache;
     private int sizeVersion;
+
+    public PyDict() => entries = new OrderedDictionary<object, object?>(PyKeyComparer.Instance);
+    public PyDict(int capacity) => entries = new OrderedDictionary<object, object?>(capacity, PyKeyComparer.Instance);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static object NormalizeKey(object? key) => PyKeyComparer.Normalize(key);
@@ -72,8 +86,29 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
     public bool IsSynchronized => false;
     public object SyncRoot => ((ICollection)entries).SyncRoot;
 
-    public ICollection Keys => entries.Keys.Select(DenormalizeKey).ToList();
-    public ICollection Values => entries.Values.ToList();
+    public ICollection Keys
+    {
+        get
+        {
+            int count = entries.Count;
+            var result = new List<object?>(count);
+            for (int i = 0; i < count; i++)
+                result.Add(DenormalizeKey(entries.GetAt(i).Key));
+            return result;
+        }
+    }
+
+    public ICollection Values
+    {
+        get
+        {
+            int count = entries.Count;
+            var result = new List<object?>(count);
+            for (int i = 0; i < count; i++)
+                result.Add(entries.GetAt(i).Value);
+            return result;
+        }
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGet(object? key, out object? value) =>
@@ -91,6 +126,41 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
         entries[NormalizeKey(key)] = value;
         if (entries.Count != before)
             sizeVersion++;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryAddInt64(object? key, long delta)
+    {
+        int index = entries.IndexOf(NormalizeKey(key));
+        if (index < 0)
+            return false;
+        asciiIntCache = null;
+        object? raw = entries.GetAt(index).Value;
+        if (raw is PyInt current && current.TryGetInt64(out long x))
+        {
+            long sum = unchecked(x + delta);
+            if (((x ^ sum) & (delta ^ sum)) >= 0)
+            {
+                entries.SetAt(index, PyInt.Box(sum));
+                return true;
+            }
+        }
+        entries.SetAt(index, PyInt.Box(PyInt.Add(PyInt.FromObject(raw!), new PyInt(delta))));
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryAddInt(object? key, PyInt delta)
+    {
+        if (delta.TryGetInt64(out long small))
+            return TryAddInt64(key, small);
+        int index = entries.IndexOf(NormalizeKey(key));
+        if (index < 0)
+            return false;
+        asciiIntCache = null;
+        PyInt current = PyInt.FromObject(entries.GetAt(index).Value!);
+        entries.SetAt(index, PyInt.Box(PyInt.Add(current, delta)));
+        return true;
     }
 
     public object? SetDefault(object? key, object? defaultValue)
@@ -116,9 +186,13 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
 
     public PyDict Copy()
     {
-        var copy = new PyDict();
-        foreach (var kv in entries)
+        int count = entries.Count;
+        var copy = new PyDict(count);
+        for (int i = 0; i < count; i++)
+        {
+            var kv = entries.GetAt(i);
             copy.entries.Add(kv.Key, kv.Value);
+        }
         return copy;
     }
 
@@ -139,9 +213,15 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
     public void UpdateFrom(PyDict other)
     {
         asciiIntCache = null;
+        int otherCount = other.entries.Count;
+        if (otherCount > entries.Count)
+            entries.EnsureCapacity(otherCount);
         int before = entries.Count;
-        foreach (var kv in other.entries)
+        for (int i = 0; i < otherCount; i++)
+        {
+            var kv = other.entries.GetAt(i);
             entries[kv.Key] = kv.Value;
+        }
         if (entries.Count != before)
             sizeVersion++;
     }
@@ -193,6 +273,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
     internal void CopyKeysTo(PySet target)
     {
         int count = entries.Count;
+        target.EnsureCapacity(target.Count + count);
         for (int i = 0; i < count; i++)
             target.AddNormalized(entries.GetAt(i).Key);
     }
@@ -244,6 +325,9 @@ public sealed class PySet : ICollection, IEnumerable
     public object SyncRoot => ((ICollection)items).SyncRoot;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void EnsureCapacity(int capacity) => items.EnsureCapacity(capacity);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Add(object? item) => AddNormalized(PyKeyComparer.Normalize(item));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -282,6 +366,7 @@ public sealed class PySet : ICollection, IEnumerable
         if (source is PySet other)
         {
             if (ReferenceEquals(this, other)) return;
+            items.EnsureCapacity(items.Count + other.items.Count);
             foreach (object item in other.items)
                 AddNormalized(item);
             return;
@@ -416,6 +501,37 @@ public static partial class Runtime
             dict.Set(key, value);
         else
             ((IDictionary)mapping)[key!] = value;
+        return null;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void DictSetVoid(object mapping, object? key, object? value)
+    {
+        if (mapping is PyDict dict)
+            dict.Set(key, value);
+        else
+            ((IDictionary)mapping)[key!] = value;
+    }
+
+    public static object? DictAddInt64(object mapping, object? key, long delta)
+    {
+        if (mapping is PyDict dict)
+            return dict.TryAddInt64(key, delta) ? null : Fail("KeyError", KeyRepr(key));
+        var table = (IDictionary)mapping;
+        if (!table.Contains(key!))
+            return Fail("KeyError", KeyRepr(key));
+        table[key!] = PyInt.Box(PyInt.Add(PyInt.FromObject(table[key!]!), new PyInt(delta)));
+        return null;
+    }
+
+    public static object? DictAddInt(object mapping, object? key, PyInt delta)
+    {
+        if (mapping is PyDict dict)
+            return dict.TryAddInt(key, delta) ? null : Fail("KeyError", KeyRepr(key));
+        var table = (IDictionary)mapping;
+        if (!table.Contains(key!))
+            return Fail("KeyError", KeyRepr(key));
+        table[key!] = PyInt.Box(PyInt.Add(PyInt.FromObject(table[key!]!), delta));
         return null;
     }
 

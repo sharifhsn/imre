@@ -202,8 +202,25 @@ public readonly struct PyInt : IEquatable<PyInt>
     public override int GetHashCode() =>
         big is null ? small.GetHashCode() : GetHashCodeSlow();
 
+    private static class IntStringCache
+    {
+        internal static readonly string[] Values = Create();
+
+        private static string[] Create()
+        {
+            var values = new string[256];
+            for (int i = 0; i < values.Length; i++)
+                values[i] = i.ToString(CultureInfo.InvariantCulture);
+            return values;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static string FormatInt64(long value) =>
+        (ulong)value < 256 ? IntStringCache.Values[(int)value] : value.ToString(CultureInfo.InvariantCulture);
+
     public override string ToString() =>
-        big is null ? small.ToString(CultureInfo.InvariantCulture) : ToStringSlow();
+        big is null ? FormatInt64(small) : ToStringSlow();
 
     public static implicit operator PyInt(long value) => new(value);
     public static implicit operator PyInt(BigInteger value) => FromBigInteger(value);

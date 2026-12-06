@@ -504,6 +504,14 @@ impl<'a> Body<'a> {
             .new_methodref(self.runtime, name, sig, MethodKind::Static, []);
         self.asm.alloc_node(CILNode::call(r, args))
     }
+    fn call_void(&mut self, name: &str, types: &[Type], args: Vec<Node>) {
+        let sig = self.asm.sig(types, Type::Void);
+        let r = self
+            .asm
+            .new_methodref(self.runtime, name, sig, MethodKind::Static, []);
+        let call = self.asm.alloc_root(CILRoot::call(r, args));
+        self.push(call);
+    }
     fn text(&mut self, s: &str) -> Node {
         let n = self.asm.ldstr(s);
         self.asm.alloc_node(n)
@@ -541,6 +549,20 @@ impl<'a> Body<'a> {
         self.jump(flow.fail);
         self.current = Some(ok);
         self.temp_value(s)
+    }
+    /// Check a runtime helper that returns `null` on success and a `Failure` on error.
+    fn checked_null_ok(&mut self, n: Node, flow: Flow) {
+        let s = self.save(n);
+        let loaded = self.asm.ld_loc(s);
+        let null = self.none();
+        let is_null = self.asm.alloc_node(CILNode::BinOp(loaded, null, BinOp::Eq));
+        let bad = self.block();
+        let ok = self.block();
+        self.branch(is_null, ok, bad);
+        self.current = Some(bad);
+        self.copy(self.error, s);
+        self.jump(flow.fail);
+        self.current = Some(ok);
     }
     fn op(&mut self, name: &str, args: &[Value], flow: Flow) -> Value {
         let n = self.primitive_values(name, args, OBJ);
@@ -612,9 +634,8 @@ impl<'a> Body<'a> {
         for entry in entries {
             if let Some(key) = &entry.key {
                 let [k, v] = self.eval_pair(key, &entry.value, flow)?;
-                let set = self.primitive_values("DictSet", &[dict_val, k, v], OBJ);
-                let pop = self.asm.alloc_root(CILRoot::Pop(set));
-                self.push(pop);
+                let args = self.value_nodes(&[dict_val, k, v]);
+                self.call_void("DictSetVoid", &[OBJ, OBJ, OBJ], args);
             } else {
                 let mapping = self.eval(&entry.value, flow)?;
                 let update = self.primitive_values("DictUpdate", &[dict_val, mapping], OBJ);
@@ -1445,10 +1466,43 @@ impl<'a> Body<'a> {
                 let is_none = self.is_none_value(a[0]);
                 Value::deferred(is_none, Type::Bool)
             }
-            Builtin::FormatJoin => {
-                let list = self.list(&a);
-                self.value_op("JoinText", &[list])
-            }
+            Builtin::FormatJoin => match a.as_slice() {
+                [] => self.string_value(""),
+                [single] => *single,
+                [_, _] => {
+                    let node = self.primitive_values("Concat2", &a, Type::PlatformString);
+                    Value::deferred(node, Type::PlatformString)
+                }
+                [_, _, _] => {
+                    let node = self.primitive_values("Concat3", &a, Type::PlatformString);
+                    Value::deferred(node, Type::PlatformString)
+                }
+                [_, _, _, _] => {
+                    let node = self.primitive_values("Concat4", &a, Type::PlatformString);
+                    Value::deferred(node, Type::PlatformString)
+                }
+                parts => {
+                    let i32_type = Type::Int(cilly::Int::I32);
+                    let len = i32::try_from(parts.len())
+                        .map_err(|_| "format join has too many parts")?;
+                    let len_node = self.asm.alloc_node(Const::I32(len));
+                    let arr = self.raw("NewTextArray", &[i32_type], OBJ, vec![len_node]);
+                    let arr_slot = self.save(arr);
+                    let arr_val = self.temp_value(arr_slot);
+                    for (i, &part) in parts.iter().enumerate() {
+                        let arr_node = self.value_as(arr_val, OBJ);
+                        let idx_node = self.asm.alloc_node(Const::I32(i as i32));
+                        let part_node = self.value_as(part, OBJ);
+                        self.call_void(
+                            "SetTextItem",
+                            &[OBJ, i32_type, OBJ],
+                            vec![arr_node, idx_node, part_node],
+                        );
+                    }
+                    let node = self.primitive_values("ConcatArray", &[arr_val], Type::PlatformString);
+                    Value::deferred(node, Type::PlatformString)
+                }
+            },
             Builtin::Slice if a.len() == 4 => self.op("Slice", &a, flow),
             Builtin::ListSliceSum if a.len() == 4 => self.op("SliceSum", &a, flow),
             Builtin::StringIntList(_) if a.len() == 1 => self.op("DigitList", &a, flow),
@@ -1591,9 +1645,14 @@ impl<'a> Body<'a> {
                     ir::ItemOrder::Assignment => (evaluated[1], evaluated[2], evaluated[0]),
                     ir::ItemOrder::Display => (evaluated[0], evaluated[1], evaluated[2]),
                 };
-                let result = self.primitive_values("SetItem", &[tbl, idx, val], OBJ);
-                let checked = self.checked(result, flow);
-                self.discard(checked);
+                if matches!(table.ty, ir::Type::Dict(_)) {
+                    let args = self.value_nodes(&[tbl, idx, val]);
+                    self.call_void("DictSetVoid", &[OBJ, OBJ, OBJ], args);
+                } else {
+                    let result = self.primitive_values("SetItem", &[tbl, idx, val], OBJ);
+                    let checked = self.checked(result, flow);
+                    self.discard(checked);
+                }
             }
             S::AugmentItem(table, key, update, rhs) => {
                 let ir::ItemUpdate::Fixed(op) = *update else {
@@ -1605,6 +1664,36 @@ impl<'a> Body<'a> {
                     .indexed_element(table.ty)
                     .or_else(|| self.module.types.mapping(table.ty).map(|(_, value)| value))
                     .ok_or_else(|| format!("augmented item on {:?}", table.ty))?;
+                if matches!(table.ty, ir::Type::Dict(_))
+                    && element_ty == ir::Type::Int
+                    && rhs.ty == ir::Type::Int
+                    && op == ir::Binary::Add
+                    && is_inline_expr(rhs)
+                {
+                    let [tbl, k] = self.eval_pair(table, key, flow)?;
+                    let right = self.eval(rhs, flow)?;
+                    let tbl_node = self.value_as(tbl, OBJ);
+                    let k_node = self.value_as(k, OBJ);
+                    let status = if right.ty == I64 {
+                        self.raw(
+                            "DictAddInt64",
+                            &[OBJ, OBJ, I64],
+                            OBJ,
+                            vec![tbl_node, k_node, right.node],
+                        )
+                    } else {
+                        let py_int = self.py_int_type();
+                        let delta = self.value_as(right, py_int);
+                        self.raw(
+                            "DictAddInt",
+                            &[OBJ, OBJ, py_int],
+                            OBJ,
+                            vec![tbl_node, k_node, delta],
+                        )
+                    };
+                    self.checked_null_ok(status, flow);
+                    return Ok(());
+                }
                 let [tbl, k] = self.eval_pair(table, key, flow)?;
                 let tbl = self.materialize(tbl);
                 let k = self.materialize(k);
@@ -1616,8 +1705,13 @@ impl<'a> Body<'a> {
                 let right = self.eval(rhs, flow)?;
                 let updated =
                     self.binary_op(op, element_ty, old, Some(rhs), rhs.ty, right, false, flow)?;
-                let stored = self.op("SetItem", &[tbl, k, updated], flow);
-                self.discard(stored);
+                if matches!(table.ty, ir::Type::Dict(_)) {
+                    let args = self.value_nodes(&[tbl, k, updated]);
+                    self.call_void("DictSetVoid", &[OBJ, OBJ, OBJ], args);
+                } else {
+                    let stored = self.op("SetItem", &[tbl, k, updated], flow);
+                    self.discard(stored);
+                }
             }
             S::SetField(obj, f, value) => {
                 let (layout, slot) = self.class_field(obj.ty, f.slot())?;
@@ -1686,8 +1780,14 @@ impl<'a> Body<'a> {
                 self.jump(flow.ret);
             }
             S::Expr(x) => {
-                let v = self.eval(x, flow)?;
-                self.discard(v);
+                if let E::Builtin(Builtin::TextWrite, args) = &x.without_location().kind
+                    && let [stream_expr, text_expr] = args.as_slice()
+                {
+                    self.emit_discarded_text_write(stream_expr, text_expr, flow)?;
+                } else {
+                    let v = self.eval(x, flow)?;
+                    self.discard(v);
+                }
             }
             S::If(cond, yes, no) => {
                 let a = self.block();
@@ -2007,6 +2107,143 @@ impl<'a> Body<'a> {
         }
         Ok(())
     }
+    fn write_int_call(&mut self, stream: Value, val: Value) -> Node {
+        let stream_node = self.value_as(stream, OBJ);
+        if val.ty == I64 {
+            self.raw("WriteInt64", &[OBJ, I64], OBJ, vec![stream_node, val.node])
+        } else if val.ty == self.py_int_type() {
+            let py_int = self.py_int_type();
+            self.raw("WritePyInt", &[OBJ, py_int], OBJ, vec![stream_node, val.node])
+        } else {
+            let obj = self.value_as(val, OBJ);
+            self.raw("WriteValue", &[OBJ, OBJ], OBJ, vec![stream_node, obj])
+        }
+    }
+    fn emit_discarded_text_write(
+        &mut self,
+        stream_expr: &Expr,
+        text_expr: &Expr,
+        flow: Flow,
+    ) -> Result<()> {
+        let mut raw = Vec::new();
+        collect_write_exprs(text_expr, &mut raw);
+        let can_stream = raw.len() == 1 || raw[1..].iter().all(|e| is_inline_expr(e));
+        if !can_stream {
+            let [stream, text] = self.eval_pair(stream_expr, text_expr, flow)?;
+            let status = self.primitive_values("WriteVoid", &[stream, text], OBJ);
+            self.checked_null_ok(status, flow);
+            return Ok(());
+        }
+        let mut parts: Vec<WritePart<'_>> = Vec::with_capacity(raw.len());
+        for leaf in raw {
+            let part = match &leaf.kind {
+                E::Str(s) => {
+                    if s.is_empty() {
+                        continue;
+                    }
+                    WritePart::Literal(s.clone())
+                }
+                E::Builtin(Builtin::Str | Builtin::FormatField(_), args)
+                    if let [arg] = args.as_slice() =>
+                {
+                    if arg.ty == ir::Type::Int {
+                        WritePart::Int(arg)
+                    } else if arg.ty == ir::Type::Str {
+                        WritePart::Text(arg)
+                    } else {
+                        WritePart::Value(arg)
+                    }
+                }
+                _ => WritePart::Text(leaf),
+            };
+            match (parts.last_mut(), part) {
+                (Some(WritePart::Literal(prev)), WritePart::Literal(next)) => {
+                    prev.push_str(&next);
+                }
+                (Some(prev @ WritePart::Text(_)), WritePart::Literal(next)) if next == "\n" => {
+                    if let WritePart::Text(expr) = *prev {
+                        *prev = WritePart::TextLf(expr);
+                    }
+                }
+                (_, next) => parts.push(next),
+            }
+        }
+        if parts.is_empty() {
+            parts.push(WritePart::Literal(String::new()));
+        }
+        if let [single] = parts.as_slice() {
+            let status = match single {
+                WritePart::Literal(s) => {
+                    let stream = self.eval(stream_expr, flow)?;
+                    let text = self.string_value(s);
+                    self.primitive_values("WriteVoid", &[stream, text], OBJ)
+                }
+                WritePart::Text(expr) => {
+                    let [stream, text] = self.eval_pair(stream_expr, expr, flow)?;
+                    self.primitive_values("WriteVoid", &[stream, text], OBJ)
+                }
+                WritePart::TextLf(expr) => {
+                    let [stream, text] = self.eval_pair(stream_expr, expr, flow)?;
+                    self.primitive_values("WriteTextLf", &[stream, text], OBJ)
+                }
+                WritePart::Int(expr) => {
+                    let [stream, val] = self.eval_pair(stream_expr, expr, flow)?;
+                    self.write_int_call(stream, val)
+                }
+                WritePart::Value(expr) => {
+                    let [stream, val] = self.eval_pair(stream_expr, expr, flow)?;
+                    self.primitive_values("WriteValue", &[stream, val], OBJ)
+                }
+            };
+            self.checked_null_ok(status, flow);
+            return Ok(());
+        }
+        let stream = self.eval(stream_expr, flow)?;
+        let stream = self.materialize(stream);
+        let status_slot = self.slot(OBJ);
+        let bad = self.block();
+        let done = self.block();
+        for (i, part) in parts.iter().enumerate() {
+            let status = match part {
+                WritePart::Literal(s) => {
+                    let text = self.string_value(s);
+                    self.primitive_values("WriteVoid", &[stream, text], OBJ)
+                }
+                WritePart::Text(expr) => {
+                    let val = self.eval(expr, flow)?;
+                    self.primitive_values("WriteVoid", &[stream, val], OBJ)
+                }
+                WritePart::TextLf(expr) => {
+                    let val = self.eval(expr, flow)?;
+                    self.primitive_values("WriteTextLf", &[stream, val], OBJ)
+                }
+                WritePart::Int(expr) => {
+                    let val = self.eval(expr, flow)?;
+                    self.write_int_call(stream, val)
+                }
+                WritePart::Value(expr) => {
+                    let val = self.eval(expr, flow)?;
+                    self.primitive_values("WriteValue", &[stream, val], OBJ)
+                }
+            };
+            self.store(status_slot, status);
+            let loaded = self.asm.ld_loc(status_slot);
+            let null = self.none();
+            let is_null = self.asm.alloc_node(CILNode::BinOp(loaded, null, BinOp::Eq));
+            if i + 1 == parts.len() {
+                self.branch(is_null, done, bad);
+            } else {
+                let next = self.block();
+                self.branch(is_null, next, bad);
+                self.current = Some(next);
+            }
+        }
+        self.current = Some(bad);
+        self.copy(self.error, status_slot);
+        self.jump(flow.fail);
+        self.current = Some(done);
+        Ok(())
+    }
     fn try_except(
         &mut self,
         body: &[S],
@@ -2160,9 +2397,38 @@ fn is_inline_expr(expr: &Expr) -> bool {
                         | Builtin::DictGetDefault
                         | Builtin::DictContains
                         | Builtin::SetContains
-                ) || matches!(b, Builtin::IsInstance(kinds) if kinds.len() <= 1))
+                ) || matches!(b, Builtin::IsInstance(kinds) if kinds.len() <= 1)
+                    || (matches!(b, Builtin::FormatJoin) && args.len() <= 4))
         }
         _ => false,
+    }
+}
+
+enum WritePart<'a> {
+    Literal(String),
+    Text(&'a Expr),
+    TextLf(&'a Expr),
+    Int(&'a Expr),
+    Value(&'a Expr),
+}
+
+fn collect_write_exprs<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+    let inner = expr.without_location();
+    match &inner.kind {
+        E::Builtin(Builtin::FormatJoin, parts) => {
+            for part in parts {
+                collect_write_exprs(part, out);
+            }
+        }
+        E::Binary(ir::Binary::Add, left, right)
+            if inner.ty == ir::Type::Str
+                && left.ty == ir::Type::Str
+                && right.ty == ir::Type::Str =>
+        {
+            collect_write_exprs(left, out);
+            collect_write_exprs(right, out);
+        }
+        _ => out.push(inner),
     }
 }
 

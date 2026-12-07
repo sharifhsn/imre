@@ -7,4 +7,8 @@
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <PathMap>$(MSBuildProjectDirectory)=/_/Imre.Managed</PathMap>
   </PropertyGroup>
+  <Import Project="Features.props" Condition="Exists('Features.props')" />
+  <PropertyGroup Condition="'$(ImreTreeShaken)' != 'true'">
+    <DefineConstants>$(DefineConstants);IMRE_HAS_DEOPT;IMRE_HAS_BYTEARRAY;IMRE_HAS_BYTES;IMRE_HAS_INTLIST;IMRE_HAS_INTLIST_SLICE;IMRE_HAS_STRINTMAP;IMRE_HAS_PYDICT;IMRE_HAS_PYSET;IMRE_HAS_DICT_GATHER;IMRE_HAS_INSTANCE;IMRE_HAS_TEXT_IO;IMRE_HAS_TEXT_FORMAT_WRITERS;IMRE_HAS_BYTES_IO;IMRE_HAS_UTF8_CODEC;IMRE_HAS_STREAM_CLOSE;IMRE_HAS_SPLIT;IMRE_HAS_ARGV;IMRE_HAS_INPUT;IMRE_HAS_SLICE;IMRE_HAS_STRING_ITER;IMRE_HAS_ITER;IMRE_HAS_LIST_EXTEND;IMRE_HAS_DIGIT_OPS;IMRE_HAS_STRIP;IMRE_HAS_CONCAT;IMRE_HAS_JOIN;IMRE_HAS_STARTSWITH</DefineConstants>
+  </PropertyGroup>
 </Project>

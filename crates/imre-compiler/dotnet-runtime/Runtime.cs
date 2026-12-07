@@ -6,19 +6,32 @@ using System.Runtime.CompilerServices;
 
 namespace Imre.Managed;
 
+// Fixed graph methods use boxed PyInt, bool, string, lists, records and null for None.
+// A Failure is a separate result channel. An ExceptionValue can also be used as a Python value.
+public sealed record ExceptionValue(string Kind, string Message, object? Cause = null, bool Suppressed = false);
+public sealed record Failure(ExceptionValue Error);
+
 public static partial class Runtime
 {
     public static object? None() => null;
     public static object Text(string value) => value;
     public static object Integer(string value) => PyInt.Parse(value);
+#if IMRE_HAS_BYTES
     public static object EmptyBytes() => Array.Empty<byte>();
     public static object BytesFromBase64(string encoded) => Convert.FromBase64String(encoded);
-    // Keep the boxed ABI while sharing Python's two boolean values.
-    private static readonly object True = true;
-    private static readonly object False = false;
+#endif
+    // Keep the boxed ABI while sharing Python's two boolean values lazily without a Runtime .cctor.
+    private static class BoolBoxes
+    {
+        internal static readonly object True = true;
+        internal static readonly object False = false;
+    }
+#if IMRE_HAS_DEOPT
     // Sentinel returned by speculative Int64 fast-path clones when a 64-bit overflow or big-int requires fallback.
     public static readonly object DeoptSentinel = new object();
-    public static object Boolean(bool value) => value ? True : False;
+#endif
+    public static object Boolean(bool value) => value ? BoolBoxes.True : BoolBoxes.False;
+#if IMRE_HAS_INSTANCE
     public static object RecordLayout(string className, string fields) =>
         new RecordShape(className, fields.Length == 0 ? Array.Empty<string>() : fields.Split('\0'));
     public static object RecordWithLayout(object layout) => new IndexedInstance((RecordShape)layout);
@@ -50,6 +63,7 @@ public static partial class Runtime
         ((Instance)record).Fields[(string)name] = value;
         return null;
     }
+#endif
     public static object NewList() => new List<object?>();
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static List<object?> ListNew() => new();
@@ -105,6 +119,7 @@ public static partial class Runtime
         list.RemoveAt(last);
         return item;
     }
+#if IMRE_HAS_BYTES
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long BytesLength(object bytes) => ((byte[])bytes).Length;
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -119,6 +134,7 @@ public static partial class Runtime
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static object BytesIndexOutOfRange() => Fail("IndexError", "index out of range");
+#endif
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long StrLength(string text) =>
         Ascii.IsValid(text) ? text.Length : StrLengthUnicode(text);
@@ -138,8 +154,10 @@ public static partial class Runtime
     {
         if (list is List<object?> concrete)
             concrete.Add(item);
+#if IMRE_HAS_INTLIST
         else if (list is PyIntList intList)
             PyIntList.AppendPyInt(intList, PyInt.FromObject(item!));
+#endif
         else
             ((IList)list).Add(item);
         return null;
@@ -154,8 +172,10 @@ public static partial class Runtime
             concrete.RemoveAt(last);
             return item;
         }
+#if IMRE_HAS_INTLIST
         if (list is PyIntList intList)
             return intList.PopBoxed();
+#endif
         var ilist = (IList)list;
         if (ilist.Count == 0) return Fail("IndexError", "pop from empty list");
         int idx = ilist.Count - 1;
@@ -212,16 +232,20 @@ public static partial class Runtime
             concrete[(int)idx] = value;
             return null;
         }
+#if IMRE_HAS_STRINTMAP
         if (receiver is StrIntMap sim)
         {
             sim.SetBoxed(key, value);
             return null;
         }
+#endif
+#if IMRE_HAS_PYDICT
         if (receiver is PyDict pyDict)
         {
             pyDict.Set(key, value);
             return null;
         }
+#endif
         if (receiver is IDictionary dict)
         {
             dict[key] = value;
@@ -262,17 +286,44 @@ public static partial class Runtime
     public static bool IsExceptionValue(object? error, object kind) => error is ExceptionValue && Matches(error, kind);
     public static object IsException(object? error, object kind) => Boolean(IsExceptionValue(error, kind));
     public static bool IsStrValue(object? value) => value is string;
-    public static bool IsBytesValue(object? value) => value is byte[];
-    public static bool IsByteArrayValue(object? value) => value is PyByteArray;
+    public static bool IsBytesValue(object? value) =>
+#if IMRE_HAS_BYTES
+        value is byte[];
+#else
+        false;
+#endif
+    public static bool IsByteArrayValue(object? value) =>
+#if IMRE_HAS_BYTEARRAY
+        value is PyByteArray;
+#else
+        false;
+#endif
     public static bool IsIntValue(object? value) =>
         value is PyInt or bool || (value is ValueType && IsBigIntegerSlow(value));
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool IsBigIntegerSlow(object value) => value is BigInteger;
     public static bool IsBoolValue(object? value) => value is bool;
     public static bool IsNoneValue(object? value) => value is null;
-    public static bool IsListValue(object? value) => value is List<object?> or PyIntList;
-    public static bool IsDictValue(object? value) => value is StrIntMap or PyDict or IDictionary;
-    public static bool IsSetValue(object? value) => value is PySet;
+    public static bool IsListValue(object? value) =>
+#if IMRE_HAS_INTLIST
+        value is List<object?> or PyIntList;
+#else
+        value is List<object?>;
+#endif
+    public static bool IsDictValue(object? value) =>
+#if IMRE_HAS_STRINTMAP
+        value is StrIntMap ||
+#endif
+#if IMRE_HAS_PYDICT
+        value is PyDict ||
+#endif
+        value is IDictionary;
+    public static bool IsSetValue(object? value) =>
+#if IMRE_HAS_PYSET
+        value is PySet;
+#else
+        false;
+#endif
     public static object Reraise(object error) => new Failure((ExceptionValue)error);
     public static object ErrorOf(object failure) => ((Failure)failure).Error;
     public static bool Matches(object error, object kind)
@@ -307,8 +358,25 @@ public static partial class Runtime
     internal static Failure Fail(string kind, string message) => new(new ExceptionValue(kind,message));
     public static bool Truth(object? x) => x switch {
         null => false, bool b => b, PyInt i => i.IsNonZero, string s => s.Length != 0,
-        byte[] bytes => bytes.Length != 0, StrIntMap sim => sim.Count != 0, PyDict dict => dict.Count != 0, PySet set => set.Count != 0,
-        PyByteArray ba => ba.Count != 0, PyIntList il => il.Count != 0, ICollection a => a.Count != 0, _ => TruthOther(x)
+#if IMRE_HAS_BYTES
+        byte[] bytes => bytes.Length != 0,
+#endif
+#if IMRE_HAS_STRINTMAP
+        StrIntMap sim => sim.Count != 0,
+#endif
+#if IMRE_HAS_PYDICT
+        PyDict dict => dict.Count != 0,
+#endif
+#if IMRE_HAS_PYSET
+        PySet set => set.Count != 0,
+#endif
+#if IMRE_HAS_BYTEARRAY
+        PyByteArray ba => ba.Count != 0,
+#endif
+#if IMRE_HAS_INTLIST
+        PyIntList il => il.Count != 0,
+#endif
+        ICollection a => a.Count != 0, _ => TruthOther(x)
     };
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool TruthOther(object x) => x is BigInteger bi ? !bi.IsZero : true;
@@ -371,6 +439,7 @@ public static partial class Runtime
     public static object Add(object a, object b)
     {
         if (a is string s) return s + (string)b;
+#if IMRE_HAS_BYTES
         if (a is byte[] ba)
         {
             var bb = (byte[])b;
@@ -381,22 +450,30 @@ public static partial class Runtime
             Buffer.BlockCopy(bb, 0, combined, ba.Length, bb.Length);
             return combined;
         }
+#endif
+#if IMRE_HAS_INTLIST
         if (a is PyIntList intListA) return PyIntList.Concat(intListA, PyIntList.FromObject(b));
+#endif
         return PyInt.Add(PyInt.FromObject(a), PyInt.FromObject(b));
     }
     public static object Sub(object a, object b) => PyInt.Sub(PyInt.FromObject(a), PyInt.FromObject(b));
     public static object Mul(object a, object b)
     {
+#if IMRE_HAS_BYTES
         if (a is byte[] ba) return RepeatBytes(ba, PyInt.FromObject(b));
         if (b is byte[] bb) return RepeatBytes(bb, PyInt.FromObject(a));
+#endif
+#if IMRE_HAS_INTLIST
         if (a is PyIntList ila) return ila.Repeat(PyInt.FromObject(b));
         if (b is PyIntList ilb) return ilb.Repeat(PyInt.FromObject(a));
+#endif
         if (a is IList la) return RepeatList(la, PyInt.FromObject(b));
         if (b is IList lb) return RepeatList(lb, PyInt.FromObject(a));
         if (a is string sa) return RepeatString(sa, PyInt.FromObject(b));
         if (b is string sb) return RepeatString(sb, PyInt.FromObject(a));
         return PyInt.Mul(PyInt.FromObject(a), PyInt.FromObject(b));
     }
+#if IMRE_HAS_BYTES
     private static object RepeatBytes(byte[] source, PyInt times)
     {
         if (!times.TryGetInt64(out long n))
@@ -414,6 +491,7 @@ public static partial class Runtime
         }
         return result;
     }
+#endif
     private static object RepeatList(IList source, PyInt times)
     {
         if (!times.TryGetInt64(out long n))
@@ -514,28 +592,56 @@ public static partial class Runtime
             if (b is PyInt pb) return PyInt.Eq(new PyInt(ba ? 1L : 0L), pb);
             return false;
         }
+#if IMRE_HAS_BYTES
         if (a is byte[] bytesA)
         {
             if (b is byte[] bytesB) return bytesA.AsSpan().SequenceEqual(bytesB);
+#if IMRE_HAS_BYTEARRAY
             if (b is PyByteArray baB) return bytesA.AsSpan().SequenceEqual(baB.AsSpan());
+#endif
             return false;
         }
+#endif
+#if IMRE_HAS_BYTEARRAY
         if (a is PyByteArray pbaA)
         {
             if (b is PyByteArray pbaB) return pbaA.AsSpan().SequenceEqual(pbaB.AsSpan());
+#if IMRE_HAS_BYTES
             if (b is byte[] bytesB) return pbaA.AsSpan().SequenceEqual(bytesB);
+#endif
             return false;
         }
+#endif
+#if IMRE_HAS_PYSET
         if (a is PySet setA)
             return b is PySet setB && setA.SetEquals(setB);
+#endif
+#if IMRE_HAS_STRINTMAP
         if (a is StrIntMap simA)
-            return b is StrIntMap simB ? simA.MapEquals(simB) : b is PyDict dictB && simA.DictEquals(dictB);
+        {
+            if (b is StrIntMap simB) return simA.MapEquals(simB);
+#if IMRE_HAS_PYDICT
+            if (b is PyDict dictB) return simA.DictEquals(dictB);
+#endif
+            return false;
+        }
+#endif
+#if IMRE_HAS_PYDICT
         if (a is PyDict dictA)
-            return b is PyDict dictB ? dictA.DictEquals(dictB) : b is StrIntMap simB && simB.DictEquals(dictA);
+        {
+            if (b is PyDict dictB) return dictA.DictEquals(dictB);
+#if IMRE_HAS_STRINTMAP
+            if (b is StrIntMap simB) return simB.DictEquals(dictA);
+#endif
+            return false;
+        }
+#endif
+#if IMRE_HAS_INTLIST
         if (a is PyIntList listA)
             return listA.ListEquals(b);
         if (b is PyIntList listB)
             return listB.ListEquals(a);
+#endif
         if (a is List<object?> objListA && b is List<object?> objListB)
         {
             if (objListA.Count != objListB.Count) return false;
@@ -555,15 +661,27 @@ public static partial class Runtime
     public static object Ge(object a, object b) => Boolean(PyInt.Ge(PyInt.FromObject(a), PyInt.FromObject(b)));
     private static int Length(object seq)
     {
+#if IMRE_HAS_BYTES
         if (seq is byte[] bytes) return bytes.Length;
+#endif
         if (seq is List<object?> list) return list.Count;
         if (seq is string text)
             return Ascii.IsValid(text) ? text.Length : text.EnumerateRunes().Count();
+#if IMRE_HAS_STRINTMAP
         if (seq is StrIntMap sim) return sim.Count;
+#endif
+#if IMRE_HAS_PYDICT
         if (seq is PyDict dict) return dict.Count;
+#endif
+#if IMRE_HAS_PYSET
         if (seq is PySet set) return set.Count;
+#endif
+#if IMRE_HAS_BYTEARRAY
         if (seq is PyByteArray ba) return ba.Count;
+#endif
+#if IMRE_HAS_INTLIST
         if (seq is PyIntList intList) return intList.Count;
+#endif
         return ((ICollection)seq).Count;
     }
     public static long LengthValue(object seq) => Length(seq);
@@ -571,10 +689,16 @@ public static partial class Runtime
     public static object? GetSmallInBounds(object seq, long index)
     {
         if (seq is List<object?> list) return list[(int)index];
+#if IMRE_HAS_BYTES
         if (seq is byte[] bytes) return PyInt.Box(bytes[(int)index]);
+#endif
+#if IMRE_HAS_BYTEARRAY
         if (seq is PyByteArray ba) return PyInt.Box(ba[(int)index]);
+#endif
         if (seq is string s) return GetSmallAt(s, index);
+#if IMRE_HAS_INTLIST
         if (seq is PyIntList intList) return PyInt.Box(PyIntList.GetSmallInBounds(intList, index));
+#endif
         return ((IList)seq)[(int)index];
     }
     public static object? GetInBounds(object seq, PyInt index) =>
@@ -590,6 +714,7 @@ public static partial class Runtime
                 return Fail("IndexError", "list index out of range");
             return concrete[(int)idx];
         }
+#if IMRE_HAS_BYTES
         if (seq is byte[] bytes)
         {
             int len = bytes.Length;
@@ -598,6 +723,7 @@ public static partial class Runtime
                 return Fail("IndexError", "index out of range");
             return PyInt.Box(bytes[(int)idx]);
         }
+#endif
         if (seq is string s)
         {
             if (Ascii.IsValid(s))
@@ -610,6 +736,7 @@ public static partial class Runtime
             }
             return GetRuneAt(s, idx);
         }
+#if IMRE_HAS_BYTEARRAY
         if (seq is PyByteArray ba)
         {
             int len = ba.Count;
@@ -618,8 +745,11 @@ public static partial class Runtime
                 return Fail("IndexError", "bytearray index out of range");
             return PyInt.Box(ba[(int)idx]);
         }
+#endif
+#if IMRE_HAS_INTLIST
         if (seq is PyIntList intList)
             return intList.GetBoxedAt(idx);
+#endif
         var list = (IList)seq;
         int count = list.Count;
         if (idx < 0) idx += count;
@@ -633,8 +763,12 @@ public static partial class Runtime
             : Fail("IndexError", seq switch
             {
                 string => "string index out of range",
+#if IMRE_HAS_BYTES
                 byte[] => "index out of range",
+#endif
+#if IMRE_HAS_BYTEARRAY
                 PyByteArray => "bytearray index out of range",
+#endif
                 _ => "list index out of range"
             });
     [MethodImpl(MethodImplOptions.NoInlining)]

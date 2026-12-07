@@ -20,10 +20,20 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
     private int[] buckets;
     private Entry[] entries;
     private PyInt[]? bigValues;
+#if IMRE_HAS_DICT_GATHER
     private AsciiIntCache? asciiIntCache;
+#endif
     private int entryCount;
     private int count;
     private int sizeVersion;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void InvalidateAsciiIntCache()
+    {
+#if IMRE_HAS_DICT_GATHER
+        if (asciiIntCache is not null) asciiIntCache = null;
+#endif
+    }
 
     public StrIntMap()
     {
@@ -73,6 +83,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
     {
         if (value is null)
             return null!;
+#if IMRE_HAS_PYDICT
         if (value is PyDict dict)
         {
             var result = new StrIntMap(dict.Count);
@@ -84,6 +95,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
             }
             return result;
         }
+#endif
         var table = (IDictionary)value;
         var converted = new StrIntMap(table.Count);
         foreach (DictionaryEntry entry in table)
@@ -254,7 +266,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
                 ref Entry e = ref es[i];
                 if (e.Hash == hash && string.Equals(e.Key, key, StringComparison.Ordinal))
                 {
-                    if (asciiIntCache is not null) asciiIntCache = null;
+                    InvalidateAsciiIntCache();
                     if (bigValues is null)
                         e.Value = value;
                     else
@@ -265,7 +277,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
             }
             if (entryCount < es.Length)
             {
-                if (asciiIntCache is not null) asciiIntCache = null;
+                InvalidateAsciiIntCache();
                 int idx = entryCount++;
                 ref Entry slot = ref es[idx];
                 slot.Key = key;
@@ -299,7 +311,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
     private void InsertInt64Slow(string key, int hash, long value)
     {
         Resize();
-        if (asciiIntCache is not null) asciiIntCache = null;
+        InvalidateAsciiIntCache();
         int[] b = buckets;
         Entry[] es = entries;
         int bucket = hash & (b.Length - 1);
@@ -324,7 +336,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
         int idx = FindIndexWithHash(key, hash);
         if (idx >= 0)
         {
-            if (asciiIntCache is not null) asciiIntCache = null;
+            InvalidateAsciiIntCache();
             if (bigValues is null)
             {
                 if (value.TryGetInt64(out long small))
@@ -341,7 +353,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
             Resize();
         if (bigValues is null && !value.TryGetInt64(out _))
             PromoteToBig();
-        if (asciiIntCache is not null) asciiIntCache = null;
+        InvalidateAsciiIntCache();
         int[] b = buckets;
         Entry[] es = entries;
         int bucket = hash & (b.Length - 1);
@@ -372,7 +384,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
             ref Entry e = ref es[i];
             if (e.Hash == hash && string.Equals(e.Key, key, StringComparison.Ordinal))
             {
-                if (asciiIntCache is not null) asciiIntCache = null;
+                InvalidateAsciiIntCache();
                 if (bigValues is null)
                 {
                     long x = e.Value;
@@ -404,7 +416,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
     {
         int idx = FindIndexCore(key);
         if (idx < 0) return false;
-        if (asciiIntCache is not null) asciiIntCache = null;
+        InvalidateAsciiIntCache();
         AddBigAtSlow(idx, delta);
         return true;
     }
@@ -561,8 +573,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
                     e.Next = 0;
                     if (bigValues is not null)
                         bigValues[i] = default;
-                    if (asciiIntCache is not null)
-                        asciiIntCache = null;
+                    InvalidateAsciiIntCache();
                     count--;
                     if (count == 0)
                         entryCount = 0;
@@ -638,6 +649,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
             }
             return;
         }
+#if IMRE_HAS_PYDICT
         if (other is PyDict dict)
         {
             int n = dict.Count;
@@ -648,6 +660,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
             }
             return;
         }
+#endif
         foreach (DictionaryEntry entry in (IDictionary)other)
             SetPyIntCore((string)entry.Key, PyInt.FromObject(entry.Value!));
     }
@@ -655,7 +668,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
     public void Clear()
     {
         if (count == 0) return;
-        if (asciiIntCache is not null) asciiIntCache = null;
+        InvalidateAsciiIntCache();
         Array.Clear(buckets, 0, buckets.Length);
         Array.Clear(entries, 0, entryCount);
         if (bigValues is not null)
@@ -694,6 +707,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
         return true;
     }
 
+#if IMRE_HAS_PYDICT
     public bool DictEquals(PyDict other)
     {
         if (count != other.Count) return false;
@@ -724,7 +738,9 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
         }
         return true;
     }
+#endif
 
+#if IMRE_HAS_PYSET
     internal void CopyKeysTo(PySet target)
     {
         if (count == 0) return;
@@ -745,7 +761,9 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
             }
         }
     }
+#endif
 
+#if IMRE_HAS_PYDICT
     internal void CopyEntriesTo(PyDict target)
     {
         Entry[] es = entries;
@@ -758,7 +776,9 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
             target.Set(k, big is null ? PyInt.Box(es[i].Value) : PyInt.Box(big[i]));
         }
     }
+#endif
 
+#if IMRE_HAS_PYSET
     internal void IntersectKeysInto(PySet result, object right)
     {
         Entry[] es = entries;
@@ -782,6 +802,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
                 result.AddNormalized(k);
         }
     }
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryReadEntryAt(ref int index, out string key, out PyInt value)
@@ -830,6 +851,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
         return false;
     }
 
+#if IMRE_HAS_DICT_GATHER
     internal AsciiIntCache GetAsciiIntCache() =>
         asciiIntCache ?? BuildAsciiIntCache();
 
@@ -873,6 +895,7 @@ public sealed class StrIntMap : IDictionary, ICollection, IEnumerable
         asciiIntCache = cache;
         return cache;
     }
+#endif
 
     // --- IDictionary / ICollection / IEnumerable compatibility ---
 

@@ -6,10 +6,6 @@ using System.Runtime.CompilerServices;
 
 namespace Imre.Managed;
 
-// Fixed graph methods use boxed PyInt, bool, string, lists, records and null for None.
-// A Failure is a separate result channel. An ExceptionValue can also be used as a Python value.
-public sealed record ExceptionValue(string Kind, string Message, object? Cause = null, bool Suppressed = false);
-public sealed record Failure(ExceptionValue Error);
 internal sealed class RecordShape(string className, string[] names)
 {
     public string ClassName { get; } = className;

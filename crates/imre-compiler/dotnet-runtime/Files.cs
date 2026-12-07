@@ -5,13 +5,17 @@ using System.Text;
 namespace Imre.Managed;
 public static partial class Runtime
 {
+#if IMRE_HAS_ARGV
+    private static List<object?>? arguments;
     // Host startup supplies the Python argv, including the logical entry filename.
-    public static List<object?> Arguments { get; set; } = new();
-    public static List<object?> Argv() => Arguments;
-    public static void StartProgram()
+    public static List<object?> Arguments
     {
-        Arguments = new List<object?>(Environment.GetCommandLineArgs());
+        get => arguments ??= new List<object?>(Environment.GetCommandLineArgs());
+        set => arguments = value;
     }
+    public static List<object?> Argv() => Arguments;
+#endif
+    public static void StartProgram() { }
     public static int FinishProgram(object? result)
     {
         if (result is Failure failure)
@@ -22,6 +26,7 @@ public static partial class Runtime
         return 0;
     }
     public static object? Print(object? value) { Console.WriteLine(Stringify(value)); return null; }
+#if IMRE_HAS_INPUT
     public static object Input()
     {
         string? line = Console.In.ReadLine();
@@ -37,6 +42,8 @@ public static partial class Runtime
         }
         return Input();
     }
+#endif
+#if IMRE_HAS_SPLIT
     public static List<object?> Split(object text)
     {
         var input = (string)text;
@@ -138,10 +145,12 @@ public static partial class Runtime
         }
         return ToInt(input.Substring(start, len));
     }
+#endif
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool IsSplitSpace(char ch) =>
         ch == ' ' || (ch <= ' ' ? (ch >= '\t' && ch <= '\r') || ch >= '\u001c' : ch >= '\u0080' && char.IsWhiteSpace(ch));
 
+#if IMRE_HAS_SPLIT
     public static List<object?> SplitLines(object text)
     {
         var input = (string)text;
@@ -162,7 +171,14 @@ public static partial class Runtime
             lines.Add(input[start..]);
         return lines;
     }
-    private static readonly UTF8Encoding Utf8 = new(false, true);
+#endif
+#if IMRE_HAS_TEXT_IO || IMRE_HAS_UTF8_CODEC
+    private static class Utf8Holder
+    {
+        internal static readonly UTF8Encoding Encoding = new(false, true);
+    }
+#endif
+#if IMRE_HAS_TEXT_IO || IMRE_HAS_BYTES_IO
     private const int IoBufferSize = 8192;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -178,7 +194,9 @@ public static partial class Runtime
         };
         return failure is not null;
     }
+#endif
 
+#if IMRE_HAS_TEXT_IO
     private static object Open(object path, object encoding, bool write)
     {
         try
@@ -189,15 +207,17 @@ public static partial class Runtime
             if (filePath.Length == 0)
                 return Fail("OSError", "empty file name");
             return write
-                ? new StreamWriter(filePath, false, Utf8, IoBufferSize)
-                : new StreamReader(filePath, Utf8, detectEncodingFromByteOrderMarks: false, bufferSize: IoBufferSize);
+                ? new StreamWriter(filePath, false, Utf8Holder.Encoding, IoBufferSize)
+                : new StreamReader(filePath, Utf8Holder.Encoding, detectEncodingFromByteOrderMarks: false, bufferSize: IoBufferSize);
         }
         catch (Exception e) when (TryMapIoError(e, out Failure? failure))
         {
             return failure!;
         }
     }
+#endif
 
+#if IMRE_HAS_BYTES_IO
     public static object? OpenBytesRead(object path)
     {
         try { return File.OpenRead((string)path); }
@@ -231,7 +251,9 @@ public static partial class Runtime
         }
         catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
     }
-    public static object Encode(object text) => Utf8.GetBytes((string)text);
+#endif
+#if IMRE_HAS_UTF8_CODEC
+    public static object Encode(object text) => Utf8Holder.Encoding.GetBytes((string)text);
     public static object BytesValidateUtf8(object payload)
     {
         var bytes = (byte[])payload;
@@ -240,7 +262,7 @@ public static partial class Runtime
     public static object Decode(object payload)
     {
         var bytes = (byte[])payload;
-        try { return Utf8.GetString(bytes); }
+        try { return Utf8Holder.Encoding.GetString(bytes); }
         catch (DecoderFallbackException) { return DecodeUtf8Error(bytes); }
     }
     private static Failure DecodeUtf8Error(byte[] bytes)
@@ -272,16 +294,27 @@ public static partial class Runtime
         }
         throw new InvalidOperationException("UTF-8 validation failed without locating an invalid sequence");
     }
+#endif
+#if IMRE_HAS_TEXT_IO
     public static object OpenRead(object path, object encoding) => Open(path, encoding, false);
     public static object OpenWrite(object path, object encoding) => Open(path, encoding, true);
+#endif
+#if IMRE_HAS_TEXT_IO || IMRE_HAS_BYTES_IO || IMRE_HAS_STREAM_CLOSE
     public static object? Enter(object stream) => null;
 
     public static object? Close(object stream)
     {
+#if IMRE_HAS_TEXT_IO || IMRE_HAS_BYTES_IO
         try { ((IDisposable)stream).Dispose(); return null; }
         catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
+#else
+        ((IDisposable)stream).Dispose();
+        return null;
+#endif
     }
+#endif
 
+#if IMRE_HAS_TEXT_IO
     public static object? Flush(object stream)
     {
         try { ((StreamWriter)stream).Flush(); return null; }
@@ -318,7 +351,9 @@ public static partial class Runtime
         }
         catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
     }
+#endif
 
+#if IMRE_HAS_TEXT_FORMAT_WRITERS
     public static object? WriteTextLf(object stream, object text)
     {
         try
@@ -552,4 +587,5 @@ public static partial class Runtime
         }
         catch (Exception e) when (TryMapIoError(e, out Failure? failure)) { return failure; }
     }
+#endif
 }

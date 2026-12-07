@@ -84,16 +84,20 @@ public sealed class PySet : ICollection, IEnumerable
                 AddNormalized(item);
             return;
         }
+#if IMRE_HAS_PYDICT
         if (source is PyDict dict)
         {
             dict.CopyKeysTo(this);
             return;
         }
+#endif
+#if IMRE_HAS_STRINTMAP
         if (source is StrIntMap sim)
         {
             sim.CopyKeysTo(this);
             return;
         }
+#endif
         if (source is string text)
         {
             foreach (Rune rune in text.EnumerateRunes())

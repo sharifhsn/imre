@@ -9,98 +9,14 @@ namespace Imre.Managed;
 // and clears `small` to Array.Empty<long>().
 public sealed partial class PyIntList
 {
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static int ClampSmallBound(long value, int length, bool reverse)
-    {
-        if (value < 0) value += length;
-        int lo = reverse ? -1 : 0;
-        int hi = reverse ? length - 1 : length;
-        if (value < lo) return lo;
-        if (value > hi) return hi;
-        return (int)value;
-    }
-
-    internal static int ClampObjectBound(object? bound, int length, bool reverse, int fallback)
-    {
-        if (bound is null) return fallback;
-        PyInt pi = PyInt.FromObject(bound);
-        if (pi.TryGetInt64(out long v))
-            return ClampSmallBound(v, length, reverse);
-        return pi.IsPositive ? (reverse ? length - 1 : length) : (reverse ? -1 : 0);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static int ComputeSliceCount(int first, int last, long step, out int stride)
-    {
-        if (step > 0)
-        {
-            if (first >= last) { stride = 0; return 0; }
-            int diff = last - first;
-            if (step == 1) { stride = 1; return diff; }
-            if (step == 2) { stride = 2; return (diff + 1) >> 1; }
-            if (step >= diff) { stride = 0; return 1; }
-            stride = (int)step;
-            return (diff - 1) / stride + 1;
-        }
-        if (first <= last) { stride = 0; return 0; }
-        int rdiff = first - last;
-        if (step == -1) { stride = -1; return rdiff; }
-        if (step == -2) { stride = -2; return (rdiff + 1) >> 1; }
-        if (step <= -(long)rdiff) { stride = 0; return 1; }
-        stride = (int)step;
-        return (rdiff - 1) / (-stride) + 1;
-    }
-
-    internal static bool TryResolveSliceObj(
-        int length, object? start, object? stop, object? step,
-        out int first, out int take, out int stride)
-    {
-        bool reverse;
-        long stepSmall;
-        bool hugeStep = false;
-        if (step is null)
-        {
-            reverse = false;
-            stepSmall = 1;
-        }
-        else
-        {
-            PyInt sp = PyInt.FromObject(step);
-            if (sp.IsZero)
-            {
-                first = take = stride = 0;
-                return false;
-            }
-            if (sp.TryGetInt64(out stepSmall))
-            {
-                reverse = stepSmall < 0;
-            }
-            else
-            {
-                reverse = !sp.IsPositive;
-                hugeStep = true;
-                stepSmall = reverse ? -1 : 1;
-            }
-        }
-        first = ClampObjectBound(start, length, reverse, reverse ? length - 1 : 0);
-        int last = ClampObjectBound(stop, length, reverse, reverse ? -1 : length);
-        if (hugeStep)
-        {
-            stride = 0;
-            take = reverse ? (first > last ? 1 : 0) : (first < last ? 1 : 0);
-            return true;
-        }
-        take = ComputeSliceCount(first, last, stepSmall, out stride);
-        return true;
-    }
-
+#if IMRE_HAS_INTLIST_SLICE
     public static PyIntList SliceSmall(PyIntList list, bool hasStart, long start, bool hasStop, long stop, long step)
     {
         int len = list.count;
         bool reverse = step < 0;
-        int first = hasStart ? ClampSmallBound(start, len, reverse) : (reverse ? len - 1 : 0);
-        int last = hasStop ? ClampSmallBound(stop, len, reverse) : (reverse ? -1 : len);
-        int take = ComputeSliceCount(first, last, step, out int stride);
+        int first = hasStart ? Runtime.ClampSmallBound(start, len, reverse) : (reverse ? len - 1 : 0);
+        int last = hasStop ? Runtime.ClampSmallBound(stop, len, reverse) : (reverse ? -1 : len);
+        int take = Runtime.ComputeSliceCount(first, last, step, out int stride);
         return list.SliceResolved(first, take, stride);
     }
 
@@ -108,15 +24,15 @@ public sealed partial class PyIntList
     {
         int len = list.count;
         bool reverse = step < 0;
-        int first = ClampObjectBound(start, len, reverse, reverse ? len - 1 : 0);
-        int last = ClampObjectBound(stop, len, reverse, reverse ? -1 : len);
-        int take = ComputeSliceCount(first, last, step, out int stride);
+        int first = Runtime.ClampObjectBound(start, len, reverse, reverse ? len - 1 : 0);
+        int last = Runtime.ClampObjectBound(stop, len, reverse, reverse ? -1 : len);
+        int take = Runtime.ComputeSliceCount(first, last, step, out int stride);
         return list.SliceResolved(first, take, stride);
     }
 
     public object SliceObj(object? start, object? stop, object? step)
     {
-        if (!TryResolveSliceObj(count, start, stop, step, out int first, out int take, out int stride))
+        if (!Runtime.TryResolveSliceObj(count, start, stop, step, out int first, out int take, out int stride))
             return Runtime.Fail("ValueError", "slice step cannot be zero");
         return SliceResolved(first, take, stride);
     }
@@ -165,9 +81,9 @@ public sealed partial class PyIntList
     {
         int len = list.count;
         bool reverse = step < 0;
-        int first = hasStart ? ClampSmallBound(start, len, reverse) : (reverse ? len - 1 : 0);
-        int last = hasStop ? ClampSmallBound(stop, len, reverse) : (reverse ? -1 : len);
-        int take = ComputeSliceCount(first, last, step, out int stride);
+        int first = hasStart ? Runtime.ClampSmallBound(start, len, reverse) : (reverse ? len - 1 : 0);
+        int last = hasStop ? Runtime.ClampSmallBound(stop, len, reverse) : (reverse ? -1 : len);
+        int take = Runtime.ComputeSliceCount(first, last, step, out int stride);
         return list.SliceSumResolved(first, take, stride);
     }
 
@@ -175,15 +91,15 @@ public sealed partial class PyIntList
     {
         int len = list.count;
         bool reverse = step < 0;
-        int first = ClampObjectBound(start, len, reverse, reverse ? len - 1 : 0);
-        int last = ClampObjectBound(stop, len, reverse, reverse ? -1 : len);
-        int take = ComputeSliceCount(first, last, step, out int stride);
+        int first = Runtime.ClampObjectBound(start, len, reverse, reverse ? len - 1 : 0);
+        int last = Runtime.ClampObjectBound(stop, len, reverse, reverse ? -1 : len);
+        int take = Runtime.ComputeSliceCount(first, last, step, out int stride);
         return list.SliceSumResolved(first, take, stride);
     }
 
     public object SliceSumObj(object? start, object? stop, object? step)
     {
-        if (!TryResolveSliceObj(count, start, stop, step, out int first, out int take, out int stride))
+        if (!Runtime.TryResolveSliceObj(count, start, stop, step, out int first, out int take, out int stride))
             return Runtime.Fail("ValueError", "slice step cannot be zero");
         return PyInt.Box(SliceSumResolved(first, take, stride));
     }
@@ -229,7 +145,9 @@ public sealed partial class PyIntList
             total = PyInt.Add(total, src[idx]);
         return total;
     }
+#endif
 
+#if IMRE_HAS_BYTES
     internal object ToBytes()
     {
         int len = count;
@@ -256,7 +174,9 @@ public sealed partial class PyIntList
         }
         return result;
     }
+#endif
 
+#if IMRE_HAS_BYTEARRAY
     internal object? ExtendByteArray(PyByteArray dst)
     {
         int len = count;
@@ -281,6 +201,7 @@ public sealed partial class PyIntList
         }
         return null;
     }
+#endif
 
     internal bool ListEquals(object? other)
     {

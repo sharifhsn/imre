@@ -78,8 +78,9 @@ pub(crate) fn package(
             output.display()
         ));
     }
-    let image = imre_compiler::managed_graph::compile_application(entry, root, name, options)
-        .map_err(|error| format!("{}: {error}", entry.display()))?;
+    let (image, features) =
+        imre_compiler::managed_graph::compile_application_with_runtime(entry, root, name, options)
+            .map_err(|error| format!("{}: {error}", entry.display()))?;
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -92,8 +93,15 @@ pub(crate) fn package(
         fs::create_dir(dir).map_err(|error| error.to_string())?;
     }
     for (file, text) in RUNTIME {
-        fs::write(runtime_source.join(file), text).map_err(|error| error.to_string())?;
+        if features.includes_file(file) {
+            fs::write(runtime_source.join(file), text).map_err(|error| error.to_string())?;
+        }
     }
+    fs::write(
+        runtime_source.join("Features.props"),
+        features.features_props_xml(),
+    )
+    .map_err(|error| error.to_string())?;
 
     let dotnet = std::env::var_os("DOTNET").unwrap_or_else(|| "dotnet".into());
     let build = Command::new(&dotnet)

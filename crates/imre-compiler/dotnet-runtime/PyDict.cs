@@ -5,19 +5,21 @@ using System.Text;
 
 namespace Imre.Managed;
 
-internal sealed class AsciiIntCache
-{
-    public readonly long[] Values = new long[128];
-    public readonly byte[] State = new byte[128]; // 0 = missing, 1 = small Int64, 2 = big PyInt
-    public readonly object?[] Raw = new object?[128];
-    public bool AllSmall = true;
-}
-
 public sealed class PyDict : IDictionary, ICollection, IEnumerable
 {
     private readonly OrderedDictionary<object, object?> entries;
+#if IMRE_HAS_DICT_GATHER
     private AsciiIntCache? asciiIntCache;
+#endif
     private int sizeVersion;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void InvalidateAsciiIntCache()
+    {
+#if IMRE_HAS_DICT_GATHER
+        asciiIntCache = null;
+#endif
+    }
 
     public PyDict() => entries = new OrderedDictionary<object, object?>(PyKeyComparer.Instance);
     public PyDict(int capacity) => entries = new OrderedDictionary<object, object?>(capacity, PyKeyComparer.Instance);
@@ -86,7 +88,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Set(object? key, object? value)
     {
-        asciiIntCache = null;
+        InvalidateAsciiIntCache();
         int before = entries.Count;
         entries[NormalizeKey(key)] = value;
         if (entries.Count != before)
@@ -99,7 +101,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
         int index = entries.IndexOf(NormalizeKey(key));
         if (index < 0)
             return false;
-        asciiIntCache = null;
+        InvalidateAsciiIntCache();
         object? raw = entries.GetAt(index).Value;
         if (raw is PyInt current && current.TryGetInt64(out long x))
         {
@@ -122,7 +124,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
         int index = entries.IndexOf(NormalizeKey(key));
         if (index < 0)
             return false;
-        asciiIntCache = null;
+        InvalidateAsciiIntCache();
         PyInt current = PyInt.FromObject(entries.GetAt(index).Value!);
         entries.SetAt(index, PyInt.Box(PyInt.Add(current, delta)));
         return true;
@@ -133,7 +135,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
         object normalized = NormalizeKey(key);
         if (entries.TryGetValue(normalized, out object? existing))
             return existing;
-        asciiIntCache = null;
+        InvalidateAsciiIntCache();
         entries[normalized] = defaultValue;
         sizeVersion++;
         return defaultValue;
@@ -144,7 +146,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
         object normalized = NormalizeKey(key);
         if (!entries.Remove(normalized, out value))
             return false;
-        asciiIntCache = null;
+        InvalidateAsciiIntCache();
         sizeVersion++;
         return true;
     }
@@ -177,7 +179,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
 
     public void UpdateFrom(PyDict other)
     {
-        asciiIntCache = null;
+        InvalidateAsciiIntCache();
         int otherCount = other.entries.Count;
         if (otherCount > entries.Count)
             entries.EnsureCapacity(otherCount);
@@ -198,12 +200,14 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
             UpdateFrom(pyDict);
             return;
         }
+#if IMRE_HAS_STRINTMAP
         if (other is StrIntMap sim)
         {
             sim.CopyEntriesTo(this);
             return;
         }
-        asciiIntCache = null;
+#endif
+        InvalidateAsciiIntCache();
         int before = entries.Count;
         foreach (DictionaryEntry entry in other)
             entries[NormalizeKey(entry.Key)] = entry.Value;
@@ -214,7 +218,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
     public void Clear()
     {
         if (entries.Count == 0) return;
-        asciiIntCache = null;
+        InvalidateAsciiIntCache();
         entries.Clear();
         sizeVersion++;
     }
@@ -223,7 +227,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
 
     public void Add(object key, object? value)
     {
-        asciiIntCache = null;
+        InvalidateAsciiIntCache();
         entries.Add(NormalizeKey(key), value);
         sizeVersion++;
     }
@@ -232,7 +236,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
     {
         if (entries.Remove(NormalizeKey(key)))
         {
-            asciiIntCache = null;
+            InvalidateAsciiIntCache();
             sizeVersion++;
         }
     }
@@ -240,6 +244,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal KeyValuePair<object, object?> GetRawAt(int index) => entries.GetAt(index);
 
+#if IMRE_HAS_PYSET
     internal void CopyKeysTo(PySet target)
     {
         int count = entries.Count;
@@ -247,6 +252,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
         for (int i = 0; i < count; i++)
             target.AddNormalized(entries.GetAt(i).Key);
     }
+#endif
 
     internal bool ContainsNormalized(object key) => entries.ContainsKey(key);
 
@@ -260,6 +266,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
     public IDictionaryEnumerator GetEnumerator() => ((IDictionary)entries).GetEnumerator();
     IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable)entries).GetEnumerator();
 
+#if IMRE_HAS_DICT_GATHER
     internal AsciiIntCache GetAsciiIntCache()
     {
         if (asciiIntCache is { } cached)
@@ -293,6 +300,7 @@ public sealed class PyDict : IDictionary, ICollection, IEnumerable
         asciiIntCache = cache;
         return cache;
     }
+#endif
 }
 
 internal sealed class PyDictIterator

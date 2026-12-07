@@ -30,21 +30,23 @@ mod records;
 mod spec_i64;
 mod stmt;
 mod text_writes;
+mod treeshake;
 
 use analysis::*;
 use hoist::*;
 use records::{RecordClassInfo, emit_record_classes};
 use spec_i64::*;
 use text_writes::forward_text_writes;
+pub use treeshake::ManagedRuntimeFeatures;
 
-/// Compile a checked file graph to a .NET application image.
-pub fn compile_application(
+/// Compile a checked file graph to a .NET application image and required runtime feature set.
+pub fn compile_application_with_runtime(
     entry: &Path,
     root: Option<&Path>,
     name: &str,
     options: &crate::CompileOptions,
-) -> Result<Vec<u8>> {
-    let mut image = None;
+) -> Result<(Vec<u8>, ManagedRuntimeFeatures)> {
+    let mut compiled = None;
     crate::object_fallback(
         None,
         crate::ProgramEntry::File(entry, root),
@@ -74,19 +76,29 @@ pub fn compile_application(
                 crate::verify_after(&fixed.ir.0, "managed range specialization")?;
                 crate::reductions::specialize(&mut fixed.ir.0);
                 crate::verify_after(&fixed.ir.0, "managed reduction specialization")?;
-                image = Some(emit(graph, fixed, name)?);
+                compiled = Some(emit(graph, fixed, name)?);
             }
             Ok(program)
         },
     )?;
-    image.ok_or_else(|| "a fixed checked graph is required".into())
+    compiled.ok_or_else(|| "a fixed checked graph is required".into())
+}
+
+/// Compile a checked file graph to a .NET application image.
+pub fn compile_application(
+    entry: &Path,
+    root: Option<&Path>,
+    name: &str,
+    options: &crate::CompileOptions,
+) -> Result<Vec<u8>> {
+    compile_application_with_runtime(entry, root, name, options).map(|(image, _)| image)
 }
 
 fn emit(
     graph: &crate::modules::SourceGraph,
     fixed: &crate::FixedProgram,
     name: &str,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, ManagedRuntimeFeatures)> {
     let (module, owners) = &fixed.ir;
     let mut asm = Assembly::default();
     let owner = asm.main_module();
@@ -537,12 +549,10 @@ fn emit(
         pdb_file_name: String::new(),
     };
     asm.opt(&mut asm.default_fuel());
-    let (image, _) = asm
-        .verify_for_export()
-        .map_err(|e| e.to_string())?
-        .try_render_pe(&options)
-        .map_err(|e| e.to_string())?;
-    Ok(image)
+    let ready = asm.verify_for_export().map_err(|e| e.to_string())?;
+    let features = treeshake::collect_runtime_features(&ready);
+    let (image, _) = ready.try_render_pe(&options).map_err(|e| e.to_string())?;
+    Ok((image, features))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

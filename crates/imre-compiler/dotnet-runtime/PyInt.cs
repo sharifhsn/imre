@@ -31,20 +31,24 @@ public readonly struct PyInt : IEquatable<PyInt>
 
     private const long SmallCacheMin = -5;
     private const long SmallCacheMax = 256;
-    private static readonly object[] SmallCache = CreateSmallCache();
 
-    private static object[] CreateSmallCache()
+    private static class SmallCacheHolder
     {
-        var cache = new object[(int)(SmallCacheMax - SmallCacheMin + 1)];
-        for (int i = 0; i < cache.Length; i++)
-            cache[i] = new PyInt(SmallCacheMin + i);
-        return cache;
+        internal static readonly object[] Values = CreateSmallCache();
+
+        private static object[] CreateSmallCache()
+        {
+            var cache = new object[(int)(SmallCacheMax - SmallCacheMin + 1)];
+            for (int i = 0; i < cache.Length; i++)
+                cache[i] = new PyInt(SmallCacheMin + i);
+            return cache;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static object Box(long value) =>
         (ulong)(value - SmallCacheMin) <= (ulong)(SmallCacheMax - SmallCacheMin)
-            ? SmallCache[(int)(value - SmallCacheMin)]
+            ? SmallCacheHolder.Values[(int)(value - SmallCacheMin)]
             : new PyInt(value);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

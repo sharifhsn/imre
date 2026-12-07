@@ -595,7 +595,12 @@ fn emit(
         public_module_full_name: Some("PythonModule".into()),
         pdb_file_name: String::new(),
     };
-    asm.opt(&mut asm.default_fuel());
+    // cilly's IL optimizer costs 5-9% of a build, and RyuJIT re-optimizes the IL anyway: skipping it
+    // showed no run-time regression beyond noise on the suite (ledger: cilly-fuel-probe). The `.NET`
+    // target runs source-to-result, so compile time counts. IMRE_CILLY_OPT=1 restores the optimizer.
+    if std::env::var_os("IMRE_CILLY_OPT").is_some_and(|value| value == "1") {
+        asm.opt(&mut asm.default_fuel());
+    }
     let ready = asm.verify_for_export().map_err(|e| e.to_string())?;
     let features = treeshake::collect_runtime_features(&ready);
     let (image, _) = ready.try_render_pe(&options).map_err(|e| e.to_string())?;

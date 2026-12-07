@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Compile time and run time of the upstream benchmark workloads on WASM.
 
-usage: wasm/bench/suite.py [--rounds 16] [--compile-rounds 5] [--cpus 2,3,8,9] [--output FILE]
+usage: wasm/bench/suite.py [--target wasm32-wasip1|wasm32-wasip2] [--rounds 16] [--compile-rounds 5]
+                           [--cpus 2,3,8,9] [--output FILE]
 
 Run from a shell that has sourced wasm/env.sh, with the release compiler and
-the release wasm32-wasip1 runtime built (wasm/hello.sh builds both).
+the release runtime built for the target (wasm/hello.sh builds both).
 
-Compile time: `imre build --no-cache` to a wasm32-wasip1 module, plus merging
-the stack-switching fiber backend: source to a runnable .wasm. The native
+Compile time: `imre build --no-cache` to a core module, plus merging the
+stack-switching fiber backend and, for wasm32-wasip2, wrapping the result as a
+WASI 0.2 component: source to a runnable .wasm. The native
 (LLVM) build of the same source is timed alongside it with the same pinning.
 
 Run time: each workload runs as a prebuilt program, alternating native and
@@ -44,7 +46,8 @@ import telemetry_benchmark as telemetry  # noqa: E402
 ENV = os.environ
 TARGET = Path(ENV.get("CARGO_TARGET_DIR", REPO / "target")).resolve()
 IMRE = TARGET / "release/imre"
-RUNTIME = TARGET / "wasm32-wasip1/release/libimre_runtime.a"
+WASI_TARGET = "wasm32-wasip1"
+WASM_TOOLS = ENV.get("WASM_TOOLS", "wasm-tools")
 WASI_SDK, WASMTIME, BINARYEN = ENV["WASI_SDK"], ENV["WASMTIME"], ENV["BINARYEN"]
 WASM_FEATURES = ["-W", "stack-switching=y,function-references=y,exceptions=y,gc=y,multi-memory=y"]
 STRIP = False
@@ -68,8 +71,8 @@ def build_native(src, module_root, out):
 
 def build_wasm(src, module_root, out, fiber):
     main = out.with_suffix(".main.wasm")
-    cmd = [str(IMRE), "build", str(src), "--no-cache", "-q", "-o", str(main), "--target", "wasm32-wasip1",
-           "--clang", f"{WASI_SDK}/bin/clang", "--runtime", str(RUNTIME),
+    cmd = [str(IMRE), "build", str(src), "--no-cache", "-q", "-o", str(main), "--target", WASI_TARGET,
+           "--clang", f"{WASI_SDK}/bin/clang", "--runtime", str(TARGET / WASI_TARGET / "release/libimre_runtime.a"),
            "-C", f"link-arg=--sysroot={WASI_SDK}/share/wasi-sysroot",
            "-C", "link-arg=-lwasi-emulated-signal", "-C", "link-arg=-lwasi-emulated-process-clocks",
            "-C", "link-arg=-lwasi-emulated-getpid", "-C", "link-arg=-lwasi-emulated-mman"]
@@ -78,7 +81,9 @@ def build_wasm(src, module_root, out, fiber):
     if module_root:
         cmd += ["--module-root", str(EX)]
     merge = [f"{BINARYEN}/wasm-merge", *BINARYEN_FEATURES, str(main), "imre_main", str(fiber), "imre_fiber", "-o", str(out)]
-    return [cmd, merge]
+    if WASI_TARGET == "wasm32-wasip1":
+        return [cmd, merge]
+    return [cmd, merge, [WASM_TOOLS, "component", "new", str(out), "-o", str(out), "--skip-validation"]]
 
 
 def timed(steps, cpus, cwd):
@@ -102,6 +107,7 @@ def summarize(values):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--target", default="wasm32-wasip1", choices=["wasm32-wasip1", "wasm32-wasip2"])
     ap.add_argument("--rounds", type=int, default=16)
     ap.add_argument("--compile-rounds", type=int, default=5)
     ap.add_argument("--cpus", default="2,3,8,9")
@@ -110,16 +116,17 @@ def main():
     ap.add_argument("--strip-debug", action="store_true", help="link without DWARF, as a shipped module is")
     ap.add_argument("--no-native", action="store_true")
     args = ap.parse_args()
-    global STRIP
-    STRIP = args.strip_debug
-    work = Path(args.work)
+    global STRIP, WASI_TARGET
+    STRIP, WASI_TARGET = args.strip_debug, args.target
+    work = Path(args.work).resolve()
     shutil.rmtree(work, ignore_errors=True)
     (work / "bin").mkdir(parents=True)
     fiber = work / "bin/imre_fiber_ss.wasm"
     subprocess.run([f"{BINARYEN}/wasm-as", *BINARYEN_FEATURES, str(REPO / "wasm/fiber/wasmfx/imre_fiber.wat"),
                     "-o", str(fiber)], check=True)
     result = {"compile": {}, "run": {}, "errors": {}, "cpus": args.cpus, "rounds": args.rounds,
-              "wasmtime": subprocess.check_output([WASMTIME, "--version"], text=True).strip(), "strip_debug": args.strip_debug}
+              "wasmtime": subprocess.check_output([WASMTIME, "--version"], text=True).strip(), "strip_debug": args.strip_debug,
+              "target": args.target}
 
     # Compile time, source to runnable program. One unmeasured warm-up each.
     bins = {}

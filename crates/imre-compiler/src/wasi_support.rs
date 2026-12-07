@@ -1,7 +1,8 @@
 //! Python APIs that compile for WASI but cannot work there.
 //!
-//! WASI has no processes, signals, sockets, threads, users or permission
-//! bits. The wasm32 runtime still links these modules: their system calls
+//! WASI has no processes, signals, threads, users or permission bits, and
+//! wasm32-wasip1 has no sockets (wasm32-wasip2 has them, over `wasi:sockets`).
+//! The wasm32 runtime still links these modules: their system calls
 //! fail with `ENOSYS` (raised as `OSError`) or report fixed values. A build for
 //! a WASI target warns about each use the program's own sources make, so the
 //! limitation shows before the program runs. The build still succeeds.
@@ -22,8 +23,8 @@ pub(crate) const UNSUPPORTED: &[(&str, Option<&str>, &str)] = &[
         "WASI cannot start processes",
     ),
     ("signal", None, "WASI has no signals"),
-    ("socket", None, "WASI preview 1 has no sockets"),
-    ("ssl", None, "WASI preview 1 has no sockets"),
+    ("socket", None, "wasm32-wasip1 has no sockets; build for wasm32-wasip2"),
+    ("ssl", None, "Imre's ssl uses OpenSSL, which is not built for WASI"),
     ("threading", Some("Thread"), "wasm32-wasip1 has no threads"),
     (
         "concurrent.futures",
@@ -309,9 +310,16 @@ impl<'a> Visitor<'a> for Finder<'_> {
 }
 
 /// The warning lines for one source file, as the driver prints them.
+/// Whether an entry applies to `target`: sockets exist from wasm32-wasip2 on.
+fn applies(item: &str, target: &str) -> bool {
+    let sockets = target.contains("wasip2") || target.contains("wasip3");
+    !(sockets && (item == "socket" || item.starts_with("socket.")))
+}
+
 pub(crate) fn warnings(path: &Path, source: &str, target: &str) -> Vec<String> {
     unsupported_uses(source)
         .into_iter()
+        .filter(|u| applies(&u.item, target))
         .map(|u| {
             format!(
                 "warning: {}:{}:{}: `{}` is not supported on {target} ({}); operations that need it raise OSError",
@@ -370,6 +378,16 @@ os.stat('.').st_uid
         let source =
             "import os, sys, asyncio\nfrom pathlib import Path\nprint(os.getcwd(), Path('.'))\n";
         assert!(unsupported_uses(source).is_empty());
+    }
+
+    #[test]
+    fn sockets_warn_only_before_preview_2() {
+        let source = "import socket\nimport ssl\n";
+        let path = Path::new("p.py");
+        assert_eq!(warnings(path, source, "wasm32-wasip1").len(), 2);
+        let p2 = warnings(path, source, "wasm32-wasip2");
+        assert_eq!(p2.len(), 1);
+        assert!(p2[0].contains("`ssl`"));
     }
 
     #[test]

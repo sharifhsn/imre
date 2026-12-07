@@ -33,6 +33,7 @@
 //! inputs and allocator exhaustion remain fatal; neither uses Rust unwinding.
 // WASI metadata (dev/ino/nlink/times) is only exposed by `std::os::wasi::fs`.
 #![cfg_attr(target_os = "wasi", feature(wasi_ext))]
+#![cfg_attr(all(target_os = "wasi", target_env = "p2"), feature(wasip2))]
 
 mod dynamic;
 // CPython-style extensions keep tagged ints in pointer-sized handles, and

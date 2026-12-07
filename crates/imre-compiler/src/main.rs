@@ -631,6 +631,14 @@ fn run() -> Result<ExitCode, String> {
                 "-Wl,--export-if-defined=imre_fiber_entry",
                 "-Wl,-z,stack-size=1048576",
             ]);
+            // wasm32-wasip2's linker (wasm-component-ld) would wrap the module
+            // in a component now; the fiber backend must be merged into the
+            // core module first, so the component is made after that
+            // (wasm/component.sh).
+            if link_target_is_component(target.as_deref()) {
+                // The component's canonical ABI allocates through cabi_realloc.
+                linker.args(["-Wl,--skip-wit-component", "-Wl,--export-if-defined=cabi_realloc"]);
+            }
             linker.arg(if link.keep_dead_code {
                 "-Wl,--no-gc-sections"
             } else {
@@ -972,6 +980,14 @@ fn warn_unsupported(
             eprintln!("{warning}");
         }
     }
+}
+
+/// wasm32-wasip2 and later link through wasm-component-ld, which makes a
+/// component unless told otherwise.
+fn link_target_is_component(target: Option<&OsStr>) -> bool {
+    target
+        .and_then(OsStr::to_str)
+        .is_some_and(|triple| triple.starts_with("wasm32-wasip") && !triple.starts_with("wasm32-wasip1"))
 }
 
 fn target_os(target: Option<&OsStr>) -> &'static str {

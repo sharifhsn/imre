@@ -3,6 +3,8 @@
 # of CPython's official WASI build. Reproduces every number in wasm/SIZE.md.
 #
 # usage: wasm/bench/bench.sh            (RUNS=7 by default)
+#        IMRE_WASI_TARGET=wasm32-wasip2 wasm/bench/bench.sh   (WASI 0.2 component)
+# Results go to wasm/bench/out/size-$IMRE_WASI_TARGET/.
 # needs: node, hyperfine, gh (CPython WASI download), npm (pack only), the
 #        tools in wasm/env.sh. Downloads go to wasm/bench/cache/ (gitignored);
 #        npm packages are fetched with `npm pack`, so no install scripts run.
@@ -14,7 +16,9 @@ CPYTHON_WASI=3.15.2 # github.com/brettcannon/cpython-wasi-build, wasi-sdk 33 bui
 RUNS=${RUNS:-7}
 programs="hello fibers records"
 cache=wasm/bench/cache
-out=wasm/bench/out
+target=$IMRE_WASI_TARGET
+build=wasm/build/$target
+out=wasm/bench/out/size-$target
 rm -rf "$out"
 mkdir -p "$cache" "$out"
 FEATURES="--enable-stack-switching --enable-reference-types --enable-gc --enable-multimemory --enable-exception-handling --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int --enable-multivalue --enable-tail-call --enable-extended-const"
@@ -50,19 +54,28 @@ for p in $programs; do
   python3 "wasm/examples/$p.py" >"$out/cpython-$p.txt"
   for b in wasmfx asyncify; do
     wasm/hello.sh "$b" "wasm/examples/$p.py" >"$out/imre-$b-$p.log" 2>&1
-    cp "wasm/build/$p.wasm" "$out/imre-$b-$p.wasm"
-    "$BINARYEN/wasm-opt" $FEATURES -Oz --strip-debug --strip-producers \
-      "$out/imre-$b-$p.wasm" -o "$out/imre-$b-$p.oz.wasm"
+    cp "$build/$p.wasm" "$out/imre-$b-$p.wasm"
+    if [ "$target" = wasm32-wasip1 ]; then
+      "$BINARYEN/wasm-opt" $FEATURES -Oz --strip-debug --strip-producers \
+        "$out/imre-$b-$p.wasm" -o "$out/imre-$b-$p.oz.wasm"
+    else
+      # wasm-opt works on core modules: optimize the merged core, then wrap it.
+      "$BINARYEN/wasm-opt" $FEATURES -Oz --strip-debug --strip-producers \
+        "$build/$p.core.wasm" -o "$out/imre-$b-$p.oz.core.wasm"
+      "$WASM_TOOLS" component new "$out/imre-$b-$p.oz.core.wasm" -o "$out/imre-$b-$p.oz.wasm" --skip-validation
+      rm "$out/imre-$b-$p.oz.core.wasm"
+    fi
     run=("$WASMTIME" run -C cache=n --dir .)
     [ "$b" = wasmfx ] && run+=("${WASMFX_RUN[@]}")
     "${run[@]}" "$out/imre-$b-$p.oz.wasm" >"$out/imre-$b-$p.oz.txt"
     same "imre-$b-$p (-Oz)" "$out/imre-$b-$p.oz.txt" "$p"
     sizes "$out/imre-$b-$p.wasm" "$out/imre-$b-$p.oz.wasm" >"$out/imre-$b-$p.sizes"
-    python3 wasm/bench/wasm_sizes.py "$out/imre-$b-$p.wasm" >"$out/imre-$b-$p.breakdown"
+    core=$build/$p.core.wasm; [ "$target" = wasm32-wasip1 ] && core=$out/imre-$b-$p.wasm
+    python3 wasm/bench/wasm_sizes.py "$core" >"$out/imre-$b-$p.breakdown"
     hyperfine -N --runs "$RUNS" --warmup 1 --export-json "$out/start-imre-$b-$p.json" \
       "${run[*]} $out/imre-$b-$p.oz.wasm" >/dev/null
   done
-  rm -f wasm/build/*.wasm
+  rm -f "$build"/*.wasm
 done
 
 # --- Pyodide ---------------------------------------------------------------

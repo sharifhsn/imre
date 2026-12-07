@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# Compile a Python program with Imre for wasm32-wasip1 and run it under wasmtime.
-# usage: wasm/hello.sh [wasmfx|asyncify] [program.py]
-# Builds the native compiler and the wasm32-wasip1 runtime (release) first.
+# Compile a Python program with Imre for WASI and run it under wasmtime.
+# usage: wasm/hello.sh [wasmfx|asyncify] [program.py] [program args...]
+# IMRE_WASI_TARGET=wasm32-wasip1 (default) builds a core module;
+# IMRE_WASI_TARGET=wasm32-wasip2 builds a WASI 0.2 component with sockets.
+# Builds the native compiler and the runtime for that target (release) first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . wasm/env.sh
 backend=${1:-wasmfx}
 source=${2:-wasm/examples/hello.py}
-out=wasm/build
+shift $(($# < 2 ? $# : 2))
+target=$IMRE_WASI_TARGET
+out=wasm/build/$target
 mkdir -p "$out"
 name=$(basename "$source" .py)
 
@@ -15,29 +19,41 @@ name=$(basename "$source" .py)
 profile=${IMRE_WASM_PROFILE:-release}
 profile_flag=$([ "$profile" = release ] && echo --release || true)
 "$CARGO" build --release -p imre-compiler
-"$CARGO" +"$WASI_TOOLCHAIN" build $profile_flag -p imre-runtime --target wasm32-wasip1
-runtime=$CARGO_TARGET_DIR/wasm32-wasip1/$profile/libimre_runtime.a
+"$CARGO" +"$WASI_TOOLCHAIN" build $profile_flag -p imre-runtime --target "$target"
+runtime=$CARGO_TARGET_DIR/$target/$profile/libimre_runtime.a
 
 # The compiler emits target-independent IR; the wasi-sdk clang compiles it
-# for wasm32 and wasm-ld links the runtime and wasi-libc.
+# for wasm32 and links the runtime and wasi-libc into a core module (for
+# wasm32-wasip2 too: the component is made after the fiber backend is merged).
 "$CARGO_TARGET_DIR/release/imre" build "$source" -o "$out/$name.main.wasm" \
-  --target wasm32-wasip1 --clang "$WASI_SDK/bin/clang" --runtime "$runtime" \
+  --target "$target" --clang "$WASI_SDK/bin/clang" --runtime "$runtime" \
   -C "link-arg=--sysroot=$WASI_SDK/share/wasi-sysroot" \
   -C link-arg=-lwasi-emulated-signal \
   -C link-arg=-lwasi-emulated-process-clocks \
   -C link-arg=-lwasi-emulated-getpid \
-  -C link-arg=-lwasi-emulated-mman
+  -C link-arg=-lwasi-emulated-mman \
+  ${IMRE_WASM_STRIP:+-C link-arg=-Wl,--strip-debug}
 
+run=("$WASMTIME" run -C cache=n --dir .)
 case $backend in
 wasmfx)
   F="--enable-stack-switching --enable-reference-types --enable-gc --enable-multimemory --enable-exception-handling --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int --enable-multivalue --enable-tail-call --enable-extended-const"
   "$BINARYEN/wasm-as" $F wasm/fiber/wasmfx/imre_fiber.wat -o "$out/imre_fiber_ss.wasm"
   "$BINARYEN/wasm-merge" -g $F "$out/$name.main.wasm" imre_main "$out/imre_fiber_ss.wasm" imre_fiber -o "$out/$name.wasm"
-  "$WASMTIME" run -C cache=n -W stack-switching=y,function-references=y,exceptions=y,gc=y,multi-memory=y --dir . "$out/$name.wasm"
+  run+=(-W stack-switching=y,function-references=y,exceptions=y,gc=y,multi-memory=y)
   ;;
 asyncify)
   MAIN_WASM="$out/$name.main.wasm" wasm/fiber/asyncify/build.sh "$out/$name.wasm"
-  "$WASMTIME" run -C cache=n --dir . "$out/$name.wasm"
   ;;
 *) echo "unknown backend $backend" >&2; exit 2 ;;
 esac
+
+if [ "$target" != wasm32-wasip1 ]; then
+  # wasi-libc's wasm32-wasip2 build imports WASI 0.2 interfaces directly and
+  # embeds their types, so no adapter is needed.
+  # Keep the merged core module ($name.core.wasm) for wasm-opt and size work.
+  mv "$out/$name.wasm" "$out/$name.core.wasm"
+  "$WASM_TOOLS" component new "$out/$name.core.wasm" -o "$out/$name.wasm" --skip-validation
+  run+=(-S inherit-network=y,allow-ip-name-lookup=y)
+fi
+"${run[@]}" "$out/$name.wasm" "$@"

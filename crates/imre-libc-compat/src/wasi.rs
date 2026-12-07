@@ -8,105 +8,9 @@
 use core::ffi::{c_char, c_int, c_uint, c_ushort, c_void};
 use libc::{ENOSYS, gid_t, mode_t, pid_t, sigset_t, size_t, ssize_t, uid_t};
 
-pub type socklen_t = u32;
-pub type sa_family_t = u16;
-pub type in_port_t = u16;
-pub type in_addr_t = u32;
 pub type id_t = c_uint;
 pub type idtype_t = c_uint;
 pub type sighandler_t = size_t;
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct in_addr {
-    pub s_addr: in_addr_t,
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct in6_addr {
-    pub s6_addr: [u8; 16],
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct sockaddr {
-    pub sa_family: sa_family_t,
-    pub sa_data: [c_char; 14],
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct sockaddr_in {
-    pub sin_family: sa_family_t,
-    pub sin_port: in_port_t,
-    pub sin_addr: in_addr,
-    pub sin_zero: [u8; 8],
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct sockaddr_in6 {
-    pub sin6_family: sa_family_t,
-    pub sin6_port: in_port_t,
-    pub sin6_flowinfo: u32,
-    pub sin6_addr: in6_addr,
-    pub sin6_scope_id: u32,
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct sockaddr_un {
-    pub sun_family: sa_family_t,
-    pub sun_path: [c_char; 108],
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct sockaddr_storage {
-    pub ss_family: sa_family_t,
-    __ss_pad2: [u8; 118],
-    __ss_align: u64,
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct addrinfo {
-    pub ai_flags: c_int,
-    pub ai_family: c_int,
-    pub ai_socktype: c_int,
-    pub ai_protocol: c_int,
-    pub ai_addrlen: socklen_t,
-    pub ai_addr: *mut sockaddr,
-    pub ai_canonname: *mut c_char,
-    pub ai_next: *mut addrinfo,
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct hostent {
-    pub h_name: *mut c_char,
-    pub h_aliases: *mut *mut c_char,
-    pub h_addrtype: c_int,
-    pub h_length: c_int,
-    pub h_addr_list: *mut *mut c_char,
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct servent {
-    pub s_name: *mut c_char,
-    pub s_aliases: *mut *mut c_char,
-    pub s_port: c_int,
-    pub s_proto: *mut c_char,
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct if_nameindex {
-    pub if_index: c_uint,
-    pub if_name: *mut c_char,
-}
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
@@ -155,53 +59,6 @@ pub struct utsname {
     pub domainname: [c_char; 65],
 }
 
-pub const AF_UNSPEC: c_int = 0;
-pub const AF_UNIX: c_int = 1;
-pub const AF_INET: c_int = 2;
-pub const AF_INET6: c_int = 10;
-pub const SOCK_STREAM: c_int = 1;
-pub const SOCK_DGRAM: c_int = 2;
-pub const SOCK_RAW: c_int = 3;
-pub const SOCK_RDM: c_int = 4;
-pub const SOCK_SEQPACKET: c_int = 5;
-pub const IPPROTO_TCP: c_int = 6;
-pub const IPPROTO_UDP: c_int = 17;
-pub const IPPROTO_IPV6: c_int = 41;
-pub const IPV6_V6ONLY: c_int = 26;
-pub const TCP_NODELAY: c_int = 1;
-pub const SO_REUSEADDR: c_int = 2;
-pub const SO_ERROR: c_int = 4;
-pub const SO_SNDBUF: c_int = 7;
-pub const SO_RCVBUF: c_int = 8;
-pub const SO_LINGER: c_int = 13;
-pub const SO_REUSEPORT: c_int = 15;
-pub const SOMAXCONN: c_int = 4096;
-pub const SHUT_RD: c_int = 0;
-pub const SHUT_WR: c_int = 1;
-pub const SHUT_RDWR: c_int = 2;
-pub const MSG_OOB: c_int = 0x1;
-pub const MSG_PEEK: c_int = 0x2;
-pub const MSG_DONTROUTE: c_int = 0x4;
-pub const MSG_CTRUNC: c_int = 0x8;
-pub const MSG_TRUNC: c_int = 0x20;
-pub const MSG_DONTWAIT: c_int = 0x40;
-pub const MSG_EOR: c_int = 0x80;
-pub const MSG_WAITALL: c_int = 0x100;
-pub const MSG_NOSIGNAL: c_int = 0x4000;
-pub const AI_PASSIVE: c_int = 0x1;
-pub const AI_NUMERICHOST: c_int = 0x4;
-pub const AI_NUMERICSERV: c_int = 0x400;
-pub const EAI_NONAME: c_int = -2;
-pub const EAI_NODATA: c_int = -5;
-pub const EAI_SERVICE: c_int = -8;
-pub const EAI_SYSTEM: c_int = -11;
-pub const NI_NUMERICHOST: c_int = 1;
-pub const NI_NUMERICSERV: c_int = 2;
-pub const NI_NOFQDN: c_int = 4;
-pub const NI_NAMEREQD: c_int = 8;
-pub const NI_DGRAM: c_int = 16;
-pub const NI_MAXHOST: c_int = 1025;
-pub const IF_NAMESIZE: usize = 16;
 /// Linux uses 108; WASI's errno table ends far below that.
 pub const ESHUTDOWN: c_int = 108;
 pub const F_DUPFD_CLOEXEC: c_int = 1030;
@@ -298,24 +155,11 @@ macro_rules! enosys {
     )*};
 }
 
+// Sockets: stubs on p1; on p2 wasi-libc implements them over wasi:sockets.
+mod sockets;
+pub use sockets::*;
+
 enosys! {
-    fn socket(domain: c_int, ty: c_int, protocol: c_int) -> c_int = -1;
-    fn socketpair(domain: c_int, ty: c_int, protocol: c_int, sv: *mut c_int) -> c_int = -1;
-    fn bind(socket: c_int, address: *const sockaddr, len: socklen_t) -> c_int = -1;
-    fn connect(socket: c_int, address: *const sockaddr, len: socklen_t) -> c_int = -1;
-    fn listen(socket: c_int, backlog: c_int) -> c_int = -1;
-    fn accept(socket: c_int, address: *mut sockaddr, len: *mut socklen_t) -> c_int = -1;
-    fn getpeername(socket: c_int, address: *mut sockaddr, len: *mut socklen_t) -> c_int = -1;
-    fn getsockname(socket: c_int, address: *mut sockaddr, len: *mut socklen_t) -> c_int = -1;
-    fn getsockopt(socket: c_int, level: c_int, name: c_int, value: *mut c_void, len: *mut socklen_t) -> c_int = -1;
-    fn setsockopt(socket: c_int, level: c_int, name: c_int, value: *const c_void, len: socklen_t) -> c_int = -1;
-    fn recvfrom(socket: c_int, buf: *mut c_void, len: size_t, flags: c_int, address: *mut sockaddr, address_len: *mut socklen_t) -> ssize_t = -1;
-    fn sendto(socket: c_int, buf: *const c_void, len: size_t, flags: c_int, address: *const sockaddr, address_len: socklen_t) -> ssize_t = -1;
-    fn getnameinfo(sa: *const sockaddr, salen: socklen_t, host: *mut c_char, hostlen: socklen_t, serv: *mut c_char, servlen: socklen_t, flags: c_int) -> c_int = EAI_SYSTEM;
-    fn getaddrinfo(node: *const c_char, service: *const c_char, hints: *const addrinfo, res: *mut *mut addrinfo) -> c_int = EAI_SYSTEM;
-    fn if_nameindex() -> *mut if_nameindex = core::ptr::null_mut();
-    fn if_indextoname(index: c_uint, name: *mut c_char) -> *mut c_char = core::ptr::null_mut();
-    fn if_nametoindex(name: *const c_char) -> c_uint = 0;
     fn fork() -> pid_t = -1;
     fn execv(prog: *const c_char, argv: *const *const c_char) -> c_int = -1;
     fn execve(prog: *const c_char, argv: *const *const c_char, envp: *const *const c_char) -> c_int = -1;
@@ -352,15 +196,6 @@ enosys! {
     fn confstr(name: c_int, buf: *mut c_char, len: size_t) -> size_t = 0;
 }
 
-pub unsafe extern "C" fn freeaddrinfo(_res: *mut addrinfo) {}
-pub unsafe extern "C" fn if_freenameindex(_ptr: *mut if_nameindex) {}
-
-pub unsafe extern "C" fn gai_strerror(_code: c_int) -> *const c_char {
-    c"name resolution is unavailable on WASI".as_ptr()
-}
-pub unsafe extern "C" fn hstrerror(_code: c_int) -> *const c_char {
-    c"host lookup is unavailable on WASI".as_ptr()
-}
 
 pub unsafe extern "C" fn sigemptyset(set: *mut sigset_t) -> c_int {
     // SAFETY: the caller passes a writable sigset_t, as for libc's sigemptyset.
@@ -396,7 +231,7 @@ pub unsafe extern "C" fn uname(buf: *mut utsname) -> c_int {
     unsafe {
         copy_c(u.sysname.as_mut_ptr(), 65, c"wasi");
         copy_c(u.nodename.as_mut_ptr(), 65, c"localhost");
-        copy_c(u.release.as_mut_ptr(), 65, c"preview1");
+        copy_c(u.release.as_mut_ptr(), 65, if cfg!(target_env = "p2") { c"preview2" } else { c"preview1" });
         copy_c(u.version.as_mut_ptr(), 65, c"");
         copy_c(u.machine.as_mut_ptr(), 65, c"wasm32");
         copy_c(u.domainname.as_mut_ptr(), 65, c"");

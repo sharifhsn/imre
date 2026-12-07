@@ -1,4 +1,5 @@
 //! Apply Python's lexical class-name mangling before lowering boxed modules.
+#![cfg_attr(all(target_os = "wasi", target_env = "p2"), feature(wasip2))]
 
 /// CPython 3.14.5's pyc magic number followed by CRLF in little-endian wire order.
 pub const PYC_MAGIC_NUMBER_TOKEN: u32 = 3627 | ((b'\r' as u32) << 16) | ((b'\n' as u32) << 24);

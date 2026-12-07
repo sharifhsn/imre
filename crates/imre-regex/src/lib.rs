@@ -639,6 +639,24 @@ pub fn translate_pattern_with_line_mode(
     fixed_pattern(parsed, alphabet == Alphabet::Bytes, multiline)
 }
 
+/// Translate a literal for the ahead-of-time matcher, which has no builder flags.
+/// ASCII ignorecase expands its literals; Unicode ignorecase also needs the engine's fold.
+pub fn translate_literal(
+    pattern: &str,
+    verbose: bool,
+    alphabet: Alphabet,
+    multiline: bool,
+) -> Result<FixedPattern, String> {
+    let ignore_case = alphabet == Alphabet::UnicodeIgnoreCase;
+    // Literal guards skip case folding, so ignorecase keeps the general matcher.
+    let guards = alphabet != Alphabet::Bytes && !alphabet.ignores_case();
+    let mut parsed = regular_pattern(pattern, verbose, alphabet, false, guards, multiline)?;
+    if ignore_case {
+        parsed.source.insert_str(0, "(?i)");
+    }
+    fixed_pattern(parsed, alphabet == Alphabet::Bytes, multiline)
+}
+
 /// Translate a regular Python pattern, preserving its declared capture slots.
 pub fn regular_pattern(
     pattern: &str,

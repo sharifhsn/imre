@@ -2,8 +2,8 @@
 
 use super::*;
 use imre_regex::flags::{
-    ASCII as ASCII_FLAG, MULTILINE as MULTILINE_FLAG, UNICODE as UNICODE_FLAG,
-    VERBOSE as VERBOSE_FLAG,
+    ASCII as ASCII_FLAG, IGNORECASE as IGNORECASE_FLAG, MULTILINE as MULTILINE_FLAG,
+    UNICODE as UNICODE_FLAG, VERBOSE as VERBOSE_FLAG,
 };
 use ruff_python_ast::UnaryOp;
 
@@ -273,7 +273,7 @@ impl Checker<'_> {
             {
                 return self.scoped_builtin_error("re.compile", flags);
             }
-            error(self.source, flags, "fixed regex flags must be literal integers or re.ASCII, re.MULTILINE, re.VERBOSE or re.UNICODE, optionally combined with |")
+            error(self.source, flags, "fixed regex flags must be literal integers or re.ASCII, re.IGNORECASE, re.MULTILINE, re.VERBOSE or re.UNICODE, optionally combined with |")
         })?;
         if bits & ASCII_FLAG != 0 && bits & UNICODE_FLAG != 0 {
             return Err(error(
@@ -305,6 +305,7 @@ impl Checker<'_> {
             Some(Binding::Intrinsic(Intrinsic::RegexUnicode)) => return Some(UNICODE_FLAG),
             Some(Binding::Intrinsic(Intrinsic::RegexMultiline)) => return Some(MULTILINE_FLAG),
             Some(Binding::Intrinsic(Intrinsic::RegexAscii)) => return Some(ASCII_FLAG),
+            Some(Binding::Intrinsic(Intrinsic::RegexIgnoreCase)) => return Some(IGNORECASE_FLAG),
             _ => {}
         }
         match expression {
@@ -323,8 +324,9 @@ impl Checker<'_> {
                     return None;
                 };
                 let bits = value.as_i64()?;
-                (bits & !(ASCII_FLAG | MULTILINE_FLAG | UNICODE_FLAG | VERBOSE_FLAG) == 0)
-                    .then_some(bits)
+                let supported =
+                    ASCII_FLAG | IGNORECASE_FLAG | MULTILINE_FLAG | UNICODE_FLAG | VERBOSE_FLAG;
+                (bits & !supported == 0).then_some(bits)
             }
             _ => None,
         }
@@ -352,16 +354,18 @@ impl Checker<'_> {
         let ascii = flags & ASCII_FLAG != 0;
         let verbose = flags & VERBOSE_FLAG != 0;
         let multiline = flags & MULTILINE_FLAG != 0;
+        let ignore_case = flags & IGNORECASE_FLAG != 0;
         let (spelling, literal, alphabet, ty) = match pattern {
             ast::Expr::StringLiteral(literal) => {
                 check_string(literal, self.source)?;
                 (
                     std::borrow::Cow::Borrowed(literal.value.to_str()),
                     unpacking::string(literal.value.to_str()),
-                    if ascii {
-                        imre_regex::Alphabet::Ascii
-                    } else {
-                        imre_regex::Alphabet::Unicode
+                    match (ascii, ignore_case) {
+                        (false, false) => imre_regex::Alphabet::Unicode,
+                        (false, true) => imre_regex::Alphabet::UnicodeIgnoreCase,
+                        (true, false) => imre_regex::Alphabet::Ascii,
+                        (true, true) => imre_regex::Alphabet::AsciiIgnoreCase,
                     },
                     Type::RegexPattern,
                 )
@@ -373,6 +377,9 @@ impl Checker<'_> {
                         pattern,
                         "cannot use UNICODE flag with a bytes pattern",
                     ));
+                }
+                if ignore_case {
+                    return Err(self.scoped_builtin_error("re.compile", pattern));
                 }
                 let bytes = literal.value.bytes().collect::<Vec<_>>();
                 (
@@ -394,14 +401,7 @@ impl Checker<'_> {
             }
         };
         let bytes_pattern = ty == Type::RegexBytesPattern;
-        let parsed = imre_regex::translate_pattern_with_line_mode(
-            &spelling,
-            verbose,
-            alphabet,
-            false,
-            !bytes_pattern,
-            multiline,
-        )
+        let parsed = imre_regex::translate_literal(&spelling, verbose, alphabet, multiline)
         .map_err(|message| {
             if message == crate::fixed_regex::NEEDS_CLASS_WARNING {
                 return self.object_builtin_error("regex class warning", pattern);
@@ -667,7 +667,7 @@ impl Checker<'_> {
                         "a runtime MULTILINE search requires a compiled pattern",
                     ));
                 }
-                if flags & ASCII_FLAG != 0 {
+                if flags & (ASCII_FLAG | IGNORECASE_FLAG) != 0 {
                     return Err(self.scoped_builtin_error(
                         if anchored { "re.match" } else { "re.search" },
                         call,

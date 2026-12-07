@@ -14,6 +14,7 @@ mod closed_stdio;
 mod python_command;
 #[cfg(unix)]
 mod run_program;
+mod wasi_support;
 mod wheel;
 
 use build_output::BuildOutput;
@@ -418,6 +419,7 @@ fn run() -> Result<ExitCode, String> {
                 native_lld,
                 bundled.as_ref().map(|tools| tools.clang.as_path()),
             )?;
+            warn_unsupported(target_os, target.as_deref(), sources, &options);
             build_cache::materialize(&file, &output).map_err(|e| e.to_string())?;
             build_cache::trace("hit");
             progress.cached(label);
@@ -467,6 +469,10 @@ fn run() -> Result<ExitCode, String> {
             runtime.display()
         ));
     }
+    if target_os == "wasi" && !extension_archives.is_empty() {
+        return Err("CPython-style extension modules are not supported on WASI".into());
+    }
+    warn_unsupported(target_os, target.as_deref(), &sources, &options);
     let (library_manifests, native_libraries) =
         extension_libraries(&extension_archives, &mut sources)?;
     // A wheel's -l flags may use implicit linker search directories beyond the
@@ -936,6 +942,36 @@ fn wasi_entry<'a>(ir: &'a str, target_os: &str) -> std::borrow::Cow<'a, str> {
             1,
         )
         .into()
+}
+
+/// On WASI, warns about each use the program's own sources make of an API
+/// that cannot work there (`wasi_support::UNSUPPORTED`). The build goes on.
+fn warn_unsupported(
+    target_os: &str,
+    target: Option<&OsStr>,
+    sources: &imre_compiler::SourceInputs,
+    options: &imre_compiler::CompileOptions,
+) {
+    if target_os != "wasi" {
+        return;
+    }
+    let target = target.map_or("WASI".into(), OsStr::to_string_lossy);
+    for (path, identity, _) in &sources.files {
+        // Bundled stdlib sources are the runtime's own concern.
+        if options
+            .stdlib_dir
+            .as_ref()
+            .is_some_and(|dir| identity.starts_with(dir) || path.starts_with(dir))
+        {
+            continue;
+        }
+        let Ok(source) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for warning in wasi_support::warnings(path, &source, &target) {
+            eprintln!("{warning}");
+        }
+    }
 }
 
 fn target_os(target: Option<&OsStr>) -> &'static str {

@@ -92,43 +92,46 @@ pub(crate) fn package(
     for dir in [&runtime_source, &bundle] {
         fs::create_dir(dir).map_err(|error| error.to_string())?;
     }
-    for (file, text) in RUNTIME {
-        if features.includes_file(file) {
-            fs::write(runtime_source.join(file), text).map_err(|error| error.to_string())?;
+    let dotnet = std::env::var_os("DOTNET").unwrap_or_else(|| "dotnet".into());
+    let props = features.features_props_xml();
+    let cached = runtime_cache_path(&dotnet, features, &props);
+    if let Some(dll) = cached.as_deref().filter(|dll| dll.is_file()) {
+        fs::copy(dll, bundle.join("Imre.Managed.dll")).map_err(|error| error.to_string())?;
+    } else {
+        for (file, text) in RUNTIME {
+            if features.includes_file(file) {
+                fs::write(runtime_source.join(file), text).map_err(|error| error.to_string())?;
+            }
+        }
+        fs::write(runtime_source.join("Features.props"), &props)
+            .map_err(|error| error.to_string())?;
+        let build = Command::new(&dotnet)
+            .args([
+                "build",
+                "--configuration",
+                "Release",
+                "--disable-build-servers",
+            ])
+            .arg(runtime_source.join("Imre.Managed.csproj"))
+            .arg("--output")
+            .arg(&runtime_output)
+            .output()
+            .map_err(|error| format!("could not start the .NET 11 SDK: {error}"))?;
+        if !build.status.success() {
+            return Err(format!(
+                ".NET runtime build failed ({}):\n{}{}",
+                build.status,
+                String::from_utf8_lossy(&build.stdout),
+                String::from_utf8_lossy(&build.stderr)
+            ));
+        }
+        let built = runtime_output.join("Imre.Managed.dll");
+        fs::copy(&built, bundle.join("Imre.Managed.dll")).map_err(|error| error.to_string())?;
+        if let Some(dll) = cached.as_deref() {
+            // Best effort: a failed cache write only costs the next build a runtime compile.
+            let _ = publish_cached_runtime(&built, dll);
         }
     }
-    fs::write(
-        runtime_source.join("Features.props"),
-        features.features_props_xml(),
-    )
-    .map_err(|error| error.to_string())?;
-
-    let dotnet = std::env::var_os("DOTNET").unwrap_or_else(|| "dotnet".into());
-    let build = Command::new(&dotnet)
-        .args([
-            "build",
-            "--configuration",
-            "Release",
-            "--disable-build-servers",
-        ])
-        .arg(runtime_source.join("Imre.Managed.csproj"))
-        .arg("--output")
-        .arg(&runtime_output)
-        .output()
-        .map_err(|error| format!("could not start the .NET 11 SDK: {error}"))?;
-    if !build.status.success() {
-        return Err(format!(
-            ".NET runtime build failed ({}):\n{}{}",
-            build.status,
-            String::from_utf8_lossy(&build.stdout),
-            String::from_utf8_lossy(&build.stderr)
-        ));
-    }
-    fs::copy(
-        runtime_output.join("Imre.Managed.dll"),
-        bundle.join("Imre.Managed.dll"),
-    )
-    .map_err(|error| error.to_string())?;
     fs::write(bundle.join(format!("{name}.dll")), image).map_err(|error| error.to_string())?;
     fs::write(bundle.join(format!("{name}.runtimeconfig.json")), CONFIG)
         .map_err(|error| error.to_string())?;
@@ -180,4 +183,87 @@ fn publish_native(dotnet: &OsStr, stage: &Path, bundle: &Path, name: &str) -> Re
     fs::copy(output.join(&executable), bundle.join(&executable))
         .map_err(|error| format!("could not package {executable}: {error}"))?;
     Ok(())
+}
+
+/// Location of the compiled `Imre.Managed.dll` for this runtime source, feature set and SDK.
+///
+/// The runtime is part of the toolchain, like the native backend's runtime archive: compiling it
+/// once per feature set keeps MSBuild and Roslyn off the per-program path.
+fn runtime_cache_path(
+    dotnet: &OsStr,
+    features: imre_compiler::managed_graph::ManagedRuntimeFeatures,
+    props: &str,
+) -> Option<std::path::PathBuf> {
+    if std::env::var_os("IMRE_NO_DOTNET_RUNTIME_CACHE").is_some() {
+        return None;
+    }
+    let base = std::env::var_os("IMRE_CACHE_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_CACHE_HOME").map(|v| Path::new(&v).join("imre")))
+        .or_else(|| std::env::var_os("HOME").map(|v| Path::new(&v).join(".cache/imre")))?;
+    if !base.is_absolute() {
+        return None;
+    }
+    let mut key = blake3::Hasher::new();
+    key.update(b"imre-dotnet-runtime-v1\0");
+    // Identify the SDK by the resolved host binary and its modification stamp.
+    let host = which_dotnet(dotnet)?;
+    let meta = fs::metadata(&host).ok()?;
+    key.update(host.as_os_str().as_encoded_bytes());
+    key.update(&meta.len().to_le_bytes());
+    if let Ok(modified) = meta.modified()
+        && let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH)
+    {
+        key.update(&since.as_nanos().to_le_bytes());
+    }
+    key.update(props.as_bytes());
+    for (file, text) in RUNTIME {
+        if features.includes_file(file) {
+            key.update(file.as_bytes());
+            key.update(b"\0");
+            key.update(&(text.len() as u64).to_le_bytes());
+            key.update(text.as_bytes());
+        }
+    }
+    let hex = key.finalize().to_hex();
+    Some(
+        base.join("v1")
+            .join("dotnet-runtime")
+            .join(hex.as_str())
+            .join("Imre.Managed.dll"),
+    )
+}
+
+fn which_dotnet(dotnet: &OsStr) -> Option<std::path::PathBuf> {
+    let path = Path::new(dotnet);
+    if path.components().count() > 1 {
+        return path.canonicalize().ok();
+    }
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(path))
+            .find(|candidate| candidate.is_file())
+            .and_then(|found| found.canonicalize().ok())
+    })
+}
+
+fn publish_cached_runtime(built: &Path, dll: &Path) -> std::io::Result<()> {
+    let dir = dll.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let parent = dir.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(parent)?;
+    let stage = tempfile::tempdir_in(parent)?;
+    fs::copy(built, stage.path().join("Imre.Managed.dll"))?;
+    // Another build may have published the same key first; either copy is equivalent.
+    match fs::rename(stage.keep(), dir) {
+        Ok(()) => Ok(()),
+        Err(_) if dll.is_file() => Ok(()),
+        Err(error) => Err(error),
+    }
 }

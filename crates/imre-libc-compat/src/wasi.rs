@@ -339,6 +339,7 @@ enosys! {
     fn setegid(gid: gid_t) -> c_int = -1;
     fn setregid(rgid: gid_t, egid: gid_t) -> c_int = -1;
     fn setgroups(n: size_t, groups: *const gid_t) -> c_int = -1;
+    fn getgroups(max: c_int, groups: *mut gid_t) -> c_int = -1;
     fn chown(path: *const c_char, uid: uid_t, gid: gid_t) -> c_int = -1;
     fn lchown(path: *const c_char, uid: uid_t, gid: gid_t) -> c_int = -1;
     fn fchown(fd: c_int, uid: uid_t, gid: gid_t) -> c_int = -1;
@@ -365,27 +366,6 @@ pub unsafe extern "C" fn sigemptyset(set: *mut sigset_t) -> c_int {
     // SAFETY: the caller passes a writable sigset_t, as for libc's sigemptyset.
     unsafe { *set = 0 };
     0
-}
-
-/// A WASI process has one implicit identity.
-pub extern "C" fn getuid() -> uid_t {
-    0
-}
-pub extern "C" fn geteuid() -> uid_t {
-    0
-}
-pub extern "C" fn getgid() -> gid_t {
-    0
-}
-pub extern "C" fn getegid() -> gid_t {
-    0
-}
-pub unsafe extern "C" fn getgroups(_max: c_int, _groups: *mut gid_t) -> c_int {
-    0
-}
-/// WASI has no permission bits to mask; report the conventional default.
-pub extern "C" fn umask(_mask: mode_t) -> mode_t {
-    0o022
 }
 
 unsafe fn copy_c(dst: *mut c_char, len: usize, src: &core::ffi::CStr) -> bool {

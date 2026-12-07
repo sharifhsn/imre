@@ -63,14 +63,21 @@ fn result_id(raw: u64, max: u64) -> Int {
 
 macro_rules! getter {
     ($name:ident, $sys:ident, $id:ty) => {
-        pub(crate) fn $sys() -> Int {
+        /// WASI has no users or groups, so the getter raises OSError(ENOSYS)
+        /// there rather than report an identity a program could act on.
+        pub(crate) fn $sys() -> Result<Int> {
+            #[cfg(target_os = "wasi")]
+            return Err(super::errno_error(std::io::Error::from_raw_os_error(
+                libc::ENOSYS,
+            )));
             // SAFETY: POSIX identity getters take no arguments and cannot fail.
-            result_id(unsafe { libc::$sys() } as u64, <$id>::MAX as u64)
+            #[cfg(not(target_os = "wasi"))]
+            Ok(result_id(unsafe { libc::$sys() } as u64, <$id>::MAX as u64))
         }
 
         #[unsafe(no_mangle)]
         pub extern "C" fn $name() -> Word {
-            $sys().into_raw()
+            finish($sys().map(Int::into_raw), 0)
         }
     };
 }

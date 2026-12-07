@@ -552,7 +552,7 @@ macro_rules! info_integer {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name(info:*const Object)->Word{
             // SAFETY: every getter receives a rooted ZipInfo and copies its numeric field.
-            Int::from_usize(unsafe{object(info)}.zip_info().$field as usize).into_raw()
+            Int::from_u64(u64::from(unsafe{object(info)}.zip_info().$field)).into_raw()
         }
     };
 }

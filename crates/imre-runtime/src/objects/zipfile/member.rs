@@ -238,7 +238,7 @@ impl Member {
         let request = (n - pending)
             .max(self.min_read)
             .min(limit)
-            .min(self.packed_left as usize);
+            .min(usize::try_from(self.packed_left).unwrap_or(usize::MAX));
         self.packed
             .try_reserve(request)
             .map_err(|_| Error::allocation())?;
@@ -351,7 +351,10 @@ impl Member {
             } else if let Decoder::Zstandard(stream) = &mut self.decoder {
                 // ZipExtFile decodes the entire compressed input chunk before
                 // returning a small read, including its EOF and CRC effects.
-                let decoded = stream.decompress(&self.packed, self.left as usize);
+                let decoded = stream.decompress(
+                    &self.packed,
+                    usize::try_from(self.left).unwrap_or(usize::MAX),
+                );
                 self.packed.clear();
                 self.buffer = decoded?;
                 // A member can declare a smaller size than its frame expands
@@ -366,7 +369,8 @@ impl Member {
                 self.packed_pos = 0;
                 self.eof = self.packed_left == 0;
             }
-            self.buffer.truncate(self.left as usize);
+            self.buffer
+                .truncate(usize::try_from(self.left).unwrap_or(usize::MAX));
             self.left -= self.buffer.len() as u64;
             self.eof |= self.left == 0;
             if let Some(crc) = &mut self.crc {
@@ -393,7 +397,9 @@ impl Member {
         let mut output = [0; 256];
         let result = (|| {
             while at < self.packed_at {
-                let n = input.len().min((self.packed_at - at) as usize);
+                let n = input
+                    .len()
+                    .min(usize::try_from(self.packed_at - at).unwrap_or(usize::MAX));
                 let read = self.source.read(at, &mut input[..n]).ok()?;
                 if read == 0 {
                     return None;

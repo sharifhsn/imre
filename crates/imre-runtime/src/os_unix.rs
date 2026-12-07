@@ -1,10 +1,13 @@
 //! `std::os::unix` for the runtime.
 //!
 //! Unix targets re-export std. On WASI the same paths offer the extension
-//! traits the runtime uses, built on `std::os::wasi`. Values WASI does not
-//! model are synthesized the way CPython's WASI build reports them: uid and
-//! gid 0, permission bits derived from the read-only flag, and mode/flag
-//! setters that are accepted and ignored.
+//! traits the runtime uses, built on `std::os::wasi`. WASI has no owners and
+//! no permission bits. `stat` reports what wasi-libc's own `stat` reports:
+//! uid and gid 0, and a mode holding only the file-type bits, with no
+//! permission bits made up. Permission changes are not offered (no
+//! `PermissionsExt`); chmod and chown fail with `ENOSYS`. Creation modes passed
+//! to `mkdir`/`open` are ignored, as wasi-libc's `mkdir` and `open` ignore them,
+//! because failing every `mkdir(path, 0o755)` would break ordinary programs.
 
 #[cfg(unix)]
 pub(crate) use std::os::unix::{ffi, fs};
@@ -93,7 +96,7 @@ pub(crate) mod ffi {
 
 #[cfg(target_os = "wasi")]
 pub(crate) mod fs {
-    use std::fs::{DirBuilder, FileType, Metadata, OpenOptions, Permissions};
+    use std::fs::{DirBuilder, FileType, Metadata, OpenOptions};
     use std::io;
     use std::os::wasi::fs::{FileTypeExt as WasiFileType, MetadataExt as WasiMetadata};
     use std::path::Path;
@@ -115,15 +118,6 @@ pub(crate) mod fs {
             0o140000
         } else {
             0o100000
-        }
-    }
-
-    fn permission_bits(permissions: &Permissions, dir: bool) -> u32 {
-        let base = if dir { 0o755 } else { 0o644 };
-        if permissions.readonly() {
-            base & !0o222
-        } else {
-            base
         }
     }
 
@@ -170,8 +164,9 @@ pub(crate) mod fs {
         fn ino(&self) -> u64 {
             WasiMetadata::ino(self)
         }
+        /// File-type bits only: WASI has no permission bits.
         fn mode(&self) -> u32 {
-            type_bits(self.file_type()) | permission_bits(&self.permissions(), self.is_dir())
+            type_bits(self.file_type())
         }
         fn nlink(&self) -> u64 {
             WasiMetadata::nlink(self)
@@ -214,31 +209,6 @@ pub(crate) mod fs {
         }
     }
 
-    pub(crate) trait PermissionsExt {
-        fn mode(&self) -> u32;
-        fn set_mode(&mut self, mode: u32);
-        fn from_mode(mode: u32) -> Self;
-    }
-
-    impl PermissionsExt for Permissions {
-        fn mode(&self) -> u32 {
-            permission_bits(self, false)
-        }
-        fn set_mode(&mut self, mode: u32) {
-            self.set_readonly(mode & 0o222 == 0);
-        }
-        fn from_mode(mode: u32) -> Self {
-            // Permissions has no public constructor; take a writable value
-            // from the root directory and set its read-only flag.
-            let mut permissions = std::fs::metadata("/")
-                .or_else(|_| std::fs::metadata("."))
-                .map(|metadata| metadata.permissions())
-                .expect("a preopened directory");
-            permissions.set_readonly(mode & 0o222 == 0);
-            permissions
-        }
-    }
-
     pub(crate) trait FileTypeExt {
         fn is_block_device(&self) -> bool;
         fn is_char_device(&self) -> bool;
@@ -262,7 +232,8 @@ pub(crate) mod fs {
         }
     }
 
-    /// WASI has no permission bits at creation; the mode is ignored.
+    /// WASI has no permission bits at creation; the mode is ignored, as
+    /// wasi-libc's `mkdir` ignores it.
     pub(crate) trait DirBuilderExt {
         fn mode(&mut self, mode: u32) -> &mut Self;
     }
@@ -273,7 +244,11 @@ pub(crate) mod fs {
         }
     }
 
-    /// Creation modes and raw open flags are ignored on WASI.
+    /// The creation mode is ignored on WASI, as wasi-libc's `open` ignores it.
+    /// Of the raw open flags only `O_NOFOLLOW` is accepted, and only because
+    /// every runtime caller pairs it with `create_new`: an exclusive create
+    /// fails on an existing symlink, so no symlink is followed either way.
+    /// Any other flag is a runtime bug on WASI.
     pub(crate) trait OpenOptionsExt {
         fn mode(&mut self, mode: u32) -> &mut Self;
         fn custom_flags(&mut self, flags: i32) -> &mut Self;
@@ -283,7 +258,12 @@ pub(crate) mod fs {
         fn mode(&mut self, _mode: u32) -> &mut Self {
             self
         }
-        fn custom_flags(&mut self, _flags: i32) -> &mut Self {
+        fn custom_flags(&mut self, flags: i32) -> &mut Self {
+            assert_eq!(
+                flags & !libc::O_NOFOLLOW,
+                0,
+                "open flags with no WASI meaning"
+            );
             self
         }
     }

@@ -15,7 +15,7 @@ name=$(basename "$source" .py)
 profile=${IMRE_WASM_PROFILE:-release}
 profile_flag=$([ "$profile" = release ] && echo --release || true)
 "$CARGO" build --release -p imre-compiler
-"$CARGO" build $profile_flag -p imre-runtime --target wasm32-wasip1
+"$CARGO" +"$WASI_TOOLCHAIN" build $profile_flag -p imre-runtime --target wasm32-wasip1
 runtime=$CARGO_TARGET_DIR/wasm32-wasip1/$profile/libimre_runtime.a
 
 # The compiler emits target-independent IR; the wasi-sdk clang compiles it

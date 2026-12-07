@@ -9,6 +9,8 @@ export CARGO=${CARGO:-/home/lain/.local/bin/cargo}
 # Aster budget (AGENTS.md): at most two compiler jobs; target dir under /home.
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$(dirname "${BASH_SOURCE[0]}")/../target}
-# The WASI runtime uses std's unstable `wasi_ext` (Metadata dev/ino/nlink); the
-# pinned stable toolchain accepts it only with RUSTC_BOOTSTRAP. Native unaffected.
-export RUSTC_BOOTSTRAP=1
+# The wasm32-wasip1 runtime requires nightly Rust: it uses std's unstable
+# `wasi_ext` (Metadata dev/ino/nlink). Scripts pass +$WASI_TOOLCHAIN to cargo for
+# every wasm32 build; native builds (the compiler) stay on the stable toolchain.
+# Install: rustup toolchain install nightly-2026-12-01 --profile minimal --target wasm32-wasip1
+export WASI_TOOLCHAIN=${WASI_TOOLCHAIN:-nightly-2026-12-01}

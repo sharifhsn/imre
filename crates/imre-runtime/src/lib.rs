@@ -35,6 +35,9 @@
 #![cfg_attr(target_os = "wasi", feature(wasi_ext))]
 
 mod dynamic;
+// CPython-style extensions keep tagged ints in pointer-sized handles, and
+// WASI cannot load native extensions; the driver refuses them for WASI.
+#[cfg(not(target_os = "wasi"))]
 mod extensions;
 mod fault_handler;
 mod fiber;
@@ -128,6 +131,15 @@ const _: () =
 impl Int {
     fn from_usize(value: usize) -> Self {
         if value <= MAX_SMALL as usize {
+            Self(((value as Word) << 1) | 1)
+        } else {
+            Self::new(BigInt::from(value))
+        }
+    }
+
+    /// File sizes and offsets are 64-bit on every target, WASI's included.
+    fn from_u64(value: u64) -> Self {
+        if value <= MAX_SMALL as u64 {
             Self(((value as Word) << 1) | 1)
         } else {
             Self::new(BigInt::from(value))

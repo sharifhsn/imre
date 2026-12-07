@@ -4,7 +4,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 . wasm/env.sh
 out=${1:-wasm/last-check.txt}
-"$CARGO" check -p imre-runtime --target wasm32-wasip1 --message-format=short >"$out" 2>&1
+"$CARGO" +"$WASI_TOOLCHAIN" check -p imre-runtime --target wasm32-wasip1 --message-format=short >"$out" 2>&1
 status=$?
 echo "exit=$status errors=$(grep -c '^crates.*: error' "$out") (log: $out)"
 exit $status

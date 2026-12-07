@@ -946,7 +946,8 @@ pub(crate) fn pipe(flags: libc::c_int) -> Result<[i32; 2]> {
         }
     };
     checked(result)?;
-    #[cfg(not(target_os = "linux"))]
+    // WASI has no exec, so O_CLOEXEC is 0 there and there is nothing to set.
+    #[cfg(not(any(target_os = "linux", target_os = "wasi")))]
     if flags & libc::O_CLOEXEC != 0
         && let Err(error) = set_cloexec(fds[0]).and_then(|()| set_cloexec(fds[1]))
     {

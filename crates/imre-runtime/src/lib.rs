@@ -79,7 +79,19 @@ use std::sync::{LazyLock, Mutex, Once, OnceLock};
 
 const MIN_SMALL: i64 = -(1_i64 << 62);
 const MAX_SMALL: i64 = (1_i64 << 62) - 1;
-const _: () = assert!(size_of::<usize>() == 8 && align_of::<BigInt>() >= 2);
+/// One tagged runtime word: an inline small integer or a tagged pointer.
+///
+/// Generated code passes every handle, length and index as LLVM `i64`, so the
+/// word stays 64 bits on every target. 64-bit hosts use `usize`, which keeps
+/// their code unchanged; 32-bit targets such as `wasm32-wasip1` use `u64` and
+/// zero-extend pointers into it. Allocation alignment of at least 8 keeps the
+/// low tag bits free either way.
+#[cfg(target_pointer_width = "64")]
+pub(crate) type Word = usize;
+#[cfg(target_pointer_width = "32")]
+pub(crate) type Word = u64;
+
+const _: () = assert!(size_of::<Word>() == 8 && align_of::<BigInt>() >= 2);
 
 /// Lists use nonzero elements at least eight bytes wide, and a Vec allocation
 /// cannot exceed `isize::MAX` bytes. The compiler shares this inclusive bound
@@ -88,7 +100,7 @@ pub const MAX_LIST_LEN: usize = (isize::MAX as usize) / 8;
 
 /// Owns exactly one integer reference; small integers require no allocation.
 #[repr(transparent)]
-struct Int(usize);
+struct Int(Word);
 
 /// Standalone immutable digits leave bit three free for a packed prefix slot.
 #[repr(C, align(16))]

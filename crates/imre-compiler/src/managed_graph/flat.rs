@@ -210,7 +210,8 @@ pub(super) fn analyze(module: &Module, record_eligible: &[bool]) -> Vec<bool> {
             }
         }
     }
-    typed
+    // A class whose lists never appear needs no container.
+    typed.iter().zip(&seen).map(|(&t, &s)| t && s).collect()
 }
 
 /// Types that hold a carried list other than directly (or via outer lists, unless
@@ -254,5 +255,264 @@ fn find_nested(
     inner.extend(types.len_tuple_fields(ty).unwrap_or_default());
     for t in inner {
         find_nested(module, t, seen, reject);
+    }
+}
+
+/// Record classes that become CLR value types (`struct`), indexed by class id.
+///
+/// A struct copy is indistinguishable from a shared reference when no field of `C` is
+/// ever written after construction and no operation can observe identity. So `C` must
+/// already have a typed list, be built only through one field-storing initializer (lowered
+/// to direct field stores, never called), never have a field written elsewhere, and its
+/// values may only be read through fields, stored in typed lists, or moved between slots
+/// of exactly type `C`: never compared, hashed, printed, tested for truth, boxed into an
+/// `object`, optional, tuple, dict or field, returned, or passed to an export.
+pub(super) fn struct_classes(module: &Module, typed_list: &[bool], public: &[bool]) -> Vec<bool> {
+    let classes = module.class_fields.len();
+    let mut ok: Vec<bool> = (0..classes)
+        .map(|c| typed_list.get(c).copied().unwrap_or(false))
+        .collect();
+    let mut reasons: Vec<Option<String>> = vec![None; classes];
+    let mut reject = |ok: &mut Vec<bool>, c: usize, why: String| {
+        if ok.get(c).copied().unwrap_or(false) {
+            ok[c] = false;
+            reasons[c] = Some(why);
+        }
+    };
+    let functions: Vec<&Function> = module.functions.iter().chain([&module.entry]).collect();
+    // The one initializer per class, which must store each parameter into its field.
+    let mut initializer: Vec<Option<usize>> = vec![None; classes];
+    for function in &functions {
+        ir::walk_expressions(&function.body, &mut |e| {
+            if let (Type::Class(c), ExprKind::Construct { initializer: init, args }) = (e.ty, &e.kind)
+                && c < classes
+            {
+                match initializer[c] {
+                    None if field_initializer(module, c, *init, args) => initializer[c] = Some(*init),
+                    Some(prev) if prev == *init && field_initializer(module, c, *init, args) => {}
+                    _ => reject(&mut ok, c, "constructor shape".to_owned()),
+                }
+            }
+        });
+    }
+    let inits: HashSet<usize> = initializer.iter().flatten().copied().collect();
+    for (index, &function) in functions.iter().enumerate() {
+        if let Type::Class(c) = function.returns {
+            reject(&mut ok, c, format!("f{index}: returned"));
+        }
+        if public.get(index).copied().unwrap_or(true) {
+            for &slot in &function.params {
+                if let Some(Type::Class(c)) = function.locals.get(slot) {
+                    reject(&mut ok, *c, format!("f{index}: public parameter"));
+                }
+            }
+        }
+        // A local that is never read cannot expose a value; every producer of a `C` value
+        // is itself checked below, so `C` can only reach a read local through it.
+        let mut read = vec![false; function.locals.len()];
+        ir::walk_expressions(&function.body, &mut |e| {
+            if let ExprKind::Local(slot) = e.kind
+                && let Some(flag) = read.get_mut(slot)
+            {
+                *flag = true;
+            }
+        });
+        for (slot, &ty) in function.locals.iter().enumerate() {
+            if !read[slot] && !function.params.contains(&slot) {
+                continue;
+            }
+            nested_class_reject(module, ty, &mut |c| {
+                reject(&mut ok, c, format!("f{index}: local {slot} type {ty:?} holds it"))
+            });
+        }
+        if inits.contains(&index) {
+            // Never called: `Construct` stores the fields directly.
+            continue;
+        }
+        let ctx = Ctx { module, function };
+        let mut slots: Vec<(&Expr, Option<Type>)> = Vec::new();
+        ir::walk_nodes(&function.body, &mut |node, parent| match node {
+            Node::Statement(statement) => {
+                match statement {
+                    Statement::Assign(slot, e) => slots.push((e, ctx.local(*slot))),
+                    Statement::Expr(e) => slots.push((e, None)),
+                    Statement::SetField(object, ..) | Statement::AugmentField(object, ..) => {
+                        if let Type::Class(c) = object.ty {
+                            reject(&mut ok, c, format!("f{index}: field written"));
+                        }
+                    }
+                    Statement::Move(a, b) => {
+                        if let (Some(ta), Some(tb)) = (ctx.local(*a), ctx.local(*b))
+                            && ta != tb
+                        {
+                            for t in [ta, tb] {
+                                if let Type::Class(c) = t {
+                                    reject(&mut ok, c, format!("f{index}: move between types"));
+                                }
+                            }
+                        }
+                    }
+                    Statement::IterNext { key, value, .. } => {
+                        for slot in [Some(*key), *value].into_iter().flatten() {
+                            if let Some(Type::Class(c)) = ctx.local(slot) {
+                                reject(&mut ok, c, format!("f{index}: iteration target"));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Node::Expression(expression) => {
+                match &expression.kind {
+                    ExprKind::Call(callee, _) | ExprKind::Callable { function: callee, .. }
+                        if inits.contains(callee) =>
+                    {
+                        for (c, init) in initializer.iter().enumerate() {
+                            if *init == Some(*callee) {
+                                reject(&mut ok, c, format!("f{index}: initializer called"));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let Type::Class(c) = expression.ty else { return };
+                let allowed = match parent {
+                    Some(p) => match &p.kind {
+                        ExprKind::Field(object, _) => std::ptr::eq(&**object, expression),
+                        ExprKind::Conditional(cond, ..) => {
+                            !std::ptr::eq(&**cond, expression) && p.ty == expression.ty
+                        }
+                        ExprKind::Unary(..) | ExprKind::Callable { .. } => false,
+                        ExprKind::Call(callee, _) if inits.contains(callee) => false,
+                        ExprKind::Builtin(Builtin::Append, args) => {
+                            args.get(1).is_some_and(|a| std::ptr::eq(a, expression))
+                                && args.first().and_then(|l| module.types.element(l.ty))
+                                    == Some(expression.ty)
+                        }
+                        ExprKind::Builtin(Builtin::RegisteredLocation(..), _) => p.ty == expression.ty,
+                        ExprKind::Builtin(..) => false,
+                        _ => ctx.allowed_under(p, expression),
+                    },
+                    None => slots
+                        .iter()
+                        .rev()
+                        .find(|(e, _)| std::ptr::eq(*e, expression))
+                        .is_some_and(|(_, slot)| slot.is_none_or(|t| t == expression.ty)),
+                };
+                if !allowed {
+                    let site = match parent.map(|p| &p.kind) {
+                        Some(ExprKind::Builtin(b, _)) => {
+                            format!("builtin {:?}", std::mem::discriminant(b))
+                        }
+                        Some(other) => format!("operand of {:?}", std::mem::discriminant(other)),
+                        None => "statement operand".to_owned(),
+                    };
+                    reject(&mut ok, c, format!("f{index}: {site}"));
+                }
+            }
+        });
+    }
+    for c in 0..classes {
+        for &ty in &module.class_fields[c] {
+            if let Type::Class(cc) = ty {
+                reject(&mut ok, cc, format!("field of class {c}"));
+            }
+            nested_class_reject(module, ty, &mut |cc| reject(&mut ok, cc, format!("nested in a field of class {c}")));
+        }
+    }
+    for &ty in &module.globals {
+        if let Type::Class(c) = ty {
+            reject(&mut ok, c, "global".to_owned());
+        }
+        nested_class_reject(module, ty, &mut |c| reject(&mut ok, c, "nested in a global".to_owned()));
+    }
+    for c in 0..classes {
+        if initializer[c].is_none() {
+            reject(&mut ok, c, "never constructed".to_owned());
+        }
+        if module.class_metadata.get(c).is_none_or(|m| m.fields.is_empty()) {
+            reject(&mut ok, c, "no fields".to_owned());
+        }
+    }
+    if std::env::var_os("IMRE_FLAT_STATS").is_some_and(|v| !v.is_empty() && v != "0") {
+        for c in 0..classes {
+            let name = module.class_metadata.get(c).map_or("?", |m| m.qualified_name.as_str());
+            match &reasons[c] {
+                None if ok[c] => eprintln!("imre flat: class {c} {name}: struct"),
+                None => {}
+                Some(why) => eprintln!("imre flat: class {c} {name}: reference ({why})"),
+            }
+        }
+    }
+    ok
+}
+
+/// `initializer(self, p0, .., pn)` whose body stores `p_k` into field `k`, in order, called
+/// with source-ordered arguments.
+fn field_initializer(module: &Module, class: usize, initializer: usize, args: &ir::CallArgs) -> bool {
+    let Some(function) = module.functions.get(initializer) else { return false };
+    let Some((receiver, params)) = function.params.split_first() else { return false };
+    let fields = &module.class_fields[class];
+    let stores: Vec<&Statement> = function
+        .body
+        .iter()
+        .filter(|s| !matches!(s, Statement::Position(..)))
+        .collect();
+    let (stores, tail) = stores.split_at(stores.len().min(fields.len()));
+    if fields.is_empty()
+        || params.len() != fields.len()
+        || stores.len() != fields.len()
+        || args.order.iter().copied().ne(0..fields.len())
+        || !tail.iter().all(|s| matches!(s, Statement::Return(e) if matches!(e.kind, ExprKind::None)))
+    {
+        return false;
+    }
+    stores.iter().zip(fields).enumerate().all(|(k, (statement, &ty))| {
+        matches!(statement, Statement::SetField(object, index, value)
+            if index.slot() == k
+                && value.ty == ty
+                && args.values[k].ty == ty
+                && function.locals.get(params[k]) == Some(&ty)
+                && matches!(object.kind, ExprKind::Local(slot) if slot == *receiver)
+                && matches!(value.kind, ExprKind::Local(slot) if slot == params[k]))
+    })
+}
+
+/// Reports every class held inside `ty` other than as `ty` itself or as the element
+/// of (outer) lists of it.
+fn nested_class_reject(module: &Module, ty: Type, reject: &mut impl FnMut(usize)) {
+    let mut ty = ty;
+    while let Type::List(_) = ty {
+        match module.types.element(ty) {
+            Some(inner) => ty = inner,
+            None => return,
+        }
+    }
+    if matches!(ty, Type::Class(_)) {
+        return;
+    }
+    let mut seen = HashSet::new();
+    find_class(module, ty, &mut seen, reject);
+}
+
+fn find_class(module: &Module, ty: Type, seen: &mut HashSet<Type>, reject: &mut impl FnMut(usize)) {
+    if !seen.insert(ty) {
+        return;
+    }
+    if let Type::Class(c) = ty {
+        reject(c);
+        return;
+    }
+    let types = &module.types;
+    let mut inner: Vec<Type> = types.members(ty).unwrap_or_default();
+    inner.extend(types.payload(ty));
+    inner.extend(types.element(ty));
+    if let Some((k, v)) = types.mapping(ty) {
+        inner.extend([k, v]);
+    }
+    inner.extend(types.fields(ty).unwrap_or_default());
+    inner.extend(types.len_tuple_fields(ty).unwrap_or_default());
+    for t in inner {
+        find_class(module, t, seen, reject);
     }
 }

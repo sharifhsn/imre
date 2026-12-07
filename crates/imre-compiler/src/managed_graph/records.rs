@@ -3,7 +3,8 @@ use super::*;
 
 pub(super) struct RecordClassInfo {
     pub(super) class_ref: Interned<ClassRef>,
-    pub(super) ctor_ref: Interned<MethodRef>,
+    /// `None` for a value-type record, which `Construct` builds by storing its fields.
+    pub(super) ctor_ref: Option<Interned<MethodRef>>,
     pub(super) fields: Vec<Interned<FieldDesc>>,
     pub(super) field_types: Vec<Type>,
     /// The typed contiguous `list[C]` container, when the program qualifies.
@@ -30,6 +31,7 @@ pub(super) fn emit_record_classes(
     support: Interned<cilly::IString>,
     runtime: Interned<ClassRef>,
     types: ManagedTypes,
+    public: &[bool],
 ) -> Result<Vec<Option<RecordClassInfo>>> {
     let class_count = module.class_fields.len();
     if class_count == 0 {
@@ -68,11 +70,12 @@ pub(super) fn emit_record_classes(
             })
         })
         .collect();
+    let structs = super::flat::struct_classes(module, &typed_list, public);
     let pre_refs: Vec<Option<Interned<ClassRef>>> = (0..class_count)
         .map(|c| {
             if eligible[c] {
                 let name = asm.alloc_string(format!("__imre_rec_{c}"));
-                Some(asm.alloc_class_ref(ClassRef::new(name, None, false, [].into())))
+                Some(asm.alloc_class_ref(ClassRef::new(name, None, structs[c], [].into())))
             } else {
                 None
             }
@@ -120,6 +123,10 @@ pub(super) fn emit_record_classes(
     let box_bool_sig = asm.sig([Type::Bool], OBJ);
     let box_bool_ref = asm.new_methodref(runtime, "Boolean", box_bool_sig, MethodKind::Static, []);
 
+    let value_type_name = asm.alloc_string("System.ValueType");
+    let sys_runtime = asm.alloc_string("System.Runtime");
+    let value_type_cref =
+        asm.alloc_class_ref(ClassRef::new(value_type_name, Some(sys_runtime), false, [].into()));
     let mut out = Vec::with_capacity(class_count);
     for c in 0..class_count {
         let Some(rec_cref) = pre_refs[c] else {
@@ -163,6 +170,33 @@ pub(super) fn emit_record_classes(
         }
 
         let class_name_interned = asm.alloc_string(format!("__imre_rec_{c}"));
+        if structs[c] {
+            asm.class_def(ClassDef::new(
+                class_name_interned,
+                true,
+                0,
+                Some(value_type_cref),
+                def_fields,
+                vec![],
+                Access::Public,
+                None,
+                None,
+                true,
+            ))
+            .map_err(|e| format!("record struct layout error: {e:?}"))?;
+            let list = match list_refs[c] {
+                Some(list_cref) => Some(emit_list_class(asm, list_cref, rec_ty, c)?),
+                None => None,
+            };
+            out.push(Some(RecordClassInfo {
+                class_ref: rec_cref,
+                ctor_ref: None,
+                fields: field_descs,
+                field_types,
+                list,
+            }));
+            continue;
+        }
         let class_def_idx = asm
             .class_def(ClassDef::new(
                 class_name_interned,
@@ -257,7 +291,7 @@ pub(super) fn emit_record_classes(
         };
         out.push(Some(RecordClassInfo {
             class_ref: rec_cref,
-            ctor_ref,
+            ctor_ref: Some(ctor_ref),
             fields: field_descs,
             field_types,
             list,

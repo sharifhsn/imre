@@ -563,8 +563,28 @@ impl<'a> Body<'a> {
                 let ir::Type::Class(c) = v.ty else {
                     return Err("constructor without class type".into());
                 };
-                if let Some(rec) = self.record_classes.get(c).and_then(Option::as_ref) {
-                    let ctor = rec.ctor_ref;
+                if let Some(rec) = self.record_classes.get(c).and_then(Option::as_ref)
+                    && rec.ctor_ref.is_none()
+                {
+                    // A value-type record: the checked initializer only stores its
+                    // source-ordered arguments into the fields, in order.
+                    let rec_ty = Type::ClassRef(rec.class_ref);
+                    let fields = rec.fields.clone();
+                    let field_types = rec.field_types.clone();
+                    let slot = self.slot(rec_ty);
+                    let addr = self.asm.alloc_node(CILNode::LdLocA(slot));
+                    let tpe = self.asm.alloc_type(rec_ty);
+                    let init = self.asm.init_obj(addr, tpe);
+                    self.push(init);
+                    for (k, value) in a.into_iter().enumerate() {
+                        let value = self.value_as(value, field_types[k]);
+                        let addr = self.asm.alloc_node(CILNode::LdLocA(slot));
+                        let store = self.asm.set_field(fields[k], addr, value);
+                        self.push(store);
+                    }
+                    self.temp_value(slot)
+                } else if let Some(rec) = self.record_classes.get(c).and_then(Option::as_ref) {
+                    let ctor = rec.ctor_ref.expect("reference record constructor");
                     let rec_ty = Type::ClassRef(rec.class_ref);
                     let record = self.asm.alloc_node(CILNode::call(ctor, []));
                     let record = self.save_as(record, rec_ty);

@@ -173,7 +173,21 @@ fn emit(
         obj_list,
         string_ref,
     };
-    let record_classes = emit_record_classes(&mut asm, module, support, runtime, types)?;
+    // Entry-module top-level functions are exported with `object` signatures; this
+    // mirrors the export decision in the declaration loop below.
+    let public: Vec<bool> = (0..=module.functions.len())
+        .map(|i| {
+            i == module.functions.len()
+                || fixed.declaration_ranges.get(i).is_some_and(|range| {
+                    owners[i] == graph.entry
+                        && graph.modules[owners[i]].parsed.suite().iter().any(
+                            |s| matches!(s, Stmt::FunctionDef(d) if d.range() == *range),
+                        )
+                })
+        })
+        .collect();
+    let record_classes =
+        emit_record_classes(&mut asm, module, support, runtime, types, &public)?;
     let fields = RuntimeFields::new(&mut asm, runtime, py_int, py_int_list);
     // Globals of unboxed value types (e.g. escape-analysis return slots) get
     // typed static fields, so reads and writes avoid boxing.

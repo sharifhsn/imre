@@ -387,7 +387,15 @@ impl<'a> Body<'a> {
                     let field = rec.fields[slot];
                     let field_ty = rec.field_types[slot];
                     let rec_ty = Type::ClassRef(rec.class_ref);
-                    let object = self.value_as(o, rec_ty);
+                    let object = if rec.ctor_ref.is_none() {
+                        // Only the never-called initializer of a value-type record stores
+                        // fields; it writes a local copy so the method stays verifiable.
+                        let value = self.value_as(o, rec_ty);
+                        let copy = self.save_as(value, rec_ty);
+                        self.asm.alloc_node(CILNode::LdLocA(copy))
+                    } else {
+                        self.value_as(o, rec_ty)
+                    };
                     let val = self.value_as(v, field_ty);
                     let root = self.asm.set_field(field, object, val);
                     self.push(root);

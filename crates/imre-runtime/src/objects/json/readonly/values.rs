@@ -27,8 +27,8 @@ impl View {
             // SAFETY: both objects are rooted lists with JsonValue element storage.
             return unsafe {
                 crate::objects::values::try_equal(
-                    crate::ObjectOwner::as_ptr(left) as usize,
-                    crate::ObjectOwner::as_ptr(right) as usize,
+                    crate::to_word(crate::ObjectOwner::as_ptr(left) as usize),
+                    crate::to_word(crate::ObjectOwner::as_ptr(right) as usize),
                     crate::objects::words::WordKind::new(5),
                 )
             };
@@ -112,7 +112,7 @@ impl View {
             unsafe {
                 crate::objects::values::try_write_repr(
                     output,
-                    crate::ObjectOwner::as_ptr(items) as usize,
+                    crate::to_word(crate::ObjectOwner::as_ptr(items) as usize),
                     crate::objects::words::WordKind::new(5),
                 )
             }

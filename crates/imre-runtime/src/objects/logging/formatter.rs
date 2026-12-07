@@ -1,5 +1,6 @@
 //! Percent, brace and template formatting over the actual fields of native log records.
 use crate::StrOwner;
+use crate::Word;
 use std::sync::LazyLock;
 
 use regex_automata::meta::Regex;
@@ -820,12 +821,12 @@ pub(super) fn format_specifier(value: &OwnedWord, spec: &str, type_name: &str) -
 
 unsafe fn optional_string(word: usize) -> Option<StrOwner> {
     // SAFETY: the caller roots the exact string or passes zero for None.
-    (word != 0).then(|| unsafe { StrOwner::acquire_word(word) })
+    (word != 0).then(|| unsafe { StrOwner::acquire_word(crate::to_word(word)) })
 }
 
 unsafe fn optional_object(word: usize) -> Option<crate::ObjectOwner> {
     // SAFETY: callers supply zero or a rooted native object.
-    (word != 0).then(|| unsafe { crate::ObjectOwner::acquire_word(word) })
+    (word != 0).then(|| unsafe { crate::ObjectOwner::acquire_word(crate::to_word(word)) })
 }
 
 fn word(s: Option<StrOwner>) -> usize {
@@ -846,20 +847,20 @@ fn text(result: Result<String>) -> *const Str {
 /// Nonzero string and mapping inputs have their declared native types and are rooted.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_formatter_new(
-    fmt: usize,
-    date: usize,
+    fmt: Word,
+    date: Word,
     style: *const Str,
     validate: bool,
-    defaults: usize,
+    defaults: Word,
 ) -> *const Object {
     // SAFETY: retain all constructor inputs that may outlive this call.
     let result = unsafe {
         Formatter::new(
-            optional_string(fmt),
-            optional_string(date),
+            optional_string(crate::word_to_usize(fmt)),
+            optional_string(crate::word_to_usize(date)),
             (&*style).as_str(),
             validate,
-            optional_object(defaults),
+            optional_object(crate::word_to_usize(defaults)),
         )
     };
     finish(
@@ -901,9 +902,9 @@ pub unsafe extern "C" fn imre_formatter_text(f: *const Object) -> *const Str {
 /// # Safety
 /// The formatter is rooted; nonzero results have independent string ownership.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_formatter_date(f: *const Object) -> usize {
+pub unsafe extern "C" fn imre_formatter_date(f: *const Object) -> Word {
     // SAFETY: the formatter owns the optional date string.
-    unsafe { with(f, |f| word(f.date.clone())) }
+    unsafe { crate::to_word(with(f, |f| word(f.date.clone()))) }
 }
 /// # Safety
 /// The formatter stays rooted; the returned string has an independent owner.
@@ -915,9 +916,9 @@ pub unsafe extern "C" fn imre_formatter_default_time(f: *const Object) -> *const
 /// # Safety
 /// The formatter is rooted; a nonzero return transfers an owned string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_formatter_default_msec(f: *const Object) -> usize {
+pub unsafe extern "C" fn imre_formatter_default_msec(f: *const Object) -> Word {
     // SAFETY: the formatter owns the optional millisecond format.
-    unsafe { with(f, |f| word(f.default_msec.clone())) }
+    unsafe { crate::to_word(with(f, |f| word(f.default_msec.clone()))) }
 }
 /// # Safety
 /// The formatter is rooted and holds an immutable format during this read.
@@ -953,7 +954,7 @@ pub unsafe extern "C" fn imre_formatter_message(f: *const Object, r: *const Obje
 pub unsafe extern "C" fn imre_formatter_time(
     f: *const Object,
     r: *const Object,
-    date: usize,
+    date: Word,
 ) -> *const Str {
     // SAFETY: all three arguments are borrowed; text owns the result independently.
     text(unsafe {
@@ -974,10 +975,10 @@ pub unsafe extern "C" fn imre_formatter_utc(f: *const Object, utc: bool) {
 /// # Safety
 /// The optional string and formatter are rooted; the formatter takes its own owner.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_formatter_set_date(f: *const Object, date: usize) {
+pub unsafe extern "C" fn imre_formatter_set_date(f: *const Object, date: Word) {
     // SAFETY: acquire the exact input before replacing the old owner.
     unsafe {
-        let date = optional_string(date);
+        let date = optional_string(crate::word_to_usize(date));
         change(f, |f| f.date = date)
     }
 }
@@ -987,17 +988,17 @@ pub unsafe extern "C" fn imre_formatter_set_date(f: *const Object, date: usize) 
 pub unsafe extern "C" fn imre_formatter_set_default_time(f: *const Object, s: *const Str) {
     // SAFETY: acquire the input before replacing the previous reference.
     unsafe {
-        let s = crate::StrOwner::acquire_word(s as usize);
+        let s = crate::StrOwner::acquire_word(crate::to_word(s as usize));
         change(f, |f| f.default_time = s)
     }
 }
 /// # Safety
 /// The formatter and optional exact string are rooted.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_formatter_set_default_msec(f: *const Object, s: usize) {
+pub unsafe extern "C" fn imre_formatter_set_default_msec(f: *const Object, s: Word) {
     // SAFETY: acquire the input before replacing the previous reference.
     unsafe {
-        let s = optional_string(s);
+        let s = optional_string(crate::word_to_usize(s));
         change(f, |f| f.default_msec = s)
     }
 }
@@ -1006,7 +1007,7 @@ pub unsafe extern "C" fn imre_formatter_set_default_msec(f: *const Object, s: us
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_formatter_stack(_f: *const Object, s: *const Str) -> *const Str {
     // SAFETY: acquire the exact string, which the default formatter returns unchanged.
-    StrOwner::into_raw(unsafe { crate::StrOwner::acquire_word(s as usize) })
+    StrOwner::into_raw(unsafe { crate::StrOwner::acquire_word(crate::to_word(s as usize)) })
 }
 
 #[cfg(test)]

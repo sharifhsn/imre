@@ -14,3 +14,9 @@ pub use libc::*;
 mod wasi;
 #[cfg(target_os = "wasi")]
 pub use wasi::*;
+#[cfg(target_os = "wasi")]
+mod wasi_layout;
+#[cfg(target_os = "wasi")]
+pub use wasi_layout::{
+    asctime_r, fstat, fstatat, gmtime_r, localtime_r, lstat, mktime, stat, strftime, timegm, tm,
+};

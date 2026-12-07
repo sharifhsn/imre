@@ -4,13 +4,14 @@ use super::words::WordKind;
 use super::{Bytes, Object, Storage, StorageCell, Str, object, records, values};
 use crate::Int;
 use crate::StrOwner;
+use crate::Word;
 use num_traits::ToPrimitive;
 
 // A tuple may store an optional scalar in its nullable representation. Views
 // expose the contained Python value, not the slot's storage tag.
 /// # Safety
 /// The word is rooted and has the native representation given by its tag.
-pub(super) unsafe fn concrete(kind: WordKind, word: usize) -> (WordKind, usize) {
+pub(super) unsafe fn concrete(kind: WordKind, word: Word) -> (WordKind, Word) {
     if kind.raw() & crate::objects::words::NULLABLE == 0 {
         if kind.raw() == 9 {
             let (mut word, member) = super::unions::member(word);
@@ -46,7 +47,7 @@ pub(super) unsafe fn concrete(kind: WordKind, word: usize) -> (WordKind, usize) 
     let value = match base.raw() {
         1 => word - 1,
         // SAFETY: a present nullable float points to its rooted boxed f64.
-        7 => unsafe { (*(word as *const f64)).to_bits() as usize },
+        7 => unsafe { (*(word as *const f64)).to_bits() as Word },
         _ => word,
     };
     // SAFETY: a present option owns the concrete representation extracted above.
@@ -54,8 +55,8 @@ pub(super) unsafe fn concrete(kind: WordKind, word: usize) -> (WordKind, usize) 
 }
 
 /// Reads one statically described field; this works for both inline and shared record storage.
-pub(super) unsafe fn tuple_item(tuple: usize, index: usize) -> (WordKind, usize) {
-    let ptr = tuple as *const usize;
+pub(super) unsafe fn tuple_item(tuple: Word, index: usize) -> (WordKind, Word) {
+    let ptr = tuple as *const Word;
     // SAFETY: the caller roots a tuple and proves index is in its descriptor.
     unsafe {
         let kind = WordKind::new(*records::descriptor(ptr).kinds.add(index));
@@ -63,7 +64,7 @@ pub(super) unsafe fn tuple_item(tuple: usize, index: usize) -> (WordKind, usize)
     }
 }
 
-pub(super) fn word_text(kind: WordKind, word: usize, repr: bool) -> Rendered {
+pub(super) fn word_text(kind: WordKind, word: Word, repr: bool) -> Rendered {
     // SAFETY: the caller roots the concrete argument and releases storage borrows
     // before display. Only the outer value receives str; its container members get repr.
     unsafe {
@@ -71,7 +72,7 @@ pub(super) fn word_text(kind: WordKind, word: usize, repr: bool) -> Rendered {
             match kind.raw() {
                 3 => return Ok(StrOwner::acquire_word(word)),
                 6 => {
-                    let descriptor = records::descriptor(word as *const usize);
+                    let descriptor = records::descriptor(word as *const Word);
                     if let Some((method, needs_frame)) = descriptor.str_method() {
                         let call = || method.call(kind.acquire(word));
                         let text = if needs_frame {
@@ -108,7 +109,7 @@ pub(super) fn word_text(kind: WordKind, word: usize, repr: bool) -> Rendered {
 pub(super) fn write_string_value(
     out: &mut values::ReprWriter<'_>,
     kind: WordKind,
-    word: usize,
+    word: Word,
 ) -> Result<bool, std::fmt::Error> {
     use std::fmt::Write as _;
     match kind.raw() {
@@ -136,7 +137,7 @@ pub(super) fn write_string_value(
 }
 
 /// Render directly into the buffer used by a short-lived consumer such as stderr.
-pub(super) fn word_repr(kind: WordKind, word: usize) -> Result<String, std::fmt::Error> {
+pub(super) fn word_repr(kind: WordKind, word: Word) -> Result<String, std::fmt::Error> {
     let mut result = String::new();
     // SAFETY: callers retain this exact value throughout structural formatting.
     unsafe { values::try_write_repr(&mut values::ReprWriter(&mut result), word, kind) }?;
@@ -144,7 +145,7 @@ pub(super) fn word_repr(kind: WordKind, word: usize) -> Result<String, std::fmt:
 }
 
 /// Transfer the formatted string only after all visited fields and callbacks succeed.
-pub(super) unsafe fn checked_text(kind: WordKind, word: usize, repr: bool) -> *const Str {
+pub(super) unsafe fn checked_text(kind: WordKind, word: Word, repr: bool) -> *const Str {
     finish_display(word_text(kind, word, repr))
 }
 
@@ -153,7 +154,7 @@ pub(super) unsafe fn checked_text(kind: WordKind, word: usize, repr: bool) -> *c
 /// # Safety
 /// The caller roots the word with the indicated concrete representation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_box_value(kind: u32, word: usize) -> *const Object {
+pub unsafe extern "C" fn imre_box_value(kind: u32, word: Word) -> *const Object {
     // SAFETY: the caller supplies the rooted word with this exact representation.
     let (kind, word) = unsafe { concrete(WordKind::new(kind), word) };
     // SAFETY: normalization preserves the rooted value supplied by the ABI.
@@ -175,13 +176,13 @@ pub unsafe extern "C" fn imre_object_is_exact_tuple(value: *const Object) -> boo
             .0
             .with(super::exceptions::projected_word)
             .is_some_and(|(kind, word)| {
-                kind.raw() == 6 && records::imre_record_is_exact_tuple(word as *const usize)
+                kind.raw() == 6 && records::imre_record_is_exact_tuple(word as *const Word)
             })
     }
 }
 
 /// Borrow the exact string word while its projected owner remains rooted.
-pub(super) fn exact_text_word(storage: &Storage) -> Option<usize> {
+pub(super) fn exact_text_word(storage: &Storage) -> Option<Word> {
     let (kind, word) = super::exceptions::projected_word(storage)?;
     (kind == WordKind::STR && word != 0).then_some(word)
 }
@@ -249,14 +250,14 @@ pub unsafe extern "C" fn imre_memory_stream_payload(
 pub unsafe extern "C" fn imre_object_record_payload(
     value: *const Object,
     expected: *const records::RecordDescriptor,
-) -> *const usize {
+) -> *const Word {
     // SAFETY: the rooted object keeps the candidate payload alive.
     unsafe {
         (*value).0.with(|s| {
             if let Storage::ObjectValue(v) = s
                 && v.kind.raw() == 6
             {
-                let ptr = v.word as *const usize;
+                let ptr = v.word as *const Word;
                 if records::descriptor(ptr).same_class(&*expected) {
                     return ptr;
                 }
@@ -266,7 +267,7 @@ pub unsafe extern "C" fn imre_object_record_payload(
     }
 }
 
-pub(super) fn length(kind: WordKind, word: usize) -> Result<Option<usize>, Error> {
+pub(super) fn length(kind: WordKind, word: Word) -> Result<Option<usize>, Error> {
     // SAFETY: each admitted exact type is read through its own representation.
     unsafe {
         Ok(match kind.raw() {
@@ -279,7 +280,7 @@ pub(super) fn length(kind: WordKind, word: usize) -> Result<Option<usize>, Error
                 });
             }
             6 => {
-                let layout = records::descriptor(word as *const usize);
+                let layout = records::descriptor(word as *const Word);
                 layout.class_semantics().is_none().then_some(layout.length)
             }
             8 => Some((&*(word as *const Bytes)).len()),
@@ -290,7 +291,7 @@ pub(super) fn length(kind: WordKind, word: usize) -> Result<Option<usize>, Error
 }
 
 /// Observable Python length, including containers whose members are not sequence indices.
-pub(super) fn python_length(kind: WordKind, word: usize) -> Result<Option<usize>, Error> {
+pub(super) fn python_length(kind: WordKind, word: Word) -> Result<Option<usize>, Error> {
     Ok(length(kind, word)?.or_else(|| {
         if kind.raw() != 5 {
             return None;
@@ -308,9 +309,9 @@ pub(super) fn python_length(kind: WordKind, word: usize) -> Result<Option<usize>
 /// The caller roots a sequence and has checked the element index against its length.
 pub(super) unsafe fn sequence_item(
     kind: WordKind,
-    word: usize,
+    word: Word,
     i: usize,
-) -> Result<(WordKind, usize), Error> {
+) -> Result<(WordKind, Word), Error> {
     // SAFETY: each concrete representation retains its element during the read.
     unsafe {
         Ok(match kind.raw() {
@@ -333,16 +334,16 @@ pub(super) unsafe fn sequence_item(
 }
 
 /// Compare nested native sequences independent of their storage specialization.
-pub(super) unsafe fn equal(left: (WordKind, usize), right: (WordKind, usize)) -> bool {
+pub(super) unsafe fn equal(left: (WordKind, Word), right: (WordKind, Word)) -> bool {
     // SAFETY: the arguments stay rooted for the comparison.
     crate::finish(unsafe { try_equal(left, right) }, false)
 }
 
 pub(super) unsafe fn try_equal(
-    left: (WordKind, usize),
-    right: (WordKind, usize),
+    left: (WordKind, Word),
+    right: (WordKind, Word),
 ) -> Result<bool, Error> {
-    let numeric = |(k, w): (WordKind, usize)| {
+    let numeric = |(k, w): (WordKind, Word)| {
         if k.raw() == 1 {
             (WordKind::new(2), (w << 1) | 1)
         } else {
@@ -351,7 +352,7 @@ pub(super) unsafe fn try_equal(
     };
     // Only unvisited siblings occupy the worklist. A wide tuple costs no
     // auxiliary space, and ordinary scalar comparisons do not allocate.
-    type Field = (WordKind, usize);
+    type Field = (WordKind, Word);
     let mut pending = smallvec::SmallVec::<[(Field, Field, usize, usize); 4]>::new();
     let mut next = (left, right);
     loop {

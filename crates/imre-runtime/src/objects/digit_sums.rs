@@ -1,4 +1,5 @@
 //! Allocation-free reductions over the decimal digits in an immutable string.
+use crate::Word;
 
 use crate::{Int, Str};
 
@@ -11,7 +12,7 @@ type Tables = [[u8; 16]; 2];
 /// The caller roots the string throughout the call and provides two immutable
 /// 16-byte tables. Entries zero through nine are the checked digit contributions.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_try_digit_sums(text: *const Str, tables: *const Tables) -> usize {
+pub unsafe extern "C" fn imre_str_try_digit_sums(text: *const Str, tables: *const Tables) -> Word {
     // SAFETY: both pointees remain immutable for the entire borrowed reduction.
     let (bytes, tables) = unsafe { ((&*text).as_bytes(), &*tables) };
     let packed = totals(bytes, tables).map_or(-1, |[a, b]| (b << 31 | a) as i64);

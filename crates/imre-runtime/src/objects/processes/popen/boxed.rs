@@ -184,7 +184,7 @@ impl BoxedPopen {
             let owner = crate::BytesOwner::try_new(arg).map_err(|_| Error::allocation())?;
             words
                 .values
-                .push(crate::BytesOwner::into_raw(owner) as usize);
+                .push(crate::to_word(crate::BytesOwner::into_raw(owner) as usize));
         }
         let argv =
             crate::ObjectOwner::try_new(Object(crate::StorageCell::new(words.into_storage())))

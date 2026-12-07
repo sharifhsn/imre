@@ -7,7 +7,7 @@ use super::*;
 ///
 /// # Safety
 /// The caller roots the original value with this representation throughout.
-pub(super) unsafe fn capacity(mut word: usize, mut kind: WordKind) -> Result<Option<u32>> {
+pub(super) unsafe fn capacity(mut word: Word, mut kind: WordKind) -> Result<Option<u32>> {
     if kind.raw() != kind.base() {
         if word == 0 {
             return Ok(None);

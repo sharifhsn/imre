@@ -35,10 +35,10 @@ impl ReturnCode {
             .map_or_else(|| Self::Large(value.big().into_owned()), Self::Small)
     }
 
-    pub(super) fn into_word(self) -> usize {
+    pub(super) fn into_word(self) -> Word {
         match self {
             Self::NoChild => exit_word(0),
-            Self::DeadState => Int::from_usize(isize::MAX as usize).into_raw(),
+            Self::DeadState => Int::from(i64::MAX).into_raw(),
             Self::Small(value) => exit_word(value),
             Self::Large(value) => Int::new(value).into_raw(),
         }

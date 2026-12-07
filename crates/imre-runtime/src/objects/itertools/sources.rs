@@ -1,5 +1,6 @@
 //! Acquire concrete sources at the constructor's specified point. Sequence pulls
 //! reread the live length; dictionary and set cursors keep their mutation checks.
+use crate::Word;
 
 use super::*;
 use std::cell::{Cell, RefCell};
@@ -53,7 +54,7 @@ impl Sequence {
                     Ok(values.values.get(index).map(|&v| values.kind.acquire(v)))
                 })?,
                 6 => {
-                    let tuple = owner.word as *const usize;
+                    let tuple = owner.word as *const Word;
                     let layout = records::descriptor(tuple);
                     (index < layout.length).then(|| {
                         let kind = WordKind::new(*layout.kinds.add(index));
@@ -67,7 +68,7 @@ impl Sequence {
 }
 
 /// The compiler supplies a rooted value of the exact selected source form.
-pub(super) unsafe fn acquire(mode: u32, source: usize) -> crate::ObjectOwner {
+pub(super) unsafe fn acquire(mode: u32, source: Word) -> crate::ObjectOwner {
     // SAFETY: all leaf constructors return one independent owner. A cursor
     // input is already an iterator, so its position and identity are shared.
     unsafe {
@@ -88,7 +89,7 @@ pub(super) unsafe fn acquire(mode: u32, source: usize) -> crate::ObjectOwner {
 }
 
 /// Collect one source without retaining its iterator past exhaustion or failure.
-pub(super) unsafe fn collect(mode: u32, word: usize) -> Result<Vec<OwnedWord>, Error> {
+pub(super) unsafe fn collect(mode: u32, word: Word) -> Result<Vec<OwnedWord>, Error> {
     // SAFETY: caller roots the source with this compiler-selected representation.
     let cursor = unsafe { acquire(mode, word) };
     let mut items = Vec::new();
@@ -102,12 +103,12 @@ pub(super) unsafe fn collect(mode: u32, word: usize) -> Result<Vec<OwnedWord>, E
 /// # Safety
 /// The mode describes the rooted source. On success the result owns a tuple record.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_iterable_tuple(mode: u32, word: usize) -> *const usize {
+pub unsafe extern "C" fn imre_iterable_tuple(mode: u32, word: Word) -> *const Word {
     // SAFETY: the compiler supplies this source's concrete representation.
     match unsafe { collect(mode, word) }
         .and_then(|items| records::tuples::tuple_from_words(items.into_iter()))
     {
-        Ok(tuple) => tuple.into_word() as *const usize,
+        Ok(tuple) => tuple.into_word() as *const Word,
         Err(error) => error.returning(std::ptr::null()),
     }
 }
@@ -181,7 +182,7 @@ impl Progression {
 /// # Safety
 /// Arguments are rooted canonical integers. A zero stop means an unbounded count.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_progression(start: usize, stop: usize, step: usize) -> *const Object {
+pub unsafe extern "C" fn imre_progression(start: Word, stop: Word, step: Word) -> *const Object {
     // SAFETY: acquire the integer arguments before returning the independent cursor.
     let (start, stop, step) = unsafe {
         (

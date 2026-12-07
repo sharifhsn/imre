@@ -1,5 +1,6 @@
 //! A ChainMap owns its public list of dictionaries; the list and each
 //! dictionary can be shared and mutated through independent references.
+use crate::Word;
 
 use super::words::WordKind;
 use super::*;
@@ -18,7 +19,7 @@ impl Storage {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_chainmap_new(maps: *const Object) -> *const Object {
     // SAFETY: the caller keeps the input list alive until its owner is acquired.
-    let maps = unsafe { crate::ObjectOwner::acquire_word(maps as usize) };
+    let maps = unsafe { crate::ObjectOwner::acquire_word(maps as usize as Word) };
     crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
         Storage::ChainMap(maps),
     ))))
@@ -41,7 +42,7 @@ pub unsafe extern "C" fn imre_chainmap_maps(value: *const Object) -> *const Obje
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_chainmap_set_maps(value: *const Object, maps: *const Object) {
     // SAFETY: acquire the new list before replacing the old one, including self-assignment.
-    let maps = unsafe { crate::ObjectOwner::acquire_word(maps as usize) };
+    let maps = unsafe { crate::ObjectOwner::acquire_word(maps as usize as Word) };
     // SAFETY: the receiver is rooted and no borrowed list reference escapes.
     let old = unsafe {
         object(value).0.with_mut(|s| {
@@ -73,7 +74,7 @@ pub unsafe extern "C" fn imre_chainmap_truth(value: *const Object) -> u32 {
 
 /// Visit the current list with all its dictionaries rooted. These sealed
 /// mappings hash native keys and do not run a user callback while borrowed.
-unsafe fn with_layers<T>(value: *const Object, f: impl FnOnce(&[usize]) -> T) -> T {
+unsafe fn with_layers<T>(value: *const Object, f: impl FnOnce(&[Word]) -> T) -> T {
     // SAFETY: the caller roots the ChainMap and its list for the whole visit.
     unsafe {
         object(value).0.with(|s| {
@@ -87,7 +88,7 @@ unsafe fn with_layers<T>(value: *const Object, f: impl FnOnce(&[usize]) -> T) ->
 /// # Safety
 /// `value` is a rooted ChainMap and `key` has the declared dictionary key kind.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_chainmap_contains(value: *const Object, key: usize) -> u32 {
+pub unsafe extern "C" fn imre_chainmap_contains(value: *const Object, key: Word) -> u32 {
     // SAFETY: each pointer belongs to the live dictionary list. Containment
     // never invokes a missing-key policy or inserts a default.
     crate::finish(
@@ -97,7 +98,7 @@ pub unsafe extern "C" fn imre_chainmap_contains(value: *const Object, key: usize
 }
 
 /// Probe all layers without invoking a missing-key policy.
-unsafe fn contains(maps: &[usize], key: usize) -> Result<bool, Error> {
+unsafe fn contains(maps: &[Word], key: Word) -> Result<bool, Error> {
     for &map in maps {
         // SAFETY: the visit roots each dictionary and the key.
         if unsafe { mappings::contains_key(map as *const Object, key) }? {
@@ -108,7 +109,7 @@ unsafe fn contains(maps: &[usize], key: usize) -> Result<bool, Error> {
 }
 
 /// Subscribe to each layer in order, including its Counter/defaultdict policy.
-unsafe fn lookup(maps: &[usize], key: usize) -> Result<Option<OwnedWord>, Error> {
+unsafe fn lookup(maps: &[Word], key: Word) -> Result<Option<OwnedWord>, Error> {
     for &map in maps {
         // SAFETY: the visit roots this dictionary until its result is acquired.
         if let Some(value) = unsafe { mappings::subscript(map as *const Object, key) }? {
@@ -122,11 +123,7 @@ unsafe fn lookup(maps: &[usize], key: usize) -> Result<Option<OwnedWord>, Error>
 /// The ChainMap and key are rooted and `kind` describes the incoming key.
 /// Success transfers a value owner; failure leaves a pending Python exception.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_chainmap_getitem(
-    value: *const Object,
-    key: usize,
-    kind: u32,
-) -> usize {
+pub unsafe extern "C" fn imre_chainmap_getitem(value: *const Object, key: Word, kind: u32) -> Word {
     // SAFETY: the layer list roots each dictionary until its result is acquired.
     let result = unsafe {
         with_layers(value, |maps| {
@@ -145,8 +142,8 @@ pub unsafe extern "C" fn imre_chainmap_getitem(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_chainmap_try_get(
     value: *const Object,
-    key: usize,
-    out: *mut usize,
+    key: Word,
+    out: *mut Word,
 ) -> u32 {
     // SAFETY: containment precedes subscription, as it does for ChainMap.get.
     // A missing factory in an earlier layer can still win over a later hit.
@@ -173,7 +170,7 @@ pub unsafe extern "C" fn imre_chainmap_try_get(
 /// # Safety
 /// The ChainMap, key, and new value are rooted and have the declared shape.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_chainmap_setitem(value: *const Object, key: usize, word: usize) {
+pub unsafe extern "C" fn imre_chainmap_setitem(value: *const Object, key: Word, word: Word) {
     // SAFETY: only the first dictionary is modified. An explicitly empty
     // public maps list raises the same IndexError as indexing that list.
     let result = unsafe {

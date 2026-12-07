@@ -3,9 +3,9 @@ use super::*;
 
 /// Return the stored word for a rooted scalar key, keeping the borrow inside the update.
 unsafe fn value_slot<K: ScalarKey>(
-    table: &mut Table<K, usize>,
-    word: usize,
-) -> Result<Option<&mut usize>, Error> {
+    table: &mut Table<K, Word>,
+    word: Word,
+) -> Result<Option<&mut Word>, Error> {
     // SAFETY: the native caller roots this key with the table's concrete kind.
     let key = unsafe { K::borrow(word) };
     let hash = key.try_hash().map_err(TableKeyError::into_error)?;
@@ -23,8 +23,8 @@ unsafe fn value_slot<K: ScalarKey>(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_dict_accumulate_int(
     value: *const Object,
-    key: usize,
-    right: usize,
+    key: Word,
+    right: Word,
     operation: u32,
 ) {
     // SAFETY: arithmetic on exact integers cannot reenter the dictionary.

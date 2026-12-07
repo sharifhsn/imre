@@ -32,7 +32,7 @@ pub unsafe extern "C" fn imre_log_children(logger: *const Object) -> *const Obje
                 unsafe {
                     set_add(
                         crate::ObjectOwner::as_ptr(&children),
-                        crate::ObjectOwner::as_ptr(&entry.handle) as usize,
+                        crate::to_word(crate::ObjectOwner::as_ptr(&entry.handle) as usize),
                     )
                 }?;
             }

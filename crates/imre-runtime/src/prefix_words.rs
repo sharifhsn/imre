@@ -1,10 +1,11 @@
 //! Each wide integer owns a slot in an immutable block of signed prefix rows.
 
 use super::{BigInt, Error, Int, Result, Shared};
+use crate::Word;
 use num_bigint::Sign;
 
 // The three low union and extension tags stay available on every integer word.
-pub(super) const TAG: usize = 8;
+pub(super) const TAG: Word = 8;
 const SLOTS: usize = 32;
 const MAX_WORDS: usize = 64;
 
@@ -22,7 +23,7 @@ struct Block {
 }
 
 /// The caller borrows or consumes a live reference to this packed integer.
-unsafe fn locate(word: usize) -> (*const Block, usize) {
+unsafe fn locate(word: Word) -> (*const Block, usize) {
     let slot = (word & !TAG) as *const Slot;
     // SAFETY: the supplied slot belongs to the first field of its owning block.
     unsafe {
@@ -31,12 +32,12 @@ unsafe fn locate(word: usize) -> (*const Block, usize) {
     }
 }
 
-pub(super) unsafe fn retain(word: usize) {
+pub(super) unsafe fn retain(word: Word) {
     // SAFETY: the supplied word roots its block.
     unsafe { Shared::increment_strong_count(locate(word).0) };
 }
 
-pub(super) unsafe fn release(word: usize) {
+pub(super) unsafe fn release(word: Word) {
     // SAFETY: the supplied word transfers one strong reference to its block.
     unsafe { Shared::decrement_strong_count(locate(word).0) };
 }
@@ -168,7 +169,7 @@ pub(super) fn extend(output: &mut Vec<Int>, items: &[Int]) -> Result<()> {
                 output.push(small);
             } else {
                 std::mem::forget(Shared::clone(&block));
-                output.push(Int(std::ptr::from_ref(slot) as usize | TAG));
+                output.push(Int(std::ptr::from_ref(slot) as Word | TAG));
             }
         }
     }

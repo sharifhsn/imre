@@ -1,13 +1,14 @@
 //! Copy compact ASCII integer maps through four register-sized lookup tables.
 
 use super::Int;
+use crate::Word;
 use std::arch::x86_64::*;
 use std::mem::MaybeUninit;
 
 /// Try the full sixteen-character blocks when all present keys fit one window
 /// of 64 ASCII codes and their tagged values fit in a byte.
 pub(super) fn copy_prefix(
-    values: &[usize; 128],
+    values: &[Word; 128],
     input: &[u8],
     output: &mut [MaybeUninit<Int>],
 ) -> Option<(usize, usize)> {
@@ -95,7 +96,7 @@ mod tests {
             values.fill(0);
             for (i, word) in values.iter_mut().enumerate().skip(base).take(64) {
                 if !i.is_multiple_of(7) {
-                    *word = 2 * i + 1;
+                    *word = (2 * i + 1) as Word;
                 }
             }
             for complete in [true, false] {

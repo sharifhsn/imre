@@ -1,5 +1,6 @@
 //! POSIX descriptors are integers in the program's descriptor table. A call
 //! can observe a closed number or a number subsequently reused by the kernel.
+use crate::Word;
 
 #[cfg(target_os = "linux")]
 mod copy_range;
@@ -71,7 +72,7 @@ pub(crate) fn times() -> Result<[f64; 5]> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_getpid() -> usize {
+pub extern "C" fn imre_os_getpid() -> Word {
     Int::from_usize(std::process::id() as usize).into_raw()
 }
 
@@ -130,8 +131,8 @@ pub(super) fn metadata(
 pub(super) fn directory_entry_types(
     root: &str,
 ) -> io::Result<Vec<(std::ffi::OsString, rustix::fs::FileType)>> {
-    use rustix::fs::{Dir, Mode, OFlags, open};
     use crate::os_unix::ffi::OsStringExt;
+    use rustix::fs::{Dir, Mode, OFlags, open};
 
     let fd = open(
         root,
@@ -155,7 +156,7 @@ pub(super) fn directory_entry_types(
 macro_rules! descriptor_constants {
     ($($name:ident = $flag:ident),* $(,)?) => {
         $(#[unsafe(no_mangle)]
-        pub static $name: usize = ((libc::$flag as usize) << 1) | 1;)*
+        pub static $name: Word = ((libc::$flag as i64 as Word) << 1) | 1;)*
     };
     ($names:ident: $ty:ty; $($name:ident = $flag:ident),* $(,)?) => {
         descriptor_constants! { $($name = $flag),* }
@@ -219,7 +220,7 @@ unsafe fn syscall_path(
     // SAFETY: exact str is borrowed; Path.__fspath__ supplies an owned str.
     let text = unsafe {
         match tag {
-            0 => crate::StrOwner::acquire_word(value as usize),
+            0 => crate::StrOwner::acquire_word(crate::to_word(value as usize)),
             2 => StrOwner::from_raw(super::paths::imre_path_text(value.cast())),
             _ => unreachable!(),
         }
@@ -235,10 +236,10 @@ unsafe fn syscall_path(
 pub unsafe extern "C" fn imre_os_open(
     path: *const (),
     bytes: u32,
-    flags: usize,
-    mode: usize,
-    dir_fd: usize,
-) -> usize {
+    flags: Word,
+    mode: Word,
+    dir_fd: Word,
+) -> Word {
     finish(
         (|| {
             // SAFETY: the caller's representation tag describes this rooted path.
@@ -299,7 +300,7 @@ pub(crate) fn unlink_at(path: &CStr, dir_fd: i32, directory: bool) -> io::Result
 /// # Safety
 /// The caller roots the path for its static tag and the optional integer word.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_os_unlink(value: *const (), tag: u32, fd: usize, remove: u32) {
+pub unsafe extern "C" fn imre_os_unlink(value: *const (), tag: u32, fd: Word, remove: u32) {
     let result = (|| {
         let function = if remove == 0 { "unlink" } else { "remove" };
         // SAFETY: the path's owner stays live through the syscall and error rendering.
@@ -313,7 +314,7 @@ pub unsafe extern "C" fn imre_os_unlink(value: *const (), tag: u32, fd: usize, r
 }
 
 /// Convert a rooted optional directory descriptor after validating the path.
-unsafe fn directory_fd(fd: usize) -> Result<libc::c_int> {
+unsafe fn directory_fd(fd: Word) -> Result<libc::c_int> {
     Ok(if fd == 0 {
         libc::AT_FDCWD
     } else {
@@ -348,7 +349,7 @@ fn checked(ret: libc::c_int) -> Result<libc::c_int> {
 
 /// Like strerror(3), describe known and unknown target errno values.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_strerror(code: usize) -> *const Str {
+pub extern "C" fn imre_os_strerror(code: Word) -> *const Str {
     finish(
         c_int(code).and_then(|code| {
             crate::sys::with_errno_message(code, |message| {
@@ -366,7 +367,7 @@ pub extern "C" fn imre_os_strerror(code: usize) -> *const Str {
 /// # Safety
 /// All arguments are rooted tagged Python integers for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_os_lseek(fd: usize, position: usize, whence: usize) -> usize {
+pub unsafe extern "C" fn imre_os_lseek(fd: Word, position: Word, whence: Word) -> Word {
     finish(
         (|| {
             let fd = c_int(fd)?;
@@ -411,7 +412,7 @@ pub(crate) fn seek(fd: i32, position: i64, whence: i32) -> Result<i64> {
 
 /// Close exactly once: retrying an interrupted close can close a reused fd.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_close(fd: usize) {
+pub extern "C" fn imre_os_close(fd: Word) {
     finish(c_int(fd).and_then(close), ());
 }
 
@@ -519,7 +520,7 @@ pub(crate) fn close_range(low: i32, high: i32) {
 
 /// Duplicate the open file description with close-on-exec already set.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_dup(fd: usize) -> usize {
+pub extern "C" fn imre_os_dup(fd: Word) -> Word {
     finish(
         c_int(fd)
             .and_then(dup)
@@ -530,7 +531,7 @@ pub extern "C" fn imre_os_dup(fd: usize) -> usize {
 
 /// Validate the range of a Python integer descriptor before converting the next argument.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_transfer_fd(fd: usize) -> usize {
+pub extern "C" fn imre_os_transfer_fd(fd: Word) -> Word {
     finish(c_int(fd).map(|_| fd), 0)
 }
 
@@ -539,7 +540,7 @@ pub extern "C" fn imre_os_transfer_fd(fd: usize) -> usize {
 /// # Safety
 /// The compiler retains both integer arguments, and fd was normalized to C int.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_os_read(fd: usize, length: usize) -> *const crate::Bytes {
+pub unsafe extern "C" fn imre_os_read(fd: Word, length: Word) -> *const crate::Bytes {
     // SAFETY: the tagged length is rooted by the caller.
     let length = unsafe { Int::borrow(length) };
     finish(
@@ -562,7 +563,7 @@ pub unsafe extern "C" fn imre_os_read(fd: usize, length: usize) -> *const crate:
 /// # Safety
 /// The immutable bytes handle is rooted, and fd was normalized to C int.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_os_write(fd: usize, bytes: *const crate::Bytes) -> usize {
+pub unsafe extern "C" fn imre_os_write(fd: Word, bytes: *const crate::Bytes) -> Word {
     // SAFETY: the compiler roots bytes throughout this synchronous call.
     let bytes = unsafe { &*bytes };
     finish(
@@ -804,7 +805,7 @@ pub(crate) fn dup(fd: i32) -> Result<i32> {
 /// Duplicate onto a specified number. POSIX dup2 preserves close-on-exec for
 /// identical numbers; Linux dup3 rejects identical numbers with EINVAL.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_dup2(fd: usize, target: usize, inheritable: usize) -> usize {
+pub extern "C" fn imre_os_dup2(fd: Word, target: Word, inheritable: Word) -> Word {
     finish(
         (|| {
             let (fd, target) = (c_int(fd)?, c_int(target)?);
@@ -850,7 +851,7 @@ fn set_cloexec(fd: i32) -> Result<()> {
 /// # Safety
 /// The caller supplies two writable word slots in a fresh tuple.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_os_pipe(out: *mut usize) {
+pub unsafe extern "C" fn imre_os_pipe(out: *mut Word) {
     // SAFETY: the caller supplies the two uninitialized integer slots.
     finish(unsafe { write_fd_pair(out, pipe(libc::O_CLOEXEC)) }, ());
 }
@@ -861,7 +862,7 @@ pub unsafe extern "C" fn imre_os_pipe(out: *mut usize) {
 /// The caller supplies two writable word slots in a fresh tuple.
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_os_pipe2(out: *mut usize, flags: usize) {
+pub unsafe extern "C" fn imre_os_pipe2(out: *mut Word, flags: Word) {
     // SAFETY: no descriptor is published until both ends were created successfully.
     finish(
         unsafe { write_fd_pair(out, c_int(flags).and_then(pipe)) },
@@ -874,13 +875,13 @@ pub unsafe extern "C" fn imre_os_pipe2(out: *mut usize, flags: usize) {
 /// # Safety
 /// The caller supplies two writable word slots in a fresh tuple.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_os_openpty(out: *mut usize) {
+pub unsafe extern "C" fn imre_os_openpty(out: *mut Word) {
     // SAFETY: both slots belong to the caller's unpublished tuple.
     finish(unsafe { write_fd_pair(out, openpty()) }, ());
 }
 
 /// Initialize the caller's two tuple slots after successfully opening the descriptor pair.
-unsafe fn write_fd_pair(out: *mut usize, fds: Result<[i32; 2]>) -> Result<()> {
+unsafe fn write_fd_pair(out: *mut Word, fds: Result<[i32; 2]>) -> Result<()> {
     let fds = fds?;
     for (index, fd) in fds.into_iter().enumerate() {
         // SAFETY: each initialized slot takes one immediate integer.
@@ -956,7 +957,7 @@ pub(crate) fn pipe(flags: libc::c_int) -> Result<[i32; 2]> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_isatty(fd: usize) -> i32 {
+pub extern "C" fn imre_os_isatty(fd: Word) -> i32 {
     finish(c_int(fd).map(|fd| i32::from(isatty(fd))), 0)
 }
 
@@ -1018,10 +1019,10 @@ pub(crate) fn ptsname(fd: i32) -> io::Result<Vec<u8>> {
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_os_ptsname(
-    fd: usize,
+    fd: Word,
     module: *const Str,
     filename: *const Str,
-    line: usize,
+    line: Word,
 ) -> *const Str {
     let result = (|| {
         if !module.is_null() {
@@ -1045,7 +1046,7 @@ pub unsafe extern "C" fn imre_os_ptsname(
 /// Return the foreground process group as a tagged integer.
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_tcgetpgrp(fd: usize) -> usize {
+pub extern "C" fn imre_os_tcgetpgrp(fd: Word) -> Word {
     finish(
         c_int(fd)
             .and_then(tcgetpgrp)
@@ -1057,7 +1058,7 @@ pub extern "C" fn imre_os_tcgetpgrp(fd: usize) -> usize {
 /// Convert both Python integers before changing the foreground group.
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_tcsetpgrp(fd: usize, pgid: usize) {
+pub extern "C" fn imre_os_tcsetpgrp(fd: Word, pgid: Word) {
     finish(c_int(fd).and_then(|fd| tcsetpgrp(fd, c_int(pgid)?)), ());
 }
 
@@ -1068,16 +1069,15 @@ pub(crate) fn device_encoding(fd: i32) -> Option<std::borrow::Cow<'static, str>>
 
 /// Return an owned optional text word (zero for a non-terminal).
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_device_encoding(fd: usize) -> usize {
+pub extern "C" fn imre_os_device_encoding(fd: Word) -> Word {
     finish(
         c_int(fd).and_then(|fd| match device_encoding(fd) {
             None => Ok(0),
-            Some(std::borrow::Cow::Borrowed(name)) => {
-                Ok(StrOwner::into_raw(crate::sys::canonical(name)) as usize)
-            }
-            Some(std::borrow::Cow::Owned(name)) => {
-                super::text::try_owned_string(&name).map(|owner| StrOwner::into_raw(owner) as usize)
-            }
+            Some(std::borrow::Cow::Borrowed(name)) => Ok(crate::to_word(StrOwner::into_raw(
+                crate::sys::canonical(name),
+            ) as usize)),
+            Some(std::borrow::Cow::Owned(name)) => super::text::try_owned_string(&name)
+                .map(|owner| crate::to_word(StrOwner::into_raw(owner) as usize)),
         }),
         0,
     )
@@ -1134,7 +1134,7 @@ impl Flag {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_get_blocking(fd: usize) -> i32 {
+pub extern "C" fn imre_os_get_blocking(fd: Word) -> i32 {
     finish(
         c_int(fd).and_then(|fd| BLOCKING.enabled(fd)).map(i32::from),
         0,
@@ -1142,7 +1142,7 @@ pub extern "C" fn imre_os_get_blocking(fd: usize) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_set_blocking(fd: usize, value: usize) {
+pub extern "C" fn imre_os_set_blocking(fd: Word, value: Word) {
     finish(
         c_int(fd).and_then(|fd| BLOCKING.update(fd, c_int(value)? != 0)),
         (),
@@ -1150,7 +1150,7 @@ pub extern "C" fn imre_os_set_blocking(fd: usize, value: usize) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_get_inheritable(fd: usize) -> i32 {
+pub extern "C" fn imre_os_get_inheritable(fd: Word) -> i32 {
     finish(
         c_int(fd)
             .and_then(|fd| INHERITABLE.enabled(fd))
@@ -1160,7 +1160,7 @@ pub extern "C" fn imre_os_get_inheritable(fd: usize) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_set_inheritable(fd: usize, value: usize) {
+pub extern "C" fn imre_os_set_inheritable(fd: Word, value: Word) {
     finish(
         c_int(fd).and_then(|fd| INHERITABLE.update(fd, c_int(value)? != 0)),
         (),

@@ -2,10 +2,10 @@
 //! descriptor; caller-supplied streams are retained without taking close ownership.
 
 use crate::ObjectOwner;
+use crate::os_unix::fs::MetadataExt;
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
-use crate::os_unix::fs::MetadataExt;
 
 use super::{DirectoryMode, Error, Info, Object, Result, directory, files};
 use crate::objects::exceptions::Kind;

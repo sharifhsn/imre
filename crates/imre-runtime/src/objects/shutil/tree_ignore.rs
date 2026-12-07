@@ -1,5 +1,6 @@
 use super::*;
 use crate::StrOwner;
+use crate::Word;
 use crate::objects::{mappings, values};
 use std::borrow::Cow;
 
@@ -29,8 +30,8 @@ impl Ignore {
         for entry in entries {
             let name = src.joined(Path::new(&entry.file_name()))?;
             let value = match name {
-                Name::Text(s) | Name::Path(s) => StrOwner::into_raw(s) as usize,
-                Name::Bytes(b) => crate::BytesOwner::into_raw(b) as usize,
+                Name::Text(s) | Name::Path(s) => crate::to_word(StrOwner::into_raw(s) as usize),
+                Name::Bytes(b) => crate::to_word(crate::BytesOwner::into_raw(b) as usize),
             };
             names.values.push(value);
         }
@@ -62,14 +63,17 @@ impl Ignored {
         // SAFETY: key and all entries have the exact path kind checked at the call site.
         unsafe {
             if self.set {
-                Ok(mappings::imre_set_contains(crate::ObjectOwner::as_ptr(&self.names), key) != 0)
+                Ok(mappings::imre_set_contains(
+                    crate::ObjectOwner::as_ptr(&self.names),
+                    crate::to_word(key),
+                ) != 0)
             } else {
                 self.names.0.with(|s| {
                     let list = s.sequence()?;
                     Ok(list
                         .values
                         .iter()
-                        .any(|&word| values::equal(key, word, list.kind)))
+                        .any(|&word| values::equal(crate::to_word(key), word, list.kind)))
                 })
             }
         }
@@ -84,7 +88,7 @@ impl Ignored {
 /// is a rooted list with the same exact string or bytes kind.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_shutil_ignore_patterns_call(
-    context: *const usize,
+    context: *const Word,
     _path: *const (),
     names: *const Object,
 ) -> *const Object {
@@ -114,7 +118,7 @@ pub unsafe extern "C" fn imre_shutil_ignore_patterns_call(
                 .map_err(|_| Error::allocation())?;
             for &word in &source.values {
                 patterns.push(paths::Pattern::component(&spelling(
-                    word,
+                    crate::word_to_usize(word),
                     source.kind.raw(),
                 )));
             }
@@ -122,7 +126,7 @@ pub unsafe extern "C" fn imre_shutil_ignore_patterns_call(
                 let names = s.sequence()?;
                 let output = crate::ObjectOwner::from_raw(mappings::imre_set_new(names.kind.raw()));
                 for &name in &names.values {
-                    let text = spelling(name, names.kind.raw());
+                    let text = spelling(crate::word_to_usize(name), names.kind.raw());
                     if patterns.iter().any(|pattern| pattern.matches(&text)) {
                         mappings::set_add(crate::ObjectOwner::as_ptr(&output), name)?;
                     }

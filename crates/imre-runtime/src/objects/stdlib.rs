@@ -1,4 +1,5 @@
 //! Scalar sorting, callback-based sorting, and UTF-8 builders.
+use crate::Word;
 
 pub(super) mod comparator;
 
@@ -34,7 +35,7 @@ fn ordered_indices(
 
 /// Tuple comparison may run out of traversal space. Merge indices in scratch
 /// storage so an error can leave the caller's list and all its owners untouched.
-unsafe fn tuple_key_order(words: &[usize], reverse: bool) -> Option<SmallVec<[usize; 4]>> {
+unsafe fn tuple_key_order(words: &[Word], reverse: bool) -> Option<SmallVec<[usize; 4]>> {
     let mut order = SmallVec::<[usize; 4]>::new();
     order.try_reserve_exact(words.len()).ok()?;
     order.extend(0..words.len());
@@ -49,7 +50,7 @@ unsafe fn tuple_key_order(words: &[usize], reverse: bool) -> Option<SmallVec<[us
             while let (Some(&a), Some(&b)) = (left.first(), right.first()) {
                 // SAFETY: the key list roots all tuples of this exact ordered shape.
                 let cmp = unsafe {
-                    super::values::tuple_order(words[a] as *const usize, words[b] as *const usize)
+                    super::values::tuple_order(words[a] as *const Word, words[b] as *const Word)
                 }?;
                 let first = if (if reverse { cmp.reverse() } else { cmp }).is_le() {
                     &mut left
@@ -114,20 +115,16 @@ pub(super) fn stable_sort<T: Copy>(values: &mut [T], compare: impl FnMut(&T, &T)
 
 /// # Safety
 /// Each word is an immutable string rooted for the entire sort.
-pub(super) unsafe fn sort_strings(values: &mut [usize], mode: StringSort) {
+pub(super) unsafe fn sort_strings(values: &mut [Word], mode: StringSort) {
     // SAFETY: the list keeps these owners live, including while they move.
     sort_string_words(values, mode, |word| unsafe {
         (&*(word as *const Str)).as_bytes()
     });
 }
 
-fn sort_string_words<'a>(
-    values: &mut [usize],
-    mode: StringSort,
-    bytes: impl Fn(usize) -> &'a [u8],
-) {
+fn sort_string_words<'a>(values: &mut [Word], mode: StringSort, bytes: impl Fn(Word) -> &'a [u8]) {
     let skip = shared_prefix(values.iter().map(|&word| bytes(word)));
-    let compare = |&left: &usize, &right: &usize| bytes(left)[skip..].cmp(&bytes(right)[skip..]);
+    let compare = |&left: &Word, &right: &Word| bytes(left)[skip..].cmp(&bytes(right)[skip..]);
     match mode {
         StringSort::Stable { reverse } => {
             stable_sort(values, |left, right| {
@@ -144,10 +141,7 @@ fn sort_string_words<'a>(
 
 /// Merge a handful of ascending runs with a fallible scratch buffer. Random
 /// input and a failed reservation both use the allocation-free general sort.
-fn sort_distinct_words(
-    values: &mut [usize],
-    compare: impl Fn(&usize, &usize) -> std::cmp::Ordering,
-) {
+fn sort_distinct_words(values: &mut [Word], compare: impl Fn(&Word, &Word) -> std::cmp::Ordering) {
     let mut breaks = smallvec::SmallVec::<[usize; 8]>::new();
     for index in 1..values.len() {
         if compare(&values[index - 1], &values[index]).is_gt() {
@@ -221,9 +215,9 @@ pub(super) fn shared_prefix<'a>(mut keys: impl ExactSizeIterator<Item = &'a [u8]
 
 /// # Safety
 /// Both words are rooted canonical integers for this comparison.
-pub(super) unsafe fn compare_int(left: usize, right: usize) -> Ordering {
+pub(super) unsafe fn compare_int(left: Word, right: Word) -> Ordering {
     if left & right & 1 != 0 {
-        (left as isize).cmp(&(right as isize))
+        (left as i64).cmp(&(right as i64))
     } else {
         // SAFETY: the caller keeps both arbitrary-precision integers alive.
         unsafe { crate::imre_int_compare(left, right) }.cmp(&0)
@@ -348,7 +342,7 @@ fn extend_snapshot(target: &mut Words, mut source: Words) -> super::exceptions::
             let width = rows.layout().length;
             rows.extend(source.values.iter().map(|&word| {
                 // SAFETY: the snapshot contains rooted records of this exact layout.
-                unsafe { std::slice::from_raw_parts(word as *const usize, width) }
+                unsafe { std::slice::from_raw_parts(word as *const Word, width) }
             }))?;
         }
     } else {
@@ -524,8 +518,8 @@ pub unsafe extern "C" fn imre_sort_by_keys(
             object(values.cast()).0.with_mut(|storage| {
                 let words = storage.sequence_mut()?;
                 words.check_kind(element_kind);
-                let bytes = |word: usize| {
-                    if word == 0 || word == values as usize {
+                let bytes = |word: Word| {
+                    if word == 0 || word == values as usize as Word {
                         return None;
                     }
                     let text = object(word as *const Object)
@@ -741,10 +735,15 @@ fn format_named<'a>(
 pub unsafe extern "C" fn imre_str_format(
     template: *const Str,
     fields: *const [*const Str; 2],
-    count: usize,
+    count: Word,
 ) -> *const Str {
     // SAFETY: the compiler supplies one stack slot per rooted argument pair.
-    let (template, fields) = unsafe { (&*template, std::slice::from_raw_parts(fields, count)) };
+    let (template, fields) = unsafe {
+        (
+            &*template,
+            std::slice::from_raw_parts(fields, crate::word_to_usize(count)),
+        )
+    };
     let formatted = format_named(template, |name| {
         fields.iter().find_map(|&[key, value]| {
             // SAFETY: the operands stay immutable and rooted until formatting ends.
@@ -765,11 +764,16 @@ pub unsafe extern "C" fn imre_str_format(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_format_fields(
     template: *const Str,
-    fields: *const [usize; 3],
-    count: usize,
+    fields: *const [Word; 3],
+    count: Word,
 ) -> *const Str {
     // SAFETY: the compiler creates one triple per evaluated keyword argument.
-    let (template, fields) = unsafe { (&*template, std::slice::from_raw_parts(fields, count)) };
+    let (template, fields) = unsafe {
+        (
+            &*template,
+            std::slice::from_raw_parts(fields, crate::word_to_usize(count)),
+        )
+    };
     let result = format_named(template, |name| {
         fields.iter().find_map(|&[key, value, kind]| {
             // SAFETY: these immutable words use the signature-checked string and integer tags.
@@ -805,7 +809,7 @@ pub unsafe extern "C" fn imre_str_replace_count(
     value: *const Str,
     old: *const Str,
     new: *const Str,
-    count: usize,
+    count: Word,
 ) -> *const Str {
     // SAFETY: the tagged integer stays rooted during conversion.
     let count = unsafe { crate::Int::borrow(count) };
@@ -1016,11 +1020,12 @@ mod tests {
     fn distinct_word_sort_handles_run_boundaries() {
         for runs in 1..=10 {
             for length in [0, 1, 7, 8, 31, 129] {
-                let mut words: Vec<_> = (0..runs)
+                let mut words: Vec<Word> = (0..runs)
                     .flat_map(|start| (start..length).step_by(runs))
+                    .map(|word| word as Word)
                     .collect();
-                super::sort_distinct_words(&mut words, usize::cmp);
-                assert!(words.into_iter().eq(0..length));
+                super::sort_distinct_words(&mut words, Word::cmp);
+                assert!(words.into_iter().eq((0..length).map(|word| word as Word)));
             }
         }
     }
@@ -1070,7 +1075,11 @@ mod tests {
                 let list = crate::ObjectOwner::from_raw(super::super::imre_seq_new(3));
                 let pointer = crate::ObjectOwner::as_ptr(&list);
                 for text in &texts {
-                    super::super::imre_seq_append(pointer, StrOwner::as_ptr(text) as usize, 3);
+                    super::super::imre_seq_append(
+                        pointer,
+                        StrOwner::as_ptr(text) as usize as Word,
+                        3,
+                    );
                 }
                 imre_sort_by_keys(pointer.cast(), 3, pointer.cast(), 3, reverse);
                 list.0.with(|storage| {
@@ -1081,7 +1090,7 @@ mod tests {
                             .expect("fixture sequence")
                             .values
                             .as_slice(),
-                        order.map(|i| StrOwner::as_ptr(&texts[i]) as usize),
+                        order.map(|i| StrOwner::as_ptr(&texts[i]) as usize as Word),
                     );
                 });
             }
@@ -1098,13 +1107,16 @@ mod tests {
             for reverse in [false, true] {
                 let mut expected: Vec<_> = keys.iter().collect();
                 expected.sort_by(|a, b| if reverse { b.cmp(a) } else { a.cmp(b) });
-                let mut words: Vec<_> = keys.iter().map(|s| StrOwner::as_ptr(s) as usize).collect();
+                let mut words: Vec<_> = keys
+                    .iter()
+                    .map(|s| StrOwner::as_ptr(s) as usize as Word)
+                    .collect();
                 // SAFETY: keys owns each immutable string until the comparison finishes.
                 unsafe { sort_strings(&mut words, StringSort::Stable { reverse }) };
                 assert!(
                     expected
                         .into_iter()
-                        .map(|s| StrOwner::as_ptr(s) as usize)
+                        .map(|s| StrOwner::as_ptr(s) as usize as Word)
                         .eq(words)
                 );
             }
@@ -1121,7 +1133,7 @@ mod tests {
             let list = crate::ObjectOwner::from_raw(super::super::imre_seq_new(3));
             let alias = crate::ObjectOwner::clone(&list);
             let target = crate::ObjectOwner::as_ptr(&list);
-            super::super::imre_seq_append(target, StrOwner::as_ptr(&original) as usize, 3);
+            super::super::imre_seq_append(target, StrOwner::as_ptr(&original) as usize as Word, 3);
             let saved =
                 crate::ObjectOwner::from_raw(imre_sort_detach(target.cast(), 3).cast::<Object>());
             assert!(alias.0.with(|storage| {
@@ -1133,7 +1145,7 @@ mod tests {
                     .is_empty()
             }));
             assert_eq!(StrOwner::strong_count(&original), 2);
-            super::super::imre_seq_append(target, StrOwner::as_ptr(&addition) as usize, 3);
+            super::super::imre_seq_append(target, StrOwner::as_ptr(&addition) as usize as Word, 3);
             imre_sort_restore(
                 target.cast(),
                 3,
@@ -1144,7 +1156,7 @@ mod tests {
                 alias
                     .0
                     .with(|storage| storage.sequence().ok().expect("fixture sequence").values[0]),
-                StrOwner::as_ptr(&original) as usize,
+                StrOwner::as_ptr(&original) as usize as Word,
             );
             drop(saved);
             assert_eq!(StrOwner::strong_count(&addition), 1);
@@ -1181,7 +1193,7 @@ mod tests {
             let values = super::super::imre_seq_new(3);
             let keys = crate::imre_list_new();
             for (text, key) in texts.iter().zip([3, 1, 2]) {
-                super::super::imre_seq_append(values, StrOwner::as_ptr(text) as usize, 3);
+                super::super::imre_seq_append(values, StrOwner::as_ptr(text) as usize as Word, 3);
                 crate::imre_list_append(keys, crate::Int::small(key).unwrap().0);
             }
             imre_sort_by_keys(values.cast(), 3, keys.cast(), 2, 0);
@@ -1213,7 +1225,7 @@ mod tests {
         unsafe {
             let values = super::super::imre_seq_new(3);
             for text in &texts {
-                super::super::imre_seq_append(values, StrOwner::as_ptr(text) as usize, 3);
+                super::super::imre_seq_append(values, StrOwner::as_ptr(text) as usize as Word, 3);
             }
             let joined = StrOwner::from_raw(imre_str_join(StrOwner::as_ptr(&separator), values));
             assert_eq!(joined.as_str(), "α··🙂");
@@ -1253,7 +1265,7 @@ mod tests {
         // SAFETY: the list retains text; joining transfers a second string owner.
         unsafe {
             let values = super::super::imre_seq_new(3);
-            super::super::imre_seq_append(values, StrOwner::as_ptr(&text) as usize, 3);
+            super::super::imre_seq_append(values, StrOwner::as_ptr(&text) as usize as Word, 3);
             let joined = StrOwner::from_raw(imre_str_join(StrOwner::as_ptr(&separator), values));
             assert!(StrOwner::ptr_eq(&text, &joined));
             super::super::imre_object_release(values);

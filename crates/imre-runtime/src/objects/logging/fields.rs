@@ -116,8 +116,8 @@ fn store(dict: &ObjectOwner, key: String, value: OwnedWord) -> Result<()> {
     unsafe {
         dict_set(
             ObjectOwner::as_ptr(dict),
-            StrOwner::as_ptr(&key) as usize,
-            ObjectOwner::as_ptr(&view) as usize,
+            crate::to_word(StrOwner::as_ptr(&key) as usize),
+            crate::to_word(ObjectOwner::as_ptr(&view) as usize),
         )
     }
 }

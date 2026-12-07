@@ -60,7 +60,6 @@ mod paramspec;
 mod property;
 mod range;
 mod raw_read_window;
-#[cfg(unix)]
 mod signal_handlers;
 mod slice;
 mod slot_member;

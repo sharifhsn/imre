@@ -1,4 +1,5 @@
 //! Unicode 16.0 text properties for integer conversion, matching CPython 3.14.
+use crate::Word;
 
 use imre_ast::numbers::{DEFAULT_DIGITS, decimal_fits};
 use std::borrow::Cow;
@@ -16,7 +17,7 @@ use crate::{Error, Kind, Str};
 /// # Safety
 /// The compiler roots the immutable string for the duration of this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_parse_hex(text: *const Str) -> usize {
+pub unsafe extern "C" fn imre_int_parse_hex(text: *const Str) -> Word {
     // SAFETY: the borrowed text is immutable for the duration of this conversion.
     let text = unsafe { &*text };
     crate::finish(parse_radix(text, 16).map(crate::Int::into_raw), 1)

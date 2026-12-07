@@ -70,7 +70,9 @@ fn decode_bytes<'a>(
         })?;
         values
             .values
-            .push(StrOwner::into_raw(StrOwner::new(Str::new(text))) as usize);
+            .push(crate::to_word(crate::word_to_usize(crate::to_word(
+                StrOwner::into_raw(StrOwner::new(Str::new(text))) as usize,
+            ))));
     }
     Ok(values.into_object())
 }

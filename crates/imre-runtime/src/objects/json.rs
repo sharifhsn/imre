@@ -4,6 +4,7 @@
 //! Every partial record and array owns its initialized words, so an error never
 //! publishes incomplete values or leaks earlier fields. Unknown fields are
 //! validated and skipped without building an intermediate object tree.
+use crate::Word;
 
 use crate::StrOwner;
 use std::borrow::Cow;
@@ -240,7 +241,7 @@ impl<'de> DeserializeSeed<'de> for Seed<'_, '_, 'de> {
                 if !value.is_finite() {
                     return Err(D::Error::custom("expected a finite float"));
                 }
-                value.to_bits() as usize
+                crate::to_word(value.to_bits() as usize)
             }
             // Validate these kinds in the visitor. The type-specific deserializers
             // include the entire rejected string in their mismatch diagnostics.
@@ -274,7 +275,7 @@ impl<'de> Visitor<'de> for Seed<'_, '_, 'de> {
             return Err(E::invalid_type(Unexpected::Bool(value), &self));
         }
         // SAFETY: booleans are stored as immediate zero/one words.
-        Ok(unsafe { OwnedWord::from_owned(usize::from(value), self.0.storage()) })
+        Ok(unsafe { OwnedWord::from_owned(crate::to_word(usize::from(value)), self.0.storage()) })
     }
 
     fn visit_unit<E: serde::de::Error>(self) -> Result<OwnedWord, E> {
@@ -312,7 +313,12 @@ impl<'de> Visitor<'de> for Seed<'_, '_, 'de> {
             StrOwner::new(Str::new(value))
         };
         // SAFETY: the checked string schema owns this new string handle.
-        Ok(unsafe { OwnedWord::from_owned(StrOwner::into_raw(owner) as usize, self.0.storage()) })
+        Ok(unsafe {
+            OwnedWord::from_owned(
+                crate::to_word(StrOwner::into_raw(owner) as usize),
+                self.0.storage(),
+            )
+        })
     }
 
     fn visit_none<E: serde::de::Error>(self) -> Result<OwnedWord, E> {
@@ -329,7 +335,10 @@ impl<'de> Visitor<'de> for Seed<'_, '_, 'de> {
         let word = child.into_word();
         let word = match kind {
             1 => word + 1,
-            7 => Rc::into_raw(Rc::new(f64::from_bits(word as u64))) as usize,
+            7 => crate::to_word(crate::word_to_usize(crate::to_word(Rc::into_raw(Rc::new(
+                f64::from_bits(word as u64),
+            ))
+                as usize))),
             _ => word,
         };
         // SAFETY: scalar nullable encodings were promoted, other owners transfer unchanged.
@@ -351,7 +360,10 @@ impl<'de> Visitor<'de> for Seed<'_, '_, 'de> {
             }
             // SAFETY: the schema is list[int], and every element owns an exact Int.
             return Ok(unsafe {
-                OwnedWord::from_owned(crate::new_list(values) as usize, self.0.storage())
+                OwnedWord::from_owned(
+                    crate::to_word(crate::new_list(values) as usize),
+                    self.0.storage(),
+                )
             });
         }
         let mut values = Words::new(child.word_kind);
@@ -381,7 +393,7 @@ impl<'de> Visitor<'de> for Seed<'_, '_, 'de> {
                 values.values.push(value.into_word());
             }
         }
-        let pointer = crate::ObjectOwner::into_raw(values.into_object()) as usize;
+        let pointer = crate::to_word(crate::ObjectOwner::into_raw(values.into_object()) as usize);
         // SAFETY: this new generic sequence owns every decoded child word.
         Ok(unsafe { OwnedWord::from_owned(pointer, self.0.storage()) })
     }
@@ -394,7 +406,8 @@ impl<'de> Visitor<'de> for Seed<'_, '_, 'de> {
                 let value = map.next_value_seed(Seed(child, self.1))?;
                 let pointer = StrOwner::into_raw(StrOwner::new(Str::from(key.as_ref()))) as usize;
                 // SAFETY: this temporary transfers one newly allocated string owner.
-                let key = unsafe { OwnedWord::from_owned(pointer, WordKind::new(3)) };
+                let key =
+                    unsafe { OwnedWord::from_owned(crate::to_word(pointer), WordKind::new(3)) };
                 let inserted = match mapping.insert_unique(key, value) {
                     Ok(inserted) => inserted,
                     Err(error) => {
@@ -412,7 +425,7 @@ impl<'de> Visitor<'de> for Seed<'_, '_, 'de> {
                     Storage::Dictionary(crate::objects::mappings::TableOwner::new(mapping)),
                 )))) as usize;
             // SAFETY: the new dictionary owns every successfully decoded entry.
-            return Ok(unsafe { OwnedWord::from_owned(pointer, self.0.storage()) });
+            return Ok(unsafe { OwnedWord::from_owned(crate::to_word(pointer), self.0.storage()) });
         }
         if self.0.kind != RECORD {
             return Err(A::Error::invalid_type(Unexpected::Map, &self));
@@ -426,7 +439,8 @@ impl<'de> Visitor<'de> for Seed<'_, '_, 'de> {
             }
         };
         // SAFETY: zeroed fields are cleanup-safe while the record is incomplete.
-        let owner = unsafe { OwnedWord::from_owned(pointer as usize, self.0.storage()) };
+        let owner =
+            unsafe { OwnedWord::from_owned(crate::to_word(pointer as usize), self.0.storage()) };
         // The prefix already occupies its final slots. Only out-of-order fields
         // need a bitset; a search in the prefix can only find a duplicate.
         let mut prefix = 0;
@@ -553,7 +567,7 @@ impl<'de> Visitor<'de> for Key {
 }
 
 /// Writes pointer fields with pointer provenance and float fields as native doubles.
-unsafe fn store(destination: *mut usize, value: OwnedWord) {
+unsafe fn store(destination: *mut Word, value: OwnedWord) {
     let kind = value.kind.raw();
     let word = value.into_word();
     // SAFETY: the caller supplies one aligned field with this exact native layout.
@@ -581,7 +595,7 @@ fn empty_list(schema: &Schema) -> OwnedWord {
     };
     // SAFETY: both branches create the exact list payload. Nullable list storage
     // uses that same pointer, so the original schema retains the correct owner.
-    unsafe { OwnedWord::from_owned(word, schema.storage()) }
+    unsafe { OwnedWord::from_owned(crate::to_word(word), schema.storage()) }
 }
 
 /// Counts containers even in ignored values, where serde's skipping path does
@@ -681,7 +695,7 @@ fn decode_with_depth(
 /// Success transfers one record, list, or dictionary owner; failure returns null
 /// with ValueError set. Root schemas always use a reference representation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_json_decode(text: *const Str, schema: *const Schema) -> *const usize {
+pub unsafe extern "C" fn imre_json_decode(text: *const Str, schema: *const Schema) -> *const Word {
     // SAFETY: the caller roots the input and supplies valid static metadata.
     let (text, schema) = unsafe { (&*text, &*schema) };
     let mut allocation = None;
@@ -697,7 +711,7 @@ pub unsafe extern "C" fn imre_json_decode(text: *const Str, schema: *const Schem
                 })
             })
         })
-        .map(|value| value.into_word() as *const usize);
+        .map(|value| value.into_word() as *const Word);
     finish(result, std::ptr::null())
 }
 

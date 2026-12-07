@@ -295,7 +295,7 @@ pub(super) fn loads(
         result.values.extend(
             children
                 .into_iter()
-                .map(|i| View::handle(&document, i) as usize),
+                .map(|i| crate::to_word(View::handle(&document, i) as usize)),
         );
         Ok(View {
             nodes: Nodes::DeepRoot(nodes, result.into_object()),

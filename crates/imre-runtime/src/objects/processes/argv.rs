@@ -1,4 +1,5 @@
 //! Inspect original Python argument objects for command-line quoting and Unix exec.
+use crate::Word;
 
 use super::*;
 use crate::objects::records::descriptor;
@@ -43,7 +44,7 @@ fn quote_argument(text: &str) -> Result<Str> {
 /// # Safety
 /// The compiler roots the result of os.fspath (str, bytes or their union) for this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_subprocess_quote_argument(word: usize, kind: u32) -> *const Str {
+pub unsafe extern "C" fn imre_subprocess_quote_argument(word: Word, kind: u32) -> *const Str {
     // SAFETY: path protocol callbacks run before this borrow, and quoting does not call user code.
     let result = unsafe {
         with_bytes(word, WordKind::new(kind), |bytes| {
@@ -56,7 +57,7 @@ pub unsafe extern "C" fn imre_subprocess_quote_argument(word: usize, kind: u32) 
 }
 
 /// Borrow argv[0] and its descriptor while the original command stays rooted.
-pub(super) fn first(cmd: &OwnedWord) -> Option<(usize, WordKind)> {
+pub(super) fn first(cmd: &OwnedWord) -> Option<(Word, WordKind)> {
     // SAFETY: the compiler admits only scalars, lists, and tuples of path arguments.
     unsafe {
         match cmd.kind.raw() {
@@ -65,7 +66,7 @@ pub(super) fn first(cmd: &OwnedWord) -> Option<(usize, WordKind)> {
                 _ => Some((cmd.word, cmd.kind)),
             }),
             6 => {
-                let tuple = cmd.word as *const usize;
+                let tuple = cmd.word as *const Word;
                 let layout = descriptor(tuple);
                 (layout.length != 0).then(|| {
                     let kind = WordKind::new(*layout.kinds);
@@ -91,7 +92,7 @@ pub(super) fn copy(cmd: &OwnedWord) -> Result<Vec<CString>> {
                 _ => fail("SystemError", "unexpected process command object"),
             }),
             6 => {
-                let tuple = cmd.word as *const usize;
+                let tuple = cmd.word as *const Word;
                 let layout = descriptor(tuple);
                 let mut result = Vec::new();
                 result
@@ -113,19 +114,19 @@ pub(super) fn copy(cmd: &OwnedWord) -> Result<Vec<CString>> {
 pub(super) unsafe fn optional_path(value: *const (), kind: u32) -> Result<Option<CString>> {
     // SAFETY: the compiler restricts the optional to native path representations.
     (!value.is_null())
-        .then(|| unsafe { element(value as usize, WordKind::new(kind)) })
+        .then(|| unsafe { element(crate::to_word(value as usize), WordKind::new(kind)) })
         .transpose()
 }
 
 /// # Safety
 /// The caller roots the element with the given storage kind.
-unsafe fn element(word: usize, kind: WordKind) -> Result<CString> {
+unsafe fn element(word: Word, kind: WordKind) -> Result<CString> {
     // SAFETY: the caller roots the exact command argument.
     unsafe { with_bytes(word, kind, cstring) }
 }
 
 /// Inspect the original path bytes, including NUL, before a launch API validates them.
-pub(super) unsafe fn with_bytes<T>(word: usize, kind: WordKind, f: impl FnOnce(&[u8]) -> T) -> T {
+pub(super) unsafe fn with_bytes<T>(word: Word, kind: WordKind, f: impl FnOnce(&[u8]) -> T) -> T {
     let (word, kind) = if kind.raw() == 9 {
         crate::objects::unions::member(word)
     } else {

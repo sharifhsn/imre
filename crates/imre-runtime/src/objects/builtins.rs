@@ -2,6 +2,7 @@
 use super::words::{OwnedWord, WordKind};
 use super::{Error, Kind, Object, boxed_values, exceptions, records};
 use crate::StrOwner;
+use crate::Word;
 use std::cell::RefCell;
 
 thread_local! {
@@ -46,7 +47,7 @@ pub extern "C" fn imre_builtins_clear() {
 }
 
 /// The bracketed value stays rooted, including mutable containers whose length can change.
-unsafe extern "C" fn original_len(_receiver: *const usize, argument: *const usize) -> usize {
+unsafe extern "C" fn original_len(_receiver: *const Word, argument: *const Word) -> Word {
     // SAFETY: the compiler emits [class, hash diagnostic, key, value] with concrete field types.
     unsafe {
         let class = &*argument.cast::<*const crate::Str>().read();
@@ -56,7 +57,7 @@ unsafe extern "C" fn original_len(_receiver: *const usize, argument: *const usiz
             b"str" => crate::imre_str_len(value as *const crate::Str),
             b"bytes" => super::bytes::imre_bytes_len(value as *const super::Bytes),
             b"tuple" => {
-                crate::Int::from_usize(records::descriptor(value as *const usize).length).into_raw()
+                crate::Int::from_usize(records::descriptor(value as *const Word).length).into_raw()
             }
             b"list" if value_kind.base() == 4 => crate::imre_list_len(value as *const crate::List),
             b"list" => super::imre_seq_len(value as *const Object),
@@ -78,7 +79,7 @@ unsafe extern "C" fn original_len(_receiver: *const usize, argument: *const usiz
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_builtins_len(
     layout: *const records::RecordDescriptor,
-) -> *const usize {
+) -> *const Word {
     LEN.with_borrow_mut(|slot| {
         if slot.is_none() {
             // SAFETY: a new ordinary callable has initialized null fields and a raw code slot.
@@ -90,25 +91,28 @@ pub unsafe extern "C" fn imre_builtins_len(
                 callable
                     .cast::<*const ()>()
                     .write(original_len as *const ());
-                *slot = Some(OwnedWord::from_owned(callable as usize, WordKind::new(6)));
+                *slot = Some(OwnedWord::from_owned(
+                    crate::to_word(callable as usize),
+                    WordKind::new(6),
+                ));
             }
         }
-        slot.as_ref().unwrap().clone().into_word() as *const usize
+        slot.as_ref().unwrap().clone().into_word() as *const Word
     })
 }
 
 /// # Safety
 /// The argument is a rooted native callable with the checked len signature.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_builtins_set_len(callable: *const usize) {
+pub unsafe extern "C" fn imre_builtins_set_len(callable: *const Word) {
     // SAFETY: acquire before releasing the previous binding, including on self-assignment.
-    let owner = unsafe { WordKind::new(6).acquire(callable as usize) };
+    let owner = unsafe { WordKind::new(6).acquire(crate::to_word(callable as usize)) };
     drop(LEN.replace(Some(owner)));
 }
 
 /// # Safety
 /// A concrete argument has exactly its stated layout; a VIEW points to a live snapshot.
-unsafe fn snapshot(kind: u32, word: usize) -> crate::ObjectOwner {
+unsafe fn snapshot(kind: u32, word: Word) -> crate::ObjectOwner {
     if kind == VIEW {
         // SAFETY: the caller roots this snapshot until ownership has been acquired.
         unsafe { crate::ObjectOwner::acquire_word(word) }
@@ -121,7 +125,7 @@ unsafe fn snapshot(kind: u32, word: usize) -> crate::ObjectOwner {
 /// # Safety
 /// The compiler roots the borrowed word with the stated concrete kind or VIEW.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_builtins_set_last(kind: u32, word: usize) {
+pub unsafe extern "C" fn imre_builtins_set_last(kind: u32, word: Word) {
     // SAFETY: acquire the incoming owner before releasing the displaced value.
     let value = unsafe { snapshot(kind, word) };
     drop(LAST.replace(Some(value)));
@@ -132,7 +136,7 @@ pub unsafe extern "C" fn imre_builtins_set_last(kind: u32, word: usize) {
 /// # Safety
 /// The caller roots a supported display value through the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_sys_displayhook(kind: u32, word: usize) {
+pub unsafe extern "C" fn imre_sys_displayhook(kind: u32, word: Word) {
     // SAFETY: make an independent owner before touching the namespace binding.
     let view = unsafe { snapshot(kind, word) };
     // SAFETY: the view roots any concrete value or dynamic module member.

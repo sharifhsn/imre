@@ -1,4 +1,5 @@
 //! Store sparse exceptions by occupied block, or one alternate scalar row and a bitmap.
+use crate::Word;
 mod ranked_writes;
 mod spaced_writes;
 mod word_writes;
@@ -11,7 +12,7 @@ const BLOCK: usize = u64::BITS as usize;
 #[derive(Default)]
 struct Block {
     mask: u64,
-    words: Vec<usize>,
+    words: Vec<Word>,
 }
 
 impl Block {
@@ -151,7 +152,7 @@ fn should_pack(changed: usize, len: usize, occupied: impl FnOnce() -> usize) -> 
 
 impl Sparse {
     /// Build a bitmap only when it fits and all exceptions have the same payload.
-    fn to_binary(&self, at: usize, len: usize, row: &[usize]) -> Option<Binary> {
+    fn to_binary(&self, at: usize, len: usize, row: &[Word]) -> Option<Binary> {
         let words = len.div_ceil(BLOCK);
         let descriptor_words = self
             .pages
@@ -195,7 +196,7 @@ impl Sparse {
         (page.mask & bit != 0).then(|| &page.blocks[page.rank(bit)])
     }
 
-    pub(super) fn get(&self, at: usize, width: usize) -> Option<&[usize]> {
+    pub(super) fn get(&self, at: usize, width: usize) -> Option<&[Word]> {
         let (key, bit) = position(at);
         let block = self.block(key)?;
         if block.mask & bit == 0 {
@@ -206,7 +207,7 @@ impl Sparse {
     }
 
     /// Reserve before changing either membership mask or the logical row count.
-    pub(super) fn put(&mut self, at: usize, row: &[usize]) -> Result<()> {
+    pub(super) fn put(&mut self, at: usize, row: &[Word]) -> Result<()> {
         let (key, bit) = position(at);
         let (region, occupied) = position(key);
         let slot = self.pages.find(region);
@@ -292,7 +293,7 @@ impl Sparse {
         }
     }
 
-    pub(super) fn iter(&self, width: usize) -> impl Iterator<Item = (usize, &[usize])> {
+    pub(super) fn iter(&self, width: usize) -> impl Iterator<Item = (usize, &[Word])> {
         self.pages
             .keys
             .iter()
@@ -314,7 +315,7 @@ impl Sparse {
 
     /// Describe a run without testing its bitmap on every visit. Adjacent edits
     /// occupy adjacent scalar rows; every untouched slot shares the default.
-    pub(super) fn span(&self, at: usize, len: usize, default: &[usize]) -> super::ReadSpan {
+    pub(super) fn span(&self, at: usize, len: usize, default: &[Word]) -> super::ReadSpan {
         let uniform = |count| super::ReadSpan {
             start: at,
             len: count,
@@ -372,7 +373,7 @@ impl Sparse {
 /// A low-cardinality list needs one scalar payload per distinct row. A set bit
 /// selects the alternate payload, regardless of the row's width.
 pub(super) struct Binary {
-    pub(super) row: Vec<usize>,
+    pub(super) row: Vec<Word>,
     pub(super) bits: Vec<u64>,
     changed: usize,
 }
@@ -383,7 +384,7 @@ const MAX_BATCH_GROWTH: usize = (1 << 20) / size_of::<u64>();
 
 impl Binary {
     /// Reserve both dictionary storage and tags before replacing any live rows.
-    fn empty(row: &[usize], words: usize) -> Option<Self> {
+    fn empty(row: &[Word], words: usize) -> Option<Self> {
         let mut bits = Vec::new();
         let mut value = Vec::new();
         if bits.try_reserve_exact(words).is_err() || value.try_reserve_exact(row.len()).is_err() {
@@ -630,7 +631,7 @@ impl Binary {
         }
     }
 
-    fn iter(&self) -> impl Iterator<Item = (usize, &[usize])> {
+    fn iter(&self) -> impl Iterator<Item = (usize, &[Word])> {
         self.bits
             .iter()
             .enumerate()
@@ -647,7 +648,7 @@ impl Binary {
             })
     }
 
-    fn span(&self, at: usize, len: usize, default: &[usize]) -> super::ReadSpan {
+    fn span(&self, at: usize, len: usize, default: &[Word]) -> super::ReadSpan {
         let offset = at % BLOCK;
         let bits = self.bits.get(at / BLOCK).copied().unwrap_or(0) >> offset;
         let (row, count) = if bits & 1 == 0 {
@@ -683,7 +684,7 @@ impl Overrides {
         }
     }
 
-    pub(super) fn get(&self, at: usize, width: usize) -> Option<&[usize]> {
+    pub(super) fn get(&self, at: usize, width: usize) -> Option<&[Word]> {
         match self {
             Self::Sparse(edits) if edits.len == 0 || at < edits.first || at > edits.last => None,
             Self::Sparse(edits) => edits.get(at, width),
@@ -696,8 +697,8 @@ impl Overrides {
         &mut self,
         at: usize,
         len: usize,
-        row: &[usize],
-        default: &[usize],
+        row: &[Word],
+        default: &[Word],
     ) -> bool {
         let sparse = match self {
             Self::Binary(binary) => {
@@ -735,8 +736,8 @@ impl Overrides {
     pub(super) fn for_modular_writes(
         &mut self,
         at: usize,
-        row: &[usize],
-        base: &[usize],
+        row: &[Word],
+        base: &[Word],
         n: usize,
         step: usize,
         count: usize,
@@ -788,7 +789,7 @@ impl Overrides {
         }
     }
 
-    pub(super) fn put(&mut self, at: usize, row: &[usize]) -> Result<()> {
+    pub(super) fn put(&mut self, at: usize, row: &[Word]) -> Result<()> {
         match self {
             Self::Sparse(edits) => edits.put(at, row),
             Self::Binary(binary) => {
@@ -820,7 +821,7 @@ impl Overrides {
         }
     }
 
-    pub(super) fn iter(&self, width: usize) -> impl Iterator<Item = (usize, &[usize])> {
+    pub(super) fn iter(&self, width: usize) -> impl Iterator<Item = (usize, &[Word])> {
         let (sparse, binary) = match self {
             Self::Sparse(s) => (Some(s), None),
             Self::Binary(b) => (None, Some(b)),
@@ -831,7 +832,7 @@ impl Overrides {
             .chain(binary.into_iter().flat_map(Binary::iter))
     }
 
-    pub(super) fn span(&self, at: usize, len: usize, default: &[usize]) -> super::ReadSpan {
+    pub(super) fn span(&self, at: usize, len: usize, default: &[Word]) -> super::ReadSpan {
         match self {
             Self::Sparse(s) => s.span(at, len, default),
             Self::Binary(b) => b.span(at, len, default),

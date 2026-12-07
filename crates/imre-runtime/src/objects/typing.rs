@@ -3,6 +3,7 @@ use super::records::{self, RecordDescriptor};
 use super::words::{OwnedWord, WordKind, Words};
 use super::{Int, Object, Str};
 use crate::StrOwner;
+use crate::Word;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -42,10 +43,10 @@ thread_local! {
     };
 }
 
-unsafe fn fields(function: *const usize) -> *mut usize {
+unsafe fn fields(function: *const Word) -> *mut Word {
     // SAFETY: only compiler-proven unbound functions use this API. Their
     // adapter ignores its context and the ordinary callable owns that field.
-    unsafe { function.add(1).cast::<*mut usize>().read() }
+    unsafe { function.add(1).cast::<*mut Word>().read() }
 }
 
 /// Attaches a shared default record to the fresh function. The first mutation
@@ -56,7 +57,7 @@ unsafe fn fields(function: *const usize) -> *mut usize {
 /// rooted native strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_typing_declare(
-    function: *mut usize,
+    function: *mut Word,
     id: u32,
     module: *const Str,
     qualname: *const Str,
@@ -74,19 +75,20 @@ pub unsafe extern "C" fn imre_typing_declare(
                     StrOwner::increment_strong_count(value);
                     attrs.add(i).cast::<*const Str>().write(value);
                 }
-                attrs.add(LINE).write(line as usize);
+                attrs.add(LINE).write(crate::to_word(line as usize));
                 attrs.add(SHARED).write(1);
-                OwnedWord::from_owned(attrs as usize, WordKind::new(6))
+                OwnedWord::from_owned(crate::to_word(attrs as usize), WordKind::new(6))
             }
         };
         let site = sites
             .entry(id)
             .and_modify(|site| {
-                let attrs = site.word as *const usize;
+                let attrs = site.word as *const Word;
                 // SAFETY: the cached row owns these three strings and keeps its
                 // initial fields immutable. Each function holds its own row reference.
                 if unsafe {
-                    *attrs.cast::<[*const Str; 3]>() != names || *attrs.add(LINE) != line as usize
+                    *attrs.cast::<[*const Str; 3]>() != names
+                        || *attrs.add(LINE) != crate::to_word(line as usize)
                 } {
                     *site = initial();
                 }
@@ -99,12 +101,12 @@ pub unsafe extern "C" fn imre_typing_declare(
     });
 }
 
-unsafe fn with_key<R>(function: *const usize, f: impl FnOnce(&str, &str, usize) -> R) -> R {
+unsafe fn with_key<R>(function: *const Word, f: impl FnOnce(&str, &str, usize) -> R) -> R {
     // SAFETY: the live source function roots both required strings across f.
     unsafe {
         let attrs = fields(function);
         let get = |index: usize| (&*attrs.add(index).cast::<*const Str>().read()).as_str();
-        f(get(0), get(1), *attrs.add(LINE))
+        f(get(0), get(1), crate::word_to_usize(*attrs.add(LINE)))
     }
 }
 
@@ -112,7 +114,7 @@ unsafe fn with_key<R>(function: *const usize, f: impl FnOnce(&str, &str, usize) 
 /// The source function and its attributes stay rooted until the registry takes
 /// its own reference. Replacing a source line preserves its insertion position.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_typing_overload(function: *const usize) {
+pub unsafe extern "C" fn imre_typing_overload(function: *const Word) {
     // SAFETY: the caller holds the function throughout registration.
     unsafe {
         with_key(function, |module, name, line| {
@@ -122,7 +124,7 @@ pub unsafe extern "C" fn imre_typing_overload(function: *const usize) {
                     .or_default()
                     .entry(name.into())
                     .or_default();
-                let owner = WordKind::new(14).acquire(function as usize);
+                let owner = WordKind::new(14).acquire(crate::to_word(function as usize));
                 register_overload(group, line, owner);
             })
         });
@@ -161,7 +163,7 @@ fn snapshot(module: &str, name: &str) -> *const Object {
 /// # Safety
 /// The source function and its current attributes remain live during lookup.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_typing_get_overloads(function: *const usize) -> *const Object {
+pub unsafe extern "C" fn imre_typing_get_overloads(function: *const Word) -> *const Object {
     // SAFETY: the caller holds the function until the fresh result owns all elements.
     unsafe { with_key(function, |module, name, _| snapshot(module, name)) }
 }
@@ -183,7 +185,7 @@ pub extern "C" fn imre_typing_clear_overloads() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_typing_registry_len() -> usize {
+pub extern "C" fn imre_typing_registry_len() -> Word {
     REGISTRY.with_borrow(|registry| Int::from_usize(registry.len()).into_raw())
 }
 
@@ -209,7 +211,7 @@ pub(super) unsafe fn write_repr(
     use std::fmt::Write;
     // SAFETY: the enclosing container roots the admitted source function.
     unsafe {
-        with_key(function as *const usize, |_, name, _| {
+        with_key(function as *const Word, |_, name, _| {
             write!(out, "<function {name} at {function:#x}>")
         })
     }
@@ -219,7 +221,7 @@ pub(super) unsafe fn write_repr(
 /// The source function owns its attributes; index 0..4 selects a text field.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_typing_function_attr(
-    function: *const usize,
+    function: *const Word,
     index: u32,
 ) -> *const Str {
     assert!(index < 4);
@@ -246,14 +248,14 @@ pub unsafe extern "C" fn imre_typing_function_attr(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_typing_set_function_attr(
     value: *const Str,
-    function: *mut usize,
+    function: *mut Word,
     index: u32,
 ) -> u8 {
     assert!(index < 4);
     // SAFETY: the callable owns its context. All attribute fields are either
     // strings or primitive scalars, with no user-defined finalizers.
     unsafe {
-        let context = function.add(1).cast::<*mut usize>();
+        let context = function.add(1).cast::<*mut Word>();
         let mut attrs = *context;
         if *attrs.add(SHARED) != 0 {
             let copy = records::imre_record_shallow_copy(attrs);

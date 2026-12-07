@@ -1,4 +1,5 @@
 //! Native POSIX credential conversion and process-local system calls.
+use crate::Word;
 
 use super::{Int, checked, finish};
 use crate::objects::exceptions::{Error, Kind, Result};
@@ -43,7 +44,7 @@ pub(crate) fn credential_id(value: &Int, group: bool) -> Result<u64> {
 
 /// Convert the integer index before any later credential argument is converted.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_credential_id(word: usize, group: i32) -> usize {
+pub extern "C" fn imre_os_credential_id(word: Word, group: i32) -> Word {
     // SAFETY: the caller owns the checked Python integer until conversion finishes.
     let value = unsafe { Int::borrow(word) };
     finish(
@@ -68,7 +69,7 @@ macro_rules! getter {
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn $name() -> usize {
+        pub extern "C" fn $name() -> Word {
             $sys().into_raw()
         }
     };
@@ -121,7 +122,7 @@ macro_rules! setter {
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn $name($($arg: usize),+) {
+        pub extern "C" fn $name($($arg: Word),+) {
             // The typed converter supplies tagged, range-checked uid_t/gid_t values.
             finish($sys($(($arg >> 1) as $id),+), ());
         }
@@ -153,7 +154,7 @@ mod saved {
             /// # Safety
             /// The caller owns three writable tuple slots.
             #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn $name(out: *mut usize) {
+            pub unsafe extern "C" fn $name(out: *mut Word) {
                 finish(
                     $sys().map(|ids| {
                         for (i, id) in ids.into_iter().enumerate() {

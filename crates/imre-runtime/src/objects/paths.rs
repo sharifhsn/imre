@@ -1,13 +1,14 @@
 //! Sealed POSIX paths with lexical normalization and snapshot directory iterators.
 //! Path objects are immutable; directory state owns names, never open descriptors.
+use crate::Word;
 
+use crate::os_unix::ffi::OsStringExt;
+use crate::os_unix::fs::DirBuilderExt;
 use crate::{StrOwner, WeakStr};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use crate::os_unix::ffi::OsStringExt;
-use crate::os_unix::fs::DirBuilderExt;
 use std::rc::Rc;
 
 use num_traits::ToPrimitive;
@@ -597,7 +598,7 @@ pub unsafe extern "C" fn imre_path_new(text: *const Str) -> *const Object {
     let spelling = unsafe { &*text };
     if is_normalized(spelling) {
         // SAFETY: the rooted input remains alive while its shared owner is acquired.
-        new_path(unsafe { crate::StrOwner::acquire_word(text as usize) })
+        new_path(unsafe { crate::StrOwner::acquire_word(crate::to_word(text as usize)) })
     } else {
         new_path(normalize(spelling))
     }
@@ -607,7 +608,7 @@ pub unsafe extern "C" fn imre_path_new(text: *const Str) -> *const Object {
 /// The word is a rooted str | Path value. Both branches return an owned string
 /// without resolving links or modifying the path's lexical spelling.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_union_path_text(value: usize) -> *const Str {
+pub unsafe extern "C" fn imre_union_path_text(value: Word) -> *const Str {
     // SAFETY: clearing tag six restores the exact pathlib object address.
     unsafe {
         if value & 7 == 6 {
@@ -638,7 +639,7 @@ pub unsafe extern "C" fn imre_path_join(path: *const Object, child: *const Str) 
             if let Storage::PurePath(p) = storage {
                 return finish(
                     p.join(std::iter::once(crate::StrOwner::acquire_word(
-                        child as usize,
+                        crate::to_word(child as usize),
                     )))
                     .and_then(PurePath::into_object),
                     std::ptr::null(),
@@ -696,7 +697,7 @@ pub unsafe extern "C" fn imre_path_with_name(
 /// # Safety
 /// The caller roots the native path and comparison string until the call returns.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_path_count_part(path: *const Object, part: *const Str) -> usize {
+pub unsafe extern "C" fn imre_path_count_part(path: *const Object, part: *const Str) -> Word {
     // SAFETY: both inputs remain rooted, and component comparison cannot call Python.
     let count = unsafe {
         object(path).0.with(|storage| {
@@ -887,7 +888,7 @@ pub unsafe extern "C" fn imre_path_read_text(path: *const Object) -> *const Str 
 /// Root an exact Path and string with clear pending error state. Success returns
 /// the canonical integer character count after flushing and closing the file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_path_write_text(path: *const Object, text: *const Str) -> usize {
+pub unsafe extern "C" fn imre_path_write_text(path: *const Object, text: *const Str) -> Word {
     // SAFETY: both immutable roots live through the complete synchronous write.
     let result = unsafe {
         object(path)
@@ -916,7 +917,7 @@ pub unsafe extern "C" fn imre_path_read_bytes(path: *const Object) -> *const Byt
 /// # Safety
 /// Root the Path and bytes through writing and closing. Success returns the byte count.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_path_write_bytes(path: *const Object, data: *const Bytes) -> usize {
+pub unsafe extern "C" fn imre_path_write_bytes(path: *const Object, data: *const Bytes) -> Word {
     // SAFETY: synchronous output only borrows these immutable values.
     let result = unsafe {
         object(path)
@@ -956,9 +957,12 @@ pub unsafe extern "C" fn imre_path_readlink(path: *const Object) -> *const Objec
 /// The caller roots the destination Path and exact str or bytes target matching
 /// the tag. Both original spellings are retained by any resulting OS exception.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_path_link(path: *const Object, word: usize, tag: u32, kind: u32) {
+pub unsafe extern "C" fn imre_path_link(path: *const Object, word: Word, tag: u32, kind: u32) {
     // SAFETY: the caller roots both path operands and supplies their representation.
-    finish(unsafe { super::os::links::link(path, word, tag, kind) }, ());
+    finish(
+        unsafe { super::os::links::link(path, crate::word_to_usize(word), tag, kind) },
+        (),
+    );
 }
 
 /// Match pathlib's retry order: create the leaf first, make missing parents with
@@ -998,7 +1002,7 @@ fn mkdir(path: &str, mode: u32, parents: bool, exist_ok: bool) -> Result<()> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_path_mkdir(
     path: *const Object,
-    mode: usize,
+    mode: Word,
     parents: u32,
     exist_ok: u32,
 ) {
@@ -1170,7 +1174,7 @@ impl PathIterator {
 pub unsafe extern "C" fn imre_path_glob(
     path: *const Object,
     pattern: *const Str,
-    case: usize,
+    case: Word,
     follow: u32,
     recursive: u32,
 ) -> *const Object {
@@ -1180,7 +1184,7 @@ pub unsafe extern "C" fn imre_path_glob(
             traversal::Glob::new(
                 Str::from(storage.path()),
                 &*pattern,
-                case,
+                crate::word_to_usize(case),
                 follow != 0,
                 recursive != 0,
             )

@@ -9,6 +9,83 @@
 #[cfg(unix)]
 pub(crate) use std::os::unix::{ffi, fs};
 
+#[cfg(unix)]
+pub(crate) mod process {
+    use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+    pub(crate) use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::Stdio;
+
+    pub(crate) fn stdio_from_fd(fd: OwnedFd) -> Stdio {
+        Stdio::from(fd)
+    }
+
+    pub(crate) fn child_pipe_fd(pipe: &impl AsRawFd) -> RawFd {
+        pipe.as_raw_fd()
+    }
+}
+
+/// WASI cannot start processes: std's `Command::spawn` reports
+/// `Unsupported`, which the runtime raises as `OSError`. The Unix options a
+/// command carries are therefore accepted and never used.
+#[cfg(target_os = "wasi")]
+pub(crate) mod process {
+    use std::io;
+    use std::os::fd::{OwnedFd, RawFd};
+    use std::process::{Command, ExitStatus, Stdio};
+
+    /// The command never starts, so its streams are never used.
+    pub(crate) fn stdio_from_fd(fd: OwnedFd) -> Stdio {
+        drop(fd);
+        Stdio::null()
+    }
+
+    /// Only a running child has pipes, and WASI never has one.
+    pub(crate) fn child_pipe_fd<T>(_pipe: &T) -> RawFd {
+        unreachable!("WASI has no child processes")
+    }
+
+    pub(crate) trait CommandExt {
+        /// # Safety
+        /// Same contract as `std::os::unix::process::CommandExt::pre_exec`.
+        unsafe fn pre_exec<F>(&mut self, f: F) -> &mut Command
+        where
+            F: FnMut() -> io::Result<()> + Send + Sync + 'static;
+    }
+
+    impl CommandExt for Command {
+        unsafe fn pre_exec<F>(&mut self, _f: F) -> &mut Command
+        where
+            F: FnMut() -> io::Result<()> + Send + Sync + 'static,
+        {
+            self
+        }
+    }
+
+    pub(crate) trait ExitStatusExt {
+        fn from_raw(raw: i32) -> Self;
+        fn signal(&self) -> Option<i32>;
+        fn stopped_signal(&self) -> Option<i32>;
+    }
+
+    impl ExitStatusExt for ExitStatus {
+        /// Only the success status can be built: wait statuses come from
+        /// `waitpid`, which has no child to report on WASI.
+        fn from_raw(raw: i32) -> Self {
+            assert_eq!(
+                raw, 0,
+                "WASI has no child processes to report a wait status"
+            );
+            ExitStatus::default()
+        }
+        fn signal(&self) -> Option<i32> {
+            None
+        }
+        fn stopped_signal(&self) -> Option<i32> {
+            None
+        }
+    }
+}
+
 #[cfg(target_os = "wasi")]
 pub(crate) mod ffi {
     pub(crate) use std::os::wasi::ffi::{OsStrExt, OsStringExt};
@@ -43,7 +120,11 @@ pub(crate) mod fs {
 
     fn permission_bits(permissions: &Permissions, dir: bool) -> u32 {
         let base = if dir { 0o755 } else { 0o644 };
-        if permissions.readonly() { base & !0o222 } else { base }
+        if permissions.readonly() {
+            base & !0o222
+        } else {
+            base
+        }
     }
 
     pub(crate) trait MetadataExt {

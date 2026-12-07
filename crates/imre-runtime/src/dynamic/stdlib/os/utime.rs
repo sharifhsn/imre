@@ -46,7 +46,7 @@ fn from_seconds(ctx: &mut Context, value: Id) -> Result<libc::timespec> {
         }
         return Ok(libc::timespec {
             tv_sec: sec as libc::time_t,
-            tv_nsec: ns,
+            tv_nsec: ns as libc::c_long,
         });
     }
     let sec = seconds(ctx, value).map_err(|err| {
@@ -85,7 +85,7 @@ fn from_nanoseconds(ctx: &mut Context, value: Id) -> Result<libc::timespec> {
     };
     Ok(libc::timespec {
         tv_sec: seconds(ctx, sec)?,
-        tv_nsec: ctx.index_c_long(ns)?,
+        tv_nsec: ctx.index_c_long(ns)? as libc::c_long,
     })
 }
 

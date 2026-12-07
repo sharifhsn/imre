@@ -1,5 +1,6 @@
 //! POSIX shell patterns treat path separators and leading dots as ordinary characters.
 use crate::StrOwner;
+use crate::Word;
 use std::borrow::Cow;
 
 use super::exceptions::{Error, Kind, Result, finish};
@@ -81,8 +82,9 @@ unsafe fn match_callback(name: usize, pat: usize, normcase: bool) -> bool {
     }
     let path_text = |word| {
         // SAFETY: tag six identifies a live Path. Take an owner through the matcher call.
-        (tag(word) == PATH)
-            .then(|| unsafe { StrOwner::from_raw(super::paths::imre_union_path_text(word)) })
+        (tag(word) == PATH).then(|| unsafe {
+            StrOwner::from_raw(super::paths::imre_union_path_text(crate::to_word(word)))
+        })
     };
     let name_text = path_text(name);
     let pat_text = path_text(pat);
@@ -104,13 +106,9 @@ unsafe fn match_callback(name: usize, pat: usize, normcase: bool) -> bool {
 /// # Safety
 /// Both arguments are rooted, tagged str | bytes | Path words.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_fnmatch_callback(
-    _context: *const (),
-    name: usize,
-    pat: usize,
-) -> bool {
+pub unsafe extern "C" fn imre_fnmatch_callback(_context: *const (), name: Word, pat: Word) -> bool {
     // SAFETY: the caller supplies the ordinary matcher callback signature.
-    unsafe { match_callback(name, pat, true) }
+    unsafe { match_callback(crate::word_to_usize(name), crate::word_to_usize(pat), true) }
 }
 
 /// # Safety
@@ -118,11 +116,11 @@ pub unsafe extern "C" fn imre_fnmatch_callback(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_fnmatchcase_callback(
     _context: *const (),
-    name: usize,
-    pat: usize,
+    name: Word,
+    pat: Word,
 ) -> bool {
     // SAFETY: the caller supplies the ordinary matcher callback signature.
-    unsafe { match_callback(name, pat, false) }
+    unsafe { match_callback(crate::word_to_usize(name), crate::word_to_usize(pat), false) }
 }
 
 /// # Safety
@@ -291,7 +289,9 @@ pub unsafe extern "C" fn imre_fnmatch_parts(
     for part in parts {
         words
             .values
-            .push(StrOwner::into_raw(StrOwner::new(Str::from(part))) as usize);
+            .push(crate::to_word(crate::word_to_usize(crate::to_word(
+                StrOwner::into_raw(StrOwner::new(Str::from(part))) as usize,
+            ))));
     }
     let indices = crate::new_list(stars.into_iter().map(crate::Int::from_usize).collect());
     // SAFETY: both slots in the fresh tuple now receive their independent owners.

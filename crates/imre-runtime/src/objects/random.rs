@@ -1,6 +1,7 @@
 //! Module-level random draws share one MT19937 state, as in CPython 3.14.
 //! The original generator and Python semantics are distributed under the notices
 //! in licenses/MT19937.txt and licenses/CPython.txt.
+use crate::Word;
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -210,7 +211,7 @@ pub extern "C" fn imre_random_seed_none() {
 /// # Safety
 /// The seed must be a live tagged Python integer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_random_seed_int(seed: usize) {
+pub unsafe extern "C" fn imre_random_seed_int(seed: Word) {
     // SAFETY: the compiler roots this Python integer for the call.
     let seed = unsafe { Int::borrow(seed) };
     seed_shared(Generator::from_integer(&seed));
@@ -237,14 +238,14 @@ pub extern "C" fn imre_random_float() -> f64 {
     shared().random()
 }
 
-fn integer_result(result: Result<BigInt>) -> usize {
+fn integer_result(result: Result<BigInt>) -> Word {
     finish(result.map(|v| Int::new(v).into_raw()), 1)
 }
 
 /// # Safety
 /// The bit count must be a live tagged Python integer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_random_bits(count: usize) -> usize {
+pub unsafe extern "C" fn imre_random_bits(count: Word) -> Word {
     // SAFETY: the compiler roots this Python integer for the call.
     let count = unsafe { Int::borrow(count) };
     integer_result(random_bits(&count))
@@ -286,7 +287,7 @@ fn sequence_index(length: &BigUint, secure: bool) -> Result<BigUint> {
 /// # Safety
 /// The length must be a live, nonnegative Python integer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_random_choice_index(length: usize) -> usize {
+pub unsafe extern "C" fn imre_random_choice_index(length: Word) -> Word {
     // SAFETY: the compiler roots the result of len().
     let length = unsafe { Int::borrow(length) };
     integer_result(choice_index(&length, false))
@@ -296,7 +297,7 @@ pub unsafe extern "C" fn imre_random_choice_index(length: usize) -> usize {
 /// # Safety
 /// The length must be a live, nonnegative Python integer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_secrets_choice_index(length: usize) -> usize {
+pub unsafe extern "C" fn imre_secrets_choice_index(length: Word) -> Word {
     // SAFETY: the compiler roots the result of len().
     let length = unsafe { Int::borrow(length) };
     integer_result(choice_index(&length, true))
@@ -424,12 +425,17 @@ fn progression(start: &BigInt, stop: &BigInt, step: &BigInt, mode: u32) -> Resul
 /// The bounds and step must be live Python integers; the mode selects the checked public operation.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_random_progression(
-    start: usize,
-    stop: usize,
-    step: usize,
+    start: Word,
+    stop: Word,
+    step: Word,
     mode: u32,
-) -> usize {
+) -> Word {
     // SAFETY: the compiler roots the three integer operands in source order.
     let (start, stop, step) = unsafe { (Int::borrow(start), Int::borrow(stop), Int::borrow(step)) };
-    integer_result(progression(&start.big(), &stop.big(), &step.big(), mode))
+    crate::to_word(crate::word_to_usize(integer_result(progression(
+        &start.big(),
+        &stop.big(),
+        &step.big(),
+        mode,
+    ))))
 }

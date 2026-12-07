@@ -1,5 +1,6 @@
 //! Snapshot each source directory before creating its destination. Finish siblings
 //! after a filesystem failure and retain each (source, destination, message) tuple.
+use crate::Word;
 
 use crate::StrOwner;
 use std::ffi::OsString;
@@ -167,7 +168,9 @@ fn entry(
 
 fn path_word(name: &Name) -> usize {
     match name {
-        Name::Bytes(b) => crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as usize | 1,
+        Name::Bytes(b) => crate::word_to_usize(
+            crate::to_word(crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as usize) | 1,
+        ),
         Name::Text(s) | Name::Path(s) => StrOwner::into_raw(StrOwner::clone(s)) as usize,
     }
 }
@@ -210,13 +213,13 @@ fn record(
         if tuple.is_null() {
             return Err(Error::allocation().into());
         }
-        tuple.write(path_word(src));
-        tuple.add(1).write(path_word(dst));
+        tuple.write(crate::to_word(path_word(src)));
+        tuple.add(1).write(crate::to_word(path_word(dst)));
         tuple
             .add(2)
             .cast::<*const Str>()
             .write(StrOwner::into_raw(message));
-        errors.values.push(tuple as usize);
+        errors.values.push(crate::to_word(tuple as usize));
     }
     Ok(())
 }
@@ -302,7 +305,7 @@ pub unsafe extern "C" fn imre_shutil_copytree(
     ignore: Option<ignore::Function>,
     ignore_context: *const (),
     ignore_set: u32,
-) -> usize {
+) -> Word {
     // SAFETY: the caller roots both handles and owns the static compiler layout.
     let result = unsafe {
         let src = Name::from_handle(src, src_tag);
@@ -327,5 +330,5 @@ pub unsafe extern "C" fn imre_shutil_copytree(
         )
         .map(|()| retain_handle(dst, dst_tag))
     };
-    Failure::finish(result, 0)
+    crate::to_word(Failure::finish(result, 0))
 }

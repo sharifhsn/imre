@@ -1,5 +1,6 @@
 //! The optional system OpenSSL 3 provider. Executables without libcrypto can
 //! still use the bundled digest implementations.
+use crate::Word;
 use std::ffi::{CStr, CString, c_char, c_int, c_ulong, c_void};
 use std::ptr::{self, NonNull};
 use std::sync::OnceLock;
@@ -15,7 +16,7 @@ type Hmac = unsafe extern "C" fn(
     *const c_void,
     c_int,
     *const u8,
-    usize,
+    Word,
     *mut u8,
     *mut std::ffi::c_uint,
 ) -> *mut u8;
@@ -31,15 +32,15 @@ type Pbkdf2 = unsafe extern "C" fn(
 ) -> c_int;
 type Scrypt = unsafe extern "C" fn(
     *const c_char,
-    usize,
+    Word,
     *const u8,
-    usize,
+    Word,
     u64,
     u64,
     u64,
     u64,
     *mut u8,
-    usize,
+    Word,
 ) -> c_int;
 type PeekError = unsafe extern "C" fn() -> c_ulong;
 type ClearErrors = unsafe extern "C" fn();
@@ -201,7 +202,7 @@ impl Provider {
                 key.as_ptr().cast(),
                 key_len,
                 msg.as_ptr(),
-                msg.len(),
+                crate::to_word(msg.len()),
                 output.as_mut_ptr(),
                 &mut written,
             )
@@ -296,15 +297,15 @@ impl Provider {
             unsafe {
                 scrypt(
                     password.as_ptr().cast(),
-                    password.len(),
+                    crate::to_word(password.len()),
                     salt.as_ptr(),
-                    salt.len(),
+                    crate::to_word(salt.len()),
                     n,
                     r,
                     p,
                     maxmem,
                     out,
-                    size,
+                    crate::to_word(size),
                 )
             }
         })

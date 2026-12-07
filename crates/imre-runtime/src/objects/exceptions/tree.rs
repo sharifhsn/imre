@@ -1,5 +1,6 @@
 //! A copytree exception owns the actual list of failed entries. Python can
 //! inspect or mutate that list through args, so render its current contents.
+use crate::Word;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
@@ -38,10 +39,10 @@ impl Errors {
                 if tuple.is_null() {
                     return Err(Error::allocation());
                 }
-                tuple.write(
+                tuple.write(crate::to_word(
                     crate::ObjectOwner::into_raw(crate::ObjectOwner::clone(&self.entries)) as usize,
-                );
-                let owned = OwnedWord::from_owned(tuple as usize, WordKind::new(6));
+                ));
+                let owned = OwnedWord::from_owned(crate::to_word(tuple as usize), WordKind::new(6));
                 assert!(self.args.set(owned).is_ok());
             }
             Ok(self.args.get().unwrap().clone())
@@ -59,7 +60,7 @@ impl Errors {
         unsafe {
             values::try_write_unchecked_repr(
                 output,
-                crate::ObjectOwner::as_ptr(&self.entries) as usize,
+                crate::to_word(crate::ObjectOwner::as_ptr(&self.entries) as usize),
                 WordKind::new(5),
             )
         }
@@ -100,7 +101,7 @@ pub(in crate::objects) fn append_tree_entries(
 pub unsafe extern "C" fn imre_shutil_tree_error_args(
     error: *const Object,
     layout: *const records::RecordDescriptor,
-) -> *const usize {
+) -> *const Word {
     // SAFETY: the retained tuple's one field is exactly the native list handle.
     let result = unsafe {
         object(error).0.with(|s| {
@@ -112,7 +113,7 @@ pub unsafe extern "C" fn imre_shutil_tree_error_args(
             };
             errors
                 .args(&*layout)
-                .map(|tuple| tuple.into_word() as *const usize)
+                .map(|tuple| tuple.into_word() as *const Word)
         })
     };
     finish(result, std::ptr::null())
@@ -139,9 +140,18 @@ mod tests {
             let second = imre_shutil_tree_error_args(crate::ObjectOwner::as_ptr(&error), &layout);
             assert_eq!(first, second);
             drop(error);
-            assert_eq!(*first, crate::ObjectOwner::as_ptr(&list) as usize);
-            drop(OwnedWord::from_owned(first as usize, WordKind::new(6)));
-            drop(OwnedWord::from_owned(second as usize, WordKind::new(6)));
+            assert_eq!(
+                *first,
+                crate::to_word(crate::ObjectOwner::as_ptr(&list) as usize)
+            );
+            drop(OwnedWord::from_owned(
+                crate::to_word(first as usize),
+                WordKind::new(6),
+            ));
+            drop(OwnedWord::from_owned(
+                crate::to_word(second as usize),
+                WordKind::new(6),
+            ));
         }
         assert_eq!(crate::ObjectOwner::strong_count(&list), 1);
     }

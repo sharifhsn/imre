@@ -1,5 +1,6 @@
 //! Synchronous context managers suspend their native frame at a bare yield.
 //! Each resume restores the caller's dynamically active exception and yielder.
+use crate::Word;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -16,7 +17,7 @@ use super::*;
 
 type Signal = Option<crate::ObjectOwner>;
 type Fiber = Coroutine<Signal, (), Signal>;
-type Callback = unsafe extern "C" fn(*const usize) -> usize;
+type Callback = unsafe extern "C" fn(*const Word) -> Word;
 
 thread_local! {
     static CURRENT: Cell<*const Yielder<Signal, ()>> = const { Cell::new(std::ptr::null()) };
@@ -83,18 +84,15 @@ unsafe fn manager(handle: *const Object) -> Rc<Manager> {
 /// # Safety
 /// The caller roots an exact argument tuple for the supplied native thunk.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_context_new(
-    callback: Callback,
-    frame: *const usize,
-) -> *const Object {
+pub unsafe extern "C" fn imre_context_new(callback: Callback, frame: *const Word) -> *const Object {
     // SAFETY: the fiber keeps one independent frame owner until its body completes.
     unsafe { imre_record_retain(frame) };
     // SAFETY: the preceding retain transferred one native record owner.
-    let frame = unsafe { OwnedWord::from_owned(frame as usize, WordKind::new(6)) };
+    let frame = unsafe { OwnedWord::from_owned(crate::to_word(frame as usize), WordKind::new(6)) };
     let fiber = Coroutine::new(move |yielder, _| {
         CURRENT.set(yielder);
         // SAFETY: the frame roots this thunk's exact parameters.
-        unsafe { callback(frame.word as *const usize) };
+        unsafe { callback(frame.word as *const Word) };
         drop(frame);
         take_pending().map(|error| wrap_stop_iteration(error, "generator raised StopIteration"))
     });
@@ -175,7 +173,7 @@ pub unsafe extern "C" fn imre_context_exit(handle: *const Object) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_context_throw(handle: *const Object, error: *const Object) -> u32 {
     // SAFETY: acquire the injected exception independently of the caller's handler.
-    let error = unsafe { crate::ObjectOwner::acquire_word(error as usize) };
+    let error = unsafe { crate::ObjectOwner::acquire_word(crate::to_word(error as usize)) };
     // SAFETY: the caller roots the exact manager handle through this operation.
     let manager = unsafe { manager(handle) };
     u32::from(exit(&manager, Some(error)))
@@ -186,7 +184,7 @@ pub unsafe extern "C" fn imre_context_throw(handle: *const Object, error: *const
 /// # Safety
 /// The generated caller roots a word of the specified representation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_generator_yield(word: usize, kind: u32) -> u32 {
+pub unsafe extern "C" fn imre_generator_yield(word: Word, kind: u32) -> u32 {
     let owner = OWNER.get();
     // SAFETY: resume installs the manager for the entire dynamic extent of its frame.
     let owner = unsafe { owner.as_ref() }.expect("yield outside a generator");
@@ -225,7 +223,7 @@ pub unsafe extern "C" fn imre_generator_next(handle: *const Object) -> u32 {
 /// # Safety
 /// The caller has completed one successful pull and takes the item exactly once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_generator_take(handle: *const Object) -> usize {
+pub unsafe extern "C" fn imre_generator_take(handle: *const Object) -> Word {
     // SAFETY: the caller roots the exact generator throughout the transfer.
     let owner = unsafe { manager(handle) };
     owner

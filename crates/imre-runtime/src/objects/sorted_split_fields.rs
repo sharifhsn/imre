@@ -122,7 +122,7 @@ pub unsafe extern "C" fn imre_str_sorted_split_byte_iter(
     separator: u8,
 ) -> *const Object {
     // SAFETY: the string remains rooted until the cursor acquires its reference.
-    let source = unsafe { StrOwner::acquire_word(value as usize) };
+    let source = unsafe { StrOwner::acquire_word(crate::to_word(value as usize)) };
     crate::finish(
         FieldOrder::new(source.as_bytes(), separator).map(|order| {
             let cursor = SortedSplitFields {

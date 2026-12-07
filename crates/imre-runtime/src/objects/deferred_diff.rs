@@ -5,6 +5,7 @@
 use super::difflib::{Output, materialize_words};
 use super::exceptions::Error;
 use super::{Object, Str, Words, object};
+use crate::Word;
 use crate::{
     ObjectOwner, StrOwner,
     shared::{Shared, Weak},
@@ -214,7 +215,7 @@ fn filter(
             StrOwner::into_raw(
                 StrOwner::try_new(Str::try_new(selected).map_err(|_| Error::memory_error())?)
                     .map_err(|_| Error::memory_error())?,
-            ) as usize
+            ) as usize as Word
         };
         result.values.push(element);
     }
@@ -231,7 +232,7 @@ fn own_list(words: Words) -> Result<*const Object, Error> {
 /// A merge can reuse equal strings from the first snapshot when copying the second.
 fn snapshot<'a>(
     words: &Words,
-    candidates: impl Iterator<Item = (usize, &'a Str)>,
+    candidates: impl Iterator<Item = (Word, &'a Str)>,
 ) -> Result<Words, Error> {
     let mut result = Words::new(3);
     result
@@ -412,12 +413,12 @@ pub unsafe extern "C" fn imre_str_list_sorted_suffix(
             };
             let input = source.map_or_else(|| words.resolved(), |source| source.projected())?;
             let mut sorted = snapshot(input, std::iter::empty())?;
-            let key = |word: usize| suffix(&*(word as *const Str), skip as usize);
+            let key = |word: Word| suffix(&*(word as *const Str), skip as usize);
             // The standard stable slice sort allocates scratch and aborts when
             // that allocation fails. Keep a stack fallback, as direct string
             // sorting does, so the already-owned result remains sortable.
             let mut local = [std::mem::MaybeUninit::uninit(); 64];
-            let mut heap = Vec::<usize>::new();
+            let mut heap = Vec::<Word>::new();
             let scratch = if sorted.values.len() <= 128
                 || heap.try_reserve_exact(sorted.values.len()).is_err()
             {

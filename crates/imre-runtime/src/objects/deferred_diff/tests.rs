@@ -11,7 +11,9 @@ fn string(value: &str) -> StrOwner {
 fn list(values: &[&str]) -> crate::ObjectOwner {
     let mut words = Words::new(3);
     for &s in values {
-        words.values.push(StrOwner::into_raw(string(s)) as usize);
+        words
+            .values
+            .push(crate::to_word(StrOwner::into_raw(string(s)) as usize));
     }
     words.into_object()
 }

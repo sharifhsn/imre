@@ -3,6 +3,7 @@ use super::exceptions::{Error, Kind};
 use super::words::{OwnedWord, WordKind};
 use super::{Object, Storage, StorageCell, Str, finish, object, values};
 use crate::StrOwner;
+use crate::Word;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -83,7 +84,7 @@ thread_local! {
     static MISSING: crate::ObjectOwner = {
         let raw = wrap(Storage::TokenMissing);
         // SAFETY: the static boxed view takes the freshly allocated sentinel's one owner.
-        let word = unsafe { OwnedWord::from_owned(raw as usize,WordKind::new(5)) };
+        let word = unsafe { OwnedWord::from_owned(crate::to_word(raw as usize),WordKind::new(5)) };
         crate::ObjectOwner::new(Object(StorageCell::new(Storage::ObjectValue(word))))
     };
     static REPR: RefCell<HashSet<(usize, usize)>> = RefCell::default();
@@ -169,7 +170,7 @@ impl ReprView {
     pub(super) unsafe fn begin(
         self,
         out: &mut values::ReprWriter<'_>,
-    ) -> Result<Option<(usize, WordKind, ReprEnd)>, std::fmt::Error> {
+    ) -> Result<Option<(Word, WordKind, ReprEnd)>, std::fmt::Error> {
         match self {
             Self::Context(owner) => write!(out, "<_contextvars.Context object at {owner:p}>")?,
             Self::Var(owner, var) => {
@@ -187,7 +188,9 @@ impl ReprView {
                 }
                 let tail = ReprEnd {
                     // SAFETY: this view was obtained from the rooted, exact ContextVar.
-                    owner: unsafe { crate::ObjectOwner::acquire_word(owner as usize) },
+                    owner: unsafe {
+                        crate::ObjectOwner::acquire_word(crate::to_word(owner as usize))
+                    },
                     key: Some(key),
                 };
                 out.write_str("<ContextVar name=")?;
@@ -206,11 +209,13 @@ impl ReprView {
                 })?;
                 let tail = ReprEnd {
                     // SAFETY: this view was obtained from the rooted, exact Token.
-                    owner: unsafe { crate::ObjectOwner::acquire_word(owner as usize) },
+                    owner: unsafe {
+                        crate::ObjectOwner::acquire_word(crate::to_word(owner as usize))
+                    },
                     key: None,
                 };
                 return Ok(Some((
-                    crate::ObjectOwner::as_ptr(&token.key) as usize,
+                    crate::to_word(crate::ObjectOwner::as_ptr(&token.key) as usize),
                     WordKind::new(5),
                     tail,
                 )));
@@ -244,7 +249,11 @@ impl Drop for ReprEnd {
 fn write_description(obj: &Object, out: &mut values::ReprWriter<'_>) -> std::fmt::Result {
     // SAFETY: the caller roots the exact ContextVar or Token throughout formatting.
     unsafe {
-        values::try_write_unchecked_repr(out, obj as *const Object as usize, WordKind::new(5))
+        values::try_write_unchecked_repr(
+            out,
+            crate::to_word(obj as *const Object as usize),
+            WordKind::new(5),
+        )
     }
 }
 fn description(obj: &Object) -> Result<String, Error> {
@@ -254,7 +263,7 @@ fn description(obj: &Object) -> Result<String, Error> {
 }
 fn missing(key: &Object, kind: Kind) -> Error {
     // SAFETY: the exception independently owns the variable passed as its only argument.
-    let word = unsafe { WordKind::new(5).acquire(key as *const Object as usize) };
+    let word = unsafe { WordKind::new(5).acquire(crate::to_word(key as *const Object as usize)) };
     if kind == Kind::KeyError {
         return Error::key(word);
     }
@@ -285,12 +294,12 @@ pub unsafe extern "C" fn imre_contextvars_copy(ctx: *const Object) -> *const Obj
 pub unsafe extern "C" fn imre_contextvars_var(
     name: *const Str,
     kind: u32,
-    value: usize,
+    value: Word,
 ) -> *const Object {
     // SAFETY: u32::MAX denotes absence; otherwise this word matches the declared kind.
     let default = (kind != u32::MAX).then(|| unsafe { WordKind::new(kind).acquire(value) });
     // SAFETY: the name is an owned native str rooted by the caller.
-    let name = unsafe { StrOwner::acquire_word(name as usize) };
+    let name = unsafe { StrOwner::acquire_word(crate::to_word(name as usize)) };
     wrap(Storage::ContextVar(Rc::new(Variable { name, default })))
 }
 /// # Safety
@@ -308,7 +317,7 @@ pub unsafe extern "C" fn imre_contextvars_contains(ctx: *const Object, key: *con
 /// # Safety
 /// The key is a rooted variable of the statically requested value type.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_contextvars_read(ctx: *const Object, key: *const Object) -> usize {
+pub unsafe extern "C" fn imre_contextvars_read(ctx: *const Object, key: *const Object) -> Word {
     // SAFETY: a null context selects ContextVar.get(); explicit mapping reads ignore defaults.
     let obj = unsafe { object(key) };
     let value = if ctx.is_null() {
@@ -339,12 +348,12 @@ pub unsafe extern "C" fn imre_contextvars_read(ctx: *const Object, key: *const O
 pub unsafe extern "C" fn imre_contextvars_set(
     key: *const Object,
     kind: u32,
-    value: usize,
+    value: Word,
 ) -> *const Object {
     // SAFETY: the caller's rooted arguments outlive both acquisitions.
     let (key, value) = unsafe {
         (
-            crate::ObjectOwner::acquire_word(key as usize),
+            crate::ObjectOwner::acquire_word(crate::to_word(key as usize)),
             WordKind::new(kind).acquire(value),
         )
     };
@@ -484,7 +493,7 @@ pub unsafe extern "C" fn imre_contextvars_leave(ctx: *const Object, previous: *c
 /// # Safety
 /// The provided object is an exact rooted Context.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_contextvars_len(ctx: *const Object) -> usize {
+pub unsafe extern "C" fn imre_contextvars_len(ctx: *const Object) -> Word {
     // SAFETY: the ABI roots this Context for the binding-count read.
     super::Int::from_usize(state(unsafe { object(ctx) }).bindings.borrow().len()).into_raw()
 }

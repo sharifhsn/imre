@@ -1,5 +1,6 @@
 //! Copy supported container graphs by identity. A source owner stays live until
 //! its entire copy is complete, so addresses in the memo cannot be reused.
+use crate::Word;
 use std::collections::HashMap;
 
 use super::mappings::TableOwner;
@@ -8,7 +9,7 @@ use super::words::WordKind;
 use super::{Error, List, Object, OwnedWord, Storage, StorageCell, Words};
 
 struct Graph {
-    memo: HashMap<usize, OwnedWord>,
+    memo: HashMap<Word, OwnedWord>,
     pending: Vec<(crate::ObjectOwner, crate::ObjectOwner)>,
 }
 
@@ -33,7 +34,7 @@ impl Graph {
                 Task::Visit(source) => source,
                 Task::Tuple(source, len) => {
                     let start = results.len() - len;
-                    let record = source.word as *const usize;
+                    let record = source.word as *const Word;
                     // SAFETY: the rooted plain tuple has len initialized fields.
                     let metadata = unsafe { descriptor(record) };
                     let changed = results[start..].iter().enumerate().any(|(i, value)| {
@@ -58,7 +59,7 @@ impl Graph {
                         // SAFETY: fresh, aligned slots have the original field kinds.
                         unsafe { value.initialize_record_field(output.add(i)) };
                     }
-                    self.remember(&mut results, source, output as usize)?;
+                    self.remember(&mut results, source, crate::to_word(output as usize))?;
                     continue;
                 }
             };
@@ -89,7 +90,7 @@ impl Graph {
                         })
                     }?;
                     let list = crate::try_new_list(values).map_err(|_| Error::memory_error())?;
-                    crate::ListOwner::into_raw(list) as usize
+                    crate::ListOwner::into_raw(list) as usize as Word
                 }
                 5 => {
                     // Do not inspect the source cell here; copy() may have been
@@ -100,10 +101,10 @@ impl Graph {
                     // SAFETY: kind 5 roots an Object for the pending traversal.
                     let input = unsafe { crate::ObjectOwner::acquire_word(source.word) };
                     push(&mut self.pending, (input, output.clone()))?;
-                    crate::ObjectOwner::into_raw(output) as usize
+                    crate::ObjectOwner::into_raw(output) as usize as Word
                 }
                 6 => {
-                    let record = source.word as *const usize;
+                    let record = source.word as *const Word;
                     // SAFETY: admission allows only scalar structs and plain tuples.
                     let metadata = unsafe { descriptor(record) };
                     if metadata.is_value_struct() {
@@ -135,7 +136,7 @@ impl Graph {
         &mut self,
         results: &mut Vec<OwnedWord>,
         source: OwnedWord,
-        copy: usize,
+        copy: Word,
     ) -> Result<(), Error> {
         // SAFETY: the allocation transfers exactly one owner of this source kind.
         let result = unsafe { OwnedWord::from_owned(copy, source.kind) };
@@ -200,7 +201,7 @@ impl Graph {
 /// must be closed lists, mappings or sets; records must be plain tuples or scalar structs.
 /// Dictionary and set keys must be recursively immutable under deepcopy.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_deep_copy(source: usize, kind: u32) -> usize {
+pub unsafe extern "C" fn imre_deep_copy(source: Word, kind: u32) -> Word {
     // SAFETY: the caller has checked both the root and every reachable type.
     let input = unsafe { WordKind::new(kind).acquire(source) };
     let graph = Graph {
@@ -232,21 +233,21 @@ mod tests {
             let key = Int::small(1).unwrap().0;
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&input),
-                crate::ObjectOwner::as_ptr(&map) as usize,
+                crate::ObjectOwner::as_ptr(&map) as usize as Word,
                 5,
             );
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&input),
-                crate::ObjectOwner::as_ptr(&map) as usize,
+                crate::ObjectOwner::as_ptr(&map) as usize as Word,
                 5,
             );
             imre_dict_set(
                 crate::ObjectOwner::as_ptr(&map),
                 key,
-                crate::ObjectOwner::as_ptr(&input) as usize,
+                crate::ObjectOwner::as_ptr(&input) as usize as Word,
             );
             let copy = crate::ObjectOwner::from_raw(imre_deep_copy(
-                crate::ObjectOwner::as_ptr(&input) as usize,
+                crate::ObjectOwner::as_ptr(&input) as usize as Word,
                 5,
             ) as *const Object);
             let first = crate::ObjectOwner::from_raw(imre_seq_get_index(
@@ -288,16 +289,16 @@ mod tests {
             tuple
                 .cast::<*const Object>()
                 .write(crate::ObjectOwner::into_raw(list.clone()));
-            imre_seq_append(crate::ObjectOwner::as_ptr(&list), tuple as usize, 6);
-            let copied_tuple = imre_deep_copy(tuple as usize, 6) as *const usize;
+            imre_seq_append(crate::ObjectOwner::as_ptr(&list), tuple as usize as Word, 6);
+            let copied_tuple = imre_deep_copy(tuple as usize as Word, 6) as *const Word;
             assert_ne!(copied_tuple, tuple);
             let copied_list = copied_tuple.cast::<*const Object>().read();
             assert_ne!(copied_list, crate::ObjectOwner::as_ptr(&list));
-            let back = imre_seq_pop(copied_list) as *const usize;
+            let back = imre_seq_pop(copied_list) as *const Word;
             assert_eq!(back, copied_tuple);
             imre_record_release(back);
             imre_record_release(copied_tuple);
-            imre_record_release(imre_seq_pop(crate::ObjectOwner::as_ptr(&list)) as *const usize);
+            imre_record_release(imre_seq_pop(crate::ObjectOwner::as_ptr(&list)) as *const Word);
             imre_record_release(tuple);
             assert_eq!(crate::ObjectOwner::strong_count(&list), 1);
         }
@@ -322,12 +323,12 @@ mod tests {
             let mut root = imre_record_new(&empty);
             for _ in 0..20_000 {
                 let wrapper = imre_record_new(&parent);
-                wrapper.cast::<*const usize>().write(root);
+                wrapper.cast::<*const Word>().write(root);
                 imre_record_retain(root);
-                wrapper.add(1).cast::<*const usize>().write(root);
+                wrapper.add(1).cast::<*const Word>().write(root);
                 root = wrapper;
             }
-            let copy = imre_deep_copy(root as usize, 6) as *const usize;
+            let copy = imre_deep_copy(root as usize as Word, 6) as *const Word;
             assert_eq!(root.cast_const(), copy);
             imre_record_release(copy);
             imre_record_release(root);

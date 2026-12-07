@@ -1,5 +1,6 @@
 //! Relative references keep explicit empty query and fragment delimiters.
 use super::*;
+use crate::Word;
 
 pub(crate) const USES_RELATIVE: &[&str] = &[
     "", "ftp", "http", "gopher", "nntp", "imap", "wais", "file", "https", "shttp", "mms",
@@ -123,7 +124,7 @@ pub unsafe extern "C" fn imre_url_join(
     url: *const c_void,
     url_bytes: i32,
     fragments: i32,
-) -> usize {
+) -> Word {
     let (base_bytes, url_bytes) = (base_bytes != 0, url_bytes != 0);
     finish(
         (|| {
@@ -141,13 +142,16 @@ pub unsafe extern "C" fn imre_url_join(
                 // SAFETY: The returned reference acquires an independent owner of the selected layout.
                 let word = unsafe {
                     if bytes {
-                        BytesOwner::into_raw(crate::acquire_bytes(value as usize)) as usize
+                        crate::to_word(
+                            BytesOwner::into_raw(crate::acquire_bytes(value as usize)) as usize
+                        )
                     } else {
-                        crate::StrOwner::into_raw(crate::StrOwner::acquire_word(value as usize))
-                            as usize
+                        crate::to_word(crate::StrOwner::into_raw(crate::StrOwner::acquire_word(
+                            crate::to_word(value as usize),
+                        )) as usize)
                     }
                 };
-                return Ok(word | usize::from(bytes && base_bytes != url_bytes));
+                return Ok(word | crate::to_word(usize::from(bytes && base_bytes != url_bytes)));
             }
             if base_bytes != url_bytes {
                 return Err(Error::new(

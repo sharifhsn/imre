@@ -1,4 +1,5 @@
 //! Weak handler references support name lookup and shutdown in reverse construction order.
+use crate::Word;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -18,7 +19,7 @@ thread_local! { static HANDLERS: RefCell<HashMap<Rc<str>, Entry>> = RefCell::def
 #[derive(Clone)]
 struct Registered {
     handler: WeakRecord,
-    shutdown: unsafe extern "C" fn(*const usize) -> u8,
+    shutdown: unsafe extern "C" fn(*const Word) -> u8,
     takes_owner: bool,
 }
 
@@ -30,8 +31,8 @@ thread_local! { static REGISTERED: RefCell<Vec<Registered>> = RefCell::default()
 /// The caller roots the record and supplies its compiled cleanup function and ownership convention.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_log_handler_register(
-    handler: *const usize,
-    shutdown: unsafe extern "C" fn(*const usize) -> u8,
+    handler: *const Word,
+    shutdown: unsafe extern "C" fn(*const Word) -> u8,
     takes_owner: bool,
 ) {
     REGISTERED.with_borrow_mut(|handlers| {
@@ -75,7 +76,7 @@ pub(super) fn close_existing() -> bool {
 /// # Safety
 /// The caller roots a live record and the optional native string words.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_handler_rename(handler: *const usize, old: usize, new: usize) {
+pub unsafe extern "C" fn imre_log_handler_rename(handler: *const Word, old: Word, new: Word) {
     // SAFETY: nonzero optional strings are rooted native string pointers.
     let (old, new) = unsafe { ((old as *const Str).as_ref(), (new as *const Str).as_ref()) };
     HANDLERS.with_borrow_mut(|names| {
@@ -116,15 +117,15 @@ pub unsafe extern "C" fn imre_log_handler_rename(handler: *const usize, old: usi
 /// # Safety
 /// The caller roots the exact name string through the lookup.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_handler_lookup(name: *const Str) -> usize {
+pub unsafe extern "C" fn imre_log_handler_lookup(name: *const Str) -> Word {
     // SAFETY: the caller owns name for this operation.
     let name = unsafe { &*name }.as_str();
-    HANDLERS.with_borrow(|names| {
+    crate::to_word(HANDLERS.with_borrow(|names| {
         names
             .get(name)
             .and_then(|entry| entry.handler.upgrade())
             .map_or(0, |record| record as usize)
-    })
+    }))
 }
 
 /// Return a frozen snapshot of the names of live handlers.
@@ -167,7 +168,7 @@ mod tests {
             assert_eq!(owned, second as usize);
             imre_record_release(second);
             assert!(HANDLERS.with_borrow(|names| names.contains_key("replacement")));
-            imre_record_release(owned as *const usize);
+            imre_record_release(owned as *const Word);
             // No later lookup or insertion is required to remove the dead key.
             assert!(!HANDLERS.with_borrow(|names| names.contains_key("replacement")));
         }

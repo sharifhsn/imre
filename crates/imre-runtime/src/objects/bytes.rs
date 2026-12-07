@@ -1,4 +1,5 @@
 //! Immutable byte values with exact ownership, Python repr, and strict UTF-8.
+use crate::Word;
 
 mod output_window;
 
@@ -61,7 +62,7 @@ fn extend_bytearray(target: &mut Vec<u8>, source: &[u8]) -> Result<i32> {
 /// # Safety
 /// The bytearray and canonical integer remain rooted throughout the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_bytearray_append(output: *const Object, value: usize) -> i32 {
+pub unsafe extern "C" fn imre_bytearray_append(output: *const Object, value: Word) -> i32 {
     // All integers in range(256) have a small tag and fit in nine bits.
     if (value ^ 1) & !0x1fe != 0 {
         return finish(
@@ -139,7 +140,7 @@ pub unsafe extern "C" fn imre_bytearray_reverse(output: *const Object) {
 /// # Safety
 /// The caller roots the bytearray for the duration of this read.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_bytearray_len(output: *const Object) -> usize {
+pub unsafe extern "C" fn imre_bytearray_len(output: *const Object) -> Word {
     // SAFETY: this read cannot reenter Python or return a storage borrow.
     let length = unsafe { super::object(output).0.with(|s| s.bytearray().len()) };
     Int::from_usize(length).into_raw()
@@ -187,10 +188,10 @@ pub extern "C" fn imre_byte_output_new() -> *const Object {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_byte_output_reserve_range(
     output: *const Object,
-    start: usize,
-    stop: usize,
-    step: usize,
-    per_iteration: usize,
+    start: Word,
+    stop: Word,
+    step: Word,
+    per_iteration: Word,
 ) {
     if output.is_null() {
         return;
@@ -199,7 +200,9 @@ pub unsafe extern "C" fn imre_byte_output_reserve_range(
     let Some(trips) = (unsafe { crate::small_range_trips(start, stop, step) }) else {
         return;
     };
-    let capacity = trips.saturating_mul(per_iteration).min(256);
+    let capacity = trips
+        .saturating_mul(crate::word_to_usize(per_iteration))
+        .min(256);
     // SAFETY: the private output is rooted and no storage borrow escapes.
     unsafe {
         super::object(output).0.with_mut(|storage| {
@@ -215,7 +218,7 @@ pub unsafe extern "C" fn imre_byte_output_reserve_range(
 
 impl ByteOutput {
     /// Publish a fixed-width append into slots the caller already reserved.
-    fn append_reserved<const N: usize>(&mut self, words: [usize; N]) {
+    fn append_reserved<const N: usize>(&mut self, words: [Word; N]) {
         let len = self.bytes.len();
         let invalid_bits = words.into_iter().fold(0, |bits, word| bits | (word ^ 1));
         if invalid_bits & !0x1fe != 0 {
@@ -231,7 +234,7 @@ impl ByteOutput {
     /// Grow a full buffer, preserving any prefix that fits if the allocation fails.
     #[cold]
     #[inline(never)]
-    fn grow_and_append<const N: usize>(&mut self, words: [usize; N]) -> i32 {
+    fn grow_and_append<const N: usize>(&mut self, words: [Word; N]) -> i32 {
         let count = N.min(super::MAX_LIST_LEN - self.bytes.len());
         let writable = if self.bytes.try_reserve(count).is_ok() {
             count
@@ -253,7 +256,7 @@ impl ByteOutput {
 
 /// # Safety
 /// Root the private output and its canonical integer arguments for this call.
-unsafe fn append_bytes<const N: usize>(output: *const Object, words: [usize; N]) -> i32 {
+unsafe fn append_bytes<const N: usize>(output: *const Object, words: [Word; N]) -> i32 {
     // SAFETY: only compiler-generated appends access this rooted private object.
     unsafe {
         super::object(output).0.with_mut(|storage| {
@@ -273,7 +276,7 @@ unsafe fn append_bytes<const N: usize>(output: *const Object, words: [usize; N])
 /// # Safety
 /// Root the private output and the exact integer throughout the append.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_byte_output_append(output: *const Object, word: usize) -> i32 {
+pub unsafe extern "C" fn imre_byte_output_append(output: *const Object, word: Word) -> i32 {
     // SAFETY: the caller roots both the output and the canonical integer.
     unsafe { append_bytes(output, [word]) }
 }
@@ -283,8 +286,8 @@ pub unsafe extern "C" fn imre_byte_output_append(output: *const Object, word: us
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_byte_output_append_pair(
     output: *const Object,
-    first: usize,
-    second: usize,
+    first: Word,
+    second: Word,
 ) -> i32 {
     // SAFETY: the caller roots the output and both canonical integers.
     unsafe { append_bytes(output, [first, second]) }
@@ -329,7 +332,7 @@ pub(crate) fn integer_from_bytes(bytes: &[u8], little: bool, signed: bool) -> In
 /// # Safety
 /// The caller roots the exact immutable byte string through the conversion.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_from_bytes(bytes: *const Bytes) -> usize {
+pub unsafe extern "C" fn imre_int_from_bytes(bytes: *const Bytes) -> Word {
     // SAFETY: the immutable, rooted bytes are borrowed only during conversion.
     integer_from_bytes(unsafe { &*bytes }, false, false).into_raw()
 }
@@ -390,8 +393,8 @@ pub(crate) fn integer_bytes(value: &Int, size: isize, little: bool, signed: bool
 /// The caller roots both integer words and the byte order string throughout the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_int_to_bytes(
-    value: usize,
-    length: usize,
+    value: Word,
+    length: Word,
     order: *const Str,
     signed: bool,
 ) -> *const Bytes {
@@ -496,9 +499,9 @@ pub(super) fn copied_bytes(data: &[u8]) -> crate::BytesOwner {
 /// # Safety
 /// `data` points to `length` initialized bytes for the duration of this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_bytes_literal(data: *const u8, length: usize) -> *const Bytes {
+pub unsafe extern "C" fn imre_bytes_literal(data: *const u8, length: Word) -> *const Bytes {
     // SAFETY: the compiler passes a live constant byte array, including for length zero.
-    let data = unsafe { std::slice::from_raw_parts(data, length) };
+    let data = unsafe { std::slice::from_raw_parts(data, crate::word_to_usize(length)) };
     crate::BytesOwner::into_raw(copied_bytes(data))
 }
 
@@ -569,7 +572,7 @@ pub unsafe extern "C" fn imre_print_bytes(value: *const Bytes) {
 /// # Safety
 /// The immutable bytes value remains rooted throughout this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_bytes_len(value: *const Bytes) -> usize {
+pub unsafe extern "C" fn imre_bytes_len(value: *const Bytes) -> Word {
     // SAFETY: the input's allocation cannot change while rooted.
     Int::from_usize(unsafe { &*value }.len()).into_raw()
 }
@@ -709,7 +712,7 @@ pub unsafe extern "C" fn imre_bytes_contains(needle: *const Bytes, haystack: *co
 /// # Safety
 /// Root the canonical integer and immutable bytes; pending error state is clear.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_bytes_contains_int(needle: usize, haystack: *const Bytes) -> u32 {
+pub unsafe extern "C" fn imre_bytes_contains_int(needle: Word, haystack: *const Bytes) -> u32 {
     // SAFETY: the caller keeps both the canonical integer and immutable bytes rooted.
     let (number, haystack) = unsafe { (Int::borrow(needle), &*haystack) };
     finish(bytes_contains_int(haystack, &number).map(u32::from), 0)
@@ -718,16 +721,17 @@ pub unsafe extern "C" fn imre_bytes_contains_int(needle: usize, haystack: *const
 /// # Safety
 /// Root the bytes value and exact integer index; pending error state is clear.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_bytes_get(value: *const Bytes, at: usize) -> usize {
+pub unsafe extern "C" fn imre_bytes_get(value: *const Bytes, at: Word) -> Word {
     // SAFETY: the immutable bytes allocation remains rooted throughout the read.
     let value = unsafe { &*value };
     // The sign check matters even with bounds checking: an unsigned shift of a
     // negative tagged index could fit an exceptionally large bytes allocation.
     if at & 1 != 0
-        && (at as isize) >= 0
-        && let Some(&byte) = value.get(at >> 1)
+        && (at as i64) >= 0
+        && let Ok(index) = usize::try_from(at >> 1)
+        && let Some(&byte) = value.get(index)
     {
-        return (usize::from(byte) << 1) | 1;
+        return crate::to_word((usize::from(byte) << 1) | 1);
     }
     // SAFETY: the caller roots the exact canonical integer and bytes value.
     unsafe { bytes_get_slow(value, at) }
@@ -738,10 +742,12 @@ pub unsafe extern "C" fn imre_bytes_get(value: *const Bytes, at: usize) -> usize
 /// not a tagged integer. Enter with no pending error. The result is a canonical
 /// tagged byte, or zero with the same IndexError as ordinary bytes indexing.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_bytes_get_index(value: *const Bytes, at: usize) -> usize {
+pub unsafe extern "C" fn imre_bytes_get_index(value: *const Bytes, at: Word) -> Word {
     // SAFETY: the immutable bytes allocation remains rooted throughout the read.
-    if let Some(&byte) = unsafe { &*value }.get(at) {
-        (usize::from(byte) << 1) | 1
+    if let Ok(index) = usize::try_from(at)
+        && let Some(&byte) = unsafe { &*value }.get(index)
+    {
+        crate::to_word((usize::from(byte) << 1) | 1)
     } else {
         bytes_index_error(at)
     }
@@ -750,8 +756,8 @@ pub unsafe extern "C" fn imre_bytes_get_index(value: *const Bytes, at: usize) ->
 /// Preserves index-sized conversion errors without expanding the checked load.
 #[cold]
 #[inline(never)]
-fn bytes_index_error(at: usize) -> usize {
-    let message = if at > isize::MAX as usize {
+fn bytes_index_error(at: Word) -> Word {
+    let message = if at > isize::MAX as Word {
         "cannot fit 'int' into an index-sized integer"
     } else {
         "index out of range"
@@ -766,7 +772,7 @@ fn bytes_index_error(at: usize) -> usize {
 /// `at` is a rooted canonical integer handle and pending error state is clear.
 #[cold]
 #[inline(never)]
-unsafe fn bytes_get_slow(value: &Bytes, at: usize) -> usize {
+unsafe fn bytes_get_slow(value: &Bytes, at: Word) -> Word {
     // SAFETY: the exact integer remains rooted until the result has been copied.
     let at = unsafe { Int::borrow(at) };
     let result = (|| {
@@ -795,9 +801,9 @@ unsafe fn bytes_get_slow(value: &Bytes, at: usize) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_bytes_slice(
     value: *const Bytes,
-    start: usize,
-    stop: usize,
-    step: usize,
+    start: Word,
+    stop: Word,
+    step: Word,
 ) -> *const Bytes {
     // SAFETY: all source owners remain rooted through normalization and copying.
     let result = unsafe {
@@ -817,7 +823,7 @@ pub unsafe extern "C" fn imre_bytes_slice(
 /// # Safety
 /// Root the integer count; pending error state must be clear on entry.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_bytes_count(count: usize) -> *const Bytes {
+pub unsafe extern "C" fn imre_bytes_count(count: Word) -> *const Bytes {
     // SAFETY: the count is an exact canonical integer rooted by the caller.
     let count = unsafe { Int::borrow(count) };
     let result = (|| {
@@ -953,7 +959,7 @@ pub unsafe extern "C" fn imre_bytes_concat(
 /// # Safety
 /// Root the byte sequence and exact integer count; pending error state is clear.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_bytes_repeat(value: *const Bytes, count: usize) -> *const Bytes {
+pub unsafe extern "C" fn imre_bytes_repeat(value: *const Bytes, count: Word) -> *const Bytes {
     // SAFETY: both exact immutable inputs remain rooted throughout repetition.
     let (bytes, count) = unsafe { (&*value, Int::borrow(count)) };
     let result = repeat_bytes(bytes, &count).map(|repeated| match repeated {
@@ -973,7 +979,7 @@ pub unsafe extern "C" fn imre_str_encode(value: *const Str) -> *const Bytes {
     // SAFETY: the input is rooted and its encoded bytes remain readable for the copy.
     let value = unsafe { &*value };
     // SAFETY: the UTF-8 byte slice satisfies the literal helper's initialized range.
-    unsafe { imre_bytes_literal(value.as_ptr(), value.len()) }
+    unsafe { imre_bytes_literal(value.as_ptr(), crate::to_word(value.len())) }
 }
 
 /// Retain an immutable copy of a borrowed input buffer.

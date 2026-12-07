@@ -3,6 +3,7 @@
 //! The maintained parser validates the entire document, including ignored fields.
 //! Only its temporary syntax tree is dynamic; published values use the same exact
 //! native storage and cleanup rules as typed JSON.
+use crate::Word;
 
 use crate::StrOwner;
 use ::toml::de::{DeTable, DeValue};
@@ -63,7 +64,9 @@ fn optional(value: OwnedWord, schema: &Schema) -> OwnedWord {
     let word = value.into_word();
     let word = match kind {
         1 => word + 1,
-        7 => Rc::into_raw(Rc::new(f64::from_bits(word as u64))) as usize,
+        7 => crate::to_word(crate::word_to_usize(crate::to_word(Rc::into_raw(Rc::new(
+            f64::from_bits(word as u64),
+        )) as usize))),
         _ => word,
     };
     // SAFETY: optional scalar encodings are promoted; pointer owners transfer unchanged.
@@ -100,21 +103,23 @@ fn convert(
             integer.into_raw()
         }
         (STRING, DeValue::String(value)) => {
-            StrOwner::into_raw(copy_string(value, allocation)?) as usize
+            crate::to_word(StrOwner::into_raw(copy_string(value, allocation)?) as usize)
         }
-        (BOOLEAN, DeValue::Boolean(value)) => usize::from(*value),
-        (FLOAT, DeValue::Float(value)) => value
-            .as_str()
-            .parse::<f64>()
-            .expect("parser validated and normalized the TOML float")
-            .to_bits() as usize,
+        (BOOLEAN, DeValue::Boolean(value)) => crate::to_word(usize::from(*value)),
+        (FLOAT, DeValue::Float(value)) => crate::to_word(
+            value
+                .as_str()
+                .parse::<f64>()
+                .expect("parser validated and normalized the TOML float")
+                .to_bits() as usize,
+        ),
         (LIST, DeValue::Array(values)) => {
             let child = schema.child();
             let mut allocation_error = || {
                 *allocation = Some(Error::allocation());
                 String::new()
             };
-            if schema.word_kind == 4 {
+            crate::to_word(if schema.word_kind == 4 {
                 let mut result = Vec::new();
                 result
                     .try_reserve_exact(values.len())
@@ -135,14 +140,17 @@ fn convert(
                         .push(convert(value.get_ref(), child, allocation)?.into_word());
                 }
                 crate::ObjectOwner::into_raw(result.into_object()) as usize
-            }
+            })
         }
         (DICTIONARY, DeValue::Table(values)) => {
             let child = schema.child();
             let mut result = super::super::mappings::Mapping::new(3, child.word_kind);
             for (name, value) in values {
                 let value = convert(value.get_ref(), child, allocation)?;
-                let word = StrOwner::into_raw(copy_string(name.get_ref(), allocation)?) as usize;
+                let word = crate::to_word(StrOwner::into_raw(copy_string(
+                    name.get_ref(),
+                    allocation,
+                )?) as usize);
                 // SAFETY: the key transfers one newly allocated string owner.
                 let key = unsafe { OwnedWord::from_owned(word, WordKind::new(3)) };
                 assert!(
@@ -153,16 +161,20 @@ fn convert(
                     "parser rejected duplicate keys"
                 );
             }
-            crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
-                Storage::Dictionary(crate::objects::mappings::TableOwner::new(result)),
-            )))) as usize
+            crate::to_word(crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(
+                StorageCell::new(Storage::Dictionary(
+                    crate::objects::mappings::TableOwner::new(result),
+                )),
+            ))) as usize)
         }
         (RECORD, DeValue::Table(values)) => {
             let fields = schema.fields();
             // SAFETY: compiler-proved record metadata outlives each decoded value.
             let pointer = unsafe { imre_record_new(schema.record) };
             // SAFETY: zeroed fields are cleanup-safe until initialized below.
-            let owner = unsafe { OwnedWord::from_owned(pointer as usize, schema.storage()) };
+            let owner = unsafe {
+                OwnedWord::from_owned(crate::to_word(pointer as usize), schema.storage())
+            };
             for (index, field) in fields.iter().enumerate() {
                 let value = if let Some(value) = values.get(field.name()) {
                     convert(value.get_ref(), field.schema(), allocation).map_err(|error| {
@@ -320,7 +332,7 @@ pub unsafe extern "C" fn imre_toml_keys(text: *const Str) -> *const Object {
             unsafe {
                 super::super::mappings::set_add(
                     crate::ObjectOwner::as_ptr(&keys),
-                    StrOwner::as_ptr(&string) as usize,
+                    crate::to_word(StrOwner::as_ptr(&string) as usize),
                 )
             }?;
         }
@@ -336,12 +348,12 @@ pub unsafe extern "C" fn imre_toml_keys(text: *const Str) -> *const Object {
 /// acyclic, ABI-valid, and live for every returned owner. Root schemas use a
 /// reference representation. Failure returns null with ValueError set.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_toml_decode(text: *const Str, schema: *const Schema) -> *const usize {
+pub unsafe extern "C" fn imre_toml_decode(text: *const Str, schema: *const Schema) -> *const Word {
     // SAFETY: caller roots the string and supplies live, compiler-checked metadata.
     let (text, schema) = unsafe { (&*text, &*schema) };
     let mut allocation = None;
     let result = decode_toml(text, schema, &mut allocation)
-        .map(|value| value.into_word() as *const usize)
+        .map(|value| value.into_word() as *const Word)
         .map_err(|error| {
             allocation.take().unwrap_or_else(|| {
                 Error::new(Kind::ValueError, format!("invalid typed TOML: {error}"))

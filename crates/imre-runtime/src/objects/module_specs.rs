@@ -1,5 +1,6 @@
 //! Native path operations used by importlib.machinery.ModuleSpec properties.
 use super::Str;
+use crate::Word;
 
 /// Return the prefix before the last ASCII dot, or Python's empty string.
 ///
@@ -19,9 +20,9 @@ pub unsafe extern "C" fn imre_module_parent_prefix(name: *const Str) -> *const S
 /// owns a new reference when nonzero, including when it preserves the origin.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_module_cache_from_origin(
-    origin: usize,
+    origin: Word,
     optimization: *const Str,
-) -> usize {
+) -> Word {
     if origin == 0 {
         return 0;
     }
@@ -35,7 +36,7 @@ pub unsafe extern "C" fn imre_module_cache_from_origin(
         super::finish(
             // SAFETY: the caller roots the optimization string during the property read.
             super::cache_paths::module_cache(path, unsafe { &*optimization })
-                .map(|v| v.map_or(0, |s| crate::StrOwner::into_raw(s) as usize)),
+                .map(|v| v.map_or(0, |s| crate::to_word(crate::StrOwner::into_raw(s) as usize))),
             0,
         )
     } else {

@@ -1,6 +1,7 @@
 //! The boxed emitter lowers each suspended body to an LLVM coroutine. Its heap frame
 //! contains machine spills; the Python activation tracks live handles at checkpoints.
 use crate::Shared;
+use crate::Word;
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::ffi::c_void;
@@ -359,16 +360,16 @@ pub(super) unsafe extern "C" fn imre_dyn_coro_open(
 pub(super) unsafe extern "C" fn imre_dyn_suspend_operands(
     activation: *mut Activation,
     value: Id,
-    mark: usize,
+    mark: Word,
     kind: u32,
 ) {
     // SAFETY: only the running generated entry publishes its next request.
     let data = unsafe { &mut *activation };
     data.step = Some(match kind {
-        0 => Step::Yield(value, mark),
-        1 => Step::AsyncYield(value, mark),
-        2 => Step::AwaitIterator(value, mark),
-        3 => Step::YieldFrom(value, mark),
+        0 => Step::Yield(value, crate::word_to_usize(mark)),
+        1 => Step::AsyncYield(value, crate::word_to_usize(mark)),
+        2 => Step::AwaitIterator(value, crate::word_to_usize(mark)),
+        3 => Step::YieldFrom(value, crate::word_to_usize(mark)),
         _ => Step::Failed(|| Error::new("SystemError", "invalid suspension operation")),
     });
 }

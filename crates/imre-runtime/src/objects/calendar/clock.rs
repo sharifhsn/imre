@@ -1,5 +1,6 @@
 //! Time-of-day storage shared by typed logging and runtime-loaded datetime.
 use super::*;
+use crate::Word;
 
 pub(in crate::objects) fn clock_parts(clock: &Object) -> [i64; 5] {
     with(clock, |v| match v {
@@ -28,12 +29,12 @@ pub(super) fn order(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
 /// The typed caller roots five integer fields and supplies None for tzinfo.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_log_clock_new(
-    h: usize,
-    m: usize,
-    s: usize,
-    us: usize,
+    h: Word,
+    m: Word,
+    s: Word,
+    us: Word,
     _tzinfo: u8,
-    fold: usize,
+    fold: Word,
 ) -> *const Object {
     rc_result((|| {
         let [h, m, s, us, fold] = [h, m, s, us, fold].map(c_component);
@@ -49,7 +50,7 @@ pub unsafe extern "C" fn imre_log_clock_new(
 /// # Safety
 /// The caller roots the clock and supplies an immediate field index in 0..5.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_clock_part(clock: *const Object, index: usize) -> usize {
+pub unsafe extern "C" fn imre_log_clock_part(clock: *const Object, index: Word) -> Word {
     // SAFETY: the typed caller guarantees both exact inputs and the index range.
     let (clock, index) = unsafe {
         (

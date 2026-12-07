@@ -1,5 +1,6 @@
 //! Immutable tuple records whose arity is known only at run time. Their
 //! headers own the field layout just as a packed record header owns its block.
+use crate::Word;
 
 use super::*;
 use crate::objects::{Error, Int, Kind, OwnedWord};
@@ -11,7 +12,7 @@ use crate::objects::{Error, Int, Kind, OwnedWord};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_tuple_contains(
     needle: *const crate::Str,
-    tuple: *const usize,
+    tuple: *const Word,
 ) -> bool {
     // SAFETY: the static element type guarantees a live string pointer in every field.
     unsafe {
@@ -38,7 +39,7 @@ pub extern "C" fn imre_tuple_buffer_new() -> *const Object {
 pub unsafe extern "C" fn imre_tuple_buffer_push(
     buffer: *const Object,
     kind: u32,
-    word: usize,
+    word: Word,
 ) -> u32 {
     use crate::objects::{Storage, object};
     // SAFETY: only the lowering of a tuple display can access this private buffer.
@@ -59,7 +60,7 @@ pub unsafe extern "C" fn imre_tuple_buffer_push(
 /// # Safety
 /// The caller roots this private display buffer until the immutable result owns its fields.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_tuple_buffer_finish(buffer: *const Object) -> *const usize {
+pub unsafe extern "C" fn imre_tuple_buffer_finish(buffer: *const Object) -> *const Word {
     use crate::objects::{Storage, object};
     // SAFETY: the buffer is live and inaccessible to any Python callback.
     let items = unsafe {
@@ -71,7 +72,7 @@ pub unsafe extern "C" fn imre_tuple_buffer_finish(buffer: *const Object) -> *con
         })
     };
     match tuple_from_words(items.into_iter()) {
-        Ok(tuple) => tuple.into_word() as *const usize,
+        Ok(tuple) => tuple.into_word() as *const Word,
         Err(error) => error.returning(std::ptr::null()),
     }
 }
@@ -88,7 +89,7 @@ pub(in crate::objects) fn tuple_from_words(
 }
 
 /// The header's tagged Rc points here; the descriptor must be the first field.
-#[repr(C)]
+#[repr(C, align(8))]
 pub(super) struct TupleLayout {
     descriptor: RecordDescriptor,
     kinds: Vec<u32>,
@@ -118,7 +119,7 @@ struct TupleBuilder {
 
 impl TupleBuilder {
     fn new(capacity: usize) -> Result<Self, Error> {
-        let allocation = Layout::array::<usize>(capacity)
+        let allocation = Layout::array::<Word>(capacity)
             .and_then(|words| Layout::new::<Header>().extend(words))
             .map(|(layout, _)| layout)
             .map_err(|_| Error::allocation())?;
@@ -155,7 +156,7 @@ impl TupleBuilder {
         meta.kinds.push(item.kind.raw());
         // SAFETY: the reserved, aligned slot at i is private and uninitialized.
         unsafe {
-            item.initialize_record_field(self.base.as_ptr().add(1).cast::<usize>().add(i));
+            item.initialize_record_field(self.base.as_ptr().add(1).cast::<Word>().add(i));
         }
         meta.descriptor.length += 1;
     }
@@ -172,7 +173,10 @@ impl TupleBuilder {
                 references: Cell::new(1),
                 descriptor: Cell::new(descriptor),
             });
-            OwnedWord::from_owned(self.base.as_ptr().add(1) as usize, WordKind::new(6))
+            OwnedWord::from_owned(
+                crate::to_word(self.base.as_ptr().add(1) as usize),
+                WordKind::new(6),
+            )
         }
     }
 }
@@ -197,7 +201,7 @@ impl Drop for TupleBuilder {
 /// # Safety
 /// The caller roots an initialized native tuple.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_tuple_len(tuple: *const usize) -> usize {
+pub unsafe extern "C" fn imre_tuple_len(tuple: *const Word) -> Word {
     // SAFETY: no tuple mutation or destruction can overlap the length read.
     Int::from_usize(unsafe { descriptor(tuple) }.length).into_raw()
 }
@@ -207,7 +211,7 @@ pub unsafe extern "C" fn imre_tuple_len(tuple: *const usize) -> usize {
 /// # Safety
 /// The caller roots an initialized native tuple or namedtuple record whose every visible field
 /// is a canonical integer and whose descriptor length matches the initialized payload.
-unsafe fn int_tuple_fields<'a>(tuple: *const usize) -> &'a [Int] {
+unsafe fn int_tuple_fields<'a>(tuple: *const Word) -> &'a [Int] {
     // SAFETY: integer record fields have the same transparent word layout as Int.
     unsafe { std::slice::from_raw_parts(tuple.cast::<Int>(), descriptor(tuple).length) }
 }
@@ -217,11 +221,11 @@ unsafe fn int_tuple_fields<'a>(tuple: *const usize) -> &'a [Int] {
 /// # Safety
 /// The caller roots the homogeneous tuple-compatible record and the canonical integer needle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_tuple_bisect_left(tuple: *const usize, needle: usize) -> usize {
+pub unsafe extern "C" fn imre_tuple_bisect_left(tuple: *const Word, needle: Word) -> Word {
     // SAFETY: exact integer comparison neither invokes user code nor mutates the rooted tuple.
     let index =
         unsafe { crate::bisect_ints::<true>(int_tuple_fields(tuple), &Int::borrow(needle)) };
-    (index << 1) | 1
+    crate::to_word((index << 1) | 1)
 }
 
 /// Find the right insertion point in a native integer tuple-compatible record.
@@ -229,19 +233,19 @@ pub unsafe extern "C" fn imre_tuple_bisect_left(tuple: *const usize, needle: usi
 /// # Safety
 /// The caller roots the homogeneous tuple-compatible record and the canonical integer needle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_tuple_bisect_right(tuple: *const usize, needle: usize) -> usize {
+pub unsafe extern "C" fn imre_tuple_bisect_right(tuple: *const Word, needle: Word) -> Word {
     // SAFETY: exact integer comparison neither invokes user code nor mutates the rooted tuple.
     let index =
         unsafe { crate::bisect_ints::<false>(int_tuple_fields(tuple), &Int::borrow(needle)) };
-    (index << 1) | 1
+    crate::to_word((index << 1) | 1)
 }
 
 unsafe fn tuple_bisect_bounds<const LEFT: bool>(
-    tuple: *const usize,
-    needle: usize,
-    lo: usize,
-    hi: usize,
-) -> crate::Result<usize> {
+    tuple: *const Word,
+    needle: Word,
+    lo: Word,
+    hi: Word,
+) -> crate::Result<Word> {
     // SAFETY: the ABI caller roots all four operands throughout this nonreentrant read.
     unsafe {
         let (lo, hi) = crate::bisect_indices(&Int::borrow(lo), &Int::borrow(hi))?;
@@ -261,11 +265,11 @@ unsafe fn tuple_bisect_bounds<const LEFT: bool>(
 /// The caller roots the homogeneous tuple-compatible record and all three canonical integer words.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_tuple_bisect_left_bounds(
-    tuple: *const usize,
-    needle: usize,
-    lo: usize,
-    hi: usize,
-) -> usize {
+    tuple: *const Word,
+    needle: Word,
+    lo: Word,
+    hi: Word,
+) -> Word {
     // SAFETY: the ABI contract roots the inputs, and exact integer comparisons cannot reenter.
     crate::finish(
         unsafe { tuple_bisect_bounds::<true>(tuple, needle, lo, hi) },
@@ -279,11 +283,11 @@ pub unsafe extern "C" fn imre_tuple_bisect_left_bounds(
 /// The caller roots the homogeneous tuple-compatible record and all three canonical integer words.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_tuple_bisect_right_bounds(
-    tuple: *const usize,
-    needle: usize,
-    lo: usize,
-    hi: usize,
-) -> usize {
+    tuple: *const Word,
+    needle: Word,
+    lo: Word,
+    hi: Word,
+) -> Word {
     // SAFETY: the ABI contract roots the inputs, and exact integer comparisons cannot reenter.
     crate::finish(
         unsafe { tuple_bisect_bounds::<false>(tuple, needle, lo, hi) },
@@ -294,7 +298,7 @@ pub unsafe extern "C" fn imre_tuple_bisect_right_bounds(
 /// # Safety
 /// Tuple and index remain rooted. Return one owned word of the statically proven kind.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_tuple_get(tuple: *const usize, index: usize) -> usize {
+pub unsafe extern "C" fn imre_tuple_get(tuple: *const Word, index: Word) -> Word {
     // SAFETY: both input roots are valid throughout the lookup.
     unsafe {
         let desc = descriptor(tuple);
@@ -329,7 +333,7 @@ mod tests {
         unsafe {
             builder.push(kind.acquire(first));
             let original = builder.finish();
-            let payload = original.word as *const usize;
+            let payload = original.word as *const Word;
             let observer = weak::WeakRecord::new(payload);
             assert_eq!(imre_tuple_get(payload, zero), first);
             let copy = imre_record_try_cached_result(payload);
@@ -384,7 +388,7 @@ mod tests {
         // SAFETY: the published tuple owns its dynamic layout. Acquire a
         // temporary reference to create the observer without consuming its owner.
         let layout = unsafe {
-            let header = &*(tuple.word as *const usize).cast::<Header>().sub(1);
+            let header = &*(tuple.word as *const Word).cast::<Header>().sub(1);
             let layout = header.tuple_layout().unwrap();
             Rc::increment_strong_count(layout);
             let owner = Rc::from_raw(layout);

@@ -516,7 +516,9 @@ pub(super) unsafe fn materialize_words(
         tagged.push_str(line);
         words
             .values
-            .push(StrOwner::into_raw(allocation(StrOwner::try_new(tagged))?) as usize);
+            .push(crate::to_word(crate::word_to_usize(crate::to_word(
+                StrOwner::into_raw(allocation(StrOwner::try_new(tagged))?) as usize,
+            ))));
         Ok(())
     })?;
     words.update_header();
@@ -530,9 +532,9 @@ mod tests {
     fn strings(lines: &[&str]) -> Words {
         let mut words = Words::new(3);
         for &line in lines {
-            words
-                .values
-                .push(StrOwner::into_raw(StrOwner::new(Str::from(line))) as usize);
+            words.values.push(crate::to_word(
+                StrOwner::into_raw(StrOwner::new(Str::from(line))) as usize,
+            ));
         }
         words
     }

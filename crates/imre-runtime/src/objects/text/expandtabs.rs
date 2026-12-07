@@ -1,4 +1,5 @@
 //! Expand tab stops in Unicode code points. Only CR and LF reset columns.
+use crate::Word;
 
 use super::super::{Str, c_int};
 use super::{Error, Kind, Result, finish, owned_string};
@@ -62,7 +63,7 @@ pub(crate) fn expand_tabs(text: &str, tabsize: i32) -> Result<Option<Str>> {
 /// # Safety
 /// The caller keeps the string and tagged Python integer rooted through the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_expandtabs(source: *const Str, tabsize: usize) -> *const Str {
+pub unsafe extern "C" fn imre_str_expandtabs(source: *const Str, tabsize: Word) -> *const Str {
     finish(
         (|| {
             let width = c_int(tabsize)?;

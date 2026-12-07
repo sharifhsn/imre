@@ -1,4 +1,5 @@
 //! Local civil time uses the platform timezone database and mktime normalization.
+use crate::Word;
 
 use super::{
     Int,
@@ -74,7 +75,7 @@ pub(crate) fn sleep_with<E: From<Error>>(
                     "timestamp out of range for platform time_t",
                 )
             })?,
-            tv_nsec: delay.subsec_nanos().into(),
+            tv_nsec: delay.subsec_nanos() as libc::c_long,
         };
         let status = wait(when)?;
         if status == 0 {
@@ -180,7 +181,8 @@ pub(crate) fn clock_info(name: &[u8]) -> Result<(&'static str, bool, f64), Error
     let (implementation, resolution) = linux_clock::probe(clock, implementation)?;
     #[cfg(not(target_os = "linux"))]
     let resolution = clock_resolution(clock).map_err(super::errno_error)?;
-    Ok((implementation, clock != libc::CLOCK_REALTIME, resolution))
+    // Only the realtime clock is adjustable. (WASI's clockid_t has no `==`.)
+    Ok((implementation, name != b"time", resolution))
 }
 
 fn clock_resolution(clock: libc::clockid_t) -> io::Result<f64> {
@@ -308,7 +310,7 @@ pub(crate) fn timezone_samples() -> Result<[(i64, String); 2], Error> {
         // CPython copies at most nine bytes of each abbreviation before decoding.
         let name = super::codecs::Codec::Utf8 { signature: false }
             .decode(&name[..name.len().min(9)], None)?;
-        Ok((-tm.tm_gmtoff, name))
+        Ok((-(tm.tm_gmtoff as i64), name))
     };
     let mut zones = [sample(january)?, sample(january + YEAR / 2)?];
     if zones[0].0 < zones[1].0 {
@@ -354,7 +356,7 @@ impl ClockParts {
         Ok(Self {
             fields,
             zone,
-            offset: tm.tm_gmtoff,
+            offset: tm.tm_gmtoff as i64,
         })
     }
 }
@@ -366,7 +368,7 @@ pub unsafe extern "C" fn imre_clock_parts(
     stamp: f64,
     utc: bool,
     layout: *const RecordDescriptor,
-) -> *mut usize {
+) -> *mut Word {
     // SAFETY: the caller supplies the struct_time descriptor.
     unsafe { clock_parts(ClockParts::from_float(stamp, utc), layout) }
 }
@@ -377,10 +379,10 @@ pub unsafe extern "C" fn imre_clock_parts(
 /// The caller roots the tagged integer and supplies the struct_time descriptor.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_clock_int_parts(
-    stamp: usize,
+    stamp: Word,
     utc: bool,
     layout: *const RecordDescriptor,
-) -> *mut usize {
+) -> *mut Word {
     // SAFETY: the caller keeps the Python integer and tuple layout live.
     unsafe { clock_parts(ClockParts::from_int(&Int::borrow(stamp), utc), layout) }
 }
@@ -389,7 +391,7 @@ pub unsafe extern "C" fn imre_clock_int_parts(
 unsafe fn clock_parts(
     parts: Result<ClockParts, Error>,
     layout: *const RecordDescriptor,
-) -> *mut usize {
+) -> *mut Word {
     finish(
         parts.map(|parts| {
             // SAFETY: the caller supplied the time tuple layout, with two zero-initialized hidden words.
@@ -406,7 +408,7 @@ unsafe fn clock_parts(
                 if let Some(zone) = parts.zone {
                     record
                         .add(9)
-                        .write(crate::StrOwner::into_raw(zone) as usize);
+                        .write(crate::to_word(crate::StrOwner::into_raw(zone) as usize));
                 }
                 record.add(10).write(Int::from(parts.offset).into_raw());
                 record
@@ -418,14 +420,14 @@ unsafe fn clock_parts(
 
 /// # Safety
 /// The time descriptor has two attribute kinds after the visible tuple kinds.
-unsafe fn extra_kind(record: *const usize, index: usize) -> WordKind {
+unsafe fn extra_kind(record: *const Word, index: usize) -> WordKind {
     // SAFETY: callers pass one of the two indices of a rooted time tuple.
     unsafe { WordKind::new(*descriptor(record).kinds.add(index)) }
 }
 
 /// # Safety
 /// A rooted struct_time has two additional zero-initialized words for its named attributes.
-pub(super) unsafe fn release_extras(record: *const usize) {
+pub(super) unsafe fn release_extras(record: *const Word) {
     // SAFETY: the final record owner transfers both attributes using their declared kinds.
     unsafe {
         extra_kind(record, 9).release(*record.add(9));
@@ -436,7 +438,7 @@ pub(super) unsafe fn release_extras(record: *const usize) {
 /// # Safety
 /// The compiler supplies a fresh time tuple and roots the optional attributes during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_time_extras(record: *mut usize, zone: usize, offset: usize) {
+pub unsafe extern "C" fn imre_time_extras(record: *mut Word, zone: Word, offset: Word) {
     // SAFETY: each acquired reference is transferred to one initially empty tail slot.
     unsafe {
         extra_kind(record, 9).retain(zone);
@@ -449,7 +451,7 @@ pub unsafe extern "C" fn imre_time_extras(record: *mut usize, zone: usize, offse
 /// # Safety
 /// The time tuple remains rooted while its selected optional attribute is retained.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_time_extra(record: *const usize, zone: bool) -> usize {
+pub unsafe extern "C" fn imre_time_extra(record: *const Word, zone: bool) -> Word {
     // SAFETY: the descriptor specifies the concrete nullable representation of each hidden field.
     unsafe {
         let word = *record.add(if zone { 9 } else { 10 });
@@ -460,7 +462,7 @@ pub unsafe extern "C" fn imre_time_extra(record: *const usize, zone: bool) -> us
 
 /// Validate the list length before loading any of its tuple fields.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_time_sequence_length(word: usize) -> usize {
+pub extern "C" fn imre_time_sequence_length(word: Word) -> Word {
     // Every native list length is a nonnegative tagged immediate.
     let n = word >> 1;
     if (9..=11).contains(&n) {
@@ -477,7 +479,7 @@ pub extern "C" fn imre_time_sequence_length(word: usize) -> usize {
 
 /// Validate one __index__ result before invoking any later tuple field's protocol.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_time_component(value: usize) -> usize {
+pub extern "C" fn imre_time_component(value: Word) -> Word {
     finish(
         c_component(value).map(|n| Int::small(i64::from(n)).unwrap().into_raw()),
         0,
@@ -667,8 +669,8 @@ pub(super) fn format_clock(mut pattern: &[u32], clock: &libc::tm) -> Vec<u32> {
 
 /// Validate the visible fields and timezone name before converting the offset.
 unsafe fn mktime_fields(
-    record: *const usize,
-    original: *const usize,
+    record: *const Word,
+    original: *const Word,
     copy_zone: bool,
 ) -> Result<LocalTime, Error> {
     let mut parts = [0; 9];
@@ -707,7 +709,7 @@ unsafe fn mktime_fields(
 /// # Safety
 /// Both tuples are rooted. The original is an extended struct_time.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_mktime_offset(record: *const usize, original: *const usize) -> usize {
+pub unsafe extern "C" fn imre_mktime_offset(record: *const Word, original: *const Word) -> Word {
     // SAFETY: the tuple layouts and ownership are supplied by the caller.
     let result =
         unsafe { mktime_fields(record, original, false).map(|_| imre_time_extra(original, false)) };
@@ -715,7 +717,7 @@ pub unsafe extern "C" fn imre_mktime_offset(record: *const usize, original: *con
 }
 
 /// Convert a rooted time tuple using an optional preconverted offset word.
-unsafe fn mktime(record: *const usize, original: *const usize, indexed: usize) -> f64 {
+unsafe fn mktime(record: *const Word, original: *const Word, indexed: Word) -> f64 {
     let result = (|| {
         // SAFETY: the caller roots both tuples throughout conversion.
         let mut local = unsafe { mktime_fields(record, original, true) }?;
@@ -757,7 +759,7 @@ unsafe fn mktime(record: *const usize, original: *const usize, indexed: usize) -
 /// # Safety
 /// The rooted civil tuple has nine integers. The original tuple supplies its timezone attributes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_mktime(record: *const usize, original: *const usize) -> f64 {
+pub unsafe extern "C" fn imre_mktime(record: *const Word, original: *const Word) -> f64 {
     // SAFETY: both arguments satisfy the shared conversion's tuple contract.
     unsafe { mktime(record, original, 0) }
 }
@@ -766,9 +768,9 @@ pub unsafe extern "C" fn imre_mktime(record: *const usize, original: *const usiz
 /// Both tuples and the tagged integer produced by the Python index protocol are rooted.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_mktime_indexed(
-    record: *const usize,
-    original: *const usize,
-    offset: usize,
+    record: *const Word,
+    original: *const Word,
+    offset: Word,
 ) -> f64 {
     // SAFETY: all three arguments are rooted throughout conversion.
     unsafe { mktime(record, original, offset) }

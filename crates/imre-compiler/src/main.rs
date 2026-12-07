@@ -615,6 +615,17 @@ fn run() -> Result<ExitCode, String> {
                 Relro::Off => "-Wl,-z,norelro",
             });
         }
+        "wasi" => {
+            // Fibers switch C/Rust shadow stacks through __stack_pointer
+            // (wasm/fiber/README.md); the imre_fiber imports are merged in
+            // after linking.
+            linker.args(["-Wl,--export=__stack_pointer", "-Wl,-z,stack-size=1048576"]);
+            linker.arg(if link.keep_dead_code {
+                "-Wl,--no-gc-sections"
+            } else {
+                "-Wl,--gc-sections"
+            });
+        }
         _ => {}
     }
     if options.address_sanitizer {
@@ -919,6 +930,10 @@ fn target_os(target: Option<&OsStr>) -> &'static str {
             .any(|part| part.starts_with("darwin") || part.starts_with("macos"))
     }) {
         "macos"
+    } else if target.to_str().is_some_and(|triple| {
+        triple.starts_with("wasm32-") && triple.split('-').any(|part| part.starts_with("wasi"))
+    }) {
+        "wasi"
     } else {
         "unknown"
     }

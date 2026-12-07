@@ -1,4 +1,5 @@
 //! Scalar struct lists: dense rows, or one immutable default with sparse edits.
+use crate::Word;
 mod overrides;
 use super::exceptions::{Error, Result};
 use super::records::{RecordDescriptor, allocate_record};
@@ -8,10 +9,10 @@ use super::{MAX_LIST_LEN, Object, Storage, Words, object};
 use overrides::Overrides;
 use std::cell::OnceCell;
 
-pub(super) fn float_key(word: usize) -> usize {
+pub(super) fn float_key(word: Word) -> Word {
     let value = f64::from_bits(word as u64);
     if value.is_nan() {
-        f64::NAN.to_bits() as usize
+        f64::NAN.to_bits() as Word
     } else if value == 0.0 {
         0
     } else {
@@ -20,10 +21,10 @@ pub(super) fn float_key(word: usize) -> usize {
 }
 
 enum RowStorage {
-    Packed(Vec<usize>),
+    Packed(Vec<Word>),
     /// The initialized prefix contains mask + 1 scalar rows and can be indexed modulo its length.
     Periodic {
-        words: Vec<usize>,
+        words: Vec<Word>,
         mask: usize,
     },
     Repeated(OwnedWord, Overrides),
@@ -38,16 +39,16 @@ pub(super) struct Rows {
 }
 
 /// Fill the already reserved suffix by doubling a nonempty initialized pattern.
-fn tile(words: &mut Vec<usize>, target: usize) {
+fn tile(words: &mut Vec<Word>, target: usize) {
     debug_assert!(!words.is_empty() && target <= words.capacity());
     while words.len() < target {
         words.extend_from_within(..words.len().min(target - words.len()));
     }
 }
 
-fn base_row(base: &OwnedWord, width: usize) -> &[usize] {
+fn base_row(base: &OwnedWord, width: usize) -> &[Word] {
     // SAFETY: the shared owner roots a complete record of the list's exact layout.
-    unsafe { std::slice::from_raw_parts(base.word as *const usize, width) }
+    unsafe { std::slice::from_raw_parts(base.word as *const Word, width) }
 }
 
 impl Rows {
@@ -69,12 +70,12 @@ impl Rows {
         self.layout
     }
 
-    fn direct_view(&self) -> Option<(*const usize, usize)> {
+    fn direct_view(&self) -> Option<(*const Word, usize)> {
         match &self.storage {
             RowStorage::Packed(words) => Some((words.as_ptr(), usize::MAX)),
             RowStorage::Periodic { words, mask } => Some((words.as_ptr(), *mask)),
             RowStorage::Repeated(base, edits) if edits.len() == 0 => {
-                Some((base.word as *const usize, 0))
+                Some((base.word as *const Word, 0))
             }
             _ => None,
         }
@@ -114,7 +115,7 @@ impl Rows {
         }
     }
 
-    pub(super) fn row(&self, at: usize) -> &[usize] {
+    pub(super) fn row(&self, at: usize) -> &[Word] {
         debug_assert!(at < self.len);
         let width = self.layout.length;
         match &self.storage {
@@ -143,11 +144,14 @@ impl Rows {
                 return Err(Error::allocation());
             }
             record.copy_from_nonoverlapping(self.row(at).as_ptr(), self.layout.length);
-            Ok(OwnedWord::from_owned(record as usize, WordKind::new(6)))
+            Ok(OwnedWord::from_owned(
+                crate::to_word(record as usize),
+                WordKind::new(6),
+            ))
         }
     }
 
-    pub(super) fn get(&self, at: usize) -> Result<usize> {
+    pub(super) fn get(&self, at: usize) -> Result<Word> {
         if at >= self.len {
             return Err(Error::index());
         }
@@ -187,7 +191,7 @@ impl Rows {
     }
 
     /// Reserve before replacing shared storage, so a failed write leaves the list intact.
-    fn writable(&mut self, len: usize) -> Result<&mut Vec<usize>> {
+    fn writable(&mut self, len: usize) -> Result<&mut Vec<Word>> {
         let target = self.word_count(len)?;
         if let RowStorage::Periodic { words, .. } = &mut self.storage {
             words
@@ -225,7 +229,7 @@ impl Rows {
     /// Commit an exact list of rows after every required allocation succeeds.
     pub(super) fn extend<'a>(
         &mut self,
-        rows: impl ExactSizeIterator<Item = &'a [usize]>,
+        rows: impl ExactSizeIterator<Item = &'a [Word]>,
     ) -> Result<()> {
         let len = self
             .len
@@ -254,7 +258,7 @@ impl Rows {
         Ok(())
     }
 
-    pub(super) fn append(&mut self, row: &[usize]) -> Result<()> {
+    pub(super) fn append(&mut self, row: &[Word]) -> Result<()> {
         debug_assert_eq!(row.len(), self.layout.length);
         if let RowStorage::Packed(words) = &mut self.storage {
             // Vec checks the dense byte-size limit as part of this reservation.
@@ -270,7 +274,7 @@ impl Rows {
         Ok(())
     }
 
-    pub(super) fn set(&mut self, at: usize, row: &[usize]) -> Result<()> {
+    pub(super) fn set(&mut self, at: usize, row: &[Word]) -> Result<()> {
         if at >= self.len {
             return Err(Error::index());
         }
@@ -284,7 +288,7 @@ impl Rows {
         Ok(())
     }
 
-    fn write_shared(&mut self, at: usize, len: usize, row: &[usize]) -> Result<()> {
+    fn write_shared(&mut self, at: usize, len: usize, row: &[Word]) -> Result<()> {
         self.word_count(len)?;
         let width = self.layout.length;
         if let RowStorage::Periodic { words, mask } = &self.storage {
@@ -328,7 +332,7 @@ impl Rows {
         Ok(())
     }
 
-    pub(super) fn pop(&mut self) -> Result<usize> {
+    pub(super) fn pop(&mut self) -> Result<Word> {
         let last = self
             .len
             .checked_sub(1)
@@ -366,7 +370,7 @@ impl Rows {
     /// The caller roots an independent record of this layout throughout the replacement.
     unsafe fn replace_modular_rows(
         &mut self,
-        row: *const usize,
+        row: *const Word,
         at: usize,
         step: usize,
         written: usize,
@@ -382,7 +386,7 @@ impl Rows {
             return false;
         }
         // SAFETY: the typed loop roots this record until its new owner is acquired.
-        let base = unsafe { WordKind::new(6).acquire(row as usize) };
+        let base = unsafe { WordKind::new(6).acquire(crate::to_word(row as usize)) };
         let mut replacement = self.with_default(base, self.len);
         let mut previous = at;
         for _ in 0..omitted {
@@ -467,7 +471,7 @@ impl Rows {
 
     /// # Safety
     /// The source is an initialized, independently rooted payload of the exact layout.
-    pub(super) unsafe fn payload<'a>(&self, ptr: *const usize) -> &'a [usize] {
+    pub(super) unsafe fn payload<'a>(&self, ptr: *const Word) -> &'a [Word] {
         // SAFETY: the caller roots the entire exact scalar payload through its use.
         unsafe { std::slice::from_raw_parts(ptr, self.layout.length) }
     }
@@ -530,7 +534,7 @@ pub unsafe extern "C" fn imre_struct_cycle_prefix(
 /// Borrowed dictionary rows. Sparse indexed counts omit the flat tag array.
 #[repr(C)]
 pub struct BinaryRead {
-    rows: [*const usize; 2],
+    rows: [*const Word; 2],
     bits: *const u64,
     words: usize,
 }
@@ -563,7 +567,7 @@ pub unsafe extern "C" fn imre_struct_binary_prefix(
                 return -1;
             }
             out.write(BinaryRead {
-                rows: [base.word as *const usize, binary.row.as_ptr()],
+                rows: [base.word as *const Word, binary.row.as_ptr()],
                 bits: binary.bits.as_ptr(),
                 words: binary.bits.len(),
             });
@@ -631,7 +635,7 @@ pub unsafe extern "C" fn imre_struct_sparse_indexed_count(
                 return -1;
             };
             out.write(BinaryRead {
-                rows: [base.word as *const usize, alternate.as_ptr()],
+                rows: [base.word as *const Word, alternate.as_ptr()],
                 bits: std::ptr::null(),
                 words: 0,
             });
@@ -647,8 +651,8 @@ pub unsafe extern "C" fn imre_struct_sparse_indexed_count(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_struct_binary_ordered(
     view: *const BinaryRead,
-    mut at: usize,
-    end: usize,
+    mut at: Word,
+    end: Word,
     mut sum: f64,
     default: f64,
     alternate: f64,
@@ -659,14 +663,18 @@ pub unsafe extern "C" fn imre_struct_binary_ordered(
     let width = u64::BITS as usize;
     while at < end {
         // Appending default rows need not extend the bitmap.
-        let offset = at % width;
-        let mut tags = bits.get(at / width).copied().unwrap_or(0) >> offset;
-        let count = (width - offset).min(end - at);
+        let offset = at % crate::to_word(width);
+        let mut tags = bits
+            .get(crate::word_to_usize(at / crate::to_word(width)))
+            .copied()
+            .unwrap_or(0)
+            >> offset;
+        let count = (width - crate::word_to_usize(offset)).min(crate::word_to_usize(end - at));
         for _ in 0..count {
             sum += terms[(tags & 1) as usize];
             tags >>= 1;
         }
-        at += count;
+        at += crate::to_word(count);
     }
     sum
 }
@@ -681,7 +689,7 @@ pub unsafe extern "C" fn imre_struct_binary_ordered(
 pub unsafe extern "C" fn imre_struct_set_modular(
     list: *const Object,
     layout: *const RecordDescriptor,
-    row: *const usize,
+    row: *const Word,
     current: i64,
     stop: i64,
     at: i64,
@@ -763,7 +771,7 @@ pub unsafe extern "C" fn imre_struct_set_modular(
 pub unsafe extern "C" fn imre_struct_try_fill_empty(
     list: *const Object,
     layout: *const RecordDescriptor,
-    row: *const usize,
+    row: *const Word,
     stop: i64,
 ) -> bool {
     if stop <= 1 || stop & 1 == 0 || list.is_null() || row.is_null() {
@@ -786,7 +794,7 @@ pub unsafe extern "C" fn imre_struct_try_fill_empty(
             {
                 return false;
             }
-            let base = WordKind::new(6).acquire(row as usize);
+            let base = WordKind::new(6).acquire(crate::to_word(row as usize));
             *rows = rows.with_default(base, len);
             words.update_header();
             true
@@ -801,7 +809,7 @@ pub unsafe extern "C" fn imre_struct_try_fill_empty(
 pub unsafe extern "C" fn imre_struct_append(
     list: *const Object,
     layout: *const RecordDescriptor,
-    row: *const usize,
+    row: *const Word,
 ) -> i32 {
     // SAFETY: neither copying scalar words nor moving list storage calls user code.
     let res = unsafe {
@@ -834,8 +842,8 @@ pub unsafe extern "C" fn imre_struct_append(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_struct_read_view(
     list: *const Object,
-    index_mask: *mut usize,
-) -> *const usize {
+    index_mask: *mut Word,
+) -> *const Word {
     // SAFETY: generated code roots the list and supplies writable, disjoint mask storage.
     unsafe {
         object(list).0.with(|s| {
@@ -843,7 +851,7 @@ pub unsafe extern "C" fn imre_struct_read_view(
             let (data, mask) = rows
                 .and_then(Rows::direct_view)
                 .unwrap_or((std::ptr::null(), 0));
-            *index_mask = mask;
+            *index_mask = crate::to_word(mask);
             data
         })
     }
@@ -856,23 +864,25 @@ pub struct ReadSpan {
     start: usize,
     len: usize,
     index_mask: usize,
-    data: *const usize,
+    data: *const Word,
 }
 
 /// # Safety
 /// The list stays unchanged throughout the proven read-only loop, `at` is in
 /// bounds, and `out` points to the compiler's private four-word read cursor.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_struct_seek_span(list: *const Object, at: usize, out: *mut ReadSpan) {
+pub unsafe extern "C" fn imre_struct_seek_span(list: *const Object, at: Word, out: *mut ReadSpan) {
     // SAFETY: all payload pointers borrow scalar words from this rooted list.
     unsafe {
         object(list).0.with(|s| {
             let seq = s.sequence_storage();
             let span = if let Some(rows) = seq.rows() {
                 match &rows.storage {
-                    RowStorage::Repeated(base, edits) => {
-                        edits.span(at, rows.len, base_row(base, rows.layout.length))
-                    }
+                    RowStorage::Repeated(base, edits) => edits.span(
+                        crate::word_to_usize(at),
+                        rows.len,
+                        base_row(base, rows.layout.length),
+                    ),
                     RowStorage::Periodic { words, mask } => ReadSpan {
                         start: 0,
                         len: rows.len,
@@ -880,18 +890,18 @@ pub unsafe extern "C" fn imre_struct_seek_span(list: *const Object, at: usize, o
                         data: words.as_ptr(),
                     },
                     RowStorage::Packed(_) => ReadSpan {
-                        start: at,
-                        len: rows.len - at,
+                        start: crate::word_to_usize(at),
+                        len: rows.len - crate::word_to_usize(at),
                         index_mask: usize::MAX,
-                        data: rows.row(at).as_ptr(),
+                        data: rows.row(crate::word_to_usize(at)).as_ptr(),
                     },
                 }
             } else {
                 ReadSpan {
-                    start: at,
+                    start: crate::word_to_usize(at),
                     len: 1,
                     index_mask: 0,
-                    data: seq.values[at] as *const usize,
+                    data: seq.values[crate::word_to_usize(at)] as *const Word,
                 }
             };
             out.write(span);
@@ -903,15 +913,15 @@ pub unsafe extern "C" fn imre_struct_seek_span(list: *const Object, at: usize, o
 /// The exact list is rooted, the current native index is in bounds, and the
 /// caller copies the payload before any mutation or release of the list.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_struct_row(list: *const Object, at: usize) -> *const usize {
+pub unsafe extern "C" fn imre_struct_row(list: *const Object, at: Word) -> *const Word {
     // SAFETY: the borrow ends before the caller's immediate nonreentrant read.
     unsafe {
         object(list).0.with(|s| {
             let words = s.sequence_storage();
             if let Some(rows) = words.rows() {
-                rows.row(at).as_ptr()
+                rows.row(crate::word_to_usize(at)).as_ptr()
             } else {
-                words.values[at] as *const usize
+                words.values[crate::word_to_usize(at)] as *const Word
             }
         })
     }
@@ -922,7 +932,7 @@ pub unsafe extern "C" fn imre_struct_row(list: *const Object, at: usize) -> *con
 pub(super) unsafe fn set_if_packed(
     value: *const Object,
     at: impl FnOnce(usize) -> Result<usize>,
-    word: usize,
+    word: Word,
 ) -> bool {
     // SAFETY: the input payload is copied before invalidating any boxed view.
     let result = unsafe {
@@ -932,8 +942,7 @@ pub(super) unsafe fn set_if_packed(
             };
             let rows = words.rows_mut()?;
             Some(
-                at(rows.len())
-                    .and_then(|index| rows.set(index, rows.payload(word as *const usize))),
+                at(rows.len()).and_then(|index| rows.set(index, rows.payload(word as *const Word))),
             )
         })
     };
@@ -946,7 +955,7 @@ pub(super) unsafe fn set_if_packed(
 }
 
 impl Rows {
-    fn equal_row(&self, a: &[usize], b: &[usize]) -> bool {
+    fn equal_row(&self, a: &[Word], b: &[Word]) -> bool {
         a.iter().zip(b).enumerate().all(|(i, (&x, &y))| {
             // SAFETY: immutable metadata covers each field in both scalar rows.
             x == y || unsafe { *self.layout.kinds.add(i) == 7 } && float_key(x) == float_key(y)
@@ -959,7 +968,7 @@ impl Rows {
         other.kind.raw() == 6
             && self.len == other.values.len()
             && other.values.iter().enumerate().all(|(at, &word)| {
-                let ptr = word as *const usize;
+                let ptr = word as *const Word;
                 // SAFETY: kind 6 roots each record; check its layout before reading any fields.
                 unsafe {
                     std::ptr::eq(self.layout, super::records::descriptor(ptr))
@@ -1009,7 +1018,7 @@ impl Rows {
         }
     }
 
-    fn contains(&self, needle: &[usize]) -> bool {
+    fn contains(&self, needle: &[Word]) -> bool {
         let width = self.layout.length;
         match &self.storage {
             RowStorage::Periodic { words, .. } => words
@@ -1033,7 +1042,7 @@ impl Rows {
 /// The needle and list have the same exact scalar struct type and are rooted.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_struct_list_contains(
-    needle: *const usize,
+    needle: *const Word,
     list: *const Object,
 ) -> u32 {
     // SAFETY: this read-only operation never executes user code.
@@ -1044,7 +1053,7 @@ pub unsafe extern "C" fn imre_struct_list_contains(
                 u32::from(rows.contains(needle))
             } else {
                 u32::from(s.sequence_storage().values.iter().any(|word| {
-                    super::values::imre_record_equal(needle, *word as *const usize) != 0
+                    super::values::imre_record_equal(needle, *word as *const Word) != 0
                 }))
             }
         })
@@ -1055,7 +1064,7 @@ pub unsafe extern "C" fn imre_struct_list_contains(
 /// The list and tagged Python index are rooted. Copy the returned row before
 /// mutation or release. Null signals a pending bounds or index conversion error.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_struct_row_checked(list: *const Object, at: usize) -> *const usize {
+pub unsafe extern "C" fn imre_struct_row_checked(list: *const Object, at: Word) -> *const Word {
     // SAFETY: only the raw pointer escapes this nonreentrant immediate read.
     let row = unsafe {
         let at = super::decode_index(&super::Int::borrow(at));
@@ -1066,7 +1075,7 @@ pub unsafe extern "C" fn imre_struct_row_checked(list: *const Object, at: usize)
                     Ok(rows.row(super::index(at, rows.len())?).as_ptr())
                 } else {
                     let words = w;
-                    Ok(words.values[super::index(at, words.values.len())?] as *const usize)
+                    Ok(words.values[super::index(at, words.values.len())?] as *const Word)
                 }
             })
         })
@@ -1138,7 +1147,7 @@ mod tests {
                     1,
                     1,
                     0,
-                    crate::ObjectOwner::as_ptr(&rows) as usize,
+                    crate::ObjectOwner::as_ptr(&rows) as usize as Word,
                     &list,
                 );
                 assert!(result.is_null());
@@ -1179,7 +1188,7 @@ mod tests {
             );
             crate::ObjectOwner::from_raw(itertools::imre_islice(
                 4,
-                ptr as usize,
+                ptr as usize as Word,
                 0,
                 crate::Int::small(3).unwrap().0,
                 0,
@@ -1295,7 +1304,7 @@ mod tests {
 
     #[test]
     fn sparse_slots_restore_exact_float_bits_and_promote_only_on_a_new_exception() {
-        let minus = [(-0.0_f64).to_bits() as usize, 1];
+        let minus = [(-0.0_f64).to_bits() as Word, 1];
         let plus = [0, 1];
         let mut original = Rows::new(POINT);
         assert!(original.append(&minus).is_ok());
@@ -1333,13 +1342,13 @@ mod tests {
         ));
         assert_eq!(rows.row(cutoff), plus);
         assert_eq!(rows.row(cutoff + 1), minus);
-        let third = [1.0_f64.to_bits() as usize, 1];
+        let third = [1.0_f64.to_bits() as Word, 1];
         ok(rows.set(cutoff + 1, &third));
         assert_eq!(rows.direct_view().unwrap().1, usize::MAX);
         assert_eq!(rows.row(cutoff), plus);
         assert_eq!(rows.row(cutoff + 1), third);
         // The box captured before mutation remains independently rooted.
         // SAFETY: saved owns one initialized two-word POINT.
-        assert_eq!(unsafe { *(saved.word as *const usize) }, minus[0]);
+        assert_eq!(unsafe { *(saved.word as *const Word) }, minus[0]);
     }
 }

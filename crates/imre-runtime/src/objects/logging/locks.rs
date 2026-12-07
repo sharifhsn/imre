@@ -1,5 +1,6 @@
 //! Reentrant I/O locks for logging handlers. The mutex protects bookkeeping only;
 //! Python code runs with an owner recorded, never with the Rust guard borrowed.
+use crate::Word;
 
 use super::{Error, Int, Kind, Object, Result, Storage, StorageCell, finish, object};
 use crate::objects::locks::{WaitPhase, timeout_float, timeout_int};
@@ -214,7 +215,7 @@ pub unsafe extern "C" fn imre_log_lock_acquire(
 pub unsafe extern "C" fn imre_log_lock_acquire_int(
     value: *const Object,
     blocking: bool,
-    seconds: usize,
+    seconds: Word,
 ) -> bool {
     // SAFETY: the integer word is borrowed only until its nanosecond value is extracted.
     let seconds = unsafe { Int::borrow(seconds) };
@@ -227,7 +228,7 @@ pub unsafe extern "C" fn imre_log_lock_acquire_int(
 /// # Safety
 /// A present pointer is a rooted lock. An absent optional manager cannot enter.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_lock_enter(value: usize) -> bool {
+pub unsafe extern "C" fn imre_log_lock_enter(value: Word) -> bool {
     let value = value as *const Object;
     if value.is_null() {
         return Error::new(
@@ -243,7 +244,7 @@ pub unsafe extern "C" fn imre_log_lock_enter(value: usize) -> bool {
 /// # Safety
 /// The optional word retains a live lock after successful context entry.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_lock_exit(value: usize) {
+pub unsafe extern "C" fn imre_log_lock_exit(value: Word) {
     // SAFETY: the compiler exits only after successful acquisition.
     unsafe { imre_log_lock_release(value as *const Object) };
 }
@@ -275,7 +276,7 @@ pub unsafe extern "C" fn imre_log_lock_locked(value: *const Object) -> bool {
 /// # Safety
 /// The receiver is a rooted handler lock.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_lock_count(value: *const Object) -> usize {
+pub unsafe extern "C" fn imre_log_lock_count(value: *const Object) -> Word {
     // SAFETY: the returned integer owns its thread-local count independently.
     Int::from_usize(unsafe { lock(value) }.depth()).into_raw()
 }

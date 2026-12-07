@@ -1,5 +1,6 @@
 //! ImportError retains its positional arguments separately from its named attributes.
 use crate::StrOwner;
+use crate::Word;
 mod suggestions;
 
 /// Choose the nearest parameter name in declaration order for a binding error.
@@ -30,7 +31,7 @@ pub(super) struct Import {
 
 impl Import {
     /// CPython's PackageNotFoundError.name unpacks the current positional arguments.
-    pub(super) fn package_name(&self) -> Result<(WordKind, usize)> {
+    pub(super) fn package_name(&self) -> Result<(WordKind, Word)> {
         match self.args.len() {
             1 => Ok(self.args.item(0)),
             0 => Err(Error::new(
@@ -71,10 +72,10 @@ pub(super) struct Positional(pub(super) OwnedWord);
 impl Positional {
     fn len(&self) -> usize {
         // SAFETY: the exception owns the positional tuple.
-        unsafe { records::descriptor(self.0.word as *const usize) }.length
+        unsafe { records::descriptor(self.0.word as *const Word) }.length
     }
 
-    fn item(&self, index: usize) -> (WordKind, usize) {
+    fn item(&self, index: usize) -> (WordKind, Word) {
         // SAFETY: callers checked the index against this owned tuple.
         unsafe { tuple_item(self.0.word, index) }
     }
@@ -109,11 +110,11 @@ impl Positional {
 /// # Safety
 /// `tuple` is a live, compiler-described immutable tuple.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_exception_tuple_view(tuple: *const usize) -> *const Object {
-    view(WordKind::new(6), tuple as usize)
+pub unsafe extern "C" fn imre_exception_tuple_view(tuple: *const Word) -> *const Object {
+    view(WordKind::new(6), crate::to_word(tuple as usize))
 }
 
-fn view(kind: WordKind, word: usize) -> *const Object {
+fn view(kind: WordKind, word: Word) -> *const Object {
     // SAFETY: every caller keeps this borrowed field rooted for the projection.
     let (kind, word) = unsafe { concrete(kind, word) };
     // SAFETY: the borrowed source field is rooted when the view acquires its own value.
@@ -131,7 +132,7 @@ fn view(kind: WordKind, word: usize) -> *const Object {
 pub unsafe extern "C" fn imre_exception_field_identity(
     value: *const Object,
     kind: u32,
-    word: usize,
+    word: Word,
 ) -> u32 {
     debug_assert!(matches!(kind, 0 | 3 | 4 | 5 | 8));
     // SAFETY: a field view owns the concrete value.
@@ -152,14 +153,14 @@ pub unsafe extern "C" fn imre_exception_field_identity(
 pub unsafe extern "C" fn imre_exception_keyword_message(
     prefix: *const Str,
     wrong: *const Str,
-    names: *const usize,
+    names: *const Word,
 ) -> *const Str {
     // SAFETY: the compiler describes this bounds-checked tuple as all exact strings.
     unsafe {
         let count = records::descriptor(names).length;
         let choices: Vec<_> = (0..count)
             .map(|i| {
-                let (kind, ptr) = tuple_item(names as usize, i);
+                let (kind, ptr) = tuple_item(crate::to_word(names as usize), i);
                 debug_assert_eq!(kind.raw(), 3);
                 (&*(ptr as *const Str)).as_str()
             })
@@ -168,7 +169,9 @@ pub unsafe extern "C" fn imre_exception_keyword_message(
             Some(spelling) => crate::StrOwner::into_raw(crate::StrOwner::new(
                 format!("{}. Did you mean '{spelling}'?", *prefix).into(),
             )),
-            None => crate::StrOwner::into_raw(crate::StrOwner::acquire_word(prefix as usize)),
+            None => crate::StrOwner::into_raw(crate::StrOwner::acquire_word(crate::to_word(
+                prefix as usize,
+            ))),
         }
     }
 }
@@ -217,24 +220,24 @@ pub unsafe extern "C" fn imre_exception_formatter_result(
 pub unsafe extern "C" fn imre_import_error_new(
     kind: u32,
     descriptor: *const NamedDescriptor,
-    args: *const usize,
+    args: *const Word,
     name_kind: u32,
-    name: usize,
+    name: Word,
     path_kind: u32,
-    path: usize,
+    path: Word,
     from_kind: u32,
-    from: usize,
+    from: Word,
 ) -> *const Object {
     // SAFETY: every incoming field is rooted until this exception retains it.
     unsafe {
         let named = descriptor.as_ref();
         let (msg_kind, msg) = if records::descriptor(args).length == 1 {
-            tuple_item(args as usize, 0)
+            tuple_item(crate::to_word(args as usize), 0)
         } else {
             (WordKind::new(0), 0)
         };
         let payload = Import {
-            args: Positional(WordKind::new(6).acquire(args as usize)),
+            args: Positional(WordKind::new(6).acquire(crate::to_word(args as usize))),
             msg: msg_kind.acquire(msg),
             fields: [(name_kind, name), (path_kind, path), (from_kind, from)].map(|(k, w)| {
                 let (kind, word) = concrete(WordKind::new(k), w);
@@ -311,7 +314,7 @@ pub unsafe extern "C" fn imre_import_error_reset(err: *const Object, replacement
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_import_error_reject_reset(
     err: *const Object,
-    args: *const usize,
+    args: *const Word,
     message: *const Str,
 ) {
     // SAFETY: all three inputs remain rooted through the update and error construction.
@@ -324,7 +327,7 @@ pub unsafe extern "C" fn imre_import_error_reject_reset(
             let Payload::Import(import) = &mut exception.payload else {
                 unreachable!()
             };
-            import.args = Positional(WordKind::new(6).acquire(args as usize));
+            import.args = Positional(WordKind::new(6).acquire(crate::to_word(args as usize)));
         });
         Error::new(Kind::TypeError, (&*message).as_str()).raise();
     }
@@ -350,7 +353,7 @@ pub unsafe extern "C" fn imre_exception_field_repr(value: *const Object) -> *con
 /// The caller roots the concrete word of the supplied kind throughout inspection.
 pub(in crate::objects) unsafe fn type_name(
     kind: WordKind,
-    word: usize,
+    word: Word,
 ) -> std::borrow::Cow<'static, str> {
     let plain = match kind.raw() {
         0 => "NoneType",
@@ -382,7 +385,7 @@ pub(in crate::objects) unsafe fn type_name(
         6 => {
             // SAFETY: the rooted public tuple owns a descriptor with immutable UTF-8 names.
             unsafe {
-                if let Some(semantic) = records::descriptor(word as *const usize).semantics.as_ref()
+                if let Some(semantic) = records::descriptor(word as *const Word).semantics.as_ref()
                     && !semantic.name.is_null()
                 {
                     let bytes = std::slice::from_raw_parts(semantic.name, semantic.name_len);
@@ -402,7 +405,7 @@ pub(in crate::objects) unsafe fn type_name(
 /// # Safety
 /// The caller roots an exception field and checks pending state for TypeError.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_exception_field_len(value: *const Object) -> usize {
+pub unsafe extern "C" fn imre_exception_field_len(value: *const Object) -> Word {
     // SAFETY: the caller roots the boxed value throughout the immutable observation.
     let owner = unsafe { object(value) };
     if let Some(n) = super::super::errno::with_nonscalar_member(owner, |m| m.length()) {
@@ -429,7 +432,7 @@ pub unsafe extern "C" fn imre_exception_field_len(value: *const Object) -> usize
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_exception_field_index(
     value: *const Object,
-    index: usize,
+    index: Word,
 ) -> *const Object {
     // SAFETY: the caller roots the boxed value throughout the immutable observation.
     let owner = unsafe { object(value) };
@@ -489,7 +492,10 @@ pub unsafe extern "C" fn imre_exception_field_index(
             3 => {
                 let ch = (&*(word as *const Str)).chars().nth(i).unwrap();
                 let s = StrOwner::new(Str::from(ch.to_string()));
-                view(WordKind::new(3), StrOwner::as_ptr(&s) as usize)
+                view(
+                    WordKind::new(3),
+                    crate::to_word(StrOwner::as_ptr(&s) as usize),
+                )
             }
             4..=6 => finish(
                 sequence_item(kind, word, i).map(|(k, w)| view(k, w)),
@@ -498,7 +504,10 @@ pub unsafe extern "C" fn imre_exception_field_index(
             10 => {
                 let text = super::super::string_enums::string_value(word).expect("sized StrEnum");
                 let ch = StrOwner::new(Str::from(text.chars().nth(i).unwrap().to_string()));
-                view(WordKind::new(3), StrOwner::as_ptr(&ch) as usize)
+                view(
+                    WordKind::new(3),
+                    crate::to_word(StrOwner::as_ptr(&ch) as usize),
+                )
             }
             8 => view(
                 WordKind::new(2),

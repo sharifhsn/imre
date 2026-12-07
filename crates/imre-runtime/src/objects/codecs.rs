@@ -204,7 +204,7 @@ pub unsafe extern "C" fn imre_codec_encode(
     // SAFETY: the typed operands stay live until conversion is complete.
     let result = unsafe {
         codec(info).encode(&*text, Some(&*errors), || {
-            Ok(StrOwner::acquire_word(text as usize))
+            Ok(StrOwner::acquire_word(crate::to_word(text as usize)))
         })
     };
     finish(result.and_then(encoded_bytes), std::ptr::null())
@@ -233,7 +233,11 @@ pub unsafe extern "C" fn imre_str_encode_options(
     let (encoding, errors) = unsafe { (&*encoding, &*errors) };
     let result = StrEncoder::lookup(encoding, errors).and_then(|encoder| {
         // SAFETY: the caller roots the original string through conversion and error construction.
-        unsafe { encoder.encode(&*text, errors, || Ok(StrOwner::acquire_word(text as usize))) }
+        unsafe {
+            encoder.encode(&*text, errors, || {
+                Ok(StrOwner::acquire_word(crate::to_word(text as usize)))
+            })
+        }
     });
     finish(result.and_then(encoded_bytes), std::ptr::null())
 }

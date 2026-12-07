@@ -1,5 +1,6 @@
 //! Read-only ZIP archives, their ordered central-directory metadata, and
 //! independent member handles. Closing drops the archive's source owner only.
+use crate::Word;
 
 use crate::ObjectOwner;
 use crate::StrOwner;
@@ -217,7 +218,8 @@ impl Archive {
             let info = crate::Shared::try_new(entry).map_err(|_| Error::allocation())?;
             let object = store(Storage::ZipInfo(info))?;
             by_name.insert(name, object.clone());
-            list.values.push(ObjectOwner::into_raw(object) as usize);
+            list.values
+                .push(crate::to_word(ObjectOwner::into_raw(object) as usize));
         }
         Ok(Self {
             mode,
@@ -246,7 +248,11 @@ impl Archive {
             .values
             .try_reserve_exact(self.for_infos(|entries| entries.len()))
             .map_err(|_| Error::allocation())?;
-        self.visit_names(|name| names.values.push(StrOwner::into_raw(name.clone()) as usize));
+        self.visit_names(|name| {
+            names
+                .values
+                .push(crate::to_word(StrOwner::into_raw(name.clone()) as usize))
+        });
         store(names.into_storage())
     }
 
@@ -269,7 +275,7 @@ impl Archive {
         self.member_by_name(name)?.read(None).map(Some)
     }
 
-    fn for_infos<T>(&self, f: impl FnOnce(&[usize]) -> T) -> T {
+    fn for_infos<T>(&self, f: impl FnOnce(&[crate::Word]) -> T) -> T {
         // SAFETY: the sealed operations here never invoke user code.
         unsafe { self.filelist.0.with(|s| f(&s.sequence_storage().values)) }
     }
@@ -350,7 +356,7 @@ unsafe fn with_archive<T>(archive: *const Object, f: impl FnOnce(&Archive) -> T)
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_zip_open(path: *const Str) -> *const Object {
     // SAFETY: the path is a live string owner for the entire open operation.
-    let path: StrOwner = unsafe { StrOwner::acquire_word(path as usize) };
+    let path: StrOwner = unsafe { StrOwner::acquire_word(crate::to_word(path as usize)) };
     opened(Source::open(&path).and_then(|source| Archive::open(source, Some(path))))
 }
 
@@ -381,7 +387,7 @@ fn warn_empty_unicode_path() -> Result<()> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_zip_open_file(file: *const Object) -> *const Object {
     // SAFETY: a caller-supplied BinaryIO transfers a new owner to the archive.
-    let file: ObjectOwner = unsafe { ObjectOwner::acquire_word(file as usize) };
+    let file: ObjectOwner = unsafe { ObjectOwner::acquire_word(crate::to_word(file as usize)) };
     // SAFETY: our new file owner keeps the sealed state live while its name is cloned.
     let name = unsafe { file.0.with(|s| s.file().name.clone()) };
     opened(Archive::open(Source::Borrowed(file), name))
@@ -549,7 +555,7 @@ macro_rules! info_integer {
     ($name:ident,$field:ident) => {
         #[doc = concat!("Return ZipInfo.",stringify!($field)," as an owned Python integer.\n\n# Safety\nRoot an exact ZipInfo for this operation.")]
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $name(info:*const Object)->usize{
+        pub unsafe extern "C" fn $name(info:*const Object)->Word{
             // SAFETY: every getter receives a rooted ZipInfo and copies its numeric field.
             Int::from_usize(unsafe{object(info)}.zip_info().$field as usize).into_raw()
         }

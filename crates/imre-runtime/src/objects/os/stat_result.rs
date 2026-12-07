@@ -1,11 +1,12 @@
 //! POSIX stat results share ordinary tuple ownership, comparison and representation.
 //! Only their trailing numeric attributes are absent from iteration and equality.
+use crate::Word;
 
+use crate::os_unix::ffi::OsStrExt;
+use crate::os_unix::fs::MetadataExt;
 use std::fs::Metadata;
 #[cfg(target_os = "macos")]
 use std::os::darwin::fs::MetadataExt as _;
-use crate::os_unix::ffi::OsStrExt;
-use crate::os_unix::fs::MetadataExt;
 
 use super::super::Object;
 use super::super::records::{RecordDescriptor, imre_record_try_new};
@@ -35,7 +36,7 @@ pub unsafe extern "C" fn imre_path_stat(
     follow: u32,
     lstat: u32,
     layout: *const RecordDescriptor,
-) -> *mut usize {
+) -> *mut Word {
     let function = if lstat == 0 { "stat" } else { "lstat" };
     super::finish(
         (|| {
@@ -70,10 +71,10 @@ struct DarwinFields {
     generation: u32,
 }
 
-pub(in crate::objects) const EXTRA_WORDS: usize = size_of::<Extra>() / size_of::<usize>();
+pub(in crate::objects) const EXTRA_WORDS: usize = size_of::<Extra>() / size_of::<Word>();
 const _: () = assert!(
-    align_of::<Extra>() == align_of::<usize>()
-        && size_of::<Extra>() == EXTRA_WORDS * size_of::<usize>()
+    align_of::<Extra>() == align_of::<Word>()
+        && size_of::<Extra>() == EXTRA_WORDS * size_of::<Word>()
 );
 
 fn signed(value: i64) -> Int {
@@ -81,7 +82,8 @@ fn signed(value: i64) -> Int {
 }
 
 /// Match the rounding of CPython's C stat expression on its baseline targets.
-pub(crate) fn float_seconds(seconds: f64, nanoseconds: i64) -> f64 {
+pub(crate) fn float_seconds(seconds: f64, nanoseconds: impl Into<i64>) -> f64 {
+    let nanoseconds: i64 = nanoseconds.into();
     let fraction = nanoseconds as f64;
     if cfg!(target_arch = "aarch64") {
         // AArch64 fuses the multiply and add, which matters just before the epoch.
@@ -93,7 +95,7 @@ pub(crate) fn float_seconds(seconds: f64, nanoseconds: i64) -> f64 {
 
 /// # Safety
 /// The compiler supplies a permanent ten-int tuple descriptor with the stat attribute flag.
-unsafe fn pack(meta: Metadata, layout: *const RecordDescriptor) -> *mut usize {
+unsafe fn pack(meta: Metadata, layout: *const RecordDescriptor) -> *mut Word {
     // SAFETY: the supplied descriptor describes every visible owning field and the raw tail.
     let result = unsafe { imre_record_try_new(layout) };
     if result.is_null() {
@@ -139,7 +141,7 @@ unsafe fn pack(meta: Metadata, layout: *const RecordDescriptor) -> *mut usize {
 
 /// # Safety
 /// The caller roots an initialized stat tuple and selects one of its three times.
-unsafe fn timestamp(result: *const usize, index: usize) -> (i64, i64) {
+unsafe fn timestamp(result: *const Word, index: usize) -> (i64, i64) {
     // SAFETY: the stat producer writes three signed time_t values and their fractions.
     unsafe {
         let seconds = Int::borrow(*result.add(7 + index));
@@ -154,7 +156,7 @@ unsafe fn timestamp(result: *const usize, index: usize) -> (i64, i64) {
 /// # Safety
 /// The caller roots an initialized stat tuple and selects a named time attribute.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_stat_time(result: *const usize, index: u32) -> f64 {
+pub unsafe extern "C" fn imre_stat_time(result: *const Word, index: u32) -> f64 {
     if index == 3 {
         #[cfg(target_os = "macos")]
         // SAFETY: the runtime produced this tuple with the Darwin numeric tail.
@@ -181,7 +183,7 @@ fn absent(name: &str) -> super::Error {
 /// # Safety
 /// The caller roots an initialized stat tuple and selects a named integer attribute.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_stat_extra_int(result: *const usize, index: u32) -> usize {
+pub unsafe extern "C" fn imre_stat_extra_int(result: *const Word, index: u32) -> Word {
     if index < 3 {
         // SAFETY: the index names one of the three timestamps.
         let (seconds, ns) = unsafe { timestamp(result, index as usize) };

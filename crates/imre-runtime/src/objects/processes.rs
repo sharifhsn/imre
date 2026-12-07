@@ -3,15 +3,16 @@
 //! Native launch data owns its bytes before fork. The ordinary launch uses only
 //! async-signal-safe operations in the child. Boxed preexec callbacks require a
 //! separate fork with the interpreter's single-threaded witness.
+use crate::Word;
 
 use crate::StrOwner;
+use crate::os_unix::ffi::OsStrExt;
+use crate::os_unix::process::{CommandExt, ExitStatusExt, child_pipe_fd, stdio_from_fd};
 use std::ffi::{CStr, CString, OsStr};
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
-use crate::os_unix::ffi::OsStrExt;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -37,7 +38,7 @@ pub(super) use asynchronous::AsyncProcess;
 pub(crate) use popen::{BoxedPipe, BoxedPopen, BoxedPreparation, ForkExec, PreExec};
 pub(super) use popen::{Popen, retain_live_owner};
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 unsafe extern "C" {
     static environ: *const *const libc::c_char;
 }
@@ -68,7 +69,7 @@ impl ProcessError {
         }
         fields
     }
-    pub(super) fn field(&self, field: u32, tagged: bool) -> usize {
+    pub(super) fn field(&self, field: u32, tagged: bool) -> Word {
         match field {
             0 => self.cmd.clone().into_word(),
             1 => exit_word(self.returncode),
@@ -127,7 +128,7 @@ impl Deadline {
 
     /// # Safety
     /// A nonzero word is a rooted integer (2) or a nullable float pointer (7).
-    unsafe fn from_word(kind: u32, word: usize) -> Option<Self> {
+    unsafe fn from_word(kind: u32, word: Word) -> Option<Self> {
         // SAFETY: the caller supplies the representation selected by the kind.
         unsafe {
             match kind {
@@ -157,7 +158,7 @@ impl TimeoutError {
         let timeout = match (&self.timeout, self.wait_budget) {
             (_, Some(n)) => OwnedWord {
                 kind: WordKind::new(7),
-                word: n.to_bits() as usize,
+                word: n.to_bits() as Word,
             },
             (Deadline::Integer(n), None) => OwnedWord {
                 kind: WordKind::new(2),
@@ -165,24 +166,24 @@ impl TimeoutError {
             },
             (Deadline::Float(n), None) => OwnedWord {
                 kind: WordKind::new(7),
-                word: n.to_bits() as usize,
+                word: n.to_bits() as Word,
             },
         };
         smallvec::smallvec![self.cmd.clone(), timeout]
     }
     /// The compiler proves the numeric field's exact kind at every read.
-    pub(super) fn field(&self, field: u32) -> usize {
+    pub(super) fn field(&self, field: u32) -> Word {
         match field {
             0 => self.cmd.clone().into_word(),
             1 => match &self.timeout {
                 Deadline::Integer(seconds) => seconds.clone().into_raw(),
-                Deadline::Float(seconds) => seconds.to_bits() as usize,
+                Deadline::Float(seconds) => seconds.to_bits() as Word,
             },
             2 | 4 => self.stdout.as_ref().map_or(0, |value| {
-                crate::BytesOwner::into_raw(value.clone()) as usize
+                crate::BytesOwner::into_raw(value.clone()) as usize as Word
             }),
             3 => self.stderr.as_ref().map_or(0, |value| {
-                crate::BytesOwner::into_raw(value.clone()) as usize
+                crate::BytesOwner::into_raw(value.clone()) as usize as Word
             }),
             _ => fail("SystemError", "invalid timeout exception field"),
         }
@@ -217,9 +218,9 @@ fn returncode(status: ExitStatus) -> i32 {
     })
 }
 
-fn exit_word(returncode: i32) -> usize {
+fn exit_word(returncode: i32) -> Word {
     // Every signed 32-bit exit code fits the signed 63-bit small representation.
-    ((returncode as usize) << 1) | 1
+    ((i64::from(returncode) as Word) << 1) | 1
 }
 
 fn cstring(bytes: &[u8]) -> Result<CString> {
@@ -764,8 +765,8 @@ impl Launch {
                 0 | 5 => Stdio::inherit(),
                 1 => Stdio::piped(),
                 2 => Stdio::null(),
-                3 => Stdio::from(io::stdout().as_fd().try_clone_to_owned()?),
-                4 => Stdio::from(io::stderr().as_fd().try_clone_to_owned()?),
+                3 => stdio_from_fd(io::stdout().as_fd().try_clone_to_owned()?),
+                4 => stdio_from_fd(io::stderr().as_fd().try_clone_to_owned()?),
                 6 | 7 => {
                     // SAFETY: fcntl validates the source and returns a new owned
                     // descriptor with the same open file description (and offset).
@@ -774,9 +775,9 @@ impl Launch {
                         return Err(io::Error::last_os_error());
                     }
                     // SAFETY: only the new descriptor is transferred to Command.
-                    Stdio::from(unsafe { OwnedFd::from_raw_fd(fd) })
+                    stdio_from_fd(unsafe { OwnedFd::from_raw_fd(fd) })
                 }
-                8 => Stdio::from(io::stdin().as_fd().try_clone_to_owned()?),
+                8 => stdio_from_fd(io::stdin().as_fd().try_clone_to_owned()?),
                 _ => fail("SystemError", "invalid subprocess stream mode"),
             })
         }
@@ -971,8 +972,8 @@ fn capture_guard(mut child: ChildGuard) -> io::Result<(ExitStatus, Vec<u8>, Vec<
     let mut stdout = child.child.stdout.take();
     let mut stderr = child.child.stderr.take();
     let fds = [
-        stdout.as_ref().map(AsRawFd::as_raw_fd),
-        stderr.as_ref().map(AsRawFd::as_raw_fd),
+        stdout.as_ref().map(child_pipe_fd),
+        stderr.as_ref().map(child_pipe_fd),
     ];
     for fd in fds.into_iter().flatten() {
         nonblocking(fd)?;
@@ -1279,7 +1280,7 @@ unsafe fn environment_snapshot(
         if unsafe {
             imre_dict_contains(
                 crate::ObjectOwner::as_ptr(&result),
-                StrOwner::as_ptr(&key) as usize,
+                crate::to_word(StrOwner::as_ptr(&key) as usize),
             )
         } == 0
         {
@@ -1289,8 +1290,8 @@ unsafe fn environment_snapshot(
             unsafe {
                 super::mappings::dict_set(
                     crate::ObjectOwner::as_ptr(&result),
-                    StrOwner::as_ptr(&key) as usize,
-                    StrOwner::as_ptr(&value) as usize,
+                    crate::to_word(StrOwner::as_ptr(&key) as usize),
+                    crate::to_word(StrOwner::as_ptr(&value) as usize),
                 )?;
             }
         }
@@ -1321,8 +1322,8 @@ pub extern "C" fn imre_environb_copy() -> *const Object {
         let result = unsafe {
             super::mappings::dict_set(
                 crate::ObjectOwner::as_ptr(&dict),
-                crate::BytesOwner::as_ptr(&key) as usize,
-                crate::BytesOwner::as_ptr(&value) as usize,
+                crate::to_word(crate::BytesOwner::as_ptr(&key) as usize),
+                crate::to_word(crate::BytesOwner::as_ptr(&value) as usize),
             )
         };
         if let Err(error) = result {
@@ -1333,7 +1334,7 @@ pub extern "C" fn imre_environb_copy() -> *const Object {
     crate::ObjectOwner::into_raw(dict)
 }
 
-fn copy_argv(words: &[usize], copy: impl Fn(usize) -> Result<CString>) -> Result<Vec<CString>> {
+fn copy_argv(words: &[Word], copy: impl Fn(Word) -> Result<CString>) -> Result<Vec<CString>> {
     let mut argv = Vec::new();
     argv.try_reserve_exact(words.len())
         .map_err(|_| Error::allocation())?;
@@ -1354,7 +1355,7 @@ unsafe fn prepare_process(
     let config = popen::LaunchConfig::basic(args.cast(), 5, cwd, env, 0, 0);
     // SAFETY: the legacy arguments have their original word representations.
     let (launch, cwd, _) = unsafe {
-        let cmd = WordKind::new(5).acquire(args as usize);
+        let cmd = WordKind::new(5).acquire(crate::to_word(args as usize));
         validate_command_shape(&cmd, &config)?;
         prepare_command(&cmd, &config, None, None, || Ok(ChildAttributes::default()))?
     };
@@ -1460,8 +1461,8 @@ unsafe fn prepare_command(
 fn completed_stream(data: Vec<u8>, kind: WordKind) -> Result<OwnedWord> {
     let word = match kind.raw() {
         0 => 0,
-        3 => StrOwner::into_raw(StrOwner::new(decode_utf8_text(data)?)) as usize,
-        8 => crate::BytesOwner::into_raw(crate::BytesOwner::new(data)) as usize,
+        3 => StrOwner::into_raw(StrOwner::new(decode_utf8_text(data)?)) as usize as Word,
+        8 => crate::BytesOwner::into_raw(crate::BytesOwner::new(data)) as usize as Word,
         _ => fail("SystemError", "invalid process output field kind"),
     };
     // SAFETY: each arm transfers its correctly typed owned allocation, or None.
@@ -1476,7 +1477,7 @@ unsafe fn completed_record(
     returncode: i32,
     stdout: OwnedWord,
     stderr: OwnedWord,
-) -> *mut usize {
+) -> *mut Word {
     // SAFETY: static metadata describes these four exact fields. No fallible work
     // remains; typed stores preserve reference provenance and transfer each owner.
     unsafe {
@@ -1506,9 +1507,9 @@ unsafe fn completed_record(
 /// the original command field, an integer, and two None/str/bytes stream fields. Enter with pending clear and check it immediately afterward.
 /// Neither the record nor any field owner is consumed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_subprocess_check(record: *const usize) {
+pub unsafe extern "C" fn imre_subprocess_check(record: *const Word) {
     // SAFETY: the sealed readonly returncode was produced by exit_word from i32.
-    let returncode = unsafe { (record.add(1).read() as isize >> 1) as i32 };
+    let returncode = unsafe { (record.add(1).read() as i64 >> 1) as i32 };
     if returncode == 0 {
         return;
     }
@@ -1533,8 +1534,8 @@ pub unsafe extern "C" fn imre_subprocess_check(record: *const usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::fd::{FromRawFd, OwnedFd};
     use crate::os_unix::fs::PermissionsExt;
+    use std::os::fd::{FromRawFd, OwnedFd};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1568,7 +1569,7 @@ mod tests {
     }
 
     struct Completed {
-        payload: *mut usize,
+        payload: *mut Word,
         _descriptor: Box<RecordDescriptor>,
     }
 
@@ -1601,7 +1602,7 @@ mod tests {
             unsafe {
                 imre_seq_append(
                     crate::ObjectOwner::as_ptr(&result),
-                    StrOwner::as_ptr(&value) as usize,
+                    crate::to_word(StrOwner::as_ptr(&value) as usize),
                     3,
                 )
             };
@@ -1619,8 +1620,8 @@ mod tests {
             unsafe {
                 crate::objects::mappings::imre_dict_set(
                     crate::ObjectOwner::as_ptr(&result),
-                    StrOwner::as_ptr(&key) as usize,
-                    StrOwner::as_ptr(&value) as usize,
+                    crate::to_word(StrOwner::as_ptr(&key) as usize),
+                    crate::to_word(StrOwner::as_ptr(&value) as usize),
                 );
             }
         }
@@ -1775,14 +1776,14 @@ mod tests {
         );
         let deadline = timeout
             .as_ref()
-            .map_or(0, |value| std::ptr::from_ref(value).addr());
+            .map_or(0, |value| crate::to_word(std::ptr::from_ref(value).addr()));
         // SAFETY: the inputs remain rooted and the descriptor is retained with
         // every returned record; pending errors transfer into an independent Rc.
         unsafe {
             let payload =
                 popen::imre_run_config(&config, 7, deadline, 0, 0, 0, check, &*descriptor)
                     .cast_mut()
-                    .cast::<usize>();
+                    .cast::<Word>();
             if payload.is_null() {
                 assert_eq!(imre_error_pending(), 1);
                 Err(crate::ObjectOwner::from_raw(imre_error_take()))
@@ -1897,7 +1898,7 @@ mod tests {
             let addition = StrOwner::new(Str::new("mutated"));
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&args),
-                StrOwner::as_ptr(&addition) as usize,
+                crate::to_word(StrOwner::as_ptr(&addition) as usize),
                 3,
             );
         }
@@ -1981,7 +1982,7 @@ mod tests {
             );
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&args),
-                StrOwner::as_ptr(&addition) as usize,
+                crate::to_word(StrOwner::as_ptr(&addition) as usize),
                 3,
             );
             imre_subprocess_check(result.payload);
@@ -2030,7 +2031,7 @@ mod tests {
             let addition = StrOwner::new(Str::new("newest"));
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&args),
-                StrOwner::as_ptr(&addition) as usize,
+                crate::to_word(StrOwner::as_ptr(&addition) as usize),
                 3,
             );
         }
@@ -2394,8 +2395,8 @@ mod tests {
         unsafe {
             crate::objects::mappings::imre_dict_set(
                 crate::ObjectOwner::as_ptr(&copy),
-                StrOwner::as_ptr(&key) as usize,
-                StrOwner::as_ptr(&value) as usize,
+                crate::to_word(StrOwner::as_ptr(&key) as usize),
+                crate::to_word(StrOwner::as_ptr(&value) as usize),
             )
         };
         // A boolean-only assertion avoids printing any inherited environment value.

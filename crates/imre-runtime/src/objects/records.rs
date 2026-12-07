@@ -1,4 +1,5 @@
 //! Fixed native records with a compact header and compiler-described payload.
+use crate::Word;
 
 use crate::{StrOwner, shared::Shared};
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
@@ -16,10 +17,10 @@ mod wrappers;
 type ReleaseQueue = RefCell<smallvec::SmallVec<[Release; 4]>>;
 
 enum Release {
-    Fields(*const usize, usize),
-    Record(*const usize),
+    Fields(*const Word, usize),
+    Record(*const Word),
     Object(crate::ObjectOwner),
-    Sequence(WordKind, Vec<usize>),
+    Sequence(WordKind, Vec<Word>),
     Table(Box<dyn super::mappings::ReleaseEntries>, usize),
 }
 
@@ -31,7 +32,8 @@ thread_local! {
 
 /// Compiler-emitted immutable metadata; every field occupies one eight-byte word.
 /// The descriptor and its kind array must outlive every allocation using them.
-#[repr(C)]
+// align(8): tuple layout pointers carry LAYOUT_TAG in their low bits.
+#[repr(C, align(8))]
 pub struct RecordDescriptor {
     pub length: usize,
     pub kinds: *const u32,
@@ -53,7 +55,7 @@ pub struct RecordSemantics {
     pub fields: *const RecordField,
 }
 
-type TextFunction = unsafe extern "C" fn(*const usize) -> *const crate::Str;
+type TextFunction = unsafe extern "C" fn(*const Word) -> *const crate::Str;
 
 /// Bit 8 enables the original checked repr slot. Bit 9 adds a str slot after
 /// it, leaving the repr slot empty for classes that only implement str.
@@ -84,7 +86,7 @@ impl TextMethod {
             receiver.word
         };
         // SAFETY: the checked ABI either borrows self during the call or takes its owner.
-        unsafe { (self.function)(word as *const usize) }
+        unsafe { (self.function)(word as *const Word) }
     }
 }
 
@@ -204,7 +206,8 @@ pub struct RecordField {
 
 #[repr(C)]
 struct Header {
-    references: Cell<usize>,
+    // A Word keeps the header 16 bytes and 8-aligned on 32-bit targets too.
+    references: Cell<Word>,
     /// Descriptor (untagged), shared block (bit 0), weak anchor (bit 1),
     /// or owned tuple layout (bit 2). An anchor retains the original tagged layout.
     descriptor: Cell<*const RecordDescriptor>,
@@ -214,7 +217,7 @@ const _: () = assert!(size_of::<Header>() == 16 && align_of::<Header>() == 8);
 
 /// # Safety
 /// `payload` is a rooted native record or a live read-only tuple probe.
-pub(super) unsafe fn descriptor<'a>(payload: *const usize) -> &'a RecordDescriptor {
+pub(super) unsafe fn descriptor<'a>(payload: *const Word) -> &'a RecordDescriptor {
     // SAFETY: the immutable descriptor belongs to the live allocation's header.
     unsafe { (*payload.cast::<Header>().sub(1)).descriptor() }
 }
@@ -225,8 +228,8 @@ pub(super) unsafe fn descriptor<'a>(payload: *const usize) -> &'a RecordDescript
 /// The destination is an uninitialized five-word cache record and source is a rooted callable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_callable_init_cache(
-    destination: *mut usize,
-    source: *const usize,
+    destination: *mut Word,
+    source: *const Word,
     capacity: i64,
     typed: u32,
 ) {
@@ -238,8 +241,8 @@ pub unsafe extern "C" fn imre_callable_init_cache(
             destination.add(3).write(*source.add(3));
             destination.add(4).write(*source.add(4));
         } else {
-            destination.add(3).write(capacity as usize);
-            destination.add(4).write(typed as usize);
+            destination.add(3).write(crate::to_word(capacity as usize));
+            destination.add(4).write(crate::to_word(typed as usize));
         }
     }
 }
@@ -251,7 +254,7 @@ pub unsafe extern "C" fn imre_callable_init_cache(
 /// an immutable signed capacity and a boolean, in that order.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_callable_cache_parameter(
-    wrapper: *const usize,
+    wrapper: *const Word,
     typed: u32,
 ) -> *const Object {
     use super::json::readonly::document::Value;
@@ -277,7 +280,7 @@ pub unsafe extern "C" fn imre_callable_cache_parameter(
 /// Both arguments refer to live, compiler-described class layouts.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_record_has_type(
-    payload: *const usize,
+    payload: *const Word,
     expected: *const RecordDescriptor,
 ) -> u32 {
     // SAFETY: the caller supplies a rooted class and an immutable class descriptor.
@@ -289,7 +292,7 @@ pub unsafe extern "C" fn imre_record_has_type(
 /// # Safety
 /// The caller keeps the initialized record and its descriptor alive for this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_record_is_exact_tuple(tuple: *const usize) -> bool {
+pub unsafe extern "C" fn imre_record_is_exact_tuple(tuple: *const Word) -> bool {
     // SAFETY: the live record owns its descriptor and the immutable semantics table.
     unsafe { descriptor(tuple).semantics.as_ref() }
         .is_some_and(|semantics| semantics.kind == 1 && semantics.flags & EXACT_TUPLE != 0)
@@ -303,9 +306,9 @@ pub unsafe extern "C" fn imre_record_is_exact_tuple(tuple: *const usize) -> bool
 /// payload may be hashed and compared, and must never be retained or released.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_tuple_probe(
-    scratch: *mut usize,
+    scratch: *mut Word,
     descriptor: *const RecordDescriptor,
-) -> *mut usize {
+) -> *mut Word {
     // SAFETY: the buffer is word-aligned and has space for this header and tuple.
     unsafe {
         let header = scratch.cast::<Header>();
@@ -394,13 +397,13 @@ impl<'a> RecordBatch<'a> {
 
     /// # Safety
     /// The descriptor must describe valid kinds and outlive all returned record owners.
-    pub(super) unsafe fn allocate(&mut self) -> *mut usize {
+    pub(super) unsafe fn allocate(&mut self) -> *mut Word {
         // SAFETY: the infallible caller provides the same descriptor as try_allocate.
         unsafe { self.try_allocate() }
             .unwrap_or_else(|_| handle_alloc_error(Layout::new::<Block>()))
     }
 
-    unsafe fn try_allocate(&mut self) -> Result<*mut usize, allocator_api2::alloc::AllocError> {
+    unsafe fn try_allocate(&mut self) -> Result<*mut Word, allocator_api2::alloc::AllocError> {
         if self.next + self.words > BLOCK_WORDS {
             self.block = Some(Shared::try_new(Block {
                 descriptor: self.descriptor,
@@ -437,7 +440,7 @@ impl<'a> RecordBatch<'a> {
 /// static. Generated code must initialize fields before
 /// reading them, preserve each declared representation, and prevent heap cycles.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_record_new(descriptor: *const RecordDescriptor) -> *mut usize {
+pub unsafe extern "C" fn imre_record_new(descriptor: *const RecordDescriptor) -> *mut Word {
     // SAFETY: the caller supplies a live descriptor and its immutable field kinds.
     let record = unsafe { allocate_record(descriptor) };
     if record.is_null() {
@@ -452,7 +455,7 @@ pub unsafe extern "C" fn imre_record_new(descriptor: *const RecordDescriptor) ->
 /// # Safety
 /// The descriptor satisfies the same lifetime and field requirements as `imre_record_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_record_try_new(descriptor: *const RecordDescriptor) -> *mut usize {
+pub unsafe extern "C" fn imre_record_try_new(descriptor: *const RecordDescriptor) -> *mut Word {
     // SAFETY: the caller supplies a live descriptor and its immutable field kinds.
     checked_record_allocation(unsafe { allocate_record(descriptor) })
 }
@@ -464,14 +467,16 @@ pub unsafe extern "C" fn imre_record_try_new(descriptor: *const RecordDescriptor
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_record_try_new_sized(
     descriptor: *const RecordDescriptor,
-    words: usize,
-) -> *mut usize {
+    words: Word,
+) -> *mut Word {
     // SAFETY: the compiler supplies the complete payload size, including any private hash word.
-    checked_record_allocation(unsafe { allocate_record_payload(&*descriptor, words) })
+    checked_record_allocation(unsafe {
+        allocate_record_payload(&*descriptor, crate::word_to_usize(words))
+    })
 }
 
 /// Translate a failed native allocation to the pending Python exception.
-fn checked_record_allocation(record: *mut usize) -> *mut usize {
+fn checked_record_allocation(record: *mut Word) -> *mut Word {
     if record.is_null() {
         super::exceptions::record_allocation_failed();
     }
@@ -491,7 +496,7 @@ thread_local! {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_tuple_batch_try_new(
     descriptor: *const RecordDescriptor,
-) -> *mut usize {
+) -> *mut Word {
     // SAFETY: compiler-owned literal descriptors remain live for the native module.
     let layout = unsafe { &*descriptor };
     let result = TUPLE_BATCH.try_with(|cell| {
@@ -527,10 +532,10 @@ pub unsafe extern "C" fn imre_tuple_batch_try_new(
 /// remain live until the entry releases its globals.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_record_class_factory(
-    slot: *mut *mut usize,
+    slot: *mut *mut Word,
     layout: *const RecordDescriptor,
     adapter: *const (),
-) -> *mut usize {
+) -> *mut Word {
     // SAFETY: the legacy unbound callable has a null context.
     unsafe { imre_record_class_value(slot, layout, adapter, std::ptr::null()) }
 }
@@ -544,11 +549,11 @@ pub unsafe extern "C" fn imre_record_class_factory(
 /// borrowed from the module's literal pool for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_record_class_value(
-    slot: *mut *mut usize,
+    slot: *mut *mut Word,
     layout: *const RecordDescriptor,
     adapter: *const (),
     name: *const crate::Str,
-) -> *mut usize {
+) -> *mut Word {
     // SAFETY: the slot adopts the initial record owner. A successful first
     // allocation takes its own reference to the class before publication.
     unsafe {
@@ -558,7 +563,7 @@ pub unsafe extern "C" fn imre_record_class_value(
             if class.is_null() {
                 return class;
             }
-            class.write(adapter as usize);
+            class.write(crate::to_word(adapter as usize));
             crate::imre_str_retain(name);
             class.add(1).cast::<*const crate::Str>().write(name);
             *slot = class;
@@ -574,7 +579,7 @@ pub unsafe extern "C" fn imre_record_class_value(
 /// The caller roots a live record throughout the call. Its immutable descriptor
 /// describes all public fields and any cached-property storage.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_record_shallow_copy(source: *const usize) -> *mut usize {
+pub unsafe extern "C" fn imre_record_shallow_copy(source: *const Word) -> *mut Word {
     // SAFETY: the source descriptor outlives these allocations. The allocation
     // helper reports MemoryError before we acquire any field references.
     unsafe {
@@ -599,7 +604,7 @@ pub unsafe extern "C" fn imre_record_shallow_copy(source: *const usize) -> *mut 
 ///
 /// # Safety
 /// The immutable descriptor and all field kinds must outlive the returned record.
-pub(super) unsafe fn allocate_record(descriptor: *const RecordDescriptor) -> *mut usize {
+pub(super) unsafe fn allocate_record(descriptor: *const RecordDescriptor) -> *mut Word {
     // SAFETY: the caller provides immutable live metadata for this allocation.
     let descriptor_value = unsafe { &*descriptor };
     // Validate once before constructing an object whose destructor uses the kinds.
@@ -615,7 +620,7 @@ pub(super) unsafe fn allocate_record(descriptor: *const RecordDescriptor) -> *mu
 ///
 /// # Safety
 /// The descriptor and its valid kinds outlive the allocation; `words` includes every trailing field.
-unsafe fn allocate_record_payload(descriptor: &RecordDescriptor, words: usize) -> *mut usize {
+unsafe fn allocate_record_payload(descriptor: &RecordDescriptor, words: usize) -> *mut Word {
     let allocation_layout = layout(words);
     // SAFETY: layout is nonzero and correctly aligned for the header and words.
     let allocation = unsafe { alloc(allocation_layout) };
@@ -630,7 +635,7 @@ unsafe fn allocate_record_payload(descriptor: &RecordDescriptor, words: usize) -
         });
         // Only the payload needs zeroing for partial-field cleanup. The ordinary
         // allocation can reuse a freed small record without clearing its header.
-        let payload = allocation.add(size_of::<Header>()).cast::<usize>();
+        let payload = allocation.add(size_of::<Header>()).cast::<Word>();
         payload.write_bytes(0, words);
         payload
     }
@@ -640,7 +645,7 @@ unsafe fn allocate_record_payload(descriptor: &RecordDescriptor, words: usize) -
 /// `payload` is null or a live native record payload, used only
 /// by its execution thread. No reference into its storage may span mutation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_record_retain(payload: *const usize) {
+pub unsafe extern "C" fn imre_record_retain(payload: *const Word) {
     if payload.is_null() {
         return;
     }
@@ -665,7 +670,7 @@ pub unsafe extern "C" fn imre_record_retain(payload: *const usize) {
 /// Before publishing the returned owner, initialize every field to its declared
 /// representation. A reused record may be mutated only through this result.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_record_try_cached_result(payload: *const usize) -> *mut usize {
+pub unsafe extern "C" fn imre_record_try_cached_result(payload: *const Word) -> *mut Word {
     // SAFETY: the caller roots this cache and its immutable descriptor.
     let header = unsafe { &*payload.cast::<Header>().sub(1) };
     if header.references.get() == 1 && !header.has_weak_anchor() {
@@ -697,7 +702,7 @@ pub unsafe extern "C" fn imre_record_try_cached_result(payload: *const usize) ->
 /// `payload` is null or transfers one live record owner on its execution thread.
 /// The compiler preserves field kinds, acyclic ownership, and descriptor lifetime.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_record_release(payload: *const usize) {
+pub unsafe extern "C" fn imre_record_release(payload: *const Word) {
     if payload.is_null() {
         return;
     }
@@ -725,7 +730,7 @@ pub(super) fn release_object_word(object: crate::ObjectOwner) {
 }
 
 /// Transfers the sequence's existing heap buffer and all of its owned words.
-pub(super) fn release_sequence_words(kind: WordKind, values: Vec<usize>) {
+pub(super) fn release_sequence_words(kind: WordKind, values: Vec<Word>) {
     release(Release::Sequence(kind, values));
 }
 
@@ -780,7 +785,7 @@ fn release(owner: Release) {
 
 /// # Safety
 /// The caller transfers one live record owner on its execution thread.
-unsafe fn release_record_owner(payload: *const usize, pending: &ReleaseQueue) {
+unsafe fn release_record_owner(payload: *const Word, pending: &ReleaseQueue) {
     // SAFETY: the payload follows its live header, and this thread owns access.
     let header = unsafe { &*payload.cast::<Header>().sub(1) };
     let count = header.references.get();
@@ -818,7 +823,7 @@ unsafe fn release_record_owner(payload: *const usize, pending: &ReleaseQueue) {
 
 /// Drop one independently owned scalar record in place. Weak callbacks and nested
 /// owners use the ordinary worklist, which preserves their destruction order.
-unsafe fn release_scalar_record(payload: *const usize) -> bool {
+unsafe fn release_scalar_record(payload: *const Word) -> bool {
     // SAFETY: the caller transfers a live owner with this header.
     let header = unsafe { &*payload.cast::<Header>().sub(1) };
     let descriptor = header.descriptor();
@@ -862,13 +867,13 @@ fn release_batch_len(remaining: usize, room: usize) -> usize {
 }
 
 /// Transfers a bounded tail of sequence owners in their original pop order.
-fn release_sequence_batch(kind: WordKind, mut values: Vec<usize>, pending: &ReleaseQueue) {
+fn release_sequence_batch(kind: WordKind, mut values: Vec<Word>, pending: &ReleaseQueue) {
     if matches!(kind.base(), 6 | 14) {
         // List destruction proceeds from the last element to the first.
         // Stop before any owner whose children must precede its siblings.
         while let Some(&word) = values.last() {
             // SAFETY: a nonzero word owns a record until the matching pop.
-            if word != 0 && !unsafe { release_scalar_record(word as *const usize) } {
+            if word != 0 && !unsafe { release_scalar_record(word as *const Word) } {
                 break;
             }
             values.pop();
@@ -886,7 +891,7 @@ fn release_sequence_batch(kind: WordKind, mut values: Vec<usize>, pending: &Rele
                 // SAFETY: each nonnull word transfers one object owner into the queue.
                 Release::Object(unsafe { crate::ObjectOwner::from_raw(word as *const Object) })
             } else {
-                Release::Record(word as *const usize)
+                Release::Record(word as *const Word)
             };
             queue.push(owner);
         }
@@ -900,11 +905,7 @@ fn release_sequence_batch(kind: WordKind, mut values: Vec<usize>, pending: &Rele
     }
 }
 
-unsafe fn release_standalone_fields(
-    payload: *const usize,
-    mut next: usize,
-    pending: &ReleaseQueue,
-) {
+unsafe fn release_standalone_fields(payload: *const Word, mut next: usize, pending: &ReleaseQueue) {
     // SAFETY: this record owns its descriptor until its final field is released.
     // Keep the borrow local so it ends before the last tuple layout owner drops.
     let descriptor = unsafe { descriptor(payload) };
@@ -927,7 +928,7 @@ unsafe fn release_standalone_fields(
 }
 
 /// Deallocate a standalone record after its last field has transferred ownership.
-unsafe fn free_standalone(payload: *const usize, descriptor: &RecordDescriptor) {
+unsafe fn free_standalone(payload: *const Word, descriptor: &RecordDescriptor) {
     // SAFETY: every field has transferred its owner and the constructor used this layout.
     unsafe {
         let size = size_of::<Header>() + descriptor.allocated_words() * size_of::<usize>();
@@ -945,7 +946,7 @@ unsafe fn free_standalone(payload: *const usize, descriptor: &RecordDescriptor) 
 
 /// The caller transfers the final record's fields with their original descriptor.
 unsafe fn release_fields<const PACKED: bool>(
-    payload: *const usize,
+    payload: *const Word,
     descriptor: &RecordDescriptor,
     fields: std::ops::Range<usize>,
 ) {
@@ -1025,7 +1026,7 @@ mod tests {
         }
     }
 
-    unsafe fn replace(record: *mut usize, field: usize, word: usize, kind: u32) {
+    unsafe fn replace(record: *mut Word, field: usize, word: usize, kind: u32) {
         let kind = WordKind::new(kind);
         // SAFETY: tests provide exact descriptors and rooted values. Match the
         // generated acquire/store/release sequence, including self-assignment.
@@ -1097,7 +1098,7 @@ mod tests {
             // SAFETY: each record takes one string owner and both layouts outlive the queue.
             unsafe {
                 let record = imre_record_new(shape);
-                record.write(StrOwner::into_raw(text.clone()) as usize);
+                record.write(crate::to_word(StrOwner::into_raw(text.clone()) as usize));
                 record
             }
         };
@@ -1143,7 +1144,7 @@ mod tests {
                 if i % 3 == 0 {
                     0
                 } else {
-                    crate::ObjectOwner::into_raw(object.clone()) as usize
+                    crate::to_word(crate::ObjectOwner::into_raw(object.clone()) as usize)
                 }
             })
             .collect();
@@ -1162,7 +1163,7 @@ mod tests {
                     let mut parent = crate::objects::Words::new(5);
                     parent
                         .values
-                        .push(crate::ObjectOwner::into_raw(root) as usize);
+                        .push(crate::to_word(crate::ObjectOwner::into_raw(root) as usize));
                     root = parent.into_object();
                 }
                 drop(root);
@@ -1192,7 +1193,7 @@ mod tests {
         // Both descriptors outlive every release, including the saved leaf.
         unsafe {
             let leaf = imre_record_new(&leaf_descriptor);
-            leaf.write(StrOwner::into_raw(text.clone()) as usize);
+            leaf.write(crate::to_word(StrOwner::into_raw(text.clone()) as usize));
             imre_record_retain(leaf);
             let mut root = leaf;
             for _ in 0..50_000 {
@@ -1378,7 +1379,7 @@ mod tests {
                 rows.values.push(row as usize);
             }
             assert!(blocks.len() > 1 && blocks.len() < fields.len());
-            let escaped = rows.values[20] as *mut usize;
+            let escaped = rows.values[20] as *mut Word;
             imre_record_retain(escaped);
             drop(batch);
             drop(rows);

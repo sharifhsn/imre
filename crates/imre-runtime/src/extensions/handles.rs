@@ -1,12 +1,12 @@
 //! Opaque, single-threaded Python.h references. Tagged native values preserve
 //! list identity and allow PyList_GetItem to borrow the actual stored integer.
+use crate::Word;
 
 use super::{ModuleDef, Py, extensions_error};
 use crate::objects::records::{imre_record_release, imre_record_retain};
 use crate::{
     Bytes, Int, Kind, List, imre_int_release, imre_int_retain, imre_list_release, imre_list_retain,
 };
-use num_bigint::BigInt;
 use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -16,17 +16,15 @@ const BYTES: usize = 2;
 const LIST: usize = 4;
 const BIG_INT: usize = 6;
 const MASK: usize = 7;
-const _: () = assert!(
-    align_of::<BigInt>() >= 8
-        && align_of::<List>() >= 8
-        && align_of::<Bytes>() >= 8
-        && align_of::<Boxed>() >= 8
-);
+// Integers, lists and bytes are shared allocations (8-aligned on every
+// target); boxed values force the same alignment for their Rc payload.
+const _: () = assert!(crate::shared::ALIGN >= 8 && align_of::<Boxed>() >= 8);
 
+#[repr(align(8))]
 pub(super) enum Boxed {
     Module(*const ModuleDef),
     Tuple(SmallVec<[Owned; 2]>),
-    IntCallback(*const usize),
+    IntCallback(*const Word),
 }
 
 thread_local! {
@@ -117,21 +115,22 @@ impl Owned {
     }
 
     /// The compiler supplies a live word of the indicated exact native type.
-    pub(super) unsafe fn from_native(kind: u8, word: usize) -> Option<Self> {
+    pub(super) unsafe fn from_native(kind: u8, word: Word) -> Option<Self> {
         let value = match kind {
             0 => Py::NONE,
             1 => Py::integer(word),
-            2 => Py::bits(word | BYTES),
-            3 => Py::bits(word | LIST),
+            2 => Py::bits(word | BYTES as Word),
+            3 => Py::bits(word | LIST as Word),
             4 => {
                 let object = CALLBACKS.with_borrow_mut(|cache| {
-                    if let Some(existing) = cache.get(&word).and_then(Weak::upgrade) {
+                    let key = crate::word_to_usize(word);
+                    if let Some(existing) = cache.get(&key).and_then(Weak::upgrade) {
                         return existing;
                     }
                     // SAFETY: the exact callable word points to a rooted native record.
-                    unsafe { imre_record_retain(word as *const usize) };
-                    let object = Rc::new(Boxed::IntCallback(word as *const usize));
-                    cache.insert(word, Rc::downgrade(&object));
+                    unsafe { imre_record_retain(word as *const Word) };
+                    let object = Rc::new(Boxed::IntCallback(word as *const Word));
+                    cache.insert(key, Rc::downgrade(&object));
                     object
                 });
                 return Some(Self(Py(Rc::into_raw(object).cast_mut().cast())));
@@ -150,7 +149,7 @@ impl Owned {
     }
 
     /// Returns an independently owned value in the calling module's native ABI.
-    pub(super) fn native(&self, kind: u32) -> Option<usize> {
+    pub(super) fn native(&self, kind: u32) -> Option<Word> {
         let value = self.0;
         // SAFETY: self roots this particular handle throughout inspection/acquisition.
         unsafe {
@@ -162,15 +161,15 @@ impl Owned {
                 }
                 2 if let Some(bytes) = value.bytes() => {
                     crate::retain_bytes(bytes);
-                    Some(bytes as usize)
+                    Some(crate::to_word(bytes as usize))
                 }
                 3 if let Some(list) = value.list() => {
                     imre_list_retain(list);
-                    Some(list as usize)
+                    Some(crate::to_word(list as usize))
                 }
                 4 if let Some(Boxed::IntCallback(record)) = value.boxed() => {
                     imre_record_retain(*record);
-                    Some(*record as usize)
+                    Some(crate::to_word(*record as usize))
                 }
                 _ => extensions_error(
                     Kind::TypeError,
@@ -201,20 +200,26 @@ impl Py {
     // All non-null pointers with this tag carry an aligned crate::BytesOwner address.
     pub(super) const NONE: Self = Self(std::ptr::without_provenance_mut(BYTES));
 
-    pub(super) fn bits(word: usize) -> Self {
-        Self(std::ptr::with_exposed_provenance_mut(word))
+    pub(super) fn bits(word: Word) -> Self {
+        Self(std::ptr::with_exposed_provenance_mut(crate::word_to_usize(
+            word,
+        )))
     }
 
-    pub(super) fn integer(word: usize) -> Self {
-        Self::bits(if word & 1 == 1 { word } else { word | BIG_INT })
+    pub(super) fn integer(word: Word) -> Self {
+        Self::bits(if word & 1 == 1 {
+            word
+        } else {
+            word | crate::to_word(BIG_INT)
+        })
     }
 
-    pub(super) fn int_word(self) -> Option<usize> {
+    pub(super) fn int_word(self) -> Option<Word> {
         let word = self.0.addr();
         if word & 1 == 1 {
-            Some(word)
+            Some(crate::to_word(word))
         } else if word & MASK == BIG_INT {
-            Some(word & !MASK)
+            Some(crate::to_word(word & !MASK))
         } else {
             None
         }

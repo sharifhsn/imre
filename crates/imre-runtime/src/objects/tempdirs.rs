@@ -1,7 +1,12 @@
 //! Direct-with temporary workspaces. Creation is exclusive and private; cleanup
 //! walks held directory descriptors and never follows a descendant symlink.
+use crate::Word;
 
 use crate::StrOwner;
+use crate::os_unix::ffi::{OsStrExt, OsStringExt};
+#[cfg(any(target_os = "linux", test))]
+use crate::os_unix::fs::PermissionsExt;
+use crate::os_unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, OpenOptions};
@@ -9,10 +14,6 @@ use std::io::{self, Write};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::fd::{IntoRawFd, OwnedFd};
-use crate::os_unix::ffi::{OsStrExt, OsStringExt};
-#[cfg(any(target_os = "linux", test))]
-use crate::os_unix::fs::PermissionsExt;
-use crate::os_unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{self as rfs, AtFlags, Dir, FileType, Mode, OFlags};
@@ -248,7 +249,19 @@ fn create(directory: Option<&str>, prefix: &str, suffix: &str) -> Result<Str> {
     ))
 }
 
+/// WASI has no permission bits to repair; a denied entry stays an error.
+#[cfg(target_os = "wasi")]
+fn reset_permissions(_descriptor: &OwnedFd) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(target_os = "wasi")]
+fn reset_entry_permissions(_parent: &OwnedFd, _name: &CStr) -> io::Result<()> {
+    Ok(())
+}
+
 /// Repair the held inode. Linux O_PATH descriptors need a separate chmod path.
+#[cfg(unix)]
 fn reset_permissions(descriptor: &OwnedFd) -> io::Result<()> {
     match rfs::fchmod(descriptor, Mode::RWXU) {
         #[cfg(target_os = "linux")]
@@ -307,6 +320,8 @@ fn open_directory(parent: &OwnedFd, name: &CStr) -> io::Result<OwnedFd> {
                 reset_permissions(&held)?;
                 Ok(rfs::openat(&held, c".", flags, Mode::empty())?)
             }
+            #[cfg(target_os = "wasi")]
+            Err(error.into())
         }
         result => Ok(result?),
     }
@@ -453,6 +468,8 @@ pub(crate) fn remove_tree(path: &mut PathBuf) -> io::Result<()> {
     let search = OFlags::PATH | OFlags::DIRECTORY;
     #[cfg(target_os = "macos")]
     let search = OFlags::from_bits_retain(libc::O_SEARCH as _);
+    #[cfg(target_os = "wasi")]
+    let search = OFlags::RDONLY | OFlags::DIRECTORY;
     let parent = match rfs::open(parent, search | OFlags::CLOEXEC, Mode::empty()) {
         Err(Errno::NOENT) => return Ok(()),
         result => result?,
@@ -580,7 +597,7 @@ impl Drop for DirectoryContext {
 /// # Safety
 /// The tagged word is the rooted directory name supplied by successful temporary creation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_directory_context_new(value: usize) -> *const super::Object {
+pub unsafe extern "C" fn imre_directory_context_new(value: Word) -> *const super::Object {
     // SAFETY: the compiler supplies the tagged string arm of nullable str | Path.
     let value = unsafe { super::words::WordKind::new(256 | 9).acquire(value) };
     let manager = DirectoryContext {
@@ -595,7 +612,7 @@ pub unsafe extern "C" fn imre_directory_context_new(value: usize) -> *const supe
 /// # Safety
 /// The manager remains rooted. Each enter returns a fresh owner for the same value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_directory_context_enter(manager: *const super::Object) -> usize {
+pub unsafe extern "C" fn imre_directory_context_enter(manager: *const super::Object) -> Word {
     // SAFETY: both handles are rooted while the payload owner is acquired.
     unsafe {
         super::object(manager).0.with(|storage| {

@@ -77,7 +77,7 @@ impl JoinBuffer {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_join_buffer_new(separator: *const Str) -> *const Object {
     // SAFETY: the compiler supplies a rooted exact string.
-    let separator = unsafe { StrOwner::acquire_word(separator as usize) };
+    let separator = unsafe { StrOwner::acquire_word(crate::to_word(separator as usize)) };
     let buffer = allocator_api2::boxed::Box::try_new(JoinBuffer::new(separator))
         .ok()
         .and_then(|buffer| {
@@ -104,7 +104,7 @@ pub unsafe extern "C" fn imre_join_buffer_append(buffer: *const Object, part: *c
             let Storage::JoinBuffer(buffer) = storage else {
                 unreachable!()
             };
-            buffer.push(StrOwner::acquire_word(part as usize))
+            buffer.push(StrOwner::acquire_word(crate::to_word(part as usize)))
         })
     };
     if !ok {

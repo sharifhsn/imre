@@ -1,5 +1,6 @@
 //! Shared scalar formatting for native words and registered Python format methods.
 use super::{brace_float_field, brace_integer_field, words::WordKind};
+use crate::Word;
 use crate::{Error, Int, Kind, Result, Str, StrOwner, format_grammar::FormatPrefix};
 
 struct FixedFloatSpec {
@@ -161,11 +162,7 @@ pub(crate) fn check_object_spec(spec: &str, type_name: &str) -> Result<()> {
 /// The compiler proves the value inherits object.__format__ and has a supported
 /// Python display. The caller roots the concrete word and spec through the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_format_object(
-    kind: u32,
-    word: usize,
-    spec: *const Str,
-) -> *const Str {
+pub unsafe extern "C" fn imre_format_object(kind: u32, word: Word, spec: *const Str) -> *const Str {
     // SAFETY: the caller roots the word, including its payload when nullable.
     let (kind, word) = unsafe { super::boxed_values::concrete(WordKind::new(kind), word) };
     // SAFETY: the caller roots both the native string and its concrete operand.
@@ -188,11 +185,7 @@ pub unsafe extern "C" fn imre_format_object(
 /// The nonnullable word matches the compiler's bool, int, str, float or bytes descriptor.
 /// Both inputs stay rooted for the call. The caller owns the returned string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_format_scalar(
-    kind: u32,
-    word: usize,
-    spec: *const Str,
-) -> *const Str {
+pub unsafe extern "C" fn imre_format_scalar(kind: u32, word: Word, spec: *const Str) -> *const Str {
     // SAFETY: the compiler supplies a rooted native string.
     let spec = unsafe { &*spec }.as_str();
     crate::finish(

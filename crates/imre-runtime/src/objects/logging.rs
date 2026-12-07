@@ -1,5 +1,6 @@
 //! Process-local logging state for the native single-threaded runtime.
 use crate::StrOwner;
+use crate::Word;
 mod cache;
 mod config;
 mod delivery;
@@ -212,11 +213,11 @@ unsafe fn name(handle: *const Object) -> StrOwner {
 /// # Safety
 /// The caller owns the exact name and validated integer until this returns.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_new(name: *const Str, level: usize) -> *const Object {
+pub unsafe extern "C" fn imre_log_new(name: *const Str, level: Word) -> *const Object {
     // SAFETY: the name receives its own reference; the tagged integer is cloned.
     let (name, level) = unsafe {
         (
-            StrOwner::acquire_word(name as usize),
+            StrOwner::acquire_word(crate::to_word(name as usize)),
             (*Int::borrow(level)).clone(),
         )
     };
@@ -226,7 +227,7 @@ pub unsafe extern "C" fn imre_log_new(name: *const Str, level: usize) -> *const 
 /// # Safety
 /// A nonzero word points to a rooted exact string. The returned logger is owned.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_get(word: usize) -> *const Object {
+pub unsafe extern "C" fn imre_log_get(word: Word) -> *const Object {
     // SAFETY: non-null optional payloads remain rooted for this call.
     let name = unsafe { (word as *const Str).as_ref() }.map_or("", Str::as_str);
     LOGGERS.with_borrow_mut(|logs| crate::ObjectOwner::into_raw(logs.entry(name).handle.clone()))
@@ -249,20 +250,20 @@ pub extern "C" fn imre_log_root(_logger: *const Object) -> *const Object {
 /// # Safety
 /// The logger is live. Return an owned parent or the absent optional word.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_parent(logger: *const Object) -> usize {
+pub unsafe extern "C" fn imre_log_parent(logger: *const Object) -> Word {
     // SAFETY: the caller roots this logger while we acquire its name.
     let logger = unsafe { state(logger) };
-    LOGGERS.with_borrow(|logs| {
+    crate::to_word(crate::word_to_usize(LOGGERS.with_borrow(|logs| {
         logs.parent(&logger).map_or(0, |parent| {
-            crate::ObjectOwner::into_raw(parent.handle.clone()) as usize
+            crate::to_word(crate::ObjectOwner::into_raw(parent.handle.clone()) as usize)
         })
-    })
+    })))
 }
 
 /// # Safety
 /// The logger is rooted; the result owns its exact integer level.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_level(logger: *const Object) -> usize {
+pub unsafe extern "C" fn imre_log_level(logger: *const Object) -> Word {
     // SAFETY: the caller roots this logger while we acquire its name.
     unsafe { state(logger) }.level.borrow().clone().into_raw()
 }
@@ -270,7 +271,7 @@ pub unsafe extern "C" fn imre_log_level(logger: *const Object) -> usize {
 /// # Safety
 /// The logger is rooted; the result owns the inherited level.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_effective_level(logger: *const Object) -> usize {
+pub unsafe extern "C" fn imre_log_effective_level(logger: *const Object) -> Word {
     // SAFETY: the caller roots this logger while we acquire its name.
     let logger = unsafe { state(logger) };
     LOGGERS.with_borrow(|logs| logs.effective(&logger).into_raw())
@@ -279,7 +280,7 @@ pub unsafe extern "C" fn imre_log_effective_level(logger: *const Object) -> usiz
 /// # Safety
 /// The logger and exact tagged level remain rooted during assignment.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_set_level(logger: *const Object, level: usize) {
+pub unsafe extern "C" fn imre_log_set_level(logger: *const Object, level: Word) {
     // SAFETY: both arguments are rooted by the caller.
     let (logger, value) = unsafe { (state(logger), Int::borrow(level)) };
     LOGGERS.with_borrow(|logs| logs.set_level(&logger, &value));

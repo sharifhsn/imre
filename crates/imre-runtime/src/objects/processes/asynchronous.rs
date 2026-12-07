@@ -1,5 +1,6 @@
 //! Async subprocess handles live on the language thread. Only the direct child
 //! and owned native pipe buffers cross into its reaping worker.
+use crate::Word;
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -28,7 +29,8 @@ unsafe fn wait_for_process(handle: *const Object) -> bool {
         return true;
     }
     // SAFETY: the compiler roots this exact process through the await.
-    let owner: crate::ObjectOwner = unsafe { crate::ObjectOwner::acquire_word(handle as usize) };
+    let owner: crate::ObjectOwner =
+        unsafe { crate::ObjectOwner::acquire_word(crate::to_word(handle as usize)) };
     ready(&owner) || asyncio::suspend(Rc::new(move || ready(&owner))).is_none()
 }
 
@@ -133,7 +135,7 @@ pub unsafe extern "C" fn imre_async_process_spawn(
 /// # Safety
 /// The caller roots this exact async process throughout the status operation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_async_process_status(handle: *const Object, wait: bool) -> usize {
+pub unsafe extern "C" fn imre_async_process_status(handle: *const Object, wait: bool) -> Word {
     // SAFETY: the rooted handle stays alive during the cooperative wait.
     if wait && !unsafe { wait_for_process(handle) } {
         return 0;
@@ -166,7 +168,7 @@ pub unsafe extern "C" fn imre_async_process_status(handle: *const Object, wait: 
 pub unsafe extern "C" fn imre_async_process_communicate(
     handle: *const Object,
     descriptor: *const RecordDescriptor,
-) -> *mut usize {
+) -> *mut Word {
     // SAFETY: the rooted handle stays alive during the cooperative wait.
     if !unsafe { wait_for_process(handle) } {
         return std::ptr::null_mut();

@@ -1,10 +1,11 @@
 //! Raw POSIX spellings. Only ASCII slash and dot are special, including in byte paths.
+use crate::Word;
 
 use crate::StrOwner;
+use crate::os_unix::ffi::{OsStrExt, OsStringExt};
 pub(crate) use imre_ast::posixpath::{normalize, root_length};
 use std::ffi::OsString;
 use std::ops::Range;
-use crate::os_unix::ffi::{OsStrExt, OsStringExt};
 
 use super::exceptions::{Error, Kind, sequence_allocation_failed};
 use super::{Bytes, Str};
@@ -58,7 +59,7 @@ impl<'a> Spelling<'a> {
             return Some(unsafe {
                 match self {
                     Self::Text(t) => OwnedSpelling::WholeText(StrOwner::acquire_word(
-                        std::ptr::from_ref(*t) as usize,
+                        crate::to_word(std::ptr::from_ref(*t) as usize),
                     )),
                     Self::Bytes(b) => OwnedSpelling::WholeBytes(crate::acquire_bytes(
                         std::ptr::from_ref(*b) as usize,
@@ -96,11 +97,11 @@ pub extern "C" fn imre_posix_join_error(path_in_tail: u32) -> *const () {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_posix_join(
     paths: *const *const (),
-    count: usize,
+    count: Word,
     kind: u32,
 ) -> *const () {
     // SAFETY: the compiler passes an initialized array with exactly count entries.
-    let paths = unsafe { std::slice::from_raw_parts(paths, count) };
+    let paths = unsafe { std::slice::from_raw_parts(paths, crate::word_to_usize(count)) };
     if let Some(&last) = paths.last() {
         // SAFETY: every argument has already been evaluated and rooted.
         let final_part = unsafe { Spelling::borrow(last, kind) };
@@ -244,12 +245,12 @@ fn intersect(prefix: &mut Vec<u8>, path: &[u8], absolute: bool) {
 /// Root the typed list (or null for None). Kind 0/1/2/3 selects str, bytes,
 /// their tagged union, or native paths. The result transfers one owned word.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_posix_commonpath(list: *const super::Object, kind: u32) -> usize {
+pub unsafe extern "C" fn imre_posix_commonpath(list: *const super::Object, kind: u32) -> Word {
     use super::exceptions::{Result, finish};
     if list.is_null() {
         return Error::new(Kind::TypeError, "'NoneType' object is not iterable").returning(0);
     }
-    let compute = |storage: &super::Storage| -> Result<usize> {
+    let compute = |storage: &super::Storage| -> Result<crate::Word> {
         let values = &storage.sequence()?.values;
         let Some(&first) = values.first() else {
             return Err(Error::new(
@@ -308,13 +309,15 @@ pub unsafe extern "C" fn imre_posix_commonpath(list: *const super::Object, kind:
             }
         }
         if bytes {
-            let owner = crate::BytesOwner::into_raw(crate::BytesOwner::new(prefix)) as usize;
-            Ok(owner | usize::from(kind == 2))
+            let owner = crate::to_word(
+                crate::BytesOwner::into_raw(crate::BytesOwner::new(prefix)) as usize
+            );
+            Ok(owner | crate::to_word(usize::from(kind == 2)))
         } else {
             let value = std::str::from_utf8(&prefix).expect("joined UTF-8 path components");
-            Ok(StrOwner::into_raw(StrOwner::new(
+            Ok(crate::to_word(StrOwner::into_raw(StrOwner::new(
                 Str::try_new(value).map_err(|_| Error::allocation())?,
-            )) as usize)
+            )) as usize))
         }
     };
     // SAFETY: the caller roots the list and each member; no callback can reenter the borrow.

@@ -1,4 +1,5 @@
 //! Hash objects share mutable state. Digest reads finalize an independent snapshot.
+use crate::Word;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -675,7 +676,7 @@ fn update_buffered_file(
 pub unsafe extern "C" fn imre_hash_update_file(
     hash: *const Object,
     file: *const Object,
-    size: usize,
+    size: Word,
 ) {
     // SAFETY: the compiler supplies an exact file handle with stable class metadata.
     if unsafe { super::files::imre_file_is_raw(file) } != 0 {
@@ -731,7 +732,7 @@ pub unsafe extern "C" fn imre_hash_type(hash: *const Object) -> *const Str {
 
 /// The address is stable while an alias retains the rooted native hash.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_hash_identity(hash: *const Object) -> usize {
+pub extern "C" fn imre_hash_identity(hash: *const Object) -> Word {
     super::imre_pointer_identity(hash.cast())
 }
 
@@ -747,7 +748,7 @@ pub unsafe extern "C" fn imre_hash_name(hash: *const Object) -> *const Str {
 /// # Safety
 /// The compiler roots the exact hash during the metadata lookup.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_hash_digest_size(hash: *const Object) -> usize {
+pub unsafe extern "C" fn imre_hash_digest_size(hash: *const Object) -> Word {
     // SAFETY: the lookup only reads the hash's algorithm tag.
     let size = unsafe { with_state(hash, DigestState::digest_size) };
     Int::from_usize(size).into_raw()
@@ -756,7 +757,7 @@ pub unsafe extern "C" fn imre_hash_digest_size(hash: *const Object) -> usize {
 /// # Safety
 /// The compiler roots the exact hash during the metadata lookup.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_hash_block_size(hash: *const Object) -> usize {
+pub unsafe extern "C" fn imre_hash_block_size(hash: *const Object) -> Word {
     // SAFETY: the lookup only reads the hash's algorithm tag.
     let size = unsafe { with_state(hash, DigestState::block_size) };
     Int::from_usize(size).into_raw()
@@ -805,7 +806,7 @@ pub unsafe extern "C" fn imre_hash_hexdigest(hash: *const Object) -> *const Str 
 /// # Safety
 /// The compiler roots the XOF handle and the exact integer until the call returns.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_hash_xof_digest(hash: *const Object, length: usize) -> *const Bytes {
+pub unsafe extern "C" fn imre_hash_xof_digest(hash: *const Object, length: Word) -> *const Bytes {
     // SAFETY: the checked handle and tagged integer remain owned by the caller.
     let bytes = unsafe { with_state(hash, |s| s.xof("digest", &Int::borrow(length))) };
     finish(
@@ -819,7 +820,7 @@ pub unsafe extern "C" fn imre_hash_xof_digest(hash: *const Object, length: usize
 /// # Safety
 /// The compiler roots the XOF handle and the exact integer until the call returns.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_hash_xof_hexdigest(hash: *const Object, length: usize) -> *const Str {
+pub unsafe extern "C" fn imre_hash_xof_hexdigest(hash: *const Object, length: Word) -> *const Str {
     // SAFETY: the checked handle and tagged integer remain owned by the caller.
     let text = unsafe {
         with_state(hash, |s| {

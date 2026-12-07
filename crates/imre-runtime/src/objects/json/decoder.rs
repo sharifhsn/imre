@@ -44,7 +44,7 @@ pub unsafe extern "C" fn imre_json_decoder_decode(
     // SAFETY: the caller roots the text; only an exception needs another owner.
     let result = unsafe {
         readonly::loads(&*text, || {
-            Some(crate::StrOwner::acquire_word(text as usize))
+            Some(crate::StrOwner::acquire_word(crate::to_word(text as usize)))
         })
     };
     finish(result, std::ptr::null())

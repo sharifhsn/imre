@@ -1,4 +1,5 @@
 //! A logger owns one live list, and the streams it writes retain their original identities.
+use crate::Word;
 use crate::{ObjectOwner, StrOwner};
 
 use super::super::{Error, Int, Object, Storage, Str, finish, object};
@@ -9,15 +10,12 @@ use super::state;
 /// # Safety
 /// Both the writable stream and the exact string stay live for the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_text_output_write(
-    stream: *const Object,
-    source: *const Str,
-) -> usize {
+pub unsafe extern "C" fn imre_text_output_write(stream: *const Object, source: *const Str) -> Word {
     // SAFETY: the caller keeps the exact string alive for this write.
     let text = unsafe { &*source };
     // SAFETY: the caller roots the stream, and these sealed writes cannot reenter it.
     let result = unsafe {
-        let input = || Ok(StrOwner::acquire_word(source as usize));
+        let input = || Ok(StrOwner::acquire_word(crate::to_word(source as usize)));
         object(stream).0.with_mut(|s| match s {
             Storage::CodecWriter(writer) => writer.write(text, input).map(|()| 0),
             Storage::File(file) => file
@@ -55,7 +53,7 @@ pub unsafe extern "C" fn imre_text_output_file(stream: *const Object) -> *const 
     let file = unsafe {
         object(stream).0.with(|s| match s {
             Storage::CodecWriter(writer) => writer.stream.clone(),
-            Storage::File(_) => ObjectOwner::acquire_word(stream as usize),
+            Storage::File(_) => ObjectOwner::acquire_word(crate::to_word(stream as usize)),
             _ => unreachable!("checked text output stream"),
         })
     };
@@ -94,12 +92,12 @@ pub unsafe extern "C" fn imre_log_handlers(logger: *const Object) -> *const Obje
 /// # Safety
 /// Both the exact logger and the handler record are live through this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_add_handler(logger: *const Object, handler: *const usize) {
+pub unsafe extern "C" fn imre_log_add_handler(logger: *const Object, handler: *const Word) {
     // SAFETY: fixed handler identity comparisons do not call back into either object.
     let result = unsafe {
         handler_list(logger).0.with_mut(|s| {
             let words = s.concrete_sequence_mut();
-            let handler = handler as usize;
+            let handler = crate::to_word(handler as usize);
             if !words.values.contains(&handler) {
                 words
                     .values
@@ -117,7 +115,7 @@ pub unsafe extern "C" fn imre_log_add_handler(logger: *const Object, handler: *c
 /// # Safety
 /// Both the exact logger and the handler record are live through removal.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_remove_handler(logger: *const Object, handler: *const usize) {
+pub unsafe extern "C" fn imre_log_remove_handler(logger: *const Object, handler: *const Word) {
     // SAFETY: the caller holds the logger and the handler during the identity search.
     let detached = unsafe {
         handler_list(logger).0.with_mut(|s| {
@@ -125,7 +123,7 @@ pub unsafe extern "C" fn imre_log_remove_handler(logger: *const Object, handler:
             let index = words
                 .values
                 .iter()
-                .position(|&word| word == handler as usize)?;
+                .position(|&word| word == crate::to_word(handler as usize))?;
             let word = words.values.remove(index);
             words.update_header();
             Some((words.kind, word))

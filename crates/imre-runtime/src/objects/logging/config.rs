@@ -1,4 +1,5 @@
 //! Apply public dictionary and INI configuration to live native logger objects.
+use crate::Word;
 
 use super::super::codecs::CodecInfo;
 use super::super::exceptions::{Result, push_string_repr, string_repr, write_string_repr};
@@ -14,7 +15,7 @@ use std::rc::Rc;
 /// # Safety
 /// The logger and exact integer remain rooted for the duration of the check.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_is_enabled(logger: *const Object, level: usize) -> bool {
+pub unsafe extern "C" fn imre_log_is_enabled(logger: *const Object, level: Word) -> bool {
     // SAFETY: the caller roots the logger and level for this check.
     let (logger, level) = unsafe { (state(logger), Int::borrow(level)) };
     !logger.disabled.get() && finish(logger.enabled_at(&level), false)
@@ -94,7 +95,7 @@ pub unsafe extern "C" fn imre_log_has_handlers(logger: *const Object) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_log_routed_record(
     _logger: *const Object,
-    level: usize,
+    level: Word,
     record: *const Object,
     found: bool,
 ) {
@@ -209,8 +210,11 @@ fn level(value: &Value) -> Result<Int> {
 fn logger_level(name: &str, level: Option<Int>) -> Rc<super::Logger> {
     let key = Str::from(name);
     // SAFETY: the string is live through lookup and each result transfers an owner.
-    let handle =
-        unsafe { crate::ObjectOwner::from_raw(super::imre_log_get(&key as *const Str as usize)) };
+    let handle = unsafe {
+        crate::ObjectOwner::from_raw(super::imre_log_get(crate::to_word(
+            &key as *const Str as usize,
+        )))
+    };
     // SAFETY: lookup returned an owned native logger handle.
     let logger = unsafe { state(crate::ObjectOwner::as_ptr(&handle)) };
     if let Some(level) = level {
@@ -355,7 +359,7 @@ pub unsafe extern "C" fn imre_log_dict_config(configuration: *const Object) {
 /// The caller roots a string-keyed dictionary whose homogeneous scalar values
 /// match the native kind. Shallow reads acquire owners before configuration.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_typed_dict_config(map: *const Object, kind: usize) {
+pub unsafe extern "C" fn imre_log_typed_dict_config(map: *const Object, kind: Word) {
     // SAFETY: the compiler supplies the scalar kind as a tagged small integer.
     let pairs = unsafe {
         let kind = Int::borrow(kind).as_small().unwrap();
@@ -613,7 +617,7 @@ pub unsafe extern "C" fn imre_log_file_config(
     path: *const Str,
     _defaults: u8,
     disable: bool,
-    encoding: usize,
+    encoding: Word,
 ) {
     // SAFETY: nonzero encoding is the exact string payload of the optional word.
     let (path, encoding) = unsafe { (&*path, (encoding as *const Str).as_ref()) };

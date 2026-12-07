@@ -21,7 +21,7 @@ impl CountValue {
     pub(super) fn into_word(self) -> OwnedWord {
         let (word, kind) = match self {
             Self::Int(n) => (n.into_raw(), 2),
-            Self::Float(f) => (f.to_bits() as usize, 7),
+            Self::Float(f) => (f.to_bits() as crate::Word, 7),
         };
         // SAFETY: each numeric variant supplies its matching owned representation.
         unsafe { OwnedWord::from_owned(word, WordKind::new(kind)) }

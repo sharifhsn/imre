@@ -1,4 +1,5 @@
 //! Fixed string patterns and immutable snapshots of participating capture spans.
+use crate::Word;
 
 use crate::StrOwner;
 mod captures;
@@ -317,6 +318,8 @@ pub(super) struct Match<T = StrOwner> {
 }
 
 // Directly storing short capture snapshots must fit an existing Object payload.
+// With 32-bit pointers the inline spans outweigh the iterator's fields.
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Match>() <= size_of::<super::mappings::MappingIterator>());
 
 pub(super) enum Spans {
@@ -421,9 +424,9 @@ fn handle(storage: Storage) -> *const Object {
 /// # Safety
 /// The static buffer must encode one complete checked LiteralPattern.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_regex_literal(data: *const u8, len: usize) -> *const Object {
+pub unsafe extern "C" fn imre_regex_literal(data: *const u8, len: Word) -> *const Object {
     // SAFETY: the compiler emits initialized static bytes of this length.
-    let data = unsafe { std::slice::from_raw_parts(data, len) };
+    let data = unsafe { std::slice::from_raw_parts(data, crate::word_to_usize(len)) };
     let literal = LiteralPattern::decode(data).expect("validated fixed regex literal");
     handle(Storage::RegexPattern(Box::new(Pattern::from_literal(
         literal,
@@ -524,7 +527,7 @@ fn collect_byte_fields(
         };
         parts
             .values
-            .push(crate::BytesOwner::into_raw(bytes) as usize);
+            .push(crate::to_word(crate::BytesOwner::into_raw(bytes) as usize));
     })
 }
 
@@ -620,9 +623,9 @@ fn collect_rows(
         for (index, span) in spans.drain(..).enumerate() {
             // SAFETY: every compulsory capture fills one distinct field of the
             // descriptor's string or bytes kind before publishing the tuple.
-            unsafe { row.add(index).write(field(span)) };
+            unsafe { row.add(index).write(crate::to_word(field(span))) };
         }
-        rows.values.push(row as usize);
+        rows.values.push(crate::to_word(row as usize));
     }
     crate::ObjectOwner::into_raw(rows.into_object())
 }
@@ -636,12 +639,17 @@ fn collect_rows(
 pub unsafe extern "C" fn imre_regex_collect_rows(
     value: *const std::ffi::c_void,
     program: *const u8,
-    len: usize,
+    len: Word,
     layout: *const super::records::RecordDescriptor,
     bytes: u32,
 ) -> *const Object {
     // SAFETY: these pointers and lengths come from immutable compiler metadata.
-    let (program, layout) = unsafe { (std::slice::from_raw_parts(program, len), &*layout) };
+    let (program, layout) = unsafe {
+        (
+            std::slice::from_raw_parts(program, crate::word_to_usize(len)),
+            &*layout,
+        )
+    };
     if bytes != 0 {
         // SAFETY: the bytes flag identifies a rooted bytes owner.
         let source =
@@ -705,11 +713,11 @@ fn literal_ranges<'a>(
 pub unsafe extern "C" fn imre_regex_collect_literals(
     value: *const std::ffi::c_void,
     program: *const u8,
-    len: usize,
+    len: Word,
     flags: u32,
 ) -> *const Object {
     // SAFETY: the compiler supplies the matching constant address and length.
-    let program = unsafe { std::slice::from_raw_parts(program, len) };
+    let program = unsafe { std::slice::from_raw_parts(program, crate::word_to_usize(len)) };
     let split = flags & 1 != 0;
     if flags & 2 != 0 {
         // SAFETY: the bytes flag identifies a rooted bytes owner.
@@ -740,14 +748,14 @@ pub unsafe extern "C" fn imre_regex_collect_literals(
 pub unsafe extern "C" fn imre_regex_collect_unicode_runs(
     value: *const Str,
     class: *const u8,
-    len: usize,
+    len: Word,
     split: u32,
 ) -> *const Object {
     // SAFETY: the caller owns the subject and the compiler supplies the program length.
     let (source, class) = unsafe {
         (
             std::mem::ManuallyDrop::new(StrOwner::from_raw(value)),
-            std::slice::from_raw_parts(class, len),
+            std::slice::from_raw_parts(class, crate::word_to_usize(len)),
         )
     };
     let (members, ranges) = class.split_at(256);
@@ -797,7 +805,7 @@ pub unsafe extern "C" fn imre_regex_spelling(pattern: *const Object) -> *const c
 /// # Safety
 /// The caller roots a compiled text or bytes pattern.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_regex_flags(pattern: *const Object) -> usize {
+pub unsafe extern "C" fn imre_regex_flags(pattern: *const Object) -> Word {
     // SAFETY: reading immutable flags cannot reenter the borrowed pattern.
     unsafe {
         object(pattern).0.with(|storage| {
@@ -885,19 +893,21 @@ pub unsafe extern "C" fn imre_regex_sub(
     pattern: *const Object,
     text: *const Str,
     template: *const u8,
-    len: usize,
+    len: Word,
 ) -> *const Str {
     // SAFETY: the static template is initialized even for an empty replacement;
     // neither the matching engine nor substitution can reenter the pattern.
     unsafe {
-        let template = std::slice::from_raw_parts(template, len);
+        let template = std::slice::from_raw_parts(template, crate::word_to_usize(len));
         object(pattern).0.with_mut(|storage| {
             let Storage::RegexPattern(compiled) = storage else {
                 unreachable!()
             };
             match compiled.substitute(&*text, template) {
                 Ok(Some(output)) => StrOwner::into_raw(StrOwner::new(Str::from(output))),
-                Ok(None) => StrOwner::into_raw(crate::StrOwner::acquire_word(text as usize)),
+                Ok(None) => {
+                    StrOwner::into_raw(crate::StrOwner::acquire_word(crate::to_word(text as usize)))
+                }
                 Err(_) => {
                     super::exceptions::sequence_allocation_failed();
                     ptr::null()
@@ -951,7 +961,7 @@ pub unsafe extern "C" fn imre_regex_execute(
                 return Ok(ptr::null());
             }
             let spans = compiled.visible_spans::<false>(input.len(), 0);
-            let pattern = crate::ObjectOwner::acquire_word(pattern as usize);
+            let pattern = crate::ObjectOwner::acquire_word(crate::to_word(pattern as usize));
             Ok(handle(if bytes {
                 Storage::RegexBytesMatch(Match {
                     pattern,
@@ -961,7 +971,7 @@ pub unsafe extern "C" fn imre_regex_execute(
             } else {
                 Storage::RegexMatch(Match {
                     pattern,
-                    text: StrOwner::acquire_word(subject as usize),
+                    text: StrOwner::acquire_word(crate::to_word(subject as usize)),
                     spans,
                 })
             }))
@@ -1023,7 +1033,10 @@ impl FindIter {
                 }));
                 // SAFETY: the match transfers one object owner to the shared cursor ABI.
                 Some((
-                    super::OwnedWord::from_owned(found as usize, super::words::WordKind::new(5)),
+                    super::OwnedWord::from_owned(
+                        crate::to_word(found as usize),
+                        super::words::WordKind::new(5),
+                    ),
                     None,
                 ))
             })
@@ -1066,9 +1079,9 @@ pub unsafe extern "C" fn imre_regex_finditer_positions(
 unsafe fn retained_cursor(pattern: *const Object, text: *const Str) -> FindIter {
     FindIter {
         // SAFETY: each input remains rooted while the cursor acquires its owner.
-        pattern: unsafe { crate::ObjectOwner::acquire_word(pattern as usize) },
+        pattern: unsafe { crate::ObjectOwner::acquire_word(crate::to_word(pattern as usize)) },
         // SAFETY: the original text is live through this acquisition.
-        text: unsafe { crate::StrOwner::acquire_word(text as usize) },
+        text: unsafe { crate::StrOwner::acquire_word(crate::to_word(text as usize)) },
         offset: NonMaxUsize::new(0),
     }
 }
@@ -1144,12 +1157,12 @@ impl<T: Subject> Match<T> {
         span.map_or(0, |(start, end)| self.text.owned_slice(start, end))
     }
 
-    unsafe fn group(&self, selector: usize, named: u32) -> Result<*const c_void, Error> {
+    unsafe fn group(&self, selector: Word, named: u32) -> Result<*const c_void, Error> {
         // SAFETY: the caller roots the match and selector.
         Ok(self.substring(unsafe { self.span(selector, named) }?) as *const c_void)
     }
 
-    unsafe fn bound(&self, selector: usize, named: u32, end: u32) -> Result<usize, Error> {
+    unsafe fn bound(&self, selector: Word, named: u32, end: u32) -> Result<Word, Error> {
         // SAFETY: the caller roots the match and selector.
         Ok(match unsafe { self.span(selector, named)? } {
             Some((a, b)) => {
@@ -1162,7 +1175,7 @@ impl<T: Subject> Match<T> {
 
     /// Distinguishes an unknown selector (IndexError) from a nonparticipating group.
     #[inline(always)] // Keep the scalar span in the calling group or bound operation.
-    unsafe fn span(&self, selector: usize, named: u32) -> Result<Option<(usize, usize)>, Error> {
+    unsafe fn span(&self, selector: Word, named: u32) -> Result<Option<(usize, usize)>, Error> {
         let index = if named == 0 {
             // SAFETY: the ABI roots an integer selector's canonical word. Every
             // in-range group index is a small integer, so a boxed integer misses.
@@ -1173,7 +1186,7 @@ impl<T: Subject> Match<T> {
             // SAFETY: named selectors root a string. The match owns the pattern,
             // distinct from its own object, and read access cannot call user code.
             unsafe {
-                let name = (&*(selector as *const Str)).as_str();
+                let name = (&*(selector as usize as *const Str)).as_str();
                 self.pattern.0.with(|storage| {
                     let Storage::RegexPattern(pattern) = storage else {
                         unreachable!()
@@ -1202,7 +1215,7 @@ impl<T: Subject> Match<T> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_regex_group(
     value: *const Object,
-    selector: usize,
+    selector: Word,
     named: u32,
 ) -> *const c_void {
     // SAFETY: the match and selector remain rooted; no borrowed slice escapes.
@@ -1247,11 +1260,11 @@ impl<T: Subject> Match<T> {
                     unreachable!()
                 };
                 for (index, name) in &pattern.named_groups {
-                    let key = StrOwner::into_raw(StrOwner::clone(name)) as usize;
+                    let key = crate::to_word(StrOwner::into_raw(StrOwner::clone(name)) as usize);
                     let capture = self.substring(self.spans.get(*index).unwrap());
                     entries.insert_unique(
                         OwnedWord::from_owned(key, key_kind),
-                        OwnedWord::from_owned(capture, value_kind),
+                        OwnedWord::from_owned(crate::to_word(capture), value_kind),
                     )?;
                 }
                 Ok(handle(Storage::Dictionary(
@@ -1269,7 +1282,7 @@ impl<T: Subject> Match<T> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_regex_present(
     value: *const Object,
-    selector: usize,
+    selector: Word,
     named: u32,
 ) -> u32 {
     // SAFETY: the match and selector are rooted throughout this read.
@@ -1293,10 +1306,10 @@ pub unsafe extern "C" fn imre_regex_present(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_regex_bound(
     value: *const Object,
-    selector: usize,
+    selector: Word,
     named: u32,
     end: u32,
-) -> usize {
+) -> Word {
     // SAFETY: the caller roots both handles. Every regex span is a UTF-8 boundary.
     let result = unsafe {
         object(value).0.with(|storage| match storage {

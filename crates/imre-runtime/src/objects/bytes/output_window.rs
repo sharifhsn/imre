@@ -1,4 +1,5 @@
 //! Bounded writable spans for private byte outputs selected by the native emitter.
+use crate::Word;
 
 use super::{ByteOutput, Bytes, Object, Storage, imre_byte_output_finish};
 use crate::objects;
@@ -50,10 +51,10 @@ impl ByteOutput {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_byte_output_reserve_window(
     output: *const Object,
-    start: usize,
-    stop: usize,
-    step: usize,
-    per_iteration: usize,
+    start: Word,
+    stop: Word,
+    step: Word,
+    per_iteration: Word,
     cursor: *mut ByteOutputCursor,
 ) {
     if output.is_null() {
@@ -63,7 +64,9 @@ pub unsafe extern "C" fn imre_byte_output_reserve_window(
     let Some(trips) = (unsafe { crate::small_range_trips(start, stop, step) }) else {
         return;
     };
-    let capacity = trips.saturating_mul(per_iteration).min(256);
+    let capacity = trips
+        .saturating_mul(crate::word_to_usize(per_iteration))
+        .min(256);
     // SAFETY: only generated code accesses this private output and cursor.
     unsafe {
         objects::object(output).0.with_mut(|storage| {
@@ -85,9 +88,9 @@ pub unsafe extern "C" fn imre_byte_output_reserve_window(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_byte_output_grow_window(
     output: *const Object,
-    first: usize,
-    second: usize,
-    count: usize,
+    first: Word,
+    second: Word,
+    count: Word,
     cursor: *mut ByteOutputCursor,
 ) -> i32 {
     // SAFETY: the caller owns this buffer and every initialized cursor slot.

@@ -25,9 +25,9 @@ fn prefix_handles_mismatches_in_every_word_and_tail_byte() {
 fn words(rows: &[String]) -> Words {
     let mut result = Words::new(3);
     for row in rows {
-        result
-            .values
-            .push(StrOwner::into_raw(StrOwner::new(Str::new(row))) as usize);
+        result.values.push(crate::to_word(
+            StrOwner::into_raw(StrOwner::new(Str::new(row))) as usize,
+        ));
     }
     result.update_header();
     result

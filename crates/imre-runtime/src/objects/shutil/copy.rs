@@ -1,11 +1,12 @@
 //! Copy file contents without copying permissions or truncating an alias of the source.
+use crate::Word;
 
 use crate::StrOwner;
+use crate::os_unix::ffi::{OsStrExt, OsStringExt};
+use crate::os_unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
-use crate::os_unix::ffi::{OsStrExt, OsStringExt};
-use crate::os_unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::path::Path;
 
 use super::super::exceptions::{Error, Filename, Kind, finish, push_string_repr};
@@ -26,7 +27,9 @@ impl Name {
         // SAFETY: the compiler supplies the tag for the exact live allocation.
         unsafe {
             match tag {
-                0 => Self::Text(crate::StrOwner::acquire_word(value as usize)),
+                0 => Self::Text(crate::StrOwner::acquire_word(crate::to_word(
+                    value as usize,
+                ))),
                 1 => Self::Bytes(crate::acquire_bytes(value as usize)),
                 2 => Self::Path(StrOwner::from_raw(paths::imre_path_text(value.cast()))),
                 _ => unreachable!(),
@@ -255,7 +258,7 @@ pub unsafe extern "C" fn imre_shutil_copy(
     dst: *const (),
     dst_tag: u32,
     follow: u32,
-) -> usize {
+) -> Word {
     // SAFETY: both handle tags describe their exact, live compiler operands.
     let result = unsafe {
         run(
@@ -273,19 +276,24 @@ pub unsafe extern "C" fn imre_shutil_copy(
             if let Some(joined) = joined {
                 let value = joined.into_os_string();
                 return Ok(if dst_tag == 1 {
-                    crate::BytesOwner::into_raw(crate::BytesOwner::new(value.into_vec())) as usize
+                    crate::to_word(crate::BytesOwner::into_raw(crate::BytesOwner::new(
+                        value.into_vec(),
+                    )) as usize)
                 } else {
-                    StrOwner::into_raw(StrOwner::new(super::super::paths::path_utf8(value)?))
-                        as usize
+                    crate::to_word(StrOwner::into_raw(StrOwner::new(
+                        super::super::paths::path_utf8(value)?,
+                    )) as usize)
                 });
             }
             // SAFETY: return exactly one new reference of the original destination's type.
-            Ok(unsafe { retain_handle(dst, dst_tag) }
-                | if matches!(op, 4 | 5) && dst_tag == 2 {
-                    6
-                } else {
-                    0
-                })
+            Ok(crate::to_word(
+                unsafe { retain_handle(dst, dst_tag) }
+                    | if matches!(op, 4 | 5) && dst_tag == 2 {
+                        6
+                    } else {
+                        0
+                    },
+            ))
         }),
         0,
     )

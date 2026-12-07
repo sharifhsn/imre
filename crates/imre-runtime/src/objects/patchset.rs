@@ -1,6 +1,7 @@
 //! The read-only unidiff surface. Most hunk bodies are a single byte range in
 //! the original string; blank context lines and newline markers can require
 //! normalization. Parsed files and hunks retain their storage independently.
+use crate::Word;
 
 use super::{Error, Int, Kind, Object, Storage, StorageCell, Str, Words, finish, object};
 use crate::{ObjectOwner, StrOwner};
@@ -168,7 +169,7 @@ fn sequence(items: impl Iterator<Item = ObjectOwner>) -> ObjectOwner {
     let mut words = Words::new(5);
     words
         .values
-        .extend(items.map(|item| ObjectOwner::into_raw(item) as usize));
+        .extend(items.map(|item| crate::to_word(ObjectOwner::into_raw(item) as usize)));
     words.into_object()
 }
 
@@ -508,7 +509,7 @@ fn parse(input: &StrOwner) -> Result<PatchSet, Error> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_patch_parse(text: *const Str) -> *const Object {
     // SAFETY: the caller roots this exact immutable string throughout acquisition.
-    let input = unsafe { StrOwner::acquire_word(text as usize) };
+    let input = unsafe { StrOwner::acquire_word(crate::to_word(text as usize)) };
     finish(
         parse(&input).map(|set| ObjectOwner::into_raw(boxed(Storage::PatchSet(set)))),
         ptr::null(),
@@ -540,7 +541,7 @@ projection!(imre_patch_files, PatchSet, *const Object, |set| {
 projection!(imre_patch_modified_files, PatchSet, *const Object, |set| {
     ObjectOwner::into_raw(sequence(set.modified.iter().cloned()))
 });
-projection!(imre_patch_modified_count, PatchSet, usize, |set| {
+projection!(imre_patch_modified_count, PatchSet, Word, |set| {
     Int::from_usize(set.modified.len()).into_raw()
 });
 projection!(imre_patch_hunks, PatchedFile, *const Object, |file| {
@@ -549,7 +550,7 @@ projection!(imre_patch_hunks, PatchedFile, *const Object, |file| {
 projection!(imre_patch_path, PatchedFile, *const Str, |file| {
     StrOwner::into_raw(file.path.clone())
 });
-projection!(imre_patch_source_start, Hunk, usize, |hunk| hunk
+projection!(imre_patch_source_start, Hunk, Word, |hunk| hunk
     .source_start
     .clone()
     .into_raw());
@@ -560,7 +561,7 @@ projection!(imre_patch_hunk_text, Hunk, *const Str, |hunk| {
 /// # Safety
 /// The caller roots one of the three sealed list subclasses.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_patch_len(node: *const Object) -> usize {
+pub unsafe extern "C" fn imre_patch_len(node: *const Object) -> Word {
     // SAFETY: the rooted node owns any inspected immutable sequence for this read.
     let len = unsafe {
         object(node).0.with(|storage| match storage {

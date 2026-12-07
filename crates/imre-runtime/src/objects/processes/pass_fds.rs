@@ -1,4 +1,5 @@
 //! Copy caller-supplied descriptors before fork; change flags only in the child.
+use crate::Word;
 
 use super::*;
 use crate::objects::records::descriptor;
@@ -31,7 +32,7 @@ pub(super) unsafe fn nonempty(word: usize, kind: u32) -> bool {
                 Storage::Set(set) => set.integers().next().is_some(),
                 _ => fail("SystemError", "unexpected pass_fds collection"),
             }),
-            6 => descriptor(word as *const usize).length != 0,
+            6 => descriptor(word as *const Word).length != 0,
             _ => fail("SystemError", "unexpected pass_fds representation"),
         }
     }
@@ -40,7 +41,7 @@ pub(super) unsafe fn nonempty(word: usize, kind: u32) -> bool {
 /// # Safety
 /// The native list, set, tuple or None and its elements must be rooted.
 pub(super) unsafe fn copy(word: usize, kind: u32) -> Result<Vec<RawFd>> {
-    unsafe fn scalar(fds: &mut Vec<RawFd>, word: usize, kind: WordKind) -> Result<()> {
+    unsafe fn scalar(fds: &mut Vec<RawFd>, word: Word, kind: WordKind) -> Result<()> {
         if kind.raw() == 1 {
             push(fds, &Int::small(i64::from(word != 0)).unwrap())
         } else {
@@ -66,7 +67,7 @@ pub(super) unsafe fn copy(word: usize, kind: u32) -> Result<Vec<RawFd>> {
                 _ => fail("SystemError", "unexpected pass_fds collection"),
             })?,
             6 => {
-                let tuple = word as *const usize;
+                let tuple = word as *const Word;
                 let layout = descriptor(tuple);
                 for i in 0..layout.length {
                     let kind = WordKind::new(*layout.kinds.add(i));

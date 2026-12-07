@@ -3,10 +3,10 @@ use super::super::Object;
 use super::super::exceptions::Result;
 use super::super::files::errno_with_filenames;
 use super::syscall_path;
+use crate::os_unix::ffi::OsStringExt;
 use rustix::fs::{CWD, readlinkat_raw, symlinkat};
 use std::ffi::{CStr, OsString};
 use std::io;
-use crate::os_unix::ffi::OsStringExt;
 
 /// Read the stored target without following the link.
 ///

@@ -5,6 +5,12 @@
 //! import module (see `wasm/fiber/README.md`): an i64-valued ABI that is
 //! backed either by the stack-switching proposal or by binaryen Asyncify.
 //!
+//! Each wasm coroutine owns a `STACK_SIZE` region. It holds the shadow stack
+//! for the address-taken locals that C and Rust keep in linear memory (the
+//! import module switches `__stack_pointer` to it, so the program must export
+//! that global) and, under Asyncify, the fiber's state and save area. There is
+//! no guard page: overflowing it corrupts the heap below.
+//!
 //! Only the API the runtime uses is provided: `Coroutine::new`, `resume`,
 //! `Yielder::suspend` and `CoroutineResult`. One difference: dropping an
 //! unfinished wasm coroutine discards its stack without running destructors
@@ -21,10 +27,18 @@ pub(crate) use wasm::{Coroutine, CoroutineResult, Yielder};
 mod wasm {
     use std::cell::Cell;
 
+    /// Region per coroutine; corosensei's native default stack is 1 MiB.
+    /// Untouched pages cost no host memory under wasmtime.
+    const STACK_SIZE: usize = 256 * 1024;
+
+    /// The wasm C ABI keeps the stack pointer 16-byte aligned.
+    #[repr(C, align(16))]
+    struct StackUnit([u8; 16]);
+
     #[link(wasm_import_module = "imre_fiber")]
     unsafe extern "C" {
         #[link_name = "new"]
-        fn fiber_new(arg: i64) -> i32;
+        fn fiber_new(arg: i64, stack: i64, size: i64) -> i32;
         #[link_name = "resume"]
         fn fiber_resume(id: i32, value: i64) -> i64;
         #[link_name = "done"]
@@ -79,6 +93,8 @@ mod wasm {
         id: i32,
         finished: bool,
         slots: Box<Slots<Input, Yield, Return>>,
+        /// Only owned here; the import module addresses it through its top.
+        _stack: Box<[StackUnit]>,
     }
 
     impl<Input: 'static, Yield: 'static, Return: 'static> Coroutine<Input, Yield, Return> {
@@ -103,12 +119,19 @@ mod wasm {
                 slots.returned.set(Some(body(&yielder, first)));
             });
             let arg = Box::into_raw(Box::new(start)) as usize as i64;
-            // SAFETY: the entry point takes ownership of `arg` on first resume.
-            let id = unsafe { fiber_new(arg) };
+            let units = STACK_SIZE / size_of::<StackUnit>();
+            // SAFETY: all-zero bytes are a valid StackUnit. A zeroed allocation
+            // can reuse fresh pages instead of writing the whole region.
+            let stack = unsafe { Box::<[StackUnit]>::new_zeroed_slice(units).assume_init() };
+            let base = stack.as_ptr() as usize as i64;
+            // SAFETY: the entry point takes ownership of `arg` on first resume;
+            // `stack` outlives the fiber, which is dropped before it.
+            let id = unsafe { fiber_new(arg, base, STACK_SIZE as i64) };
             Self {
                 id,
                 finished: false,
                 slots,
+                _stack: stack,
             }
         }
 

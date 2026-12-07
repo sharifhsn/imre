@@ -1,5 +1,6 @@
 //! Mutable TOML/JSON views reuse native ordered dictionaries and list storage.
 //! A subscript or shallow spread retains the same nested container owner.
+use crate::Word;
 
 use crate::StrOwner;
 use ::toml::de::{DeTable, DeValue};
@@ -27,8 +28,8 @@ impl Value {
     pub(in crate::objects) fn object(self) -> crate::ObjectOwner {
         crate::ObjectOwner::new(Object(StorageCell::new(Storage::Document(self))))
     }
-    fn word(self) -> usize {
-        crate::ObjectOwner::into_raw(self.object()) as usize
+    fn word(self) -> Word {
+        crate::ObjectOwner::into_raw(self.object()) as usize as Word
     }
     fn array(
         values: impl ExactSizeIterator<Item = Result<crate::ObjectOwner, Error>>,
@@ -41,7 +42,7 @@ impl Value {
         for value in values {
             storage
                 .values
-                .push(crate::ObjectOwner::into_raw(value?) as usize);
+                .push(crate::to_word(crate::ObjectOwner::into_raw(value?) as usize));
         }
         Ok(Self::Array(storage.into_object()))
     }
@@ -56,8 +57,8 @@ impl Value {
             unsafe {
                 dict_set(
                     crate::ObjectOwner::as_ptr(&dict),
-                    StrOwner::as_ptr(&key) as usize,
-                    crate::ObjectOwner::as_ptr(&value) as usize,
+                    crate::to_word(StrOwner::as_ptr(&key) as usize),
+                    crate::to_word(crate::ObjectOwner::as_ptr(&value) as usize),
                 )?
             };
         }
@@ -363,13 +364,13 @@ impl Value {
 /// # Safety
 /// The compiler pairs each opcode with three rooted words in its exact representations.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_document(op: u32, a: usize, b: usize, c: usize) -> usize {
+pub unsafe extern "C" fn imre_document(op: u32, a: Word, b: Word, c: Word) -> Word {
     // SAFETY: the opcode determines the concrete ABI types for raw inputs.
     let run = || unsafe {
-        let object = |word: usize| object(word as *const Object);
+        let object = |word: Word| object(word as *const Object);
         let doc = |word| Value::read(object(word));
         let str_ = |word| &*(word as *const Str);
-        let ptr = |v: crate::ObjectOwner| crate::ObjectOwner::into_raw(v) as usize;
+        let ptr = |v: crate::ObjectOwner| crate::ObjectOwner::into_raw(v) as usize as Word;
         Ok(match op {
             0 => Value::Null.word(),
             1 => Value::table(std::iter::empty())?.word(),
@@ -392,7 +393,7 @@ pub unsafe extern "C" fn imre_document(op: u32, a: usize, b: usize, c: usize) ->
                 let Value::String(s) = doc(a) else {
                     return Err(Error::new(Kind::TypeError, "expected a document string"));
                 };
-                StrOwner::into_raw(s) as usize
+                StrOwner::into_raw(s) as usize as Word
             }
             13 | 14 => {
                 if op == 13 {
@@ -402,18 +403,18 @@ pub unsafe extern "C" fn imre_document(op: u32, a: usize, b: usize, c: usize) ->
                 }
                 ptr(crate::ObjectOwner::acquire_word(a))
             }
-            15 => usize::from(matches!(doc(a), Value::Null)),
-            16 => usize::from(matches!(doc(a), Value::Table(_))),
-            17 => usize::from(matches!(doc(a), Value::Array(_))),
-            18 => usize::from(matches!(doc(a), Value::String(_))),
+            15 => Word::from(matches!(doc(a), Value::Null)),
+            16 => Word::from(matches!(doc(a), Value::Table(_))),
+            17 => Word::from(matches!(doc(a), Value::Array(_))),
+            18 => Word::from(matches!(doc(a), Value::String(_))),
             19 => {
                 let mut repr = String::new();
                 doc(a)
                     .view()?
                     .try_write_repr(&mut crate::objects::values::ReprWriter(&mut repr))?;
-                crate::checked_owned_str(Str::from(repr))? as usize
+                crate::checked_owned_str(Str::from(repr))? as usize as Word
             }
-            20 => usize::from(doc(a).truth()),
+            20 => Word::from(doc(a).truth()),
             21 => {
                 let parsed = DeTable::parse(str_(a))
                     .map_err(|e| Error::new(Kind::TomlDecodeError, e.to_string()))?;
@@ -433,7 +434,7 @@ pub unsafe extern "C" fn imre_document(op: u32, a: usize, b: usize, c: usize) ->
                 if op == 22 {
                     StrOwner::into_raw(
                         StrOwner::try_new(Str::from(text)).map_err(|_| Error::allocation())?,
-                    ) as usize
+                    ) as usize as Word
                 } else {
                     0
                 }
@@ -444,8 +445,8 @@ pub unsafe extern "C" fn imre_document(op: u32, a: usize, b: usize, c: usize) ->
                 for (key, val) in Value::items(&source) {
                     dict_set(
                         crate::ObjectOwner::as_ptr(&target),
-                        StrOwner::as_ptr(&key) as usize,
-                        crate::ObjectOwner::as_ptr(&val) as usize,
+                        crate::to_word(StrOwner::as_ptr(&key) as usize),
+                        crate::to_word(crate::ObjectOwner::as_ptr(&val) as usize),
                     )?;
                 }
                 ptr(crate::ObjectOwner::acquire_word(a))
@@ -470,7 +471,7 @@ pub unsafe extern "C" fn imre_document(op: u32, a: usize, b: usize, c: usize) ->
                     let words = s.concrete_sequence_mut();
                     let new = values
                         .into_iter()
-                        .map(|v| crate::ObjectOwner::into_raw(v) as usize)
+                        .map(|v| crate::ObjectOwner::into_raw(v) as usize as Word)
                         .collect();
                     let old = std::mem::replace(&mut words.values, new);
                     words.update_header();
@@ -495,7 +496,7 @@ pub unsafe extern "C" fn imre_document(op: u32, a: usize, b: usize, c: usize) ->
                     .map(|s| Ok((s, Value::Null.object()))),
             )?
             .word(),
-            29 => doc(a).view()?.into_handle() as usize,
+            29 => doc(a).view()?.into_handle() as usize as Word,
             _ => unreachable!("valid document opcode"),
         })
     };
@@ -514,10 +515,10 @@ mod tests {
             let mut parent = Words::new(5);
             parent
                 .values
-                .push(crate::ObjectOwner::into_raw(child.clone()) as usize);
+                .push(crate::ObjectOwner::into_raw(child.clone()) as usize as Word);
             parent
                 .values
-                .push(crate::ObjectOwner::into_raw(child) as usize);
+                .push(crate::ObjectOwner::into_raw(child) as usize as Word);
             owners.push(parent.into_object());
         }
         let root = Value::Array(owners.last().unwrap().clone());

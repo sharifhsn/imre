@@ -1,6 +1,7 @@
 //! SimpleNamespace owns a real insertion-ordered Python dictionary. Exposing
 //! __dict__ returns that same object, which can outlive or mutate its namespace.
 use super::{Error, Kind, Object, Storage, StorageCell, Str, mappings, object};
+use crate::Word;
 
 unsafe fn dictionary(namespace: *const Object) -> crate::ObjectOwner {
     // SAFETY: the ABI requires a rooted namespace; clone its owner before leaving storage.
@@ -27,7 +28,7 @@ fn absent(key: &Str) -> Error {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_namespace_wrap(dict: *const Object) -> *const Object {
     // SAFETY: the wrapper acquires a separate owner, as required by the ABI.
-    let dict = unsafe { crate::ObjectOwner::acquire_word(dict as usize) };
+    let dict = unsafe { crate::ObjectOwner::acquire_word(crate::to_word(dict as usize)) };
     crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
         Storage::SimpleNamespace(dict),
     ))))
@@ -44,12 +45,12 @@ pub unsafe extern "C" fn imre_namespace_dict(namespace: *const Object) -> *const
 /// # Safety
 /// Both inputs have their exact live types; a successful read transfers the value owner.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_namespace_get(namespace: *const Object, key: *const Str) -> usize {
+pub unsafe extern "C" fn imre_namespace_get(namespace: *const Object, key: *const Str) -> Word {
     // SAFETY: the dictionary clone and caller's string root the complete lookup.
     let value = unsafe {
         mappings::lookup(
             crate::ObjectOwner::as_ptr(&dictionary(namespace)),
-            key as usize,
+            crate::to_word(key as usize),
         )
     };
     match value {
@@ -67,8 +68,8 @@ pub unsafe extern "C" fn imre_namespace_delete(namespace: *const Object, key: *c
     unsafe {
         let dict = dictionary(namespace);
         let ptr = crate::ObjectOwner::as_ptr(&dict);
-        if mappings::lookup(ptr, key as usize).is_some() {
-            mappings::imre_dict_delete(ptr, key as usize);
+        if mappings::lookup(ptr, crate::to_word(key as usize)).is_some() {
+            mappings::imre_dict_delete(ptr, crate::to_word(key as usize));
         } else {
             absent(&*key).raise();
         }

@@ -1,5 +1,6 @@
 //! Native parsing for a fixed declaration of long options. Parsing checks all
 //! input before constructing the compiler-described, owned namespace record.
+use crate::Word as AbiWord;
 
 use crate::StrOwner;
 use std::borrow::Cow;
@@ -773,7 +774,7 @@ pub unsafe extern "C" fn imre_argparse_parse(
     description: *const Str,
     argv: *const Object,
     process_argv: bool,
-) -> *mut usize {
+) -> *mut AbiWord {
     // SAFETY: these immutable inputs remain rooted during parsing and construction.
     let (schema, description, argv) = unsafe { (&*schema, &*description, &*argv) };
     let parser = match Parser::from_schema(schema) {
@@ -860,7 +861,9 @@ pub unsafe extern "C" fn imre_argparse_parse(
                 Ok(text) => text,
                 Err(error) => return error.returning(std::ptr::null_mut()),
             };
-            extras.values.push(StrOwner::into_raw(text) as usize);
+            extras
+                .values
+                .push(crate::to_word(StrOwner::into_raw(text) as usize));
         }
     }
     // SAFETY: every slot receives exactly one owner of its declared kind. All
@@ -876,7 +879,7 @@ pub unsafe extern "C" fn imre_argparse_parse(
             let word = match field {
                 Word::Option(option, values) => option.word(values),
                 Word::Command(value) => value.map_or(Ok(0), |name| {
-                    owned_text(name).map(|text| StrOwner::into_raw(text) as usize)
+                    owned_text(name).map(|text| crate::to_word(StrOwner::into_raw(text) as usize))
                 }),
             };
             let word = match word {
@@ -897,7 +900,7 @@ pub unsafe extern "C" fn imre_argparse_parse(
             return result;
         }
         let pair = imre_record_new(pair_layout);
-        pair.cast::<*mut usize>().write(result);
+        pair.cast::<*mut AbiWord>().write(result);
         pair.add(1)
             .cast::<*const Object>()
             .write(crate::ObjectOwner::into_raw(extras.into_object()));

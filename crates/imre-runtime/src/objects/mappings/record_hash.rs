@@ -1,17 +1,18 @@
 //! Prepare pure custom hashes before borrowing or changing a native hash table.
+use crate::Word;
 
 use super::*;
 use crate::objects::records::descriptor;
 
-fn integer(hash: usize) -> usize {
-    let hash = hash as isize as i64;
+fn integer(hash: Word) -> Word {
+    let hash = hash as i64;
     Int::small(hash)
         .unwrap_or_else(|| Int::new(hash.into()))
         .into_raw()
 }
 
-fn try_integer(hash: usize) -> Result<usize, Error> {
-    Int::try_from_i64(hash as isize as i64)
+fn try_integer(hash: Word) -> Result<Word, Error> {
+    Int::try_from_i64(hash as i64)
         .map(Int::into_raw)
         .map_err(|_| Error::allocation())
 }
@@ -19,22 +20,22 @@ fn try_integer(hash: usize) -> Result<usize, Error> {
 /// # Safety
 /// The caller roots one immutable native string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_string_hash(value: *const Str) -> usize {
+pub unsafe extern "C" fn imre_string_hash(value: *const Str) -> Word {
     // SAFETY: the caller keeps the string alive for the complete read.
-    integer(crate::python_hash::text(unsafe { &*value }) as usize)
+    integer(crate::python_hash::text(unsafe { &*value }) as Word)
 }
 
 /// # Safety
 /// The caller roots one immutable native bytes object.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_bytes_hash(value: *const Bytes) -> usize {
+pub unsafe extern "C" fn imre_bytes_hash(value: *const Bytes) -> Word {
     // SAFETY: the caller keeps the bytes alive for the complete read.
-    integer(crate::python_hash::bytes(unsafe { &*value }) as usize)
+    integer(crate::python_hash::bytes(unsafe { &*value }) as Word)
 }
 
 /// # Safety
 /// The record and all comparison fields are initialized, rooted and immutable.
-unsafe fn prepare(record: *const usize) -> Result<(), Error> {
+unsafe fn prepare(record: *const Word) -> Result<(), Error> {
     // SAFETY: the root pins its static layout and all recursive field owners.
     let layout = unsafe { descriptor(record) };
     if layout.has_toml_hash() {
@@ -81,7 +82,7 @@ unsafe fn prepare(record: *const usize) -> Result<(), Error> {
             }?;
         }
         // SAFETY: only this single-threaded record runtime reads or writes the private word.
-        unsafe { cache.write((crate::python_hash::text(&text) as usize).wrapping_add(1)) };
+        unsafe { cache.write((crate::python_hash::text(&text) as Word).wrapping_add(1)) };
     } else {
         // SAFETY: the static descriptor or null outlives the rooted record.
         let semantics = unsafe { layout.semantics.as_ref() };
@@ -95,7 +96,7 @@ unsafe fn prepare(record: *const usize) -> Result<(), Error> {
                 if kind.raw() & !NULLABLE == 6 {
                     let child = kind.read_record_field(record.add(i));
                     if child != 0 {
-                        prepare(child as *const usize)?;
+                        prepare(child as *const Word)?;
                     }
                 }
             }
@@ -107,7 +108,7 @@ unsafe fn prepare(record: *const usize) -> Result<(), Error> {
 /// # Safety
 /// The caller roots the initialized, exact tuple or frozen record until return.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_prepare_record_key(record: *const usize) {
+pub unsafe extern "C" fn imre_prepare_record_key(record: *const Word) {
     // SAFETY: the compiler established the immutable key shape.
     crate::finish(unsafe { prepare(record) }, ());
 }
@@ -115,7 +116,7 @@ pub unsafe extern "C" fn imre_prepare_record_key(record: *const usize) {
 /// # Safety
 /// The caller roots an exact scalar struct or frozen dataclass with a validated TOML hash projection.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_projected_hash(record: *const usize) -> usize {
+pub unsafe extern "C" fn imre_projected_hash(record: *const Word) -> Word {
     // SAFETY: a value struct owns only initialized scalar words and static metadata.
     unsafe {
         let layout = descriptor(record);
@@ -131,7 +132,7 @@ pub unsafe extern "C" fn imre_projected_hash(record: *const usize) -> usize {
                 };
                 hash = (hash ^ key as u64).wrapping_mul(0x100000001b3);
             }
-            return crate::finish(try_integer((hash & i64::MAX as u64) as usize), 0);
+            return crate::finish(try_integer((hash & i64::MAX as u64) as Word), 0);
         }
     }
     // SAFETY: preparation initializes the extra word before the successful read.

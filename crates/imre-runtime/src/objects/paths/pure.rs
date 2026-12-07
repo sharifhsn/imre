@@ -443,7 +443,7 @@ impl PurePath {
             .try_reserve_exact(self.tail.len() + usize::from(anchor.is_some()))
             .map_err(|_| Error::allocation())?;
         for part in anchor.into_iter().chain(self.tail.iter().map(Str::as_str)) {
-            let value = StrOwner::into_raw(super::try_owned_string(part)?) as usize;
+            let value = crate::to_word(StrOwner::into_raw(super::try_owned_string(part)?) as usize);
             // SAFETY: the field takes the newly allocated string's single owned reference.
             fields.push(unsafe { OwnedWord::from_owned(value, WordKind::new(3)) });
         }

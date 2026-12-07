@@ -1,4 +1,5 @@
 //! Process-wide Python hashing for bytes and the native-width storage of Unicode strings.
+use crate::Word;
 
 use std::hash::Hasher;
 use std::sync::OnceLock;
@@ -84,7 +85,7 @@ pub(crate) fn integer_hash(value: &Int) -> i64 {
 /// # Safety
 /// The argument must be a live, rooted integer handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_hash(value: usize) -> usize {
+pub unsafe extern "C" fn imre_int_hash(value: Word) -> Word {
     // SAFETY: The caller keeps the integer alive through this borrow.
     let value = unsafe { Int::borrow(value) };
     Int::from(integer_hash(&value)).into_raw()
@@ -111,7 +112,7 @@ pub(crate) fn fraction_hash(numerator: &Int, denominator: &Int) -> Option<i64> {
 /// # Safety
 /// Both arguments are borrowed, live tagged integer handles.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_fraction_hash(numerator: usize, denominator: usize) -> usize {
+pub unsafe extern "C" fn imre_fraction_hash(numerator: Word, denominator: Word) -> Word {
     // SAFETY: The calling Fraction keeps both integer fields alive for this borrow.
     let (n, d) = unsafe { (Int::borrow(numerator), Int::borrow(denominator)) };
     let hash = fraction_hash(&n, &d).unwrap_or_else(|| {

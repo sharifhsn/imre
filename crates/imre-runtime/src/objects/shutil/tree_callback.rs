@@ -80,7 +80,7 @@ impl Callback {
         }
         if word != 0 {
             // SAFETY: copytree and move discard the independently owned return of copy_function.
-            drop(unsafe { OwnedWord::from_owned(word, WordKind::new(self.repr)) });
+            drop(unsafe { OwnedWord::from_owned(crate::to_word(word), WordKind::new(self.repr)) });
         }
         Ok(())
     }

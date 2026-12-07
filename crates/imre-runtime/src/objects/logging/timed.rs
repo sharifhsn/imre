@@ -1,8 +1,9 @@
 //! Calendar scheduling and retained file streams for TimedRotatingFileHandler.
 use crate::StrOwner;
+use crate::Word;
+use crate::os_unix::fs::MetadataExt;
 use std::fs;
 use std::mem::MaybeUninit;
-use crate::os_unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -320,9 +321,9 @@ impl Handler {
             .map_err(|_| Error::allocation())?;
         for path in files {
             let name = super::super::paths::path_utf8(path.into_os_string())?;
-            names
-                .values
-                .push(StrOwner::into_raw(StrOwner::new(name)) as usize);
+            names.values.push(crate::to_word(
+                StrOwner::into_raw(StrOwner::new(name)) as usize
+            ));
         }
         Ok(names.into_object())
     }
@@ -350,13 +351,13 @@ impl Storage {
 pub unsafe extern "C" fn imre_log_file_new(
     filename: *const Str,
     when: *const Str,
-    interval: usize,
-    count: usize,
-    _encoding: usize,
+    interval: Word,
+    count: Word,
+    _encoding: Word,
     delay: bool,
     utc: bool,
-    clock: usize,
-    _errors: usize,
+    clock: Word,
+    _errors: Word,
 ) -> *const Object {
     // SAFETY: the input is a live UTF-8 path; normalization transfers a string owner.
     let abs = unsafe { posixpath::imre_posix_normalize(filename.cast(), 0, 1) };
@@ -441,23 +442,27 @@ read!(imre_log_file_filename, *const Str, |h| StrOwner::into_raw(
 read!(imre_log_file_suffix, *const Str, |h| StrOwner::into_raw(
     StrOwner::new(Str::from(h.period.suffix()))
 ));
-read!(imre_log_file_count, usize, |h| h.backups.clone().into_raw());
-read!(imre_log_file_interval, usize, |h| h
+read!(imre_log_file_count, Word, |h| h.backups.clone().into_raw());
+read!(imre_log_file_interval, Word, |h| h
     .interval
     .clone()
     .into_raw());
-read!(imre_log_file_rollover_at, usize, |h| h
+read!(imre_log_file_rollover_at, Word, |h| h
     .rollover_at
     .clone()
     .into_raw());
-read!(imre_log_file_stream, usize, |h| h
+read!(imre_log_file_stream, Word, |h| h
     .stream
     .clone()
-    .map_or(0, |s| crate::ObjectOwner::into_raw(s) as usize));
-read!(imre_log_file_at_time, usize, |h| h
+    .map_or(0, |s| crate::to_word(
+        crate::ObjectOwner::into_raw(s) as usize
+    )));
+read!(imre_log_file_at_time, Word, |h| h
     .clock
     .clone()
-    .map_or(0, |c| crate::ObjectOwner::into_raw(c) as usize));
+    .map_or(0, |c| crate::to_word(
+        crate::ObjectOwner::into_raw(c) as usize
+    )));
 read!(imre_log_file_utc, bool, |h| h.utc);
 read!(imre_log_file_delay, bool, |h| h.delay);
 read!(imre_log_file_deletions, *const Object, |h| finish(
@@ -468,7 +473,7 @@ read!(imre_log_file_deletions, *const Object, |h| finish(
 /// # Safety
 /// Both arguments remain rooted for the exact integer computation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_file_compute_int(handler: *const Object, now: usize) -> usize {
+pub unsafe extern "C" fn imre_log_file_compute_int(handler: *const Object, now: Word) -> Word {
     // SAFETY: the caller roots the exact handler and integer through the calculation.
     finish(
         unsafe {

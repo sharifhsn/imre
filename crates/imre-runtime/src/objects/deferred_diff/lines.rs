@@ -161,9 +161,9 @@ impl TextLines {
             .try_reserve(rows.len())
             .map_err(|_| exceptions::Error::allocation())?;
         for row in rows {
-            result
-                .values
-                .push(StrOwner::into_raw(owned_line(source, row)?) as usize);
+            result.values.push(crate::to_word(
+                StrOwner::into_raw(owned_line(source, row)?) as usize
+            ));
         }
         result.update_header();
         Ok(result)
@@ -202,7 +202,9 @@ impl TextLines {
             } else {
                 owned_line(&source, selected.clone())?
             };
-            materialized.values.push(StrOwner::into_raw(owner) as usize);
+            materialized
+                .values
+                .push(crate::to_word(StrOwner::into_raw(owner) as usize));
             rows.push(selected);
         }
         materialized.update_header();

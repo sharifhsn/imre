@@ -1,5 +1,6 @@
 //! Materialize each input once. Only indices and the current output row grow
 //! with the requested tuple length; future result tuples are never retained.
+use crate::Word;
 
 use super::*;
 
@@ -103,16 +104,19 @@ fn index_vec(size: usize, values: impl Iterator<Item = usize>) -> Result<Vec<usi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_combinatorial(
     op: u32,
-    count: usize,
+    count: Word,
     modes: *const u8,
-    words: *const usize,
-    parameter: usize,
+    words: *const Word,
+    parameter: Word,
 ) -> *const Object {
     // SAFETY: both slices cover the same rooted arguments throughout this call.
     let sources = unsafe {
-        std::slice::from_raw_parts(modes, count)
+        std::slice::from_raw_parts(modes, crate::word_to_usize(count))
             .iter()
-            .zip(std::slice::from_raw_parts(words, count))
+            .zip(std::slice::from_raw_parts(
+                words,
+                crate::word_to_usize(count),
+            ))
     };
     let parameter = || -> Result<Option<i64>, Error> {
         // SAFETY: a nonzero parameter is an independently rooted int.
@@ -126,10 +130,13 @@ pub unsafe extern "C" fn imre_combinatorial(
             let repeat = usize::try_from(parameter()?.unwrap())
                 .map_err(|_| Error::new(Kind::ValueError, "repeat argument cannot be negative"))?;
             let width = count
-                .checked_mul(repeat)
-                .filter(|&n| n <= isize::MAX as usize / size_of::<usize>())
+                .checked_mul(crate::to_word(repeat))
+                .filter(|&n| n <= crate::to_word(isize::MAX as usize / size_of::<usize>()))
                 .ok_or_else(|| Error::new(Kind::OverflowError, "repeat argument too large"))?;
-            Some(index_vec(width, std::iter::repeat(0))?)
+            Some(index_vec(
+                crate::word_to_usize(width),
+                std::iter::repeat(0),
+            )?)
         } else {
             None
         };
@@ -137,7 +144,7 @@ pub unsafe extern "C" fn imre_combinatorial(
         let length = if op >= 2 { parameter()? } else { None };
         if !product_indices.as_ref().is_some_and(Vec::is_empty) {
             pools
-                .try_reserve_exact(count)
+                .try_reserve_exact(crate::word_to_usize(count))
                 .map_err(|_| Error::memory_error())?;
             for (&mode, &word) in sources {
                 // SAFETY: the source's representation matches its compiler-selected mode.

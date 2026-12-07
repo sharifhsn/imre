@@ -20,6 +20,24 @@ So on wasm32 the word does **not** shrink. `crate::Word` (`lib.rs`) is:
 Allocation alignment stays >= 8, so the tag bits still work. The
 `size_of::<usize>() == 8` assertion became `size_of::<Word>() == 8`.
 
+Inside the runtime, `usize` used to mean two things: a value word and a
+length. On wasm32 only lengths, indices and addresses may narrow, so every
+value-carrying type is `Word`: `OwnedWord`, `Words` (whose inline elements
+generated code reads as i64), record payloads (`*mut Word`), dictionary keys
+and values, row storage, and the helpers that decode Python ints (`c_int`,
+`c_component`, `small_range_trips`, `SliceIndices::new`, ...). Conversions
+are named, not `as` casts: `to_word(usize)` widens; `word_to_usize(Word)`
+narrows and debug-asserts that nothing is lost. Both are identities on
+64-bit targets.
+
+How it was done (repeatable): `wasm/tools/abi_words.py` retypes the
+`extern "C" fn` signatures; `wasm/tools/fix_words.py` applies a conversion at
+each usize/u64 mismatch rustc reports on wasm32 and cancels
+`to_word(word_to_usize(x))` round trips; every narrowing site was then
+classified (length vs. value) and value-carrying definitions retyped.
+`extern "C" { }` import blocks keep `usize`: they declare libc and the
+runtime's own C helpers, where `size_t` really is pointer-sized.
+
 ## Measured scope (upstream c5e6864)
 
 | boundary | count | wasm32 consequence |
@@ -52,18 +70,32 @@ fields and get a target-dependent assertion.
   WASI. It's a crate because about 200 files call `libc::...` directly, and
   a renamed dependency covers them all without touching those files. The
   alternative is a `use crate::sys::libc;` line in each.
-- Still to come: signals and subprocess gated off on WASI, the
-  `tm_gmtoff`/stat time-field accessors, and sockets raising `OSError`.
+  **Open question for upstream review:** is the renamed dependency
+  acceptable, or should the compat items move into `imre-runtime` with a
+  per-file import? The renamed dependency is the smaller diff, so it stays
+  until review asks otherwise.
+- `os_unix::process`: on WASI `Command::spawn` reports `Unsupported`
+  (raised as `OSError`), so `pre_exec`, child pipe descriptors and streams
+  built from descriptors are inert there.
+- Signals compile on WASI (generated code polls `imre_signal_tripped`);
+  sockets fail with `ENOSYS` through the compat crate; `ssl` stays Unix-only.
+
+Known limitations on wasm32:
+- `extensions::Py` (CPython-style native extensions) keeps tagged ints in a
+  pointer-sized handle, so a wide int cannot cross it. WASI cannot load
+  native extensions anyway.
+- `regexes::Match` no longer fits a `MappingIterator` payload with 32-bit
+  pointers; that size assertion is 64-bit only, and objects grow slightly.
 
 ## Phases
 
 1. Done: `Word`, the fiber ABI, `os_unix`, and libc compat. Native is unchanged.
-2. Make `Int`/handles `Word`-typed internally (the lib.rs cascade, now 262
-   errors).
-3. Mechanically change `usize` to `Word` in all 820 `extern "C"` signatures,
-   including `*const usize` word arrays. On native this is an alias no-op.
-4. Shared repr(C) structs: `Word` fields; restate the assertions.
-5. Gate signals, processes and sockets; fix the field accessors.
-6. Link `hello.py` with wasi-sdk, merge the fiber module, run it under wasmtime.
-7. Per-fiber shadow stacks; an Asyncify backend for wasmtime without the
-   stack-switching proposal.
+2. Done: `Int`/handles and every value-carrying internal type are `Word`.
+3. Done: `usize` -> `Word` in the `extern "C"` signatures and word arrays.
+4. Done: shared repr(C) structs use `Word` fields; descriptors are align(8).
+5. Done: signals, processes and sockets; field accessors. `imre-runtime`
+   type-checks for wasm32-wasip1 (2026-12-07).
+6. Link `hello.py` with wasi-sdk, merge the fiber module, run it under
+   wasmtime (`wasm/hello.sh`).
+7. Done: per-fiber shadow stacks, and an Asyncify backend for wasmtime
+   without the stack-switching proposal (`wasm/fiber/`).

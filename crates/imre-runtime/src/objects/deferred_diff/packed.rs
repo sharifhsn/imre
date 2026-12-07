@@ -192,13 +192,14 @@ impl Packed {
                     .map_err(|_| Error::memory_error())?;
                 }
                 if side & 1 != 0 {
-                    left.values
-                        .push(StrOwner::into_raw(StrOwner::clone(&string)) as usize);
+                    left.values.push(crate::to_word(
+                        StrOwner::into_raw(StrOwner::clone(&string)) as usize
+                    ));
                 }
                 if side & 2 != 0 {
-                    right
-                        .values
-                        .push(StrOwner::into_raw(StrOwner::clone(&string)) as usize);
+                    right.values.push(crate::to_word(
+                        StrOwner::into_raw(StrOwner::clone(&string)) as usize
+                    ));
                 }
             }
         }

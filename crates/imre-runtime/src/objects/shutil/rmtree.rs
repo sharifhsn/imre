@@ -1,12 +1,13 @@
 //! Walk held directory descriptors. Snapshot names, unlink leaves, then visit
 //! subdirectories in reverse enumeration order and remove their parents last.
+use crate::Word;
 
 use crate::StrOwner;
+use crate::os_unix::ffi::OsStrExt;
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
-use crate::os_unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -309,7 +310,7 @@ pub unsafe extern "C" fn imre_shutil_rmtree(
     path: *const (),
     tag: u32,
     ignore: u32,
-    fd: usize,
+    fd: Word,
     fd_kind: u32,
     onerror: Option<Handler>,
     onerror_ctx: *const (),
@@ -325,8 +326,8 @@ pub unsafe extern "C" fn imre_shutil_rmtree(
             .into());
         }
         // SAFETY: tag 3 identifies a live path object that an exception can retain.
-        let original =
-            (tag == 3).then(|| unsafe { crate::ObjectOwner::acquire_word(path as usize) });
+        let original = (tag == 3)
+            .then(|| unsafe { crate::ObjectOwner::acquire_word(crate::to_word(path as usize)) });
         let spelling;
         let bytes = if let Some(original) = &original {
             // SAFETY: original roots the path, and imre_path_text transfers one owner.

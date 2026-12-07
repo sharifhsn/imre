@@ -5,6 +5,7 @@ use super::{
     files, finish,
     text::python_alnum,
 };
+use crate::Word;
 use std::cell::RefCell;
 #[derive(Default)]
 struct Config {
@@ -23,17 +24,19 @@ pub extern "C" fn imre_cache_paths_init(read_env: u32) {
     CONFIG.with_borrow_mut(|c| c.prefix = p.map(|p| crate::StrOwner::new(Str::from(p))));
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_cache_config_get(prefix: u32) -> usize {
-    CONFIG.with_borrow(|c| {
+pub extern "C" fn imre_cache_config_get(prefix: u32) -> Word {
+    crate::to_word(crate::word_to_usize(CONFIG.with_borrow(|c| {
         (if prefix != 0 { &c.prefix } else { &c.tag })
             .as_ref()
-            .map_or(0, |v| crate::StrOwner::into_raw(v.clone()) as usize)
-    })
+            .map_or(0, |v| {
+                crate::to_word(crate::StrOwner::into_raw(v.clone()) as usize)
+            })
+    })))
 }
 /// # Safety
 /// A nonzero optional word is a live, Rc-owned native string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_cache_config_set(prefix: u32, value: usize) {
+pub unsafe extern "C" fn imre_cache_config_set(prefix: u32, value: Word) {
     let value = if value == 0 {
         None
     } else {

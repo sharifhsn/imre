@@ -6,7 +6,7 @@
 //! (uid 0, no supplementary groups, hostname `localhost`).
 
 use core::ffi::{c_char, c_int, c_uint, c_ushort, c_void};
-use libc::{gid_t, mode_t, pid_t, sigset_t, size_t, ssize_t, uid_t, ENOSYS};
+use libc::{ENOSYS, gid_t, mode_t, pid_t, sigset_t, size_t, ssize_t, uid_t};
 
 pub type socklen_t = u32;
 pub type sa_family_t = u16;
@@ -215,17 +215,71 @@ pub const P_PID: idtype_t = 1;
 pub const WNOHANG: c_int = 1;
 pub const WEXITED: c_int = 4;
 pub const WNOWAIT: c_int = 0x0100_0000;
+
+// Linux wait-status decoding. No WASI call produces a status; these keep the
+// shared code that decodes `waitpid` results compiling unchanged.
+pub use wait_status::*;
+#[allow(non_snake_case)]
+mod wait_status {
+    use libc::c_int;
+
+    pub const fn WIFEXITED(status: c_int) -> bool {
+        status & 0x7f == 0
+    }
+    pub const fn WEXITSTATUS(status: c_int) -> c_int {
+        (status >> 8) & 0xff
+    }
+    pub const fn WIFSIGNALED(status: c_int) -> bool {
+        ((status & 0x7f) + 1) as i8 >= 2
+    }
+    pub const fn WTERMSIG(status: c_int) -> c_int {
+        status & 0x7f
+    }
+    pub const fn WIFSTOPPED(status: c_int) -> bool {
+        status & 0xff == 0x7f
+    }
+    pub const fn WSTOPSIG(status: c_int) -> c_int {
+        WEXITSTATUS(status)
+    }
+}
 pub const RUSAGE_SELF: c_int = 0;
 pub const SA_RESTART: c_int = 0x1000_0000;
 pub const SIG_DFL: sighandler_t = 0;
 pub const SIG_IGN: sighandler_t = 1;
 pub const SIG_ERR: sighandler_t = !0;
+pub const SA_ONSTACK: c_int = 0x0800_0000;
+pub const SIGHUP: c_int = 1;
 pub const SIGINT: c_int = 2;
+pub const SIGQUIT: c_int = 3;
+pub const SIGILL: c_int = 4;
+pub const SIGTRAP: c_int = 5;
+pub const SIGABRT: c_int = 6;
+pub const SIGIOT: c_int = 6;
+pub const SIGBUS: c_int = 7;
+pub const SIGFPE: c_int = 8;
 pub const SIGKILL: c_int = 9;
+pub const SIGUSR1: c_int = 10;
+pub const SIGSEGV: c_int = 11;
+pub const SIGUSR2: c_int = 12;
 pub const SIGPIPE: c_int = 13;
+pub const SIGALRM: c_int = 14;
 pub const SIGTERM: c_int = 15;
+pub const SIGCHLD: c_int = 17;
+pub const SIGCONT: c_int = 18;
+pub const SIGSTOP: c_int = 19;
+pub const SIGTSTP: c_int = 20;
+pub const SIGTTIN: c_int = 21;
+pub const SIGTTOU: c_int = 22;
+pub const SIGURG: c_int = 23;
+pub const SIGXCPU: c_int = 24;
 pub const SIGXFSZ: c_int = 25;
-pub const TIOCGWINSZ: libc::c_ulong = 0x5413;
+pub const SIGVTALRM: c_int = 26;
+pub const SIGPROF: c_int = 27;
+pub const SIGWINCH: c_int = 28;
+pub const SIGIO: c_int = 29;
+pub const SIGSYS: c_int = 31;
+/// `ioctl` takes an `int` request on WASI.
+pub const TIOCGWINSZ: c_int = 0x5413;
 pub const LC_CTYPE_MASK: c_int = 1 << libc::LC_CTYPE;
 pub const _CS_PATH: c_int = 0;
 pub const RTLD_DEFAULT: *mut c_void = core::ptr::null_mut();
@@ -276,6 +330,8 @@ enosys! {
     fn setpgid(pid: pid_t, pgid: pid_t) -> c_int = -1;
     fn sigaction(signum: c_int, act: *const sigaction, oldact: *mut sigaction) -> c_int = -1;
     fn signal(signum: c_int, handler: sighandler_t) -> sighandler_t = SIG_ERR;
+    fn pause() -> c_int = -1;
+    fn raise(sig: c_int) -> c_int = -1;
     fn setuid(uid: uid_t) -> c_int = -1;
     fn seteuid(uid: uid_t) -> c_int = -1;
     fn setreuid(ruid: uid_t, euid: uid_t) -> c_int = -1;

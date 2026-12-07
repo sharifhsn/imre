@@ -1,4 +1,5 @@
 //! Lazy, string-valued CSV rows. A pull retains only the current field and row.
+use crate::Word;
 
 use crate::StrOwner;
 use std::ptr;
@@ -336,7 +337,9 @@ impl Reader {
                 .map_err(|_| Error::allocation())?;
             fields
                 .values
-                .push(StrOwner::into_raw(StrOwner::new(Str::from(text))) as usize);
+                .push(crate::to_word(crate::word_to_usize(crate::to_word(
+                    StrOwner::into_raw(StrOwner::new(Str::from(text))) as usize,
+                ))));
             Ok(())
         });
         loop {
@@ -425,14 +428,22 @@ unsafe fn create(
     // SAFETY: the checked owner and kind agree; entering checks file closure as iter(file) does.
     let lines = unsafe {
         match kind {
-            0 => Lines::List(crate::ObjectOwner::acquire_word(source as usize), 0),
+            0 => Lines::List(
+                crate::ObjectOwner::acquire_word(crate::to_word(source as usize)),
+                0,
+            ),
             1 => {
                 if super::files::imre_text_enter(source) == 0 {
                     return ptr::null();
                 }
-                Lines::File(crate::ObjectOwner::acquire_word(source as usize))
+                Lines::File(crate::ObjectOwner::acquire_word(crate::to_word(
+                    source as usize,
+                )))
             }
-            2 => Lines::Text(crate::StrOwner::acquire_word(source as usize), 0),
+            2 => Lines::Text(
+                crate::StrOwner::acquire_word(crate::to_word(source as usize)),
+                0,
+            ),
             _ => unreachable!(),
         }
     };
@@ -501,7 +512,7 @@ pub unsafe extern "C" fn imre_csv_next(reader: *const Object, required: u32) -> 
 /// # Safety
 /// The caller roots a CSV reader while observing its physical line count.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_csv_line_number(reader: *const Object) -> usize {
+pub unsafe extern "C" fn imre_csv_line_number(reader: *const Object) -> Word {
     // SAFETY: reading the counter never mutates the reader or calls user code.
     unsafe {
         object(reader).0.with(|s| match s {

@@ -1,4 +1,5 @@
 //! Linux configuration queries use target libc constants and names from the defining module.
+use crate::Word;
 
 use std::ffi::{CStr, c_char, c_int, c_long};
 
@@ -27,7 +28,7 @@ pub(in crate::dynamic) fn initialize(ctx: &mut Context, module: Id, scope: Id) {
     for (name, table) in [
         (
             "sysconf_names",
-            imre_platform_sysconf_entries as unsafe extern "C" fn(*mut usize) -> *const Entry,
+            imre_platform_sysconf_entries as unsafe extern "C" fn(*mut Word) -> *const Entry,
         ),
         ("confstr_names", imre_platform_confstr_entries),
         ("pathconf_names", imre_platform_pathconf_entries),

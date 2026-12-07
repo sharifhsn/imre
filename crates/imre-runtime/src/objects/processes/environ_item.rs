@@ -12,13 +12,13 @@ pub(super) fn encoded_key(key: &Str) -> Result<Vec<u8>> {
 unsafe fn missing(key: usize, bytes: bool, encoded: Cow<'_, [u8]>) {
     let kind = WordKind::new(if bytes { 8 } else { 3 });
     // SAFETY: the caller roots the original key of the exact declared kind.
-    let original = unsafe { kind.acquire(key) };
+    let original = unsafe { kind.acquire(crate::to_word(key)) };
     let encoded = if bytes {
         original.clone()
     } else {
         let copy = crate::BytesOwner::into_raw(crate::BytesOwner::new(encoded.into_owned()));
         // SAFETY: the new bytes allocation transfers its one owned reference.
-        unsafe { OwnedWord::from_owned(copy as usize, WordKind::new(8)) }
+        unsafe { OwnedWord::from_owned(crate::to_word(copy as usize), WordKind::new(8)) }
     };
     super::super::exceptions::raise_key_from_none(original, encoded);
 }
@@ -36,7 +36,8 @@ unsafe fn environment_keys(entries: *const *const libc::c_char) -> Result<crate:
                 .try_reserve(1)
                 .map_err(|_| Error::allocation())?;
             let key = super::super::bytes::owned_input(name)?;
-            keys.values.push(crate::BytesOwner::into_raw(key) as usize);
+            keys.values
+                .push(crate::to_word(crate::BytesOwner::into_raw(key) as usize));
         }
     }
     Ok(keys.into_object())

@@ -4,6 +4,7 @@ use super::{
     words::WordKind,
 };
 use crate::StrOwner;
+use crate::Word;
 use crate::format_grammar as grammar;
 use records::RecordDescriptor;
 use std::{cell::Cell, ops::Range};
@@ -34,11 +35,12 @@ fn tuple<const N: usize>(
         // SAFETY: the producer supplies exactly its declared, owned field word.
         unsafe {
             let kind = WordKind::new(*layout.kinds.add(i));
-            OwnedWord::from_owned(word, kind).initialize_record_field(record.add(i));
+            OwnedWord::from_owned(crate::to_word(word), kind)
+                .initialize_record_field(record.add(i));
         }
     }
     // SAFETY: the new tuple transfers its one record reference.
-    Ok(unsafe { OwnedWord::from_owned(record as usize, WordKind::new(6)) })
+    Ok(unsafe { OwnedWord::from_owned(crate::to_word(record as usize), WordKind::new(6)) })
 }
 
 fn substring(input: &StrOwner, span: Range<usize>) -> usize {
@@ -52,7 +54,7 @@ fn substring(input: &StrOwner, span: Range<usize>) -> usize {
 
 fn key(input: &StrOwner, key: grammar::Key) -> usize {
     match key {
-        grammar::Key::Integer(n) => unions::integer(Int::from_usize(n)),
+        grammar::Key::Integer(n) => crate::word_to_usize(unions::integer(Int::from_usize(n))),
         grammar::Key::Text(span) => substring(input, span),
     }
 }
@@ -119,7 +121,7 @@ pub unsafe extern "C" fn imre_formatter_parser(
     row: &'static RecordDescriptor,
 ) -> *const Object {
     // SAFETY: the caller roots the input; the cursor acquires another reference.
-    let input = unsafe { StrOwner::acquire_word(input as usize) };
+    let input = unsafe { StrOwner::acquire_word(crate::to_word(input as usize)) };
     crate::ObjectOwner::into_raw(Cursor::create(input, 0, Grammar::Markup, row))
 }
 
@@ -131,9 +133,9 @@ pub unsafe extern "C" fn imre_formatter_field_name_split(
     input: *const Str,
     outer: &'static RecordDescriptor,
     row: &'static RecordDescriptor,
-) -> *mut usize {
+) -> *mut Word {
     // SAFETY: the caller roots the input; the cursor acquires another reference.
-    let input = unsafe { StrOwner::acquire_word(input as usize) };
+    let input = unsafe { StrOwner::acquire_word(crate::to_word(input as usize)) };
     let value = grammar::first(&input)
         .map_err(syntax)
         .and_then(|(first, pos)| {
@@ -145,6 +147,6 @@ pub unsafe extern "C" fn imre_formatter_field_name_split(
                 ]
             })
         })
-        .map(|value| value.into_word() as *mut usize);
+        .map(|value| value.into_word() as *mut Word);
     finish(value, std::ptr::null_mut())
 }

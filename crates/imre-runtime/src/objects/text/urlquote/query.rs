@@ -1,5 +1,6 @@
 //! URL-encoded forms keep the order and byte/string layout of each pair.
 use super::*;
+use crate::Word;
 use crate::objects::{
     Object, StorageCell, bytes,
     codecs::encoded_bytes,
@@ -35,7 +36,7 @@ fn component(input: &[u8], bytes: bool, encoding: &str, errors: &str) -> Result<
         (text as usize, 3)
     };
     // SAFETY: The allocation above has transferred one owner of the selected kind.
-    Ok(unsafe { OwnedWord::from_owned(word, WordKind::new(kind)) })
+    Ok(unsafe { OwnedWord::from_owned(crate::to_word(word), WordKind::new(kind)) })
 }
 
 /// # Safety
@@ -49,7 +50,7 @@ pub unsafe extern "C" fn imre_parse_qsl(
     strict: i32,
     encoding: *const Str,
     errors: *const Str,
-    max: usize,
+    max: Word,
     separator: *const c_void,
     separator_bytes: i32,
     pair_layout: *const RecordDescriptor,
@@ -76,7 +77,7 @@ pub unsafe extern "C" fn imre_parse_qsl(
                     let text = unsafe { &*separator.cast::<Str>() };
                     Codec::Ascii.encode(text, Some("strict"), || {
                         // SAFETY: The encode error retains the same rooted str separator.
-                        Ok(unsafe { StrOwner::acquire_word(separator as usize) })
+                        Ok(unsafe { StrOwner::acquire_word(crate::to_word(separator as usize)) })
                     })?;
                 } else {
                     Codec::Ascii.decode(sep, Some("strict"))?;
@@ -141,7 +142,7 @@ pub unsafe extern "C" fn imre_parse_qsl(
                         }
                         key.initialize_record_field(pair);
                         value.initialize_record_field(pair.add(1));
-                        pairs.values.push(pair as usize);
+                        pairs.values.push(crate::to_word(pair as usize));
                     }
                 }
             }

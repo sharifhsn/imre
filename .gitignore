@@ -5,3 +5,8 @@
 /benchmarks/**/target/
 __pycache__/
 *.pyc
+/wasm/last-check*.txt
+/wasm/fiber/build/
+/wasm/build/
+/wasm/last-check.json
+/wasm/last-hello.txt

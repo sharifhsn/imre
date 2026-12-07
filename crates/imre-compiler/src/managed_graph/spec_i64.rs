@@ -29,6 +29,9 @@ pub(super) struct RuntimeFields {
     pub(super) py_int_list_count: Interned<FieldDesc>,
     pub(super) long_array_ty: Type,
     pub(super) i64_interned: Interned<Type>,
+    pub(super) u8_interned: Interned<Type>,
+    pub(super) byte_array_ty: Type,
+    pub(super) byte_array_interned: Interned<Type>,
     pub(super) deopt_sentinel: Interned<StaticFieldDesc>,
 }
 
@@ -45,6 +48,12 @@ impl RuntimeFields {
             elem: i64_interned,
             dims: NonZeroU8::new(1).unwrap(),
         };
+        let u8_interned = asm.alloc_type(Type::Int(cilly::Int::U8));
+        let byte_array_ty = Type::PlatformArray {
+            elem: u8_interned,
+            dims: NonZeroU8::new(1).unwrap(),
+        };
+        let byte_array_interned = asm.alloc_type(byte_array_ty);
         let small_name = asm.alloc_string("small");
         let big_name = asm.alloc_string("big");
         let count_name = asm.alloc_string("count");
@@ -64,6 +73,9 @@ impl RuntimeFields {
             py_int_list_count,
             long_array_ty,
             i64_interned,
+            u8_interned,
+            byte_array_ty,
+            byte_array_interned,
             deopt_sentinel,
         }
     }
@@ -83,15 +95,16 @@ pub(super) struct SpecFunctionInfo {
 }
 
 #[derive(Clone)]
-struct FuncEffects {
-    mutates_param: Vec<bool>,
-    escapes_param: Vec<bool>,
-    has_global_effect: bool,
+pub(super) struct FuncEffects {
+    pub(super) mutates_param: Vec<bool>,
+    pub(super) escapes_param: Vec<bool>,
+    pub(super) has_global_effect: bool,
 }
 
 pub(super) struct SpecAnalysis {
     pub(super) eligible: Vec<bool>,
     pub(super) has_deopt: Vec<bool>,
+    pub(super) effects: Vec<FuncEffects>,
 }
 
 /// Analyze which functions can safely and profitably receive a speculative `I64` clone.
@@ -166,6 +179,7 @@ pub(super) fn analyze_spec_i64(
     SpecAnalysis {
         eligible,
         has_deopt,
+        effects,
     }
 }
 
@@ -532,6 +546,10 @@ fn is_primitive_ir_ty(ty: ir::Type) -> bool {
     )
 }
 
+pub(super) fn builtin_has_global_effect_pub(b: &Builtin) -> bool {
+    builtin_has_global_effect(b)
+}
+
 fn builtin_has_global_effect(b: &Builtin) -> bool {
     matches!(
         b,
@@ -735,6 +753,12 @@ fn expr_may_alias_escaped(expr: &Expr, escaped: &[bool]) -> bool {
             expr_may_alias_escaped(l, escaped) || expr_may_alias_escaped(r, escaped)
         }
         E::Unary(_, _) | E::Compare(_, _) => false,
+        E::Binary(ir::Binary::Multiply, a, b)
+            if (a.ty == ir::Type::ListInt && b.ty == ir::Type::Int)
+                || (a.ty == ir::Type::Int && b.ty == ir::Type::ListInt) =>
+        {
+            false
+        }
         E::Binary(_, _, _) => !is_primitive_ir_ty(expr.ty),
         E::Builtin(b, _) => !matches!(
             b,
@@ -2089,9 +2113,17 @@ impl<'a> Body<'a> {
         flow: Flow,
     ) -> Value {
         let list = self.ensure_reusable_int_list(receiver);
+        let hoisted = match list.kind {
+            ValueKind::Local(slot) => self.hoisted_int_lists.get(&slot).copied(),
+            _ => None,
+        };
         let i32_ty = Type::Int(cilly::Int::I32);
-        let count_i32 = self.asm.ld_field(list.node, self.fields.py_int_list_count);
         if index_zero {
+            let count_i32 = if let Some(s) = hoisted.and_then(|h| h.cnt32_slot) {
+                self.asm.ld_loc(s)
+            } else {
+                self.asm.ld_field(list.node, self.fields.py_int_list_count)
+            };
             let zero32 = self.asm.alloc_node(Const::I32(0));
             let empty = self
                 .asm
@@ -2103,7 +2135,11 @@ impl<'a> Body<'a> {
             let err = self.py_int_list_call("IndexOutOfRange", &[], OBJ, vec![]);
             self.fail_with(err, flow);
             self.current = Some(ok);
-            let arr = self.asm.ld_field(list.node, self.fields.py_int_list_small);
+            let arr = if let Some(s) = hoisted.and_then(|h| h.arr_slot) {
+                self.asm.ld_loc(s)
+            } else {
+                self.asm.ld_field(list.node, self.fields.py_int_list_small)
+            };
             let z = self.asm.alloc_node(Const::I32(0));
             let elem = self.asm.alloc_node(CILNode::LdElem {
                 array: arr,
@@ -2113,10 +2149,15 @@ impl<'a> Body<'a> {
             return Value::deferred(elem, I64);
         }
 
-        let count_i64 = self
-            .asm
-            .int_cast(count_i32, cilly::Int::I64, ExtendKind::SignExtend);
-        let count_slot = self.save_as(count_i64, I64);
+        let count_slot = if let Some(s) = hoisted.and_then(|h| h.cnt64_slot) {
+            s
+        } else {
+            let count_i32 = self.asm.ld_field(list.node, self.fields.py_int_list_count);
+            let count_i64 = self
+                .asm
+                .int_cast(count_i32, cilly::Int::I64, ExtendKind::SignExtend);
+            self.save_as(count_i64, I64)
+        };
         let idx_slot = self.save_as(index.node, I64);
 
         if !index_nonneg {
@@ -2150,7 +2191,11 @@ impl<'a> Body<'a> {
         self.fail_with(err, flow);
 
         self.current = Some(ok);
-        let arr = self.asm.ld_field(list.node, self.fields.py_int_list_small);
+        let arr = if let Some(s) = hoisted.and_then(|h| h.arr_slot) {
+            self.asm.ld_loc(s)
+        } else {
+            self.asm.ld_field(list.node, self.fields.py_int_list_small)
+        };
         let idx_ok = self.asm.ld_loc(idx_slot);
         let idx32 = self
             .asm
@@ -2167,8 +2212,14 @@ impl<'a> Body<'a> {
     /// Direct inline in-bounds load `list.small[(int)index]` (`big == null` guaranteed).
     pub(super) fn spec_get_int_list_in_bounds(&mut self, receiver: Value, index: Value) -> Value {
         let py_int_list = self.py_int_list_type();
-        let list = self.value_as(receiver, py_int_list);
-        let arr = self.asm.ld_field(list, self.fields.py_int_list_small);
+        let arr = if let ValueKind::Local(slot) = receiver.kind
+            && let Some(s) = self.hoisted_int_lists.get(&slot).and_then(|h| h.arr_slot)
+        {
+            self.asm.ld_loc(s)
+        } else {
+            let list = self.value_as(receiver, py_int_list);
+            self.asm.ld_field(list, self.fields.py_int_list_small)
+        };
         let idx32 = self
             .asm
             .int_cast(index.node, cilly::Int::I32, ExtendKind::SignExtend);
@@ -2191,9 +2242,17 @@ impl<'a> Body<'a> {
         flow: Flow,
     ) {
         let list = self.ensure_reusable_int_list(tbl);
+        let hoisted = match list.kind {
+            ValueKind::Local(slot) => self.hoisted_int_lists.get(&slot).copied(),
+            _ => None,
+        };
         let val = self.materialize_if_needed(val);
-        let count_i32 = self.asm.ld_field(list.node, self.fields.py_int_list_count);
         if index_zero {
+            let count_i32 = if let Some(s) = hoisted.and_then(|h| h.cnt32_slot) {
+                self.asm.ld_loc(s)
+            } else {
+                self.asm.ld_field(list.node, self.fields.py_int_list_count)
+            };
             let zero32 = self.asm.alloc_node(Const::I32(0));
             let empty = self
                 .asm
@@ -2205,7 +2264,11 @@ impl<'a> Body<'a> {
             let err = self.py_int_list_call("AssignIndexOutOfRange", &[], OBJ, vec![]);
             self.fail_with(err, flow);
             self.current = Some(ok);
-            let arr = self.asm.ld_field(list.node, self.fields.py_int_list_small);
+            let arr = if let Some(s) = hoisted.and_then(|h| h.arr_slot) {
+                self.asm.ld_loc(s)
+            } else {
+                self.asm.ld_field(list.node, self.fields.py_int_list_small)
+            };
             let z = self.asm.alloc_node(Const::I32(0));
             let st = self.asm.alloc_root(CILRoot::StElem {
                 array: arr,
@@ -2217,10 +2280,15 @@ impl<'a> Body<'a> {
             return;
         }
 
-        let count_i64 = self
-            .asm
-            .int_cast(count_i32, cilly::Int::I64, ExtendKind::SignExtend);
-        let count_slot = self.save_as(count_i64, I64);
+        let count_slot = if let Some(s) = hoisted.and_then(|h| h.cnt64_slot) {
+            s
+        } else {
+            let count_i32 = self.asm.ld_field(list.node, self.fields.py_int_list_count);
+            let count_i64 = self
+                .asm
+                .int_cast(count_i32, cilly::Int::I64, ExtendKind::SignExtend);
+            self.save_as(count_i64, I64)
+        };
         let idx_slot = self.save_as(idx.node, I64);
 
         if !index_nonneg {
@@ -2254,7 +2322,11 @@ impl<'a> Body<'a> {
         self.fail_with(err, flow);
 
         self.current = Some(ok);
-        let arr = self.asm.ld_field(list.node, self.fields.py_int_list_small);
+        let arr = if let Some(s) = hoisted.and_then(|h| h.arr_slot) {
+            self.asm.ld_loc(s)
+        } else {
+            self.asm.ld_field(list.node, self.fields.py_int_list_small)
+        };
         let idx_ok = self.asm.ld_loc(idx_slot);
         let idx32 = self
             .asm
@@ -2314,7 +2386,7 @@ impl<'a> Body<'a> {
 
         self.current = Some(slow);
         self.py_int_list_call_void(
-            "AppendInt64",
+            "GrowAndAppendInt64",
             &[py_int_list, I64],
             vec![list.node, val.node],
         );
@@ -2361,8 +2433,15 @@ impl<'a> Body<'a> {
     }
 
     /// Direct inline `PyIntList.count` load as `I64` (valid in both normal and spec modes).
-    pub(super) fn inline_int_list_len(&mut self, list_node: Node) -> Value {
-        let count_i32 = self.asm.ld_field(list_node, self.fields.py_int_list_count);
+    pub(super) fn inline_int_list_len_val(&mut self, receiver: Value) -> Value {
+        if let ValueKind::Local(slot) = receiver.kind
+            && let Some(s) = self.hoisted_int_lists.get(&slot).and_then(|h| h.cnt64_slot)
+        {
+            return self.temp_value(s);
+        }
+        let count_i32 = self
+            .asm
+            .ld_field(receiver.node, self.fields.py_int_list_count);
         let count_i64 = self
             .asm
             .int_cast(count_i32, cilly::Int::I64, ExtendKind::SignExtend);
@@ -2370,8 +2449,15 @@ impl<'a> Body<'a> {
     }
 
     /// Direct inline `PyIntList.count != 0` as `Type::Bool` (valid in both normal and spec modes).
-    pub(super) fn inline_int_list_bool(&mut self, list_node: Node) -> Node {
-        let count_i32 = self.asm.ld_field(list_node, self.fields.py_int_list_count);
+    pub(super) fn inline_int_list_bool_val(&mut self, receiver: Value) -> Node {
+        let count_i32 = if let ValueKind::Local(slot) = receiver.kind
+            && let Some(s) = self.hoisted_int_lists.get(&slot).and_then(|h| h.cnt32_slot)
+        {
+            self.asm.ld_loc(s)
+        } else {
+            self.asm
+                .ld_field(receiver.node, self.fields.py_int_list_count)
+        };
         let zero = self.asm.alloc_node(Const::I32(0));
         self.asm.alloc_node(CILNode::BinOp(count_i32, zero, BinOp::Gt))
     }
@@ -2467,6 +2553,16 @@ pub(super) fn expr_list_needs_small_check(
             expr_list_needs_small_check(a, spec_plans) || expr_list_needs_small_check(b, spec_plans)
         }
         E::Call(callee, _) => spec_plans.get(*callee).and_then(Option::as_ref).is_none(),
+        E::Binary(ir::Binary::Multiply, a, b)
+            if a.ty == ir::Type::ListInt && b.ty == ir::Type::Int =>
+        {
+            expr_list_needs_small_check(a, spec_plans)
+        }
+        E::Binary(ir::Binary::Multiply, a, b)
+            if a.ty == ir::Type::Int && b.ty == ir::Type::ListInt =>
+        {
+            expr_list_needs_small_check(b, spec_plans)
+        }
         E::Builtin(b, args) => match b {
             Builtin::Repeat | Builtin::ListExtendBuffer | Builtin::StringIntList(_) => false,
             Builtin::Slice => !args.first().is_some_and(|a| a.ty == ir::Type::ListInt),

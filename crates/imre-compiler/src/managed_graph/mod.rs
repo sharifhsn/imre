@@ -25,12 +25,14 @@ mod body;
 mod branch;
 mod builtins;
 mod expr;
+mod hoist;
 mod records;
 mod spec_i64;
 mod stmt;
 mod text_writes;
 
 use analysis::*;
+use hoist::*;
 use records::{RecordClassInfo, emit_record_classes};
 use spec_i64::*;
 use text_writes::forward_text_writes;
@@ -380,6 +382,7 @@ fn emit(
                 &can_fail,
                 &method_returns_none,
                 &spec_plans,
+                &spec_analysis.effects,
                 &globals,
                 &mut statics,
                 spec_ranges,
@@ -421,6 +424,7 @@ fn emit(
                 &can_fail,
                 &method_returns_none,
                 &spec_plans,
+                &spec_analysis.effects,
                 &globals,
                 &mut statics,
                 ranges,
@@ -460,6 +464,7 @@ fn emit(
                 &can_fail,
                 &method_returns_none,
                 &spec_plans,
+                &spec_analysis.effects,
                 &globals,
                 &mut statics,
                 ranges,
@@ -672,13 +677,18 @@ struct Body<'a> {
     method_can_fail: &'a [bool],
     method_returns_none: &'a [bool],
     spec_plans: &'a [Option<SpecFunctionInfo>],
+    func_effects: &'a [FuncEffects],
     globals: &'a [Interned<StaticFieldDesc>],
     statics: &'a mut StaticValues,
     types: ManagedTypes,
     fields: RuntimeFields,
     record_classes: &'a [Option<RecordClassInfo>],
     ranges: crate::ranges::RangeFacts<'a>,
+    ir_local_types: &'a [ir::Type],
     locals: Vec<Type>,
+    definitely_assigned: Vec<bool>,
+    local_aliases: LocalAliasInfo,
+    hoisted_int_lists: std::collections::HashMap<Slot, HoistedIntList>,
     ret_type: Type,
     spec_ret_val_ty: Type,
     can_fail: bool,

@@ -44,7 +44,7 @@ impl<'a> Body<'a> {
                 );
                 self.asm.alloc_node(CILNode::call(method, [value.node]))
             }
-            ty if ty == self.py_int_list_type() => self.inline_int_list_bool(value.node),
+            ty if ty == self.py_int_list_type() => self.inline_int_list_bool_val(value),
             ty if ty == self.obj_list_type() => {
                 self.raw("ListToBool", &[ty], Type::Bool, vec![value.node])
             }

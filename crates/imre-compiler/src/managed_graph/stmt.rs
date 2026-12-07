@@ -28,6 +28,7 @@ impl<'a> Body<'a> {
                 let clear = self.asm.init_obj(addr, ty);
                 self.push(clear);
             }
+            self.set_assigned(i, false);
         }
     }
     pub(super) fn suite(&mut self, ss: &[S], flow: Flow) -> Result<()> {
@@ -147,7 +148,22 @@ impl<'a> Body<'a> {
         };
         self.checked_null_ok(status, flow);
     }
+    /// Statements with conditional or looping control flow forget local-assignment facts
+    /// learned inside them, so loop hoists only trust assignments dominating the loop.
     pub(super) fn stmt(&mut self, s: &S, flow: Flow) -> Result<()> {
+        if matches!(
+            s,
+            S::If(..) | S::For { .. } | S::While(..) | S::Try { .. }
+        ) {
+            let saved = self.definitely_assigned.clone();
+            let r = self.stmt_inner(s, flow);
+            self.definitely_assigned = saved;
+            r
+        } else {
+            self.stmt_inner(s, flow)
+        }
+    }
+    fn stmt_inner(&mut self, s: &S, flow: Flow) -> Result<()> {
         match s {
             S::Position(..) => {}
             S::Clear(i) => self.clear(&[*i]),
@@ -156,10 +172,12 @@ impl<'a> Body<'a> {
                 if to != from {
                     self.clear(&[*from])
                 }
+                self.mark_assigned(*to);
             }
             S::Assign(i, x) => {
                 let v = self.eval(x, flow)?;
                 self.store_value(*i as u32, v);
+                self.mark_assigned(*i);
             }
             S::Scope { body, clear } => {
                 self.suite(body, flow)?;
@@ -538,6 +556,8 @@ impl<'a> Body<'a> {
                 self.store_value(cursor_slot, start);
                 self.store_value(stop_slot, limit);
                 self.store_value(step_slot, increment);
+                let hoist_snapshot =
+                    self.enter_loop_hoists(Some(*target), &[body.as_slice()], &[]);
                 let step_sign: Option<i8> = if !explicit_step {
                     Some(1)
                 } else if let Some(range) = self.ranges.integer(&args[2]) {
@@ -693,6 +713,7 @@ impl<'a> Body<'a> {
                     self.store_value(cursor_slot, sum);
                 }
                 self.jump(head);
+                self.restore_loop_hoists(hoist_snapshot);
                 self.current = Some(exhausted);
                 self.suite(orelse, flow)?;
                 self.jump(end);
@@ -820,6 +841,8 @@ impl<'a> Body<'a> {
                 let body_id = self.block();
                 let other = self.block();
                 let end = self.block();
+                let hoist_snapshot =
+                    self.enter_loop_hoists(None, &[body.as_slice()], &[cond]);
                 self.jump(head);
                 self.current = Some(head);
                 self.branch_expr(cond, flow, body_id, other)?;
@@ -832,6 +855,7 @@ impl<'a> Body<'a> {
                     },
                 )?;
                 self.jump(head);
+                self.restore_loop_hoists(hoist_snapshot);
                 self.current = Some(other);
                 self.suite(otherwise, flow)?;
                 self.jump(end);

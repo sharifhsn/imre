@@ -846,7 +846,7 @@ impl<'a> Body<'a> {
                 let py_set = self.py_set_type();
                 let ba_ty = self.py_byte_array_type();
                 let length = if a[0].ty == py_int_list {
-                    self.inline_int_list_len(a[0].node).node
+                    self.inline_int_list_len_val(a[0]).node
                 } else if a[0].ty == obj_list {
                     self.raw("ListLength", &[obj_list], I64, vec![a[0].node])
                 } else if a[0].ty == sim_ty {

@@ -193,6 +193,10 @@ public sealed partial class PyIntList : IList, ICollection, IEnumerable
         list.AppendInt64Slow(value);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void GrowAndAppendInt64(PyIntList list, long value) =>
+        list.AppendInt64Slow(value);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void AppendPyInt(PyIntList list, PyInt value)
     {
@@ -288,12 +292,23 @@ public sealed partial class PyIntList : IList, ICollection, IEnumerable
         return new PyIntList(bigData, len);
     }
 
+    public static object RepeatSmall(PyIntList list, long times) =>
+        list.RepeatSmallCount(times);
+
+    public static object RepeatCountPyInt(PyIntList list, PyInt times) =>
+        list.Repeat(times);
+
     internal object Repeat(PyInt times)
     {
         if (!times.TryGetInt64(out long n))
             return times.IsPositive
                 ? Runtime.Fail("OverflowError", "cannot fit 'int' into an index-sized integer")
                 : new PyIntList();
+        return RepeatSmallCount(n);
+    }
+
+    private object RepeatSmallCount(long n)
+    {
         if (n <= 0 || count == 0) return new PyIntList();
         if (n > int.MaxValue / count)
             return Runtime.Fail("OverflowError", "cannot fit 'int' into an index-sized integer");

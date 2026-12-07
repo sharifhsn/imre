@@ -16,6 +16,7 @@ impl<'a> Body<'a> {
         method_can_fail: &'a [bool],
         method_returns_none: &'a [bool],
         spec_plans: &'a [Option<SpecFunctionInfo>],
+        func_effects: &'a [FuncEffects],
         globals: &'a [Interned<StaticFieldDesc>],
         statics: &'a mut StaticValues,
         ranges: crate::ranges::RangeFacts<'a>,
@@ -54,13 +55,18 @@ impl<'a> Body<'a> {
             method_can_fail,
             method_returns_none,
             spec_plans,
+            func_effects,
             globals,
             statics,
             types,
             fields,
             record_classes,
             ranges,
+            ir_local_types: &[],
             locals,
+            definitely_assigned: Vec::new(),
+            local_aliases: LocalAliasInfo::default(),
+            hoisted_int_lists: std::collections::HashMap::new(),
             ret_type,
             spec_ret_val_ty,
             can_fail,
@@ -76,7 +82,15 @@ impl<'a> Body<'a> {
             current: Some(0),
         }
     }
-    pub(super) fn finish(mut self, f: &ir::Function, public: bool) -> Result<MethodImpl> {
+    pub(super) fn finish(mut self, f: &'a ir::Function, public: bool) -> Result<MethodImpl> {
+        self.ir_local_types = &f.locals;
+        self.definitely_assigned = vec![false; f.locals.len()];
+        for &p in &f.params {
+            if let Some(flag) = self.definitely_assigned.get_mut(p) {
+                *flag = true;
+            }
+        }
+        self.local_aliases = compute_local_aliases(f, self.func_effects);
         let fail = if self.can_fail {
             self.block()
         } else {

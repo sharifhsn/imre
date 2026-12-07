@@ -131,7 +131,7 @@ pub(super) fn directory_entry_types(
     root: &str,
 ) -> io::Result<Vec<(std::ffi::OsString, rustix::fs::FileType)>> {
     use rustix::fs::{Dir, Mode, OFlags, open};
-    use std::os::unix::ffi::OsStringExt;
+    use crate::os_unix::ffi::OsStringExt;
 
     let fd = open(
         root,

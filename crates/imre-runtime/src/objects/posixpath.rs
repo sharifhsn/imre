@@ -4,7 +4,7 @@ use crate::StrOwner;
 pub(crate) use imre_ast::posixpath::{normalize, root_length};
 use std::ffi::OsString;
 use std::ops::Range;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use crate::os_unix::ffi::{OsStrExt, OsStringExt};
 
 use super::exceptions::{Error, Kind, sequence_allocation_failed};
 use super::{Bytes, Str};

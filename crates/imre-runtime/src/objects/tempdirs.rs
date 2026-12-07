@@ -9,10 +9,10 @@ use std::io::{self, Write};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::fd::{IntoRawFd, OwnedFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use crate::os_unix::ffi::{OsStrExt, OsStringExt};
 #[cfg(any(target_os = "linux", test))]
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use crate::os_unix::fs::PermissionsExt;
+use crate::os_unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{self as rfs, AtFlags, Dir, FileType, Mode, OFlags};
@@ -627,7 +627,7 @@ pub unsafe extern "C" fn imre_directory_context_exit(manager: *const super::Obje
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use crate::os_unix::fs::symlink;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use crate::objects::exceptions::{imre_error_pending, imre_error_take, imre_exception_matches};

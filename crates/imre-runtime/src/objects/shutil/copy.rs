@@ -4,8 +4,8 @@ use crate::StrOwner;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
+use crate::os_unix::ffi::{OsStrExt, OsStringExt};
+use crate::os_unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::path::Path;
 
 use super::super::exceptions::{Error, Filename, Kind, finish, push_string_repr};

@@ -11,7 +11,7 @@ use crate::objects::values::ReprWriter;
 use ruff_python_literal::escape::{Escape, UnicodeEscape};
 use std::ffi::OsString;
 use std::fmt::Write;
-use std::os::unix::ffi::OsStringExt;
+use crate::os_unix::ffi::OsStringExt;
 
 #[derive(Clone)]
 pub(in crate::objects) enum Filename {

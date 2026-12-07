@@ -5,7 +5,7 @@ use crate::StrOwner;
 use rustix::fs::FileType;
 use std::cell::OnceCell;
 use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt;
+use crate::os_unix::fs::MetadataExt;
 
 /// One path's data, independent of the owner so a saved view can outlive the path.
 pub(in crate::objects) struct Info {

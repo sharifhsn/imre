@@ -60,7 +60,7 @@ fn stamp(meta: &fs::Metadata) -> Option<(u64, f64)> {
     // exact SystemTime would invalidate some files CPython considers unchanged.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
+        use crate::os_unix::fs::MetadataExt;
         Some((
             meta.len(),
             meta.mtime() as f64 + meta.mtime_nsec() as f64 * 1e-9,

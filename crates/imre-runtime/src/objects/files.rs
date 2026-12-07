@@ -6,7 +6,7 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::MetadataExt;
+use crate::os_unix::fs::MetadataExt;
 
 use super::exceptions::{Error, Kind, Result, finish};
 use super::{
@@ -1468,7 +1468,7 @@ mod tests {
     #[test]
     fn unlink_uses_a_directory_descriptor_and_removes_only_the_named_link() {
         use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
+        use crate::os_unix::ffi::OsStrExt;
         let directory = Directory::new();
         let handle = File::open(&directory.0).unwrap();
         let target = directory.0.join("preserved");
@@ -1476,7 +1476,7 @@ mod tests {
         let fd = Int::small(i64::from(handle.as_raw_fd())).unwrap();
         for name in ["é-link".as_bytes().to_vec(), b"raw-\xff-link".to_vec()] {
             let link = directory.0.join(OsStr::from_bytes(&name));
-            let setup = std::os::unix::fs::symlink(&target, &link);
+            let setup = crate::os_unix::fs::symlink(&target, &link);
             // APFS rejects non-UTF-8 directory entries with EILSEQ at creation.
             // Compare unlink's error with the same filesystem rather than
             // assuming that looking up such an entry also returns EILSEQ.
@@ -1996,8 +1996,8 @@ mod tests {
         use std::ffi::CString;
         use std::fs::OpenOptions;
         use std::io::Read;
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::OpenOptionsExt;
+        use crate::os_unix::ffi::OsStrExt;
+        use crate::os_unix::fs::OpenOptionsExt;
 
         let directory = Directory::new();
         let path = directory.0.join("existing");

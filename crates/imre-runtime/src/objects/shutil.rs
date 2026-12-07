@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::mem::MaybeUninit;
-use std::os::unix::ffi::OsStringExt;
+use crate::os_unix::ffi::OsStringExt;
 
 use num_traits::ToPrimitive;
 

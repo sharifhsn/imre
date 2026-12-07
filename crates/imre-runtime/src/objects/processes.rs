@@ -10,7 +10,7 @@ use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
+use crate::os_unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::rc::Rc;
@@ -1534,7 +1534,7 @@ pub unsafe extern "C" fn imre_subprocess_check(record: *const usize) {
 mod tests {
     use super::*;
     use std::os::fd::{FromRawFd, OwnedFd};
-    use std::os::unix::fs::PermissionsExt;
+    use crate::os_unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2094,7 +2094,7 @@ mod tests {
     #[test]
     fn replacement_environment_path_and_cwd_do_not_use_a_shell() {
         let directory = Directory::new();
-        std::os::unix::fs::symlink("/usr/bin/env", directory.0.join("controlled-child")).unwrap();
+        crate::os_unix::fs::symlink("/usr/bin/env", directory.0.join("controlled-child")).unwrap();
         let controlled = environment(&[
             ("PATH", ""),
             ("IMRE_TEST_VALUE", "controlled"),

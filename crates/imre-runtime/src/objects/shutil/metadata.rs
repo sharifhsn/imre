@@ -5,7 +5,7 @@ use super::{Error, Kind};
 use super::{Name, Result};
 use rustix::fs::{AtFlags, CWD, Mode, Timespec, Timestamps, chmodat, utimensat};
 use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt;
+use crate::os_unix::fs::MetadataExt;
 
 fn follow_links(src: &Name, dst: &Name, follow: bool) -> bool {
     follow || !(src.path().is_symlink() && dst.path().is_symlink())
@@ -63,7 +63,7 @@ pub(super) fn copystat(src: &Name, dst: &Name, follow: bool) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::os::macos::fs::MetadataExt as DarwinMetadata;
-        use std::os::unix::ffi::OsStrExt;
+        use crate::os_unix::ffi::OsStrExt;
         let dst_c = std::ffi::CString::new(dst.path().as_os_str().as_bytes())
             .map_err(|_| Error::new(Kind::ValueError, "embedded null byte"))?;
         // SAFETY: both calls borrow the terminated path and retain no pointers.
@@ -89,7 +89,7 @@ pub(super) fn copyxattr(src: &Name, dst: &Name, follow: bool) -> Result<()> {
     use rustix::fs::{XattrFlags, getxattr, lgetxattr, listxattr, llistxattr, lsetxattr, setxattr};
     use rustix::io::Errno;
     use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
+    use crate::os_unix::ffi::OsStrExt;
 
     // Linux bounds each name list and each attribute value at 64 KiB. Retry a
     // short buffer: the names and values may change between successive calls.

@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::DirBuilderExt;
+use crate::os_unix::ffi::OsStringExt;
+use crate::os_unix::fs::DirBuilderExt;
 use std::rc::Rc;
 
 use num_traits::ToPrimitive;
@@ -1423,7 +1423,7 @@ impl Token {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use crate::os_unix::fs::symlink;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1783,7 +1783,7 @@ mod tests {
 
     #[test]
     fn mkdir_uses_leaf_mode_and_distinguishes_existing_directories_from_files() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::os_unix::fs::PermissionsExt;
 
         let directory = Directory::new();
         let leaf = path(directory.0.join("parent/leaf").to_str().unwrap());

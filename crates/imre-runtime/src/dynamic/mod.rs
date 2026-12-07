@@ -4271,7 +4271,7 @@ impl Context {
         }
         #[cfg(unix)]
         {
-            use std::os::unix::ffi::OsStringExt;
+            use crate::os_unix::ffi::OsStringExt;
             Ok(std::ffi::OsString::from_vec(self.encode_os_path(id)?).into())
         }
         #[cfg(not(unix))]

@@ -945,7 +945,7 @@ impl Context {
     /// Decode a PEM DH parameter block and install it on this live context.
     pub(super) fn load_dh_params(&mut self, path: &CStr) -> Result<(), Failure> {
         use std::os::fd::{AsRawFd, IntoRawFd};
-        use std::os::unix::ffi::OsStrExt;
+        use crate::os_unix::ffi::OsStrExt;
 
         let api = self.api;
         let (Some(read_params), Some(free_params)) = (api.PEM_read_DHparams, api.DH_free) else {

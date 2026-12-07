@@ -4,8 +4,8 @@
 use std::fs::Metadata;
 #[cfg(target_os = "macos")]
 use std::os::darwin::fs::MetadataExt as _;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use crate::os_unix::ffi::OsStrExt;
+use crate::os_unix::fs::MetadataExt;
 
 use super::super::Object;
 use super::super::records::{RecordDescriptor, imre_record_try_new};

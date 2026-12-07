@@ -31,6 +31,8 @@
 //! These private ABI contracts require a matching compiler and runtime archive.
 //! Cleanup/error-state entry points remain valid while pending. Invalid ABI
 //! inputs and allocator exhaustion remain fatal; neither uses Rust unwinding.
+// WASI metadata (dev/ino/nlink/times) is only exposed by `std::os::wasi::fs`.
+#![cfg_attr(target_os = "wasi", feature(wasi_ext))]
 
 mod dynamic;
 mod extensions;
@@ -39,6 +41,7 @@ mod fiber;
 mod floats;
 mod format_grammar;
 mod input;
+mod os_unix;
 mod shared;
 #[cfg(unix)]
 mod signals;

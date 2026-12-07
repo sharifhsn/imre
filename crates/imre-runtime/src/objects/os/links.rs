@@ -6,7 +6,7 @@ use super::syscall_path;
 use rustix::fs::{CWD, readlinkat_raw, symlinkat};
 use std::ffi::{CStr, OsString};
 use std::io;
-use std::os::unix::ffi::OsStringExt;
+use crate::os_unix::ffi::OsStringExt;
 
 /// Read the stored target without following the link.
 ///

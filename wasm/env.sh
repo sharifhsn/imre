@@ -9,3 +9,6 @@ export CARGO=${CARGO:-/home/lain/.local/bin/cargo}
 # Aster budget (AGENTS.md): at most two compiler jobs; target dir under /home.
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$(dirname "${BASH_SOURCE[0]}")/../target}
+# The WASI runtime uses std's unstable `wasi_ext` (Metadata dev/ino/nlink); the
+# pinned stable toolchain accepts it only with RUSTC_BOOTSTRAP. Native unaffected.
+export RUSTC_BOOTSTRAP=1

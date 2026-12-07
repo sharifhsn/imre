@@ -5,7 +5,7 @@ use crate::ObjectOwner;
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
+use crate::os_unix::fs::MetadataExt;
 
 use super::{DirectoryMode, Error, Info, Object, Result, directory, files};
 use crate::objects::exceptions::Kind;

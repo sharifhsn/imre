@@ -6,7 +6,7 @@ export BINARYEN=${BINARYEN:-$HOME/.local/opt/binaryen-version_134.a/bin}
 # wasm32-wasip2 (a WASI 0.2 component, with sockets).
 export IMRE_WASI_TARGET=${IMRE_WASI_TARGET:-wasm32-wasip1}
 export WASM_TOOLS=${WASM_TOOLS:-$HOME/.local/opt/wasm-tools/bin/wasm-tools}
-for t in wasm32_wasip1 wasm32_wasip2; do
+for t in wasm32_wasip1 wasm32_wasip2 wasm32_wasip1_threads; do
   export CC_$t="$WASI_SDK/bin/clang"
   export AR_$t="$WASI_SDK/bin/llvm-ar"
   export CFLAGS_$t="--sysroot=$WASI_SDK/share/wasi-sysroot -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS"

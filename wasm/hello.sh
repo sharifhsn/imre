@@ -2,7 +2,8 @@
 # Compile a Python program with Imre for WASI and run it under wasmtime.
 # usage: wasm/hello.sh [wasmfx|asyncify] [program.py] [program args...]
 # IMRE_WASI_TARGET=wasm32-wasip1 (default) builds a core module;
-# IMRE_WASI_TARGET=wasm32-wasip2 builds a WASI 0.2 component with sockets.
+# IMRE_WASI_TARGET=wasm32-wasip2 builds a WASI 0.2 component with sockets;
+# IMRE_WASI_TARGET=wasm32-wasip1-threads builds a wasi-threads core module.
 # Builds the native compiler and the runtime for that target (release) first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,6 +22,10 @@ profile_flag=$([ "$profile" = release ] && echo --release || true)
 "$CARGO" build --release -p imre-compiler
 "$CARGO" +"$WASI_TOOLCHAIN" build $profile_flag -p imre-runtime --target "$target"
 runtime=$CARGO_TARGET_DIR/$target/$profile/libimre_runtime.a
+# Shared memory cannot grow past its declared maximum, which defaults to the
+# initial size: give wasi-threads modules the full 4 GiB.
+link_extra=()
+[ "$target" = wasm32-wasip1-threads ] && link_extra=(-C link-arg=-Wl,--max-memory=4294967296)
 
 # The compiler emits target-independent IR; the wasi-sdk clang compiles it
 # for wasm32 and links the runtime and wasi-libc into a core module (for
@@ -32,7 +37,7 @@ runtime=$CARGO_TARGET_DIR/$target/$profile/libimre_runtime.a
   -C link-arg=-lwasi-emulated-process-clocks \
   -C link-arg=-lwasi-emulated-getpid \
   -C link-arg=-lwasi-emulated-mman \
-  ${IMRE_WASM_STRIP:+-C link-arg=-Wl,--strip-debug}
+  ${IMRE_WASM_STRIP:+-C link-arg=-Wl,--strip-debug} "${link_extra[@]}"
 
 run=("$WASMTIME" run -C cache=n --dir .)
 case $backend in
@@ -48,12 +53,19 @@ asyncify)
 *) echo "unknown backend $backend" >&2; exit 2 ;;
 esac
 
-if [ "$target" != wasm32-wasip1 ]; then
+case $target in
+wasm32-wasip1) ;;
+wasm32-wasip1-threads)
+  # wasi-threads: shared memory plus thread-spawn; wasmtime runs it on p1 only.
+  run+=(-W threads=y,shared-memory=y)
+  ;;
+*)
   # wasi-libc's wasm32-wasip2 build imports WASI 0.2 interfaces directly and
   # embeds their types, so no adapter is needed.
   # Keep the merged core module ($name.core.wasm) for wasm-opt and size work.
   mv "$out/$name.wasm" "$out/$name.core.wasm"
   "$WASM_TOOLS" component new "$out/$name.core.wasm" -o "$out/$name.wasm" --skip-validation
   run+=(-S inherit-network=y,allow-ip-name-lookup=y)
-fi
+  ;;
+esac
 "${run[@]}" "$out/$name.wasm" "$@"

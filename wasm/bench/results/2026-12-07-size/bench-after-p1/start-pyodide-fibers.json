@@ -1,0 +1,32 @@
+{
+  "results": [
+    {
+      "command": "node --experimental-wasm-jspi wasm/bench/pyodide_run.mjs /home/lain/lain/projects/imre-wasi/wasm/bench/cache/pyodide-314.0.8/pkg/package wasm/examples/fibers.py",
+      "mean": 1.5964576941428572,
+      "stddev": 0.016796637472744,
+      "median": 1.596949796,
+      "user": 2.0727668571428572,
+      "system": 0.10203085714285713,
+      "min": 1.570487937,
+      "max": 1.616746387,
+      "times": [
+        1.596949796,
+        1.605397304,
+        1.579668446,
+        1.570487937,
+        1.611911832,
+        1.616746387,
+        1.594042157
+      ],
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

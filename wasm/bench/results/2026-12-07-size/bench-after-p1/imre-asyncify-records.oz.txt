@@ -1,0 +1,23 @@
+{
+  "/api/items": {
+    "hits": 2,
+    "bytes": 64,
+    "errors": 1
+  },
+  "/index.html": {
+    "hits": 2,
+    "bytes": 1024,
+    "errors": 0
+  },
+  "/about.html": {
+    "hits": 1,
+    "bytes": 1024,
+    "errors": 0
+  },
+  "/missing": {
+    "hits": 1,
+    "bytes": 0,
+    "errors": 1
+  }
+}
+{"total": 6}

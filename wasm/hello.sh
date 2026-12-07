@@ -16,9 +16,15 @@ out=wasm/build/$target
 mkdir -p "$out"
 name=$(basename "$source" .py)
 
-# IMRE_WASM_PROFILE=debug adds Rust's debug checks (misaligned pointers, overflow).
+# The runtime is built with the release profile. IMRE_WASM_PROFILE picks
+# another Cargo profile: wasm-small (opt-level z: smaller, slower), or debug
+# for Rust's debug checks (misaligned pointers, overflow).
 profile=${IMRE_WASM_PROFILE:-release}
-profile_flag=$([ "$profile" = release ] && echo --release || true)
+case $profile in
+release) profile_flag=--release ;;
+debug) profile_flag= ;;
+*) profile_flag="--profile $profile" ;;
+esac
 "$CARGO" build --release -p imre-compiler
 "$CARGO" +"$WASI_TOOLCHAIN" build $profile_flag -p imre-runtime --target "$target"
 runtime=$CARGO_TARGET_DIR/$target/$profile/libimre_runtime.a
@@ -36,8 +42,7 @@ link_extra=()
   -C link-arg=-lwasi-emulated-signal \
   -C link-arg=-lwasi-emulated-process-clocks \
   -C link-arg=-lwasi-emulated-getpid \
-  -C link-arg=-lwasi-emulated-mman \
-  ${IMRE_WASM_STRIP:+-C link-arg=-Wl,--strip-debug} "${link_extra[@]}"
+  -C link-arg=-lwasi-emulated-mman "${link_extra[@]}"
 
 run=("$WASMTIME" run -C cache=n --dir .)
 case $backend in

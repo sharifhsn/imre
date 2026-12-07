@@ -4,9 +4,7 @@ use crate::StrOwner;
 use crate::integer_text::newer_printable;
 use crate::objects::Str;
 use crate::objects::exceptions::{Error, Kind, Result, finish};
-use unicode_normalization::{
-    IsNormalized, UnicodeNormalization, is_nfc_quick, is_nfd_quick, is_nfkc_quick, is_nfkd_quick,
-};
+use imre_opt_normalization::{Form as Normal, IsNormalized};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Form {
@@ -30,11 +28,8 @@ impl Form {
 
 /// Unicode 17 additions affecting normalization were unassigned starters in Unicode 16.
 /// Keep each such scalar and normalize independently on either side of it.
-fn normalize<'a, I: Iterator<Item = char>>(
-    text: &'a str,
-    quick: IsNormalized,
-    normalized: impl Fn(&'a str) -> I,
-) -> Result<Option<Str>> {
+fn normalize(text: &str, quick: IsNormalized, form: Normal) -> Result<Option<Str>> {
+    let tables = super::normalization_tables()?;
     if quick == IsNormalized::Yes {
         return Ok(None);
     }
@@ -44,11 +39,18 @@ fn normalize<'a, I: Iterator<Item = char>>(
         .match_indices(newer_printable)
         .chain([(text.len(), "")])
     {
-        for ch in normalized(&text[start..end]).chain(marker.chars()) {
-            result
-                .try_reserve(ch.len_utf8())
-                .map_err(|_| Error::allocation())?;
-            result.push(ch);
+        let mut failed = false;
+        let mut push = |ch: char| {
+            if failed || result.try_reserve(ch.len_utf8()).is_err() {
+                failed = true;
+            } else {
+                result.push(ch);
+            }
+        };
+        (tables.normalize)(form, &text[start..end], &mut push);
+        marker.chars().for_each(&mut push);
+        if failed {
+            return Err(Error::allocation());
         }
         start = end + marker.len();
     }
@@ -62,15 +64,17 @@ pub(crate) fn normalize_unicode(form: &str, text: &str) -> Result<Option<Str>> {
         return Ok(None);
     }
     // NUL has the same quick-check and combining properties as an unassigned scalar.
-    let chars = text
+    let mut chars = text
         .chars()
         .map(|ch| if newer_printable(ch) { '\0' } else { ch });
-    match Form::parse(form)? {
-        Form::Nfc => normalize(text, is_nfc_quick(chars), |s| s.nfc()),
-        Form::Nfd => normalize(text, is_nfd_quick(chars), |s| s.nfd()),
-        Form::Nfkc => normalize(text, is_nfkc_quick(chars), |s| s.nfkc()),
-        Form::Nfkd => normalize(text, is_nfkd_quick(chars), |s| s.nfkd()),
-    }
+    let form = match Form::parse(form)? {
+        Form::Nfc => Normal::Nfc,
+        Form::Nfd => Normal::Nfd,
+        Form::Nfkc => Normal::Nfkc,
+        Form::Nfkd => Normal::Nfkd,
+    };
+    let quick = (super::normalization_tables()?.quick)(form, &mut chars);
+    normalize(text, quick, form)
 }
 
 /// # Safety

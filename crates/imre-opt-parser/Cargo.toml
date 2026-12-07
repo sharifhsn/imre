@@ -1,0 +1,17 @@
+[package]
+name = "imre-opt-parser"
+description = "Optional runtime part: Python parser entry points used by traceback carets. On WebAssembly it is linked only when a program needs it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+imre-ast = { path = "../imre-ast" }
+ruff_python_ast.workspace = true
+ruff_python_parser.workspace = true
+ruff_text_size.workspace = true
+
+[lints]
+workspace = true

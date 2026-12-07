@@ -1,9 +1,6 @@
 //! CPython 3.14's UCD 3.2.0, also used by its RFC 3491 Nameprep profile.
 
 use crate::integer_text::newer_printable;
-use unicode_normalization::char::{
-    canonical_combining_class, compose, decompose_canonical, decompose_compatible,
-};
 
 include!("../../../native/ucd3.2.rs");
 
@@ -23,16 +20,22 @@ pub(crate) fn bidirectional(point: u32) -> &'static str {
     property(point, BIDI, BIDI_VALUES)
 }
 
+/// UCD 3.2 normalization runs only for IDNA, whose codec lookup already
+/// required the optional normalization tables (`Codec::by_key`).
+fn tables() -> &'static imre_opt_normalization::Normalization {
+    crate::optional::normalization().expect("normalization tables are linked")
+}
+
 // Modules/unicodedata.c uses historical decomposition but *current* canonical
 // ordering and composition, even for characters unassigned in UCD 3.2.
 fn combining(point: u32) -> u8 {
     char::from_u32(point)
         .filter(|&ch| !newer_printable(ch))
-        .map_or(0, canonical_combining_class)
+        .map_or(0, |ch| (tables().combining_class)(ch))
 }
 
 fn composite(a: u32, b: u32) -> Option<u32> {
-    compose(char::from_u32(a)?, char::from_u32(b)?)
+    (tables().compose)(char::from_u32(a)?, char::from_u32(b)?)
         .filter(|&ch| !newer_printable(ch))
         .map(u32::from)
 }
@@ -53,12 +56,7 @@ fn decompose(point: u32, compatibility: bool, output: &mut Vec<u32>) {
             }
         },
     };
-    let emit = |c| output.push(u32::from(c));
-    if compatibility {
-        decompose_compatible(ch, emit);
-    } else {
-        decompose_canonical(ch, emit);
-    }
+    (tables().decompose)(ch, compatibility, &mut |c| output.push(u32::from(c)));
 }
 
 /// Normalize arbitrary Python code points, including lone surrogates.

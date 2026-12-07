@@ -612,6 +612,7 @@ impl Cache {
             Stamp::read(toolchain.linker())?,
             link.keep_dead_code,
             relro,
+            link.keep_debug_info,
         ))
         .ok()?;
         let link_recipe = blake3::keyed_hash(object_recipe.as_bytes(), &link_inputs);

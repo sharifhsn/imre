@@ -2,34 +2,27 @@
 mod casefold;
 
 use crate::StrOwner;
-use std::sync::LazyLock;
 
 use compact_str::ReserveError;
-use regex_syntax::hir::{Class, ClassUnicode, HirKind};
 
 use super::{Error, Str, finish};
 
-/// Read a binary property from the runtime's pinned Unicode 16 regex tables.
-fn property(pattern: &str) -> ClassUnicode {
-    let parsed = regex_syntax::Parser::new()
-        .parse(pattern)
-        .expect("known Unicode property");
-    let HirKind::Class(Class::Unicode(class)) = parsed.into_kind() else {
-        unreachable!("expected a Unicode character class");
-    };
+/// A binary property as sorted, disjoint, inclusive ranges. The build script
+/// reads them from the runtime's pinned Unicode 16 regex tables, so the
+/// regex parser and its full Unicode tables stay out of programs that never
+/// use `re`.
+type Property = &'static [(u32, u32)];
+
+fn contains(class: Property, ch: char) -> bool {
+    let ch = u32::from(ch);
     class
+        .get(class.partition_point(|&(_, end)| end < ch))
+        .is_some_and(|&(start, _)| start <= ch)
 }
 
-fn contains(class: &ClassUnicode, ch: char) -> bool {
-    let ranges = class.ranges();
-    ranges
-        .get(ranges.partition_point(|r| r.end() < ch))
-        .is_some_and(|r| r.start() <= ch)
-}
-
-static CASED: LazyLock<ClassUnicode> = LazyLock::new(|| property(r"\p{Cased}"));
-static LOWERCASE: LazyLock<ClassUnicode> = LazyLock::new(|| property(r"\p{Lowercase}"));
-static UPPERCASE: LazyLock<ClassUnicode> = LazyLock::new(|| property(r"\p{Uppercase}"));
+static CASED: Property = include!(concat!(env!("OUT_DIR"), "/unicode_cased.rs"));
+static LOWERCASE: Property = include!(concat!(env!("OUT_DIR"), "/unicode_lowercase.rs"));
+static UPPERCASE: Property = include!(concat!(env!("OUT_DIR"), "/unicode_uppercase.rs"));
 
 /// True if at least one character is cased and every cased character is lowercase.
 pub(crate) fn python_islower(chars: impl Iterator<Item = char>) -> bool {
@@ -40,9 +33,9 @@ pub(crate) fn python_islower(chars: impl Iterator<Item = char>) -> bool {
                 return false;
             }
             seen_lower |= ch.is_ascii_lowercase();
-        } else if contains(&LOWERCASE, ch) {
+        } else if contains(LOWERCASE, ch) {
             seen_lower = true;
-        } else if contains(&CASED, ch) {
+        } else if contains(CASED, ch) {
             return false;
         }
     }
@@ -54,10 +47,10 @@ pub(crate) fn python_istitle(chars: impl Iterator<Item = char>) -> bool {
     let mut seen_cased = false;
     let mut previous_cased = false;
     for ch in chars {
-        let cased = contains(&CASED, ch);
+        let cased = contains(CASED, ch);
         if cased {
             // Cased is the union of Lowercase, Uppercase, and Titlecase_Letter.
-            if contains(&LOWERCASE, ch) != previous_cased {
+            if contains(LOWERCASE, ch) != previous_cased {
                 return false;
             }
             seen_cased = true;
@@ -70,12 +63,12 @@ pub(crate) fn python_istitle(chars: impl Iterator<Item = char>) -> bool {
 /// U+03A3 is final after a cased character unless another cased character follows.
 /// Both searches ignore Case_Ignorable code points (even when also Cased).
 fn is_final_sigma(before: impl Iterator<Item = u32>, after: impl Iterator<Item = u32>) -> bool {
-    static IGNORABLE: LazyLock<ClassUnicode> = LazyLock::new(|| property(r"\p{Case_Ignorable}"));
+    static IGNORABLE: Property = include!(concat!(env!("OUT_DIR"), "/unicode_case_ignorable.rs"));
     fn next_is_cased(mut points: impl Iterator<Item = u32>) -> bool {
         points
-            .find(|&p| char::from_u32(p).is_none_or(|c| !contains(&IGNORABLE, c)))
+            .find(|&p| char::from_u32(p).is_none_or(|c| !contains(IGNORABLE, c)))
             .and_then(char::from_u32)
-            .is_some_and(|c| contains(&CASED, c))
+            .is_some_and(|c| contains(CASED, c))
     }
     next_is_cased(before) && !next_is_cased(after)
 }
@@ -101,7 +94,7 @@ fn mapped_char(
 ) -> [Option<char>; 3] {
     let title = if case == Case::Title {
         let previous = *previous_cased;
-        *previous_cased = contains(&CASED, ch);
+        *previous_cased = contains(CASED, ch);
         !previous
     } else {
         case == Case::Capitalize && first
@@ -110,9 +103,9 @@ fn mapped_char(
         casefold::mapping(ch)
     } else if title {
         unicode_case_mapping::to_titlecase(ch)
-    } else if case == Case::Upper || (case == Case::Swap && contains(&LOWERCASE, ch)) {
+    } else if case == Case::Upper || (case == Case::Swap && contains(LOWERCASE, ch)) {
         unicode_case_mapping::to_uppercase(ch)
-    } else if case == Case::Swap && !contains(&UPPERCASE, ch) {
+    } else if case == Case::Swap && !contains(UPPERCASE, ch) {
         // Titlecase digraphs are cased but neither lowercase nor uppercase.
         [0; 3]
     } else if ch == 'Σ' && final_sigma() {

@@ -153,6 +153,8 @@ pub(super) struct BuildOptions {
 pub(super) struct LinkOptions {
     pub keep_dead_code: bool,
     pub relro: Relro,
+    /// `-C strip=none`: keep DWARF in a WebAssembly module (stripped by default).
+    pub keep_debug_info: bool,
     pub args: Vec<OsString>,
     pub verbose: bool,
 }
@@ -507,6 +509,13 @@ impl LinkOptions {
                     "partial" => Relro::Partial,
                     "off" => Relro::Off,
                     _ => return Err("-C relro-level expects full, partial, or off".to_owned()),
+                };
+            }
+            Some(("strip", level)) => {
+                self.keep_debug_info = match level {
+                    "debuginfo" => false,
+                    "none" => true,
+                    _ => return Err("-C strip expects debuginfo or none".to_owned()),
                 };
             }
             _ => return Err(format!("Unknown codegen option: -C {option}")),

@@ -12,8 +12,9 @@ stack-switching fiber backend and, for wasm32-wasip2, wrapping the result as a
 WASI 0.2 component: source to a runnable .wasm. The native
 (LLVM) build of the same source is timed alongside it with the same pinning.
 
-Run time: each workload runs as a prebuilt program, alternating native and
-WASM each round. WASM runs under `wasmtime run` from a module precompiled with
+Timing uses hyperfine (-N, pinned with taskset, warm-ups, JSON exports kept
+next to the output as <output>-hyperfine/). Run time: each workload runs as a
+prebuilt program, every engine in one hyperfine call after one checked run. WASM runs under `wasmtime run` from a module precompiled with
 `wasmtime compile` (wasmtime's ahead-of-time form of a deployed module), so
 process start, runtime start and instantiation are included. Every run's
 output is checked against the CPython oracle. Reported: mean of the fastest
@@ -24,6 +25,7 @@ import argparse
 import base64
 import json
 import os
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -47,6 +49,7 @@ ENV = os.environ
 TARGET = Path(ENV.get("CARGO_TARGET_DIR", REPO / "target")).resolve()
 IMRE = TARGET / "release/imre"
 WASI_TARGET = "wasm32-wasip1"
+PROFILE = "release"
 WASM_TOOLS = ENV.get("WASM_TOOLS", "wasm-tools")
 WASI_SDK, WASMTIME, BINARYEN = ENV["WASI_SDK"], ENV["WASMTIME"], ENV["BINARYEN"]
 WASM_FEATURES = ["-W", "stack-switching=y,function-references=y,exceptions=y,gc=y,multi-memory=y"]
@@ -72,7 +75,7 @@ def build_native(src, module_root, out):
 def build_wasm(src, module_root, out, fiber):
     main = out.with_suffix(".main.wasm")
     cmd = [str(IMRE), "build", str(src), "--no-cache", "-q", "-o", str(main), "--target", WASI_TARGET,
-           "--clang", f"{WASI_SDK}/bin/clang", "--runtime", str(TARGET / WASI_TARGET / "release/libimre_runtime.a"),
+           "--clang", f"{WASI_SDK}/bin/clang", "--runtime", str(TARGET / WASI_TARGET / PROFILE / "libimre_runtime.a"),
            "-C", f"link-arg=--sysroot={WASI_SDK}/share/wasi-sysroot",
            "-C", "link-arg=-lwasi-emulated-signal", "-C", "link-arg=-lwasi-emulated-process-clocks",
            "-C", "link-arg=-lwasi-emulated-getpid", "-C", "link-arg=-lwasi-emulated-mman"]
@@ -95,6 +98,26 @@ def timed(steps, cpus, cwd):
     return (time.perf_counter() - t0) * 1000
 
 
+HYPERFINE = os.environ.get("HYPERFINE", "/usr/bin/hyperfine")
+
+
+def hyperfine(commands, cpus, cwd, json_path, runs, warmup, stdin_file=None, prepare=None):
+    """Time `commands` ({label: argv}) with one pinned `hyperfine -N` call.
+
+    Returns {label: [seconds...]}; the JSON export is kept at json_path."""
+    cmd = [HYPERFINE, "-N", "--style", "none", "--warmup", str(warmup), "--runs", str(runs),
+           "--export-json", str(json_path)]
+    if stdin_file is not None:
+        cmd += ["--input", str(stdin_file)]
+    if prepare is not None:
+        cmd += ["--prepare", prepare]
+    for label, argv in commands.items():
+        cmd += ["--command-name", label, shlex.join(["taskset", "-c", cpus, *argv])]
+    subprocess.run(cmd, cwd=cwd, check=True, capture_output=True)
+    data = json.loads(Path(json_path).read_text())
+    return {r["command"]: [t * 1000 for t in r["times"]] for r in data["results"]}
+
+
 def fast_half(values):
     v = sorted(values)
     return statistics.mean(v[: max(1, len(v) // 2)])
@@ -108,6 +131,7 @@ def summarize(values):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", default="wasm32-wasip1", choices=["wasm32-wasip1", "wasm32-wasip2"])
+    ap.add_argument("--profile", default="release", help="Cargo profile the runtime was built with")
     ap.add_argument("--rounds", type=int, default=16)
     ap.add_argument("--compile-rounds", type=int, default=5)
     ap.add_argument("--cpus", default="2,3,8,9")
@@ -116,8 +140,8 @@ def main():
     ap.add_argument("--strip-debug", action="store_true", help="link without DWARF, as a shipped module is")
     ap.add_argument("--no-native", action="store_true")
     args = ap.parse_args()
-    global STRIP, WASI_TARGET
-    STRIP, WASI_TARGET = args.strip_debug, args.target
+    global STRIP, WASI_TARGET, PROFILE
+    STRIP, WASI_TARGET, PROFILE = args.strip_debug, args.target, args.profile
     work = Path(args.work).resolve()
     shutil.rmtree(work, ignore_errors=True)
     (work / "bin").mkdir(parents=True)
@@ -126,27 +150,28 @@ def main():
                     "-o", str(fiber)], check=True)
     result = {"compile": {}, "run": {}, "errors": {}, "cpus": args.cpus, "rounds": args.rounds,
               "wasmtime": subprocess.check_output([WASMTIME, "--version"], text=True).strip(), "strip_debug": args.strip_debug,
-              "target": args.target}
+              "target": args.target, "profile": args.profile}
 
-    # Compile time, source to runnable program. One unmeasured warm-up each.
+    # Compile time, source to runnable program: each engine's steps run as
+    # one script under hyperfine (warm-up 1), after one checked build.
     bins = {}
+    (work / "hyperfine").mkdir(exist_ok=True)
     for name, (src, module_root) in SOURCES.items():
         row = {}
         for engine in (("wasm",) if args.no_native else ("native", "wasm")):
-            samples = []
+            final = work / "bin" / (f"{name}-{engine}" + (".wasm" if engine == "wasm" else ""))
+            steps = build_native(src, module_root, final) if engine == "native" else build_wasm(src, module_root, final, fiber)
+            script = work / "bin" / f"build-{name}-{engine}.sh"
+            script.write_text("set -e\n" + "\n".join(shlex.join(step) for step in steps) + "\n")
             try:
-                for i in range(args.compile_rounds + 1):
-                    out = work / "bin" / (f"{name}-{engine}-{i}" + (".wasm" if engine == "wasm" else ""))
-                    steps = build_native(src, module_root, out) if engine == "native" else build_wasm(src, module_root, out, fiber)
-                    dt = timed(steps, args.cpus, work)
-                    if i:
-                        samples.append(dt)
-                    final = work / "bin" / (f"{name}-{engine}" + (".wasm" if engine == "wasm" else ""))
-                    out.replace(final)
-                row[engine] = summarize(samples)
+                timed(steps, args.cpus, work)  # checked build; errors surface here
+                times = hyperfine({engine: ["bash", str(script)]}, args.cpus, work,
+                                  work / "hyperfine" / f"compile-{name}-{engine}.json",
+                                  args.compile_rounds, 1)
+                row[engine] = summarize(times[engine])
                 bins[(name, engine)] = final
                 print(f"compile {name:14s} {engine:6s} median {row[engine]['median_ms']:8.1f} ms", flush=True)
-            except RuntimeError as error:
+            except (RuntimeError, subprocess.CalledProcessError) as error:
                 result["errors"][f"compile {name} {engine}"] = str(error)
                 print(f"compile {name:14s} {engine:6s} FAILED", flush=True)
         result["compile"][name] = row
@@ -168,29 +193,32 @@ def main():
                             "--dir", f"{directory}::{directory}", "--dir", f"{directory}::.", str(cwasm[name])]
         return cmds
 
-    def measure(key, name, directory, arguments, expected_stdout, check_file=None, stdin=b""):
+    # Workloads that write a file get `prepare` to delete it before each timed run.
+    # Truncating the previous run's output instead makes ext4 (auto_da_alloc) flush
+    # it on close: base45 alternated between 8 and 80 ms per run that way.
+    def measure(key, name, directory, arguments, expected_stdout, check_file=None, stdin=b"", prepare=None):
         cmds = engines(name, directory)
-        samples = {e: [] for e in cmds}
         failed = {}
-        for r in range(args.rounds + 2):
-            for engine in (list(cmds) if r % 2 == 0 else list(reversed(cmds))):
-                if engine in failed:
-                    continue
-                t0 = time.monotonic_ns()
-                proc = subprocess.run(["taskset", "-c", args.cpus, *cmds[engine], *arguments], cwd=directory,
-                                      input=stdin, capture_output=True)
-                dt = (time.monotonic_ns() - t0) / 1e6
-                ok = proc.returncode == 0 and proc.stdout == expected_stdout and (check_file is None or check_file())
-                if not ok:
-                    failed[engine] = (f"exit {proc.returncode}; stdout {'matches' if proc.stdout == expected_stdout else 'differs'}; "
-                                      + proc.stderr.decode(errors="replace")[-1500:])
-                    continue
-                if r >= 2:
-                    samples[engine].append(dt)
-        result["run"][key] = {e: summarize(s) for e, s in samples.items() if e not in failed and s}
+        # One checked run per engine: output must match CPython before timing.
+        for engine, argv in cmds.items():
+            proc = subprocess.run(["taskset", "-c", args.cpus, *argv, *arguments], cwd=directory,
+                                  input=stdin, capture_output=True)
+            if not (proc.returncode == 0 and proc.stdout == expected_stdout and (check_file is None or check_file())):
+                failed[engine] = (f"exit {proc.returncode}; stdout {'matches' if proc.stdout == expected_stdout else 'differs'}; "
+                                  + proc.stderr.decode(errors="replace")[-1500:])
+        timed_cmds = {e: [*argv, *arguments] for e, argv in cmds.items() if e not in failed}
+        result["run"][key] = {}
+        if timed_cmds:
+            stdin_file = None
+            if stdin:
+                stdin_file = Path(directory) / ".stdin"
+                stdin_file.write_bytes(stdin)
+            times = hyperfine(timed_cmds, args.cpus, directory, work / "hyperfine" / f"run-{key}.json",
+                              args.rounds, 2, stdin_file, prepare)
+            result["run"][key] = {e: summarize(t) for e, t in times.items()}
         for engine, why in failed.items():
             result["errors"][f"run {key} {engine}"] = why
-        line = " | ".join(f"{e} {v['fast_half_ms']:7.2f} ms" for e, v in result["run"][key].items())
+        line = " | ".join(f"{e} median {v['median_ms']:7.2f} ms" for e, v in result["run"][key].items())
         print(f"run     {key:18s} {line}{'  FAILED: ' + ', '.join(failed) if failed else ''}", flush=True)
 
     tmp = Path(tempfile.mkdtemp(dir=work, prefix="inputs-"))
@@ -203,7 +231,8 @@ def main():
     d = tmp / "luhn"; d.mkdir()
     (d / "input.bin").write_bytes(payload)
     measure("luhn", "luhn", d, [w["operation"], str(d / "input.bin"), str(d / "report.txt"), str(w["repetitions"])],
-            exp["stdout"].encode(), lambda: (d / "report.txt").read_bytes() == exp["output"])
+            exp["stdout"].encode(), lambda: (d / "report.txt").read_bytes() == exp["output"],
+            prepare=f"rm -f {d / 'report.txt'}")
 
     # Route planner, 80x80 grid, 4 routes.
     d = tmp / "rp"; d.mkdir()
@@ -220,7 +249,8 @@ def main():
     d45 = tmp / "b45"; d45.mkdir()
     (d45 / "input.bin").write_bytes(payload)
     measure("base45", "base45", d45, [w["operation"], str(d45 / "input.bin"), str(d45 / "out.bin"), str(w["repetitions"])],
-            exp45["stdout"].encode(), lambda: (d45 / "out.bin").read_bytes() == exp45["output"])
+            exp45["stdout"].encode(), lambda: (d45 / "out.bin").read_bytes() == exp45["output"],
+            prepare=f"rm -f {d45 / 'out.bin'}")
 
     # Inventory, dense-16384 and sparse-16384.
     for shape in ("dense", "sparse"):
@@ -229,7 +259,8 @@ def main():
         inventory_validate.materialize(case, di)
         iexp = inventory_validate.oracle(case)
         measure(f"inventory_{shape}", "inventory", di, list(case.arguments), iexp["stdout"].encode(),
-                lambda di=di, iexp=iexp: (di / "report.txt").read_bytes() == iexp["files"]["report.txt"])
+                lambda di=di, iexp=iexp: (di / "report.txt").read_bytes() == iexp["files"]["report.txt"],
+                prepare=f"rm -f {di / 'report.txt'}")
 
     # Telemetry, the sample report and the upstream mixed report.
     v = telemetry.validator
@@ -242,11 +273,15 @@ def main():
         v.materialize(value, dt_)
         texp = v.oracle(value)
         measure(key, "telemetry", dt_, list(value.arguments), texp["stdout"].encode(),
-                lambda dt_=dt_, texp=texp: (dt_ / "report.txt").read_bytes() == texp["files"]["report.txt"])
+                lambda dt_=dt_, texp=texp: (dt_ / "report.txt").read_bytes() == texp["files"]["report.txt"],
+                prepare=f"rm -f {dt_ / 'report.txt'}")
 
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=1) + "\n")
+    kept = out.parent / (out.stem + "-hyperfine")
+    shutil.rmtree(kept, ignore_errors=True)
+    shutil.copytree(work / "hyperfine", kept)
     shutil.rmtree(tmp, ignore_errors=True)
     print(f"wrote {out}")
 

@@ -803,6 +803,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "imre-opt-cjk"
+version = "0.1.5"
+
+[[package]]
+name = "imre-opt-names"
+version = "0.1.5"
+dependencies = [
+ "unicode_names2",
+]
+
+[[package]]
+name = "imre-opt-normalization"
+version = "0.1.5"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
+name = "imre-opt-parser"
+version = "0.1.5"
+dependencies = [
+ "imre-ast",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+]
+
+[[package]]
 name = "imre-regex"
 version = "0.1.5"
 dependencies = [
@@ -833,6 +861,10 @@ dependencies = [
  "icu_properties",
  "imre-ast",
  "imre-libc-compat",
+ "imre-opt-cjk",
+ "imre-opt-names",
+ "imre-opt-normalization",
+ "imre-opt-parser",
  "imre-regex",
  "indexmap",
  "itoa",
@@ -866,8 +898,6 @@ dependencies = [
  "toml_parser",
  "triomphe",
  "unicode-case-mapping",
- "unicode-normalization",
- "unicode_names2",
  "zlib-rs",
  "zstd-safe",
 ]

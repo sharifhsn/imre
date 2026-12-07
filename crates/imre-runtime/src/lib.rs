@@ -34,6 +34,7 @@
 // WASI metadata (dev/ino/nlink/times) is only exposed by `std::os::wasi::fs`.
 #![cfg_attr(target_os = "wasi", feature(wasi_ext))]
 #![cfg_attr(all(target_os = "wasi", target_env = "p2"), feature(wasip2))]
+#![cfg_attr(target_family = "wasm", feature(linkage))]
 
 mod dynamic;
 // CPython-style extensions keep tagged ints in pointer-sized handles, and
@@ -42,6 +43,7 @@ mod dynamic;
 mod extensions;
 mod fault_handler;
 mod fiber;
+mod optional;
 mod floats;
 mod format_grammar;
 mod input;

@@ -6,6 +6,17 @@ mod expandtabs;
 pub(crate) mod legacy;
 mod lowercase;
 mod normalization;
+
+/// The optional normalization tables, or the error a WebAssembly build
+/// without them raises (`crate::optional`).
+fn normalization_tables() -> Result<&'static imre_opt_normalization::Normalization> {
+    crate::optional::normalization().ok_or_else(|| {
+        Error::new(
+            Kind::NotImplementedError,
+            "Unicode normalization tables are not linked into this WebAssembly build",
+        )
+    })
+}
 pub(crate) mod translate;
 pub(crate) mod urlquote;
 pub(crate) mod urlsplit;

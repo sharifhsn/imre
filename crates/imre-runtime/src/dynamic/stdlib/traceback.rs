@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use icu_properties::{CodePointMapData, props::EastAsianWidth};
-use ruff_text_size::{Ranged, TextRange, TextSize};
+use ruff_text_size::{TextRange, TextSize};
 
 use crate::dynamic::ModuleInitializer;
 use crate::dynamic::value::{CodeObject, TracebackAnchor, TracebackSpan};
@@ -80,34 +80,10 @@ fn display_width(text: &str) -> usize {
         .sum()
 }
 
-/// Use the displayed statement for both decisions when it is complete. A frame
-/// can also start or end inside an enclosing expression on another line.
+/// The argument-list opener of a multi-line call, from the optional parser
+/// (`crate::optional::parser`); without it the call has no anchor.
 fn call_anchor(source: &str, range: TextRange) -> Option<(TextSize, bool)> {
-    let prefix = &source[..range.start().to_usize()];
-    if !prefix.trim().is_empty() {
-        let statement = source.trim_start();
-        let indent = TextSize::try_from(source.len() - statement.len()).ok()?;
-        if let Ok(parsed) = ruff_python_parser::parse_module(statement) {
-            let target = range - indent;
-            let mut opener = None;
-            ruff_python_ast::helpers::any_over_body(parsed.suite(), |expr| {
-                if expr.range() == target {
-                    opener = expr.as_call_expr().map(|call| call.arguments.start());
-                }
-                opener.is_some()
-            });
-            if let Some(opener) = opener {
-                let hidden = parsed
-                    .suite()
-                    .first()
-                    .and_then(imre_ast::unhighlighted_call);
-                return Some((opener + indent, hidden == Some(target)));
-            }
-        }
-    }
-    let parsed = ruff_python_parser::parse_parenthesized_expression_range(source, range).ok()?;
-    let call = parsed.expr().as_call_expr()?;
-    (call.range() == range).then(|| (call.arguments.start(), false))
+    (crate::optional::parser()?.call_anchor)(source, range)
 }
 
 /// Format the recorded multiline instruction. Only a call has a delimiter anchor.

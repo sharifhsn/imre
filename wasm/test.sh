@@ -17,7 +17,7 @@ failures=0
 
 check() { # check <label> <expected file> <program> [args...]
   local label=$1 expected=$2 target=$3 backend=$4; shift 4
-  if IMRE_WASI_TARGET=$target IMRE_WASM_STRIP=1 wasm/hello.sh "$backend" "$@" >"$work/out" 2>"$work/err" &&
+  if IMRE_WASI_TARGET=$target wasm/hello.sh "$backend" "$@" >"$work/out" 2>"$work/err" &&
     diff -q <(sed 's/wasm32-wasip[0-9]/TARGET/' "$expected") <(sed 's/wasm32-wasip[0-9]/TARGET/' "$work/out") >/dev/null; then
     echo "PASS $label"
   else
@@ -28,7 +28,7 @@ check() { # check <label> <expected file> <program> [args...]
   fi
 }
 
-for name in hello fibers records union_bytes; do
+for name in hello fibers records union_bytes text_parts; do
   python3 "wasm/examples/$name.py" >"$work/$name.expected"
 done
 python3 wasm/examples/net_tcp.py >"$work/net_tcp.expected"
@@ -36,14 +36,14 @@ printf 'HTTP/1.0 200 OK\n' >"$work/net_http.expected"
 
 for target in $targets; do
   for backend in wasmfx asyncify; do
-    for name in hello fibers records union_bytes; do
+    for name in hello fibers records union_bytes text_parts; do
       check "$target $backend $name" "$work/$name.expected" "$target" "$backend" "wasm/examples/$name.py"
     done
     check "$target $backend unsupported" wasm/examples/unsupported.wasi.txt "$target" "$backend" wasm/examples/unsupported.py
     if [ "$target" = wasm32-wasip2 ]; then
       check "$target $backend net_tcp" "$work/net_tcp.expected" "$target" "$backend" wasm/examples/net_tcp.py
       # Only the status line: the byte count depends on the server's headers.
-      IMRE_WASI_TARGET=$target IMRE_WASM_STRIP=1 wasm/hello.sh "$backend" wasm/examples/net_http.py localhost "$port" / 2>/dev/null |
+      IMRE_WASI_TARGET=$target wasm/hello.sh "$backend" wasm/examples/net_http.py localhost "$port" / 2>/dev/null |
         head -1 >"$work/http.out"
       if diff -q "$work/net_http.expected" "$work/http.out" >/dev/null; then echo "PASS $target $backend net_http"; else
         echo "FAIL $target $backend net_http: $(cat "$work/http.out")"; failures=$((failures + 1)); fi

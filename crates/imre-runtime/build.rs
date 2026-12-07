@@ -114,6 +114,11 @@ fn main() {
         r"\p{XID_Continue}",
     );
     write_general_categories(&out_dir);
+    // Case properties for str.lower/upper/islower/... (text/lowercase.rs).
+    write_class_table(&out_dir, "unicode_cased.rs", r"\p{Cased}");
+    write_class_table(&out_dir, "unicode_lowercase.rs", r"\p{Lowercase}");
+    write_class_table(&out_dir, "unicode_uppercase.rs", r"\p{Uppercase}");
+    write_class_table(&out_dir, "unicode_case_ignorable.rs", r"\p{Case_Ignorable}");
     const SYMBOLS: &str = include_str!("native/errno-symbols.txt");
     println!("cargo:rerun-if-changed=native/errno-symbols.txt");
     let mut c = String::from(

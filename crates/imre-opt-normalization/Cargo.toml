@@ -1,0 +1,14 @@
+[package]
+name = "imre-opt-normalization"
+description = "Optional runtime part: Unicode normalization (unicodedata.normalize, IDNA nameprep). On WebAssembly it is linked only when a program needs it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+unicode-normalization = "=0.1.25"
+
+[lints]
+workspace = true

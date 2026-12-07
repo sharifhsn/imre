@@ -117,7 +117,39 @@ Layouts no assertion caught, found by running asyncio on wasm (2026-12-07):
   (raised as `OSError`). `pre_exec`, child pipe descriptors and streams built
   from descriptors exist only so the Unix code compiles; with no child they are
   never used. Startup skips the SIGPIPE/SIGXFSZ setup, since WASI has no signals.
-- Sockets fail with `ENOSYS` through the compat crate. `ssl` stays Unix-only.
+- Sockets fail with `ENOSYS` through the compat crate on wasm32-wasip1; on
+  wasm32-wasip2 they go through wasi:sockets. `ssl` stays Unix-only.
+
+## Optional parts
+
+Tables and code that most programs never use live in their own crates, each
+exporting one `#[no_mangle]` static:
+
+| crate | static | what needs it |
+| --- | --- | --- |
+| `imre-opt-names` | `IMRE_OPT_NAMES` | the `namereplace` error handler (Unicode names) |
+| `imre-opt-cjk` | `IMRE_OPT_CJK` | the Shift JIS, EUC-JP and Big5 codecs |
+| `imre-opt-normalization` | `IMRE_OPT_NORMALIZATION` | `unicodedata.normalize`, the IDNA codec |
+| `imre-opt-parser` | `IMRE_OPT_PARSER` | multi-line call anchors in tracebacks (Ruff's parser) |
+
+On wasm the runtime refers to each static weakly (`imre-runtime/src/optional.rs`,
+`#[linkage = "extern_weak"]`), so the linker leaves the crate out and the
+reference reads as null. The compiler forces a part in with
+`-Wl,--undefined=IMRE_OPT_*` when the program's imports or string literals
+name a use of it (`imre-compiler/src/wasm_parts.rs`). A use the sources do
+not name, such as an encoding name built at run time, raises instead:
+`LookupError` for a codec, `NotImplementedError` for normalization. Pass the
+flag with `-C link-arg=` to link a part regardless. Native builds reference
+every part directly. The runtime is built without LTO so each crate stays a
+separate archive member the linker can drop.
+
+The case-mapping property tables (`Cased`, `Lowercase`, `Uppercase`,
+`Case_Ignorable`) are generated as sorted ranges by `imre-runtime/build.rs`
+instead of being built from `regex-syntax` at run time, which removed
+`regex-syntax` from programs that do not use `re`.
+
+Shipped modules carry no DWARF: the compiler links with `--strip-debug`
+unless given `-C strip=none`.
 
 ## Unsupported on WASI
 

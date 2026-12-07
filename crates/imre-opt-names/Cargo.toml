@@ -1,0 +1,14 @@
+[package]
+name = "imre-opt-names"
+description = "Optional runtime part: The Unicode character-name database, for the namereplace error handler. On WebAssembly it is linked only when a program needs it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+unicode_names2 = "=1.3.0"
+
+[lints]
+workspace = true

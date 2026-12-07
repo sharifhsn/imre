@@ -42,6 +42,15 @@ debug = "line-tables-only"
 inherits = "release"
 debug = 0
 
+# Opt-in smallest WASM runtime: about 10% smaller under brotli than release,
+# measured 1.1-2x slower on the wasm suite (wasm/bench/out/ab-p2-*.json), so
+# the default stays release. No LTO in either, so each crate stays a separate
+# archive member the linker can leave out (wasm/DESIGN.md, optional parts).
+[profile.wasm-small]
+inherits = "release"
+debug = 0
+opt-level = "z"
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

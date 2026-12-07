@@ -653,6 +653,20 @@ impl Codec {
                 Ok(Self::Utf8 { signature: false })
             }
             "utf_8_sig" => Ok(Self::Utf8 { signature: true }),
+            // The CJK tables are an optional part on WebAssembly: when the
+            // program was built without them these names are unknown.
+            "shift_jis" | "shiftjis" | "s_jis" | "sjis" | "csshiftjis" | "x_mac_japanese"
+            | "euc_jp" | "eucjp" | "ujis" | "u_jis" | "big5" | "big5_tw" | "csbig5"
+            | "x_mac_trad_chinese"
+                if crate::optional::cjk().is_none() =>
+            {
+                Err(option_error(
+                    Kind::LookupError,
+                    "unknown encoding: ",
+                    value,
+                    " (its tables are not linked into this WebAssembly build)",
+                ))
+            }
             "shift_jis" | "shiftjis" | "s_jis" | "sjis" | "csshiftjis" | "x_mac_japanese" => {
                 Ok(Self::DoubleByte(DoubleByte::ShiftJis))
             }
@@ -660,6 +674,12 @@ impl Codec {
             "big5" | "big5_tw" | "csbig5" | "x_mac_trad_chinese" => {
                 Ok(Self::DoubleByte(DoubleByte::Big5))
             }
+            "idna" if crate::optional::normalization().is_none() => Err(option_error(
+                Kind::LookupError,
+                "unknown encoding: ",
+                value,
+                " (its normalization tables are not linked into this WebAssembly build)",
+            )),
             "idna" => Ok(Self::Idna),
             "cp1251" | "1251" | "windows_1251" => Ok(Self::CodePage(&CP1251)),
             "cp1252" | "1252" | "windows_1252" => Ok(Self::CodePage(&CP1252)),
@@ -856,8 +876,10 @@ impl Codec {
             "replace" => Str::const_new("?"),
             "backslashreplace" => escaped(code),
             "xmlcharrefreplace" => compact_str::format_compact!("&#{code};"),
+            // Without the optional name database every character reads as unnamed.
             "namereplace" => char::from_u32(code)
-                .and_then(unicode_names2::name)
+                .zip(crate::optional::names())
+                .and_then(|(ch, names)| (names.name)(ch))
                 .map_or_else(
                     || escaped(code),
                     |name| compact_str::format_compact!("\\N{{{name}}}"),

@@ -1,0 +1,7 @@
+hello from imre on wasm32-wasip1
+fib(20) = 6765
+countdown 3
+countdown 2
+countdown 1
+big: 1267650600228229401496703205376
+wide int: 3298534883328

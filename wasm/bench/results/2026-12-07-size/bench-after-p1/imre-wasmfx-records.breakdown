@@ -1,0 +1,31 @@
+wasm/bench/out/size-wasm32-wasip1/imre-wasmfx-records.wasm: 3,209,684 bytes, 3687 functions, 3700 named
+  section code                        2,069,216
+  section data                          775,966
+  section custom:name                   356,727
+  section function                        3,692
+  section element                         2,036
+  section import                            779
+  section type                              670
+  section custom:target_features            232
+  section custom:producers                  201
+  section export                            103
+  section global                             26
+  section table                              13
+  section memory                              7
+  section tag                                 5
+  section datacount                           3
+  code    imre runtime                  752,276
+  code    crate regex_automata          420,981
+  code    crate regex_syntax            239,168
+  code    rust std/core/alloc           175,665
+  code    crate num_bigint               91,461
+  code    crate aho_corasick             89,687
+  code    crate glidesort                54,308
+  code    crate compact_str              40,070
+  code    C: wasi-libc and C libraries       37,028
+  code    crate unicode_case_mapping       34,144
+  code    crate serde_json               30,901
+  code    imre runtime (C ABI exports)       27,465
+  code    crate smallvec                 15,456
+  code    crate memchr                   15,160
+  code    crate ruff_python_literal       11,090

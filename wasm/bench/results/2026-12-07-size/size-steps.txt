@@ -1,0 +1,48 @@
+2026-12-07T17:34:34Z	hooks+wasm-size	wasm32-wasip2	wasmfx	hello	raw 2224257	gzip 950552	brotli 642410
+2026-12-07T17:34:42Z	hooks+wasm-size	wasm32-wasip2	wasmfx	fibers	raw 2216713	gzip 949150	brotli 642120
+2026-12-07T17:34:51Z	hooks+wasm-size	wasm32-wasip2	wasmfx	records	raw 2799925	gzip 1170458	brotli 816707
+2026-12-07T17:35:02Z	hooks+wasm-size	wasm32-wasip2	asyncify	hello	raw 2720047	gzip 1112238	brotli 752412
+2026-12-07T17:35:12Z	hooks+wasm-size	wasm32-wasip2	asyncify	fibers	raw 2713033	gzip 1111129	brotli 751283
+2026-12-07T17:35:28Z	hooks+wasm-size	wasm32-wasip2	asyncify	records	raw 3747655	gzip 1447965	brotli 1013948
+2026-12-07T17:37:10Z	hooks (release)	wasm32-wasip2	wasmfx	hello	raw 1886218	gzip 690561	brotli 484277
+2026-12-07T17:37:17Z	hooks (release)	wasm32-wasip2	wasmfx	fibers	raw 1879965	gzip 690567	brotli 487048
+2026-12-07T17:37:27Z	hooks (release)	wasm32-wasip2	wasmfx	records	raw 2593003	gzip 953092	brotli 680301
+2026-12-07T17:37:38Z	hooks (release)	wasm32-wasip2	asyncify	hello	raw 2466362	gzip 875985	brotli 608154
+2026-12-07T17:37:49Z	hooks (release)	wasm32-wasip2	asyncify	fibers	raw 2461544	gzip 876856	brotli 614505
+2026-12-07T17:38:08Z	hooks (release)	wasm32-wasip2	asyncify	records	raw 3618741	gzip 1261257	brotli 892165
+2026-12-07T17:39:58Z	hooks+opt-z	wasm32-wasip2	wasmfx	hello	raw 1549469	gzip 601027	brotli 432189
+2026-12-07T17:40:04Z	hooks+opt-z	wasm32-wasip2	wasmfx	fibers	raw 1552067	gzip 604704	brotli 437503
+2026-12-07T17:40:12Z	hooks+opt-z	wasm32-wasip2	wasmfx	records	raw 2075811	gzip 808698	brotli 590491
+2026-12-07T17:40:21Z	hooks+opt-z	wasm32-wasip2	asyncify	hello	raw 2132919	gzip 763007	brotli 539659
+2026-12-07T17:40:31Z	hooks+opt-z	wasm32-wasip2	asyncify	fibers	raw 2140320	gzip 769098	brotli 545166
+2026-12-07T17:40:44Z	hooks+opt-z	wasm32-wasip2	asyncify	records	raw 3134147	gzip 1085702	brotli 775905
+2026-12-07T17:42:46Z	hooks+opt-s	wasm32-wasip2	wasmfx	hello	raw 2313091	gzip 971863	brotli 656565
+2026-12-07T17:42:54Z	hooks+opt-s	wasm32-wasip2	wasmfx	fibers	raw 2308864	gzip 972413	brotli 660324
+2026-12-07T17:43:09Z	hooks+opt-s	wasm32-wasip2	wasmfx	records	raw 2903745	gzip 1200690	brotli 824105
+2026-12-07T17:43:21Z	hooks+opt-s	wasm32-wasip2	asyncify	hello	raw 2836989	gzip 1144299	brotli 773635
+2026-12-07T17:43:32Z	hooks+opt-s	wasm32-wasip2	asyncify	fibers	raw 2836041	gzip 1146287	brotli 773881
+2026-12-07T17:43:50Z	hooks+opt-s	wasm32-wasip2	asyncify	records	raw 3881044	gzip 1485557	brotli 1026883
+2026-12-07T17:58:49Z	parts+opt-z+no-regex (final)	wasm32-wasip2	wasmfx	hello	raw 989539	gzip 390878	brotli 303119
+2026-12-07T17:58:54Z	parts+opt-z+no-regex (final)	wasm32-wasip2	wasmfx	fibers	raw 1117241	gzip 456436	brotli 354363
+2026-12-07T17:59:01Z	parts+opt-z+no-regex (final)	wasm32-wasip2	wasmfx	records	raw 1976725	gzip 754925	brotli 547408
+2026-12-07T17:59:07Z	parts+opt-z+no-regex (final)	wasm32-wasip2	asyncify	hello	raw 1481223	gzip 528731	brotli 397495
+2026-12-07T17:59:14Z	parts+opt-z+no-regex (final)	wasm32-wasip2	asyncify	fibers	raw 1616089	gzip 599560	brotli 457271
+2026-12-07T17:59:30Z	parts+opt-z+no-regex (final)	wasm32-wasip2	asyncify	records	raw 3032201	gzip 1028339	brotli 723028
+2026-12-07T18:15:21Z	profile release	wasm32-wasip2	wasmfx	hello	raw 1241800	gzip 451337	brotli 338136
+2026-12-07T18:15:30Z	profile release	wasm32-wasip2	wasmfx	fibers	raw 1377424	gzip 521532	brotli 391369
+2026-12-07T18:15:40Z	profile release	wasm32-wasip2	wasmfx	records	raw 2465313	gzip 890842	brotli 626615
+2026-12-07T18:15:54Z	profile release	wasm32-wasip2	asyncify	hello	raw 1715452	gzip 606789	brotli 444354
+2026-12-07T18:16:03Z	profile release	wasm32-wasip2	asyncify	fibers	raw 1862586	gzip 681845	brotli 506436
+2026-12-07T18:16:28Z	profile release	wasm32-wasip2	asyncify	records	raw 3482336	gzip 1195331	brotli 831150
+2026-12-07T18:18:59Z	profile wasm-z	wasm32-wasip2	wasmfx	hello	raw 989539	gzip 390878	brotli 303119
+2026-12-07T18:19:04Z	profile wasm-z	wasm32-wasip2	wasmfx	fibers	raw 1117241	gzip 456436	brotli 354363
+2026-12-07T18:19:11Z	profile wasm-z	wasm32-wasip2	wasmfx	records	raw 1976725	gzip 754925	brotli 547408
+2026-12-07T18:19:17Z	profile wasm-z	wasm32-wasip2	asyncify	hello	raw 1481223	gzip 528731	brotli 397495
+2026-12-07T18:19:24Z	profile wasm-z	wasm32-wasip2	asyncify	fibers	raw 1616089	gzip 599560	brotli 457271
+2026-12-07T18:19:39Z	profile wasm-z	wasm32-wasip2	asyncify	records	raw 3032201	gzip 1028339	brotli 723028
+2026-12-07T18:21:43Z	profile wasm-size	wasm32-wasip2	wasmfx	hello	raw 1193313	gzip 445901	brotli 342098
+2026-12-07T18:21:48Z	profile wasm-size	wasm32-wasip2	wasmfx	fibers	raw 1324613	gzip 514320	brotli 393548
+2026-12-07T18:21:57Z	profile wasm-size	wasm32-wasip2	wasmfx	records	raw 2228233	gzip 829772	brotli 595523
+2026-12-07T18:22:05Z	profile wasm-size	wasm32-wasip2	asyncify	hello	raw 1681712	gzip 599627	brotli 443034
+2026-12-07T18:22:16Z	profile wasm-size	wasm32-wasip2	asyncify	fibers	raw 1823412	gzip 672404	brotli 503325
+2026-12-07T18:22:34Z	profile wasm-size	wasm32-wasip2	asyncify	records	raw 3290140	gzip 1124024	brotli 787955

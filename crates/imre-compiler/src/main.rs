@@ -15,6 +15,7 @@ mod python_command;
 #[cfg(unix)]
 mod run_program;
 mod wasi_support;
+mod wasm_parts;
 mod wheel;
 
 use build_output::BuildOutput;
@@ -52,6 +53,7 @@ Build options:
   --target TRIPLE  --lto-linker PATH  --allocator system|jemalloc
   --gc-sections (default)  --no-gc-sections  --verbose-link
   -C relro-level=full|partial|off (Linux, default full)
+  -C strip=debuginfo|none (WebAssembly, default debuginfo: ship modules without DWARF)
   -C link-arg=ARG (repeatable, passes one argument to Clang)
 
 Build writes the executable to the current directory using the source filename without its extension.
@@ -635,6 +637,18 @@ fn run() -> Result<ExitCode, String> {
             // in a component now; the fiber backend must be merged into the
             // core module first, so the component is made after that
             // (wasm/component.sh).
+            // Optional runtime parts (large tables, the parser) are linked
+            // only for programs whose sources need them (wasm_parts).
+            let texts: Vec<String> = sources
+                .files
+                .iter()
+                .filter_map(|(path, _, _)| std::fs::read_to_string(path).ok())
+                .collect();
+            linker.args(wasm_parts::link_args(texts.iter().map(String::as_str)));
+            // A shipped module does not carry the runtime's DWARF (tens of MB).
+            if !link.keep_debug_info {
+                linker.arg("-Wl,--strip-debug");
+            }
             if link_target_is_component(target.as_deref()) {
                 // The component's canonical ABI allocates through cabi_realloc.
                 linker.args(["-Wl,--skip-wit-component", "-Wl,--export-if-defined=cabi_realloc"]);

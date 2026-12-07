@@ -1,6 +1,7 @@
 //! Percent escapes operate on octets. Original Unicode text bypasses decoding.
 use super::super::codecs::Codec;
 use super::{Error, Kind, Result, Str, StrOwner, UrlInput, finish, percent_bytes, url_data};
+use crate::Word;
 use std::{borrow::Cow, ffi::c_void};
 
 fn check_option(value: &str) -> Result<()> {
@@ -117,12 +118,12 @@ unsafe fn quote(
         if matches!(source_value, UrlInput::Text("")) {
             // SAFETY: Retain the original empty string.
             return Ok(StrOwner::into_raw(unsafe {
-                StrOwner::acquire_word(crate::to_word(source as usize))
+                StrOwner::acquire_word(source as Word)
             }));
         }
         let value = quote_with_owner(source_value, safe, encoding, errors, plus, |_| {
             // SAFETY: Only encoding a text argument can request an error owner.
-            Ok(unsafe { StrOwner::acquire_word(crate::to_word(source as usize)) })
+            Ok(unsafe { StrOwner::acquire_word(source as Word) })
         })?;
         crate::checked_owned_str(value.into())
     })();
@@ -200,7 +201,7 @@ pub unsafe extern "C" fn imre_url_unquote(
         if input.is_unescaped_text() {
             // SAFETY: The original unescaped scalar string remains rooted.
             return Ok(StrOwner::into_raw(unsafe {
-                StrOwner::acquire_word(crate::to_word(source as usize))
+                StrOwner::acquire_word(source as Word)
             }));
         }
         let text = decode_component(input, encoding.map(Str::as_str), errors.map(Str::as_str))?;

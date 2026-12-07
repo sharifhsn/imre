@@ -436,7 +436,7 @@ pub unsafe extern "C" fn imre_sys_stream_write(stderr: u32, source: *const Str) 
     } else {
         write_stdout_with(text, false, || {
             // SAFETY: the caller roots this exact string throughout the write.
-            Ok(unsafe { StrOwner::acquire_word(crate::to_word(source as usize)) })
+            Ok(unsafe { StrOwner::acquire_word(source as Word) })
         })
     };
     match result {

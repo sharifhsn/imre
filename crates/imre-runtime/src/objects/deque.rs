@@ -338,9 +338,7 @@ pub unsafe extern "C" fn imre_deque_extend_source(
         if target == source {
             imre_deque_copy(source)
         } else {
-            crate::ObjectOwner::into_raw(crate::ObjectOwner::acquire_word(crate::to_word(
-                source as usize,
-            )))
+            crate::ObjectOwner::into_raw(crate::ObjectOwner::acquire_word(source as Word))
         }
     }
 }
@@ -574,7 +572,7 @@ impl DequeIterator {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_deque_iter(value: *const Object, reverse: u32) -> *const Object {
     // SAFETY: the caller roots the exact deque throughout acquisition.
-    let owner = unsafe { crate::ObjectOwner::acquire_word(crate::to_word(value as usize)) };
+    let owner = unsafe { crate::ObjectOwner::acquire_word(value as Word) };
     // SAFETY: neither scalar snapshot can refer back into storage.
     let (state, remaining) = unsafe { owner.0.with(|s| (s.deque().state, s.deque().items.len())) };
     let iterator = DequeIterator {

@@ -279,7 +279,7 @@ struct ChildConfig {
 #[repr(C)]
 struct PassFdsConfig {
     child: ChildConfig,
-    keep: usize,
+    keep: Word,
     kind: u32,
 }
 
@@ -297,7 +297,7 @@ struct LaunchExtras<'a, 'hook> {
     prepared: Option<PreparedHandles>,
     redirects: [Word; 3],
     child: Option<(Word, Word, bool)>,
-    keep: Option<(usize, u32)>,
+    keep: Option<(Word, u32)>,
     boxed_child: Option<ChildAttributes>,
     pipe_size: Option<(Word, u32)>,
     environment: Option<ByteEnvironment>,
@@ -443,8 +443,7 @@ unsafe fn spawn(config: &LaunchConfig, mut extras: LaunchExtras<'_, '_>) -> Resu
     // CPython runs _cleanup before validating the new Popen's arguments.
     cleanup();
     // SAFETY: settings describe the rooted command, path and integer representations.
-    let args =
-        unsafe { WordKind::new(config.arg_kind).acquire(crate::to_word(config.args as usize)) };
+    let args = unsafe { WordKind::new(config.arg_kind).acquire(config.args as Word) };
     let mut streams = config.streams | (u32::from(!config.close_fds) << 17);
     let modes = [12, 0, 4].map(|shift| (streams >> shift) & 15);
     if modes[1] == 5 {

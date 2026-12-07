@@ -656,12 +656,7 @@ pub unsafe extern "C" fn imre_text_open(
     encoding: *const Str,
 ) -> *const Object {
     // SAFETY: the caller retains both native strings through construction.
-    let (path, encoding) = unsafe {
-        (
-            StrOwner::acquire_word(crate::to_word(path as usize)),
-            encoding.as_ref(),
-        )
-    };
+    let (path, encoding) = unsafe { (StrOwner::acquire_word(path as Word), encoding.as_ref()) };
     let state = open_state_with_encoding(
         &path,
         mode,
@@ -713,7 +708,7 @@ pub unsafe extern "C" fn imre_text_metadata(file: *const Object, errors: u32) ->
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_binary_open(path: *const Str, mode: u32) -> *const Object {
     // SAFETY: the caller keeps this string owner live throughout the call.
-    let path = unsafe { StrOwner::acquire_word(crate::to_word(path as usize)) };
+    let path = unsafe { StrOwner::acquire_word(path as Word) };
     finish(open(&path, mode, true, false), std::ptr::null())
 }
 
@@ -740,7 +735,7 @@ pub unsafe extern "C" fn imre_gzip_open(path: *const Str, binary: u32) -> *const
         fail("SystemError", "invalid gzip mode");
     }
     // SAFETY: the caller keeps this string owner live throughout the call.
-    let path = unsafe { StrOwner::acquire_word(crate::to_word(path as usize)) };
+    let path = unsafe { StrOwner::acquire_word(path as Word) };
     finish(open(&path, 0, binary == 1, true), std::ptr::null())
 }
 
@@ -1204,7 +1199,7 @@ pub unsafe extern "C" fn imre_text_readline_inline(
         // SAFETY: the destination is the compiler's aligned value slot.
         unsafe {
             out.write(InlineLine {
-                len: crate::to_word(len),
+                len: len as Word,
                 payload,
             });
         }
@@ -1225,7 +1220,7 @@ pub unsafe extern "C" fn imre_text_readline_inline(
             let input = file.input()?;
             if let Some((len, window)) = input.short_line() {
                 out.write(InlineLine {
-                    len: crate::to_word(len),
+                    len: len as Word,
                     payload: LinePayload { bytes: *window },
                 });
                 return Ok(std::ptr::null());
@@ -1248,9 +1243,9 @@ pub unsafe extern "C" fn imre_text_write(value: *const Object, source: *const St
     // SAFETY: text is immutable, both handles are rooted, and no storage escapes.
     let result = unsafe {
         object(value).0.with_mut(|storage| {
-            storage.file_mut().write_with(text, || {
-                Ok(StrOwner::acquire_word(crate::to_word(source as usize)))
-            })
+            storage
+                .file_mut()
+                .write_with(text, || Ok(StrOwner::acquire_word(source as Word)))
         })
     };
     finish(
@@ -1270,9 +1265,9 @@ pub unsafe extern "C" fn imre_text_write_discard(value: *const Object, text: *co
     // SAFETY: file I/O cannot reenter; only the write result leaves storage access.
     let result = unsafe {
         object(value).0.with_mut(|storage| {
-            storage.file_mut().write_with(&*text, || {
-                Ok(StrOwner::acquire_word(crate::to_word(text as usize)))
-            })
+            storage
+                .file_mut()
+                .write_with(&*text, || Ok(StrOwner::acquire_word(text as Word)))
         })
     };
     finish(result.map(|()| 1), 0)
@@ -1292,11 +1287,12 @@ pub unsafe extern "C" fn imre_text_write_parts(
     parts: *const StringPart,
     count: Word,
 ) -> u32 {
+    let count = crate::usize_of(count);
     if count != 0 {
         // SAFETY: the rooted arguments supply immutable UTF-8 fragments disjoint
         // from the private file buffer. The fast path cannot allocate, flush, or reenter.
         let buffered = unsafe {
-            let parts = std::slice::from_raw_parts(parts, crate::word_to_usize(count));
+            let parts = std::slice::from_raw_parts(parts, count);
             object(value).0.with_mut(|storage| {
                 let Some(Stream::Write(writer)) = &mut storage.file_mut().stream else {
                     return false;
@@ -1309,7 +1305,7 @@ pub unsafe extern "C" fn imre_text_write_parts(
         }
     }
     // SAFETY: all fragments remain rooted and immutable through assembly.
-    let text = match unsafe { concat_parts(parts, crate::word_to_usize(count)) } {
+    let text = match unsafe { concat_parts(parts, count) } {
         Ok(text) => text,
         Err(error) => return error.returning(0),
     };
@@ -1430,7 +1426,7 @@ mod tests {
         let input = StrOwner::new(Str::new("α"));
         let observer = StrOwner::downgrade(&input);
         let kinds = [1_u8, 3, 0];
-        let words = [1, StrOwner::as_ptr(&input) as usize as Word, 0];
+        let words = [1, StrOwner::as_ptr(&input) as Word, 0];
         // SAFETY: the path and encoding stay live through open; the arguments stay rooted through print.
         unsafe {
             let path = super::super::paths::imre_path_new(StrOwner::as_ptr(&name));
@@ -1439,13 +1435,13 @@ mod tests {
             let file = super::path_text::imre_path_open_text_output(
                 crate::ObjectOwner::as_ptr(&path),
                 &Str::new("w"),
-                &encoding as *const Str as usize,
+                &encoding as *const Str as Word,
                 0,
                 0,
             );
             assert!(!file.is_null());
             let file = crate::ObjectOwner::from_raw(file);
-            imre_sys_stdout_set(crate::ObjectOwner::as_ptr(&file) as usize);
+            imre_sys_stdout_set(crate::ObjectOwner::as_ptr(&file) as Word);
             imre_print_scalars(kinds.as_ptr(), words.as_ptr(), words.len());
             imre_sys_stdout_clear();
         }
@@ -1824,7 +1820,7 @@ mod tests {
             );
             assert!(imre_text_read(crate::ObjectOwner::as_ptr(&file)).is_null());
             take_error(Kind::UnsupportedOperation);
-            imre_seq_append(values, crate::ObjectOwner::as_ptr(&file) as usize, 5);
+            imre_seq_append(values, crate::ObjectOwner::as_ptr(&file) as Word, 5);
             drop(file);
             assert!(weak.upgrade().is_some());
             imre_object_release(values);

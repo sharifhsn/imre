@@ -1,5 +1,6 @@
 //! Typed subscripts preserve the key object exposed by a missing environment entry.
 use super::*;
+use crate::Word;
 use std::borrow::Cow;
 
 pub(super) fn encoded_key(key: &Str) -> Result<Vec<u8>> {
@@ -9,16 +10,16 @@ pub(super) fn encoded_key(key: &Str) -> Result<Vec<u8>> {
 
 /// # Safety
 /// The caller roots an exact bytes or str key with the indicated representation.
-unsafe fn missing(key: usize, bytes: bool, encoded: Cow<'_, [u8]>) {
+unsafe fn missing(key: Word, bytes: bool, encoded: Cow<'_, [u8]>) {
     let kind = WordKind::new(if bytes { 8 } else { 3 });
     // SAFETY: the caller roots the original key of the exact declared kind.
-    let original = unsafe { kind.acquire(crate::to_word(key)) };
+    let original = unsafe { kind.acquire(key) };
     let encoded = if bytes {
         original.clone()
     } else {
         let copy = crate::BytesOwner::into_raw(crate::BytesOwner::new(encoded.into_owned()));
         // SAFETY: the new bytes allocation transfers its one owned reference.
-        unsafe { OwnedWord::from_owned(crate::to_word(copy as usize), WordKind::new(8)) }
+        unsafe { OwnedWord::from_owned(copy as Word, WordKind::new(8)) }
     };
     super::super::exceptions::raise_key_from_none(original, encoded);
 }
@@ -36,8 +37,7 @@ unsafe fn environment_keys(entries: *const *const libc::c_char) -> Result<crate:
                 .try_reserve(1)
                 .map_err(|_| Error::allocation())?;
             let key = super::super::bytes::owned_input(name)?;
-            keys.values
-                .push(crate::to_word(crate::BytesOwner::into_raw(key) as usize));
+            keys.values.push(crate::BytesOwner::into_raw(key) as Word);
         }
     }
     Ok(keys.into_object())
@@ -64,7 +64,7 @@ pub unsafe extern "C" fn imre_environb_index(key: *const Bytes) -> *const Bytes 
         Some(value) => finish(value.map(crate::BytesOwner::into_raw), std::ptr::null()),
         None => {
             // SAFETY: the original key is still rooted and has the indicated kind.
-            unsafe { missing(key as usize, true, Cow::Borrowed(name)) };
+            unsafe { missing(key as Word, true, Cow::Borrowed(name)) };
             std::ptr::null()
         }
     }
@@ -91,7 +91,7 @@ pub unsafe extern "C" fn imre_environ_index(key: *const Str) -> *const Str {
         Some(value) => finish(value, std::ptr::null()),
         None => {
             // SAFETY: the exact key remains rooted through the missing-key translation.
-            unsafe { missing(key as usize, false, Cow::Owned(encoded)) };
+            unsafe { missing(key as Word, false, Cow::Owned(encoded)) };
             std::ptr::null()
         }
     }
@@ -120,7 +120,7 @@ pub unsafe extern "C" fn imre_environ_delete(key: *const std::ffi::c_void, bytes
         drop(guard);
         if !present {
             // SAFETY: the key remains rooted even after releasing the environment guard.
-            unsafe { missing(key as usize, bytes != 0, encoded) };
+            unsafe { missing(key as Word, bytes != 0, encoded) };
         }
         Ok(())
     };

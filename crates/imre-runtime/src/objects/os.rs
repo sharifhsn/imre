@@ -156,7 +156,7 @@ pub(super) fn directory_entry_types(
 macro_rules! descriptor_constants {
     ($($name:ident = $flag:ident),* $(,)?) => {
         $(#[unsafe(no_mangle)]
-        pub static $name: Word = ((libc::$flag as i64 as Word) << 1) | 1;)*
+        pub static $name: Word = ((libc::$flag as Word) << 1) | 1;)*
     };
     ($names:ident: $ty:ty; $($name:ident = $flag:ident),* $(,)?) => {
         descriptor_constants! { $($name = $flag),* }
@@ -214,13 +214,13 @@ unsafe fn syscall_path(
     };
     if tag == 1 {
         // SAFETY: the caller roots this bytes handle through conversion.
-        let bytes: crate::BytesOwner = unsafe { crate::acquire_bytes(value as usize) };
+        let bytes: crate::BytesOwner = unsafe { crate::acquire_bytes(value as Word) };
         return Ok((terminated(&bytes)?, Filename::Bytes(bytes)));
     }
     // SAFETY: exact str is borrowed; Path.__fspath__ supplies an owned str.
     let text = unsafe {
         match tag {
-            0 => crate::StrOwner::acquire_word(crate::to_word(value as usize)),
+            0 => crate::StrOwner::acquire_word(value as Word),
             2 => StrOwner::from_raw(super::paths::imre_path_text(value.cast())),
             _ => unreachable!(),
         }
@@ -383,7 +383,11 @@ pub unsafe extern "C" fn imre_os_lseek(fd: Word, position: Word, whence: Word) -
                     )
                 })?;
             let whence = c_int(whence)?;
-            seek(fd, position, whence).map(|offset| Int::from_usize(offset as usize).into_raw())
+            seek(fd, position, whence).map(|offset| {
+                Int::small(offset)
+                    .unwrap_or_else(|| Int::new(offset.into()))
+                    .into_raw()
+            })
         })(),
         0,
     )
@@ -1073,11 +1077,12 @@ pub extern "C" fn imre_os_device_encoding(fd: Word) -> Word {
     finish(
         c_int(fd).and_then(|fd| match device_encoding(fd) {
             None => Ok(0),
-            Some(std::borrow::Cow::Borrowed(name)) => Ok(crate::to_word(StrOwner::into_raw(
-                crate::sys::canonical(name),
-            ) as usize)),
-            Some(std::borrow::Cow::Owned(name)) => super::text::try_owned_string(&name)
-                .map(|owner| crate::to_word(StrOwner::into_raw(owner) as usize)),
+            Some(std::borrow::Cow::Borrowed(name)) => {
+                Ok(StrOwner::into_raw(crate::sys::canonical(name)) as Word)
+            }
+            Some(std::borrow::Cow::Owned(name)) => {
+                super::text::try_owned_string(&name).map(|owner| StrOwner::into_raw(owner) as Word)
+            }
         }),
         0,
     )

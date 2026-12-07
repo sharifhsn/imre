@@ -1,5 +1,5 @@
 //! Borrowed compiler-emitted member metadata for recursive value representations.
-use crate::Word;
+use crate::{Word, usize_of};
 
 use crate::StrOwner;
 use std::cell::Cell;
@@ -10,7 +10,7 @@ use super::{Str, exceptions::string_repr};
 // Class name, member name and member value each point to a pooled string root.
 type Member = [*const *const Str; 3];
 thread_local! { static PLAIN: Cell<*const u8> = const { Cell::new(ptr::null()) }; }
-thread_local! { static MEMBERS: Cell<(*const Member, usize)> = const { Cell::new((ptr::null(), 0)) }; }
+thread_local! { static MEMBERS: Cell<(*const Member, Word)> = const { Cell::new((ptr::null(), 0)) }; }
 
 // Optional parallel rows share the canonical tags and lifetime of MEMBERS.
 #[repr(C)]
@@ -37,9 +37,9 @@ fn http_code(tag: Word) -> Option<Word> {
     if rows.is_null() {
         return None;
     }
-    assert!((1..=crate::to_word(MEMBERS.get().1)).contains(&tag));
+    assert!((1..=MEMBERS.get().1).contains(&tag));
     // SAFETY: the registered parallel table has the same index range as MEMBERS.
-    let row = unsafe { &*rows.add((tag - 1) as usize) };
+    let row = unsafe { &*rows.add(usize_of(tag - 1)) };
     (!row.description.is_null()).then_some(row.code)
 }
 
@@ -54,7 +54,7 @@ pub unsafe extern "C" fn imre_enum_display_table(
     length: Word,
     plain: *const u8,
 ) {
-    MEMBERS.set((members, crate::word_to_usize(length)));
+    MEMBERS.set((members, length));
     PLAIN.set(plain);
 }
 
@@ -63,7 +63,7 @@ pub(super) fn write_display(out: &mut impl std::fmt::Write, tag: Word) -> std::f
     with_member(tag, |[class, name, value]| {
         let plain = PLAIN.get();
         // SAFETY: with_member checked this tag against the registered table length.
-        if unsafe { *plain.add((tag - 1) as usize) } != 0 {
+        if unsafe { *plain.add(usize_of(tag - 1)) } != 0 {
             write!(out, "{class}.{name}")
         } else {
             out.write_str(value.as_str())
@@ -80,21 +80,17 @@ pub(super) fn string_value(tag: Word) -> Option<crate::StrOwner> {
     with_member(tag, |[_, _, value]| {
         let plain = PLAIN.get();
         // SAFETY: with_member proved this index and roots the registered enum value.
-        (http_code(tag).unwrap_or(0) == 0 && unsafe { *plain.add((tag - 1) as usize) } == 0).then(
-            || unsafe { crate::StrOwner::acquire_word(std::ptr::from_ref(value) as usize as Word) },
-        )
+        (http_code(tag).unwrap_or(0) == 0 && unsafe { *plain.add(usize_of(tag - 1)) } == 0)
+            .then(|| unsafe { crate::StrOwner::acquire_word(std::ptr::from_ref(value) as Word) })
     })
 }
 
 fn with_member<R>(tag: Word, f: impl FnOnce([&Str; 3]) -> R) -> R {
     let (members, length) = MEMBERS.get();
-    assert!(
-        (1..=crate::to_word(length)).contains(&tag),
-        "invalid string enum tag"
-    );
+    assert!((1..=length).contains(&tag), "invalid string enum tag");
     // SAFETY: the registered table and its three initialized string roots remain
     // alive through this nonreentrant call. The one-based index was checked above.
-    f(unsafe { (*members.add((tag - 1) as usize)).map(|root| &**root) })
+    f(unsafe { (*members.add(usize_of(tag - 1))).map(|root| &**root) })
 }
 
 /// Selects the canonical member of an ordinary string-valued Enum by value.
@@ -206,11 +202,7 @@ mod tests {
         let styles = [0; 2];
         // SAFETY: both tables and their string roots live until explicit teardown.
         unsafe {
-            imre_enum_display_table(
-                members.as_ptr(),
-                crate::to_word(members.len()),
-                styles.as_ptr(),
-            );
+            imre_enum_display_table(members.as_ptr(), members.len(), styles.as_ptr());
             let kind = WordKind::new(10);
             drop(kind.acquire(1));
             assert!(texts.iter().all(|s| StrOwner::strong_count(s) == 1));

@@ -406,9 +406,7 @@ unsafe fn clock_parts(
                         .write(Int::small(value).unwrap().into_raw());
                 }
                 if let Some(zone) = parts.zone {
-                    record
-                        .add(9)
-                        .write(crate::to_word(crate::StrOwner::into_raw(zone) as usize));
+                    record.add(9).write(crate::StrOwner::into_raw(zone) as Word);
                 }
                 record.add(10).write(Int::from(parts.offset).into_raw());
                 record

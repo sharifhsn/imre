@@ -36,7 +36,7 @@ pub unsafe extern "C" fn imre_module_cache_from_origin(
         super::finish(
             // SAFETY: the caller roots the optimization string during the property read.
             super::cache_paths::module_cache(path, unsafe { &*optimization })
-                .map(|v| v.map_or(0, |s| crate::to_word(crate::StrOwner::into_raw(s) as usize))),
+                .map(|v| v.map_or(0, |s| crate::StrOwner::into_raw(s) as Word)),
             0,
         )
     } else {

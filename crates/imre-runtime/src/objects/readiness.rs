@@ -326,7 +326,7 @@ pub unsafe extern "C" fn imre_poll_wait(
                     .write(Int::from_usize(usize::from(event.revents as u16)).into_raw());
                 tuple
             };
-            out.values.push(crate::to_word(tuple as usize));
+            out.values.push(tuple as Word);
         }
         Ok(crate::ObjectOwner::into_raw(out.into_object()))
     })();

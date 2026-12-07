@@ -752,7 +752,7 @@ fn time_text(local: Civil, zone: &Option<crate::ObjectOwner>) -> String {
 /// `p` must point to a live native object.
 unsafe fn retain(p: *const Object) -> crate::ObjectOwner {
     // SAFETY: preserve the caller's strong reference when materializing the new owner.
-    unsafe { crate::ObjectOwner::acquire_word(crate::to_word(p as usize)) }
+    unsafe { crate::ObjectOwner::acquire_word(p as Word) }
 }
 
 fn rc_result(result: Result<crate::ObjectOwner, Error>) -> *const Object {
@@ -895,34 +895,29 @@ pub unsafe extern "C" fn imre_calendar_field(o: *const Object, index: Word) -> W
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_calendar_tzinfo(dt: *const Object) -> Word {
     // SAFETY: the caller roots the datetime while its optional zone is cloned.
-    crate::to_word(crate::word_to_usize(with(
-        unsafe { object(dt) },
-        |v| match v {
-            Value::Date { zone, .. } => zone.as_ref().map_or(0, |z| {
-                crate::to_word(crate::ObjectOwner::into_raw(z.clone()) as usize)
-            }),
-            _ => unreachable!(),
-        },
-    )))
+    with(unsafe { object(dt) }, |v| match v {
+        Value::Date { zone, .. } => zone
+            .as_ref()
+            .map_or(0, |z| crate::ObjectOwner::into_raw(z.clone()) as Word),
+        _ => unreachable!(),
+    })
 }
 /// # Safety
 /// The rooted receiver is a timezone or datetime. A naive datetime has no UTC offset.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_calendar_offset(o: *const Object) -> Word {
-    fn ret(z: &Object) -> usize {
-        crate::word_to_usize(with(z, |v| match v {
-            Value::Zone { offset, .. } => {
-                crate::to_word(crate::ObjectOwner::into_raw(offset.clone()) as usize)
-            }
+    fn ret(z: &Object) -> Word {
+        with(z, |v| match v {
+            Value::Zone { offset, .. } => crate::ObjectOwner::into_raw(offset.clone()) as Word,
             _ => unreachable!(),
-        }))
+        })
     }
     // SAFETY: the caller roots the receiver, which owns its fixed offset when present.
-    crate::to_word(with(unsafe { object(o) }, |v| match v {
+    with(unsafe { object(o) }, |v| match v {
         Value::Date { zone, .. } => zone.as_ref().map_or(0, |z| ret(z)),
-        Value::Zone { offset, .. } => crate::ObjectOwner::into_raw(offset.clone()) as usize,
+        Value::Zone { offset, .. } => crate::ObjectOwner::into_raw(offset.clone()) as Word,
         _ => unreachable!(),
-    }))
+    })
 }
 /// # Safety
 /// The receiver is an exact timezone; the result has its own string owner.

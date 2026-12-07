@@ -29,7 +29,7 @@ impl Value {
         crate::ObjectOwner::new(Object(StorageCell::new(Storage::Document(self))))
     }
     fn word(self) -> Word {
-        crate::ObjectOwner::into_raw(self.object()) as usize as Word
+        crate::ObjectOwner::into_raw(self.object()) as Word
     }
     fn array(
         values: impl ExactSizeIterator<Item = Result<crate::ObjectOwner, Error>>,
@@ -42,7 +42,7 @@ impl Value {
         for value in values {
             storage
                 .values
-                .push(crate::to_word(crate::ObjectOwner::into_raw(value?) as usize));
+                .push(crate::ObjectOwner::into_raw(value?) as Word);
         }
         Ok(Self::Array(storage.into_object()))
     }
@@ -57,8 +57,8 @@ impl Value {
             unsafe {
                 dict_set(
                     crate::ObjectOwner::as_ptr(&dict),
-                    crate::to_word(StrOwner::as_ptr(&key) as usize),
-                    crate::to_word(crate::ObjectOwner::as_ptr(&value) as usize),
+                    StrOwner::as_ptr(&key) as Word,
+                    crate::ObjectOwner::as_ptr(&value) as Word,
                 )?
             };
         }
@@ -370,7 +370,7 @@ pub unsafe extern "C" fn imre_document(op: u32, a: Word, b: Word, c: Word) -> Wo
         let object = |word: Word| object(word as *const Object);
         let doc = |word| Value::read(object(word));
         let str_ = |word| &*(word as *const Str);
-        let ptr = |v: crate::ObjectOwner| crate::ObjectOwner::into_raw(v) as usize as Word;
+        let ptr = |v: crate::ObjectOwner| crate::ObjectOwner::into_raw(v) as Word;
         Ok(match op {
             0 => Value::Null.word(),
             1 => Value::table(std::iter::empty())?.word(),
@@ -393,7 +393,7 @@ pub unsafe extern "C" fn imre_document(op: u32, a: Word, b: Word, c: Word) -> Wo
                 let Value::String(s) = doc(a) else {
                     return Err(Error::new(Kind::TypeError, "expected a document string"));
                 };
-                StrOwner::into_raw(s) as usize as Word
+                StrOwner::into_raw(s) as Word
             }
             13 | 14 => {
                 if op == 13 {
@@ -412,7 +412,7 @@ pub unsafe extern "C" fn imre_document(op: u32, a: Word, b: Word, c: Word) -> Wo
                 doc(a)
                     .view()?
                     .try_write_repr(&mut crate::objects::values::ReprWriter(&mut repr))?;
-                crate::checked_owned_str(Str::from(repr))? as usize as Word
+                crate::checked_owned_str(Str::from(repr))? as Word
             }
             20 => Word::from(doc(a).truth()),
             21 => {
@@ -434,7 +434,7 @@ pub unsafe extern "C" fn imre_document(op: u32, a: Word, b: Word, c: Word) -> Wo
                 if op == 22 {
                     StrOwner::into_raw(
                         StrOwner::try_new(Str::from(text)).map_err(|_| Error::allocation())?,
-                    ) as usize as Word
+                    ) as Word
                 } else {
                     0
                 }
@@ -445,8 +445,8 @@ pub unsafe extern "C" fn imre_document(op: u32, a: Word, b: Word, c: Word) -> Wo
                 for (key, val) in Value::items(&source) {
                     dict_set(
                         crate::ObjectOwner::as_ptr(&target),
-                        crate::to_word(StrOwner::as_ptr(&key) as usize),
-                        crate::to_word(crate::ObjectOwner::as_ptr(&val) as usize),
+                        StrOwner::as_ptr(&key) as Word,
+                        crate::ObjectOwner::as_ptr(&val) as Word,
                     )?;
                 }
                 ptr(crate::ObjectOwner::acquire_word(a))
@@ -471,7 +471,7 @@ pub unsafe extern "C" fn imre_document(op: u32, a: Word, b: Word, c: Word) -> Wo
                     let words = s.concrete_sequence_mut();
                     let new = values
                         .into_iter()
-                        .map(|v| crate::ObjectOwner::into_raw(v) as usize as Word)
+                        .map(|v| crate::ObjectOwner::into_raw(v) as Word)
                         .collect();
                     let old = std::mem::replace(&mut words.values, new);
                     words.update_header();
@@ -496,7 +496,7 @@ pub unsafe extern "C" fn imre_document(op: u32, a: Word, b: Word, c: Word) -> Wo
                     .map(|s| Ok((s, Value::Null.object()))),
             )?
             .word(),
-            29 => doc(a).view()?.into_handle() as usize as Word,
+            29 => doc(a).view()?.into_handle() as Word,
             _ => unreachable!("valid document opcode"),
         })
     };
@@ -515,10 +515,10 @@ mod tests {
             let mut parent = Words::new(5);
             parent
                 .values
-                .push(crate::ObjectOwner::into_raw(child.clone()) as usize as Word);
+                .push(crate::ObjectOwner::into_raw(child.clone()) as Word);
             parent
                 .values
-                .push(crate::ObjectOwner::into_raw(child) as usize as Word);
+                .push(crate::ObjectOwner::into_raw(child) as Word);
             owners.push(parent.into_object());
         }
         let root = Value::Array(owners.last().unwrap().clone());

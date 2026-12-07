@@ -21,22 +21,42 @@ Allocation alignment stays >= 8, so the tag bits still work. The
 `size_of::<usize>() == 8` assertion became `size_of::<Word>() == 8`.
 
 Inside the runtime, `usize` used to mean two things: a value word and a
-length. On wasm32 only lengths, indices and addresses may narrow, so every
-value-carrying type is `Word`: `OwnedWord`, `Words` (whose inline elements
-generated code reads as i64), record payloads (`*mut Word`), dictionary keys
-and values, row storage, and the helpers that decode Python ints (`c_int`,
-`c_component`, `small_range_trips`, `SliceIndices::new`, ...). Conversions
-are named, not `as` casts: `to_word(usize)` widens; `word_to_usize(Word)`
-narrows and debug-asserts that nothing is lost. Both are identities on
-64-bit targets.
+length. On wasm32 only lengths, indices and addresses may narrow, so the type
+is decided where each item is defined, by what it carries:
 
-How it was done (repeatable): `wasm/tools/abi_words.py` retypes the
-`extern "C" fn` signatures; `wasm/tools/fix_words.py` applies a conversion at
-each usize/u64 mismatch rustc reports on wasm32 and cancels
-`to_word(word_to_usize(x))` round trips; every narrowing site was then
-classified (length vs. value) and value-carrying definitions retyped.
-`extern "C" { }` import blocks keep `usize`: they declare libc and the
-runtime's own C helpers, where `size_t` really is pointer-sized.
+- A value word is `Word`: `Int`, `OwnedWord`, `Words`, record and tuple slots
+  (payloads are `*const Word`), dictionary and set keys and values, repr and
+  equality state, and the helpers that decode Python ints (`c_int`,
+  `SliceIndices`, ...). Callers then line up without conversions.
+- A length, index, count or byte offset stays `usize`.
+
+Conversions are few and named:
+
+- A pointer becomes a word with `ptr as Word`, and a word becomes a pointer
+  with `word as *const T`. Both are plain casts, legal at any integer width.
+- A length is widened with `len as Word`, which is lossless.
+- `Word` to `usize` goes only through `crate::usize_of`. It is the identity on
+  64-bit targets. On 32-bit targets it saturates to `usize::MAX`, which is
+  what a negative sentinel or oversized index already is on 64-bit, so bounds
+  checks reject it the same way. Truncation could have made it valid.
+- Exported functions convert a length parameter once, at entry.
+- Descriptor lengths are read through `RecordDescriptor::len()`.
+- There are no `as usize` casts on a `Word`.
+
+`wasm/tools/abi_words.py` retypes the exported `extern "C" fn` signatures to
+`Word`, because generated code passes every integer as `i64`. `extern "C" { }`
+import blocks keep `usize`: they declare libc and the runtime's own C helpers,
+where `size_t` really is pointer-sized. A struct shared with generated code
+matches its IR type field for field: `i64` becomes `Word` and `ptr` stays a
+pointer. That makes Rust's `repr(C)` layout equal LLVM's on every target.
+
+Checks:
+
+- `wasm/check.sh` type-checks wasm32.
+- Native must be unchanged: `cargo check` and the runtime's unit tests (577
+  pass).
+- `cargo clippy --target wasm32-wasip1 -W clippy::cast_possible_truncation`
+  lists every remaining `u64 as usize` cast for review.
 
 ## Measured scope (upstream c5e6864)
 
@@ -57,11 +77,26 @@ Rule for each: a struct shared with generated code uses `Word` for its `i64`
 fields, which keeps the asserted size. Runtime-only structs keep pointer
 fields and get a target-dependent assertion.
 
+Layouts no assertion caught, found by running asyncio on wasm (2026-12-07):
+- Compiler-emitted constants and cursors whose `i64` fields the runtime read
+  as `usize`: `RecordDescriptor` `{ i64, ptr, ptr }`, `RecordSemantics`,
+  `RecordField`, json `Schema`/`Field`, `NamedDescriptor`, `CoroutineTarget`,
+  `ReadSpan`, `BinaryRead`, `SequenceLayout`, `ByteOutputCursor`,
+  `PassFdsConfig` and the cache capacity (now `i64`, where negative means
+  unbounded). All such fields are now `Word` (or `i64`); pointer fields
+  (`ListAppendWindow`'s `[3 x ptr]`, `ReadSpan.data`, ...) stay pointers. The remaining
+  `repr(C)` `usize` fields are CPython's `Py_ssize_t` and runtime-only data.
+- Record allocation sized payload slots with `size_of::<usize>()`, so wasm32
+  records were half their size, and batched records sat at 4-byte offsets.
+  Slots are `Word` everywhere now. Code that views a tuple's fields as a
+  slice of pointers reads them as words instead.
+
 ## Target modules (inside imre-runtime, cfg-gated)
 
 - `fiber.rs`: `corosensei` on native; on wasm the `imre_fiber` import ABI
   (see `wasm/fiber/README.md`). The stack-switching backend passes its
-  conformance test on wasmtime 48. Still to do: a per-fiber shadow stack.
+  conformance test on wasmtime 48, as does the Asyncify backend; each fiber
+  has its own shadow stack.
 - `os_unix.rs`: `std::os::unix::{ffi, fs}` on Unix; on WASI the same traits
   built on `std::os::wasi`. The WASI build needs `RUSTC_BOOTSTRAP=1` for
   `wasi_ext` (`dev`/`ino`/`nlink`).
@@ -95,7 +130,10 @@ Known limitations on wasm32:
 4. Done: shared repr(C) structs use `Word` fields; descriptors are align(8).
 5. Done: signals, processes and sockets; field accessors. `imre-runtime`
    type-checks for wasm32-wasip1 (2026-12-07).
-6. Link `hello.py` with wasi-sdk, merge the fiber module, run it under
-   wasmtime (`wasm/hello.sh`).
+6. Done: `wasm/hello.sh` links a program with wasi-sdk, merges the fiber
+   module and runs it under wasmtime. `examples/hello.py` (ints, bigints,
+   generators) and `examples/fibers.py` (asyncio TaskGroup, so the runtime's
+   own fibers and per-fiber shadow stacks) print the same as CPython on both
+   backends, with the debug runtime.
 7. Done: per-fiber shadow stacks, and an Asyncify backend for wasmtime
    without the stack-switching proposal (`wasm/fiber/`).

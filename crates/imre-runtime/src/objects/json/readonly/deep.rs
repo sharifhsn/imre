@@ -1,6 +1,7 @@
 //! Decode deeply nested standard JSON without recursing on the Rust stack.
 //! Frames contain arena indices, so errors and discarded results unwind iteratively too.
 use crate::StrOwner;
+use crate::Word;
 use std::rc::Rc;
 
 use super::super::syntax::{self, Cursor, Failure};
@@ -295,7 +296,7 @@ pub(super) fn loads(
         result.values.extend(
             children
                 .into_iter()
-                .map(|i| crate::to_word(View::handle(&document, i) as usize)),
+                .map(|i| View::handle(&document, i) as Word),
         );
         Ok(View {
             nodes: Nodes::DeepRoot(nodes, result.into_object()),

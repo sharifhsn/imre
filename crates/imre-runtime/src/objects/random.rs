@@ -432,10 +432,5 @@ pub unsafe extern "C" fn imre_random_progression(
 ) -> Word {
     // SAFETY: the compiler roots the three integer operands in source order.
     let (start, stop, step) = unsafe { (Int::borrow(start), Int::borrow(stop), Int::borrow(step)) };
-    crate::to_word(crate::word_to_usize(integer_result(progression(
-        &start.big(),
-        &stop.big(),
-        &step.big(),
-        mode,
-    ))))
+    integer_result(progression(&start.big(), &stop.big(), &step.big(), mode))
 }

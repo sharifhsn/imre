@@ -1,6 +1,7 @@
 //! Set the capacity of newly created subprocess pipes before fork.
 
 use super::*;
+use crate::Word;
 
 /// Validate the Python argument, then apply fcntl's unsigned-int conversion
 /// only to positive values. A positive multiple of 2³² still requests size 0.

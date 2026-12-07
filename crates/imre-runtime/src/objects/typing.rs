@@ -16,7 +16,7 @@ struct AttributeLayout(RecordDescriptor);
 unsafe impl Sync for AttributeLayout {}
 static KINDS: [u32; 6] = [3, 3, 3, 3, 0, 0];
 static ATTRIBUTES: AttributeLayout = AttributeLayout(RecordDescriptor {
-    length: KINDS.len(),
+    length: KINDS.len() as Word,
     kinds: KINDS.as_ptr(),
     semantics: std::ptr::null(),
 });
@@ -75,9 +75,9 @@ pub unsafe extern "C" fn imre_typing_declare(
                     StrOwner::increment_strong_count(value);
                     attrs.add(i).cast::<*const Str>().write(value);
                 }
-                attrs.add(LINE).write(crate::to_word(line as usize));
+                attrs.add(LINE).write(line as Word);
                 attrs.add(SHARED).write(1);
-                OwnedWord::from_owned(crate::to_word(attrs as usize), WordKind::new(6))
+                OwnedWord::from_owned(attrs as Word, WordKind::new(6))
             }
         };
         let site = sites
@@ -87,8 +87,7 @@ pub unsafe extern "C" fn imre_typing_declare(
                 // SAFETY: the cached row owns these three strings and keeps its
                 // initial fields immutable. Each function holds its own row reference.
                 if unsafe {
-                    *attrs.cast::<[*const Str; 3]>() != names
-                        || *attrs.add(LINE) != crate::to_word(line as usize)
+                    *attrs.cast::<[*const Str; 3]>() != names || *attrs.add(LINE) != line as Word
                 } {
                     *site = initial();
                 }
@@ -106,7 +105,7 @@ unsafe fn with_key<R>(function: *const Word, f: impl FnOnce(&str, &str, usize) -
     unsafe {
         let attrs = fields(function);
         let get = |index: usize| (&*attrs.add(index).cast::<*const Str>().read()).as_str();
-        f(get(0), get(1), crate::word_to_usize(*attrs.add(LINE)))
+        f(get(0), get(1), crate::usize_of(*attrs.add(LINE)))
     }
 }
 
@@ -124,7 +123,7 @@ pub unsafe extern "C" fn imre_typing_overload(function: *const Word) {
                     .or_default()
                     .entry(name.into())
                     .or_default();
-                let owner = WordKind::new(14).acquire(crate::to_word(function as usize));
+                let owner = WordKind::new(14).acquire(function as Word);
                 register_overload(group, line, owner);
             })
         });
@@ -206,7 +205,7 @@ pub extern "C" fn imre_typing_call_stub() -> u8 {
 
 pub(super) unsafe fn write_repr(
     out: &mut super::values::ReprWriter<'_>,
-    function: usize,
+    function: Word,
 ) -> std::fmt::Result {
     use std::fmt::Write;
     // SAFETY: the enclosing container roots the admitted source function.

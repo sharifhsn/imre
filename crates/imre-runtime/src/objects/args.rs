@@ -1,6 +1,7 @@
 //! C-main argument capture and independent Python-visible argument lists.
 
 use crate::StrOwner;
+use crate::Word;
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char};
 
@@ -70,9 +71,7 @@ fn decode_bytes<'a>(
         })?;
         values
             .values
-            .push(crate::to_word(crate::word_to_usize(crate::to_word(
-                StrOwner::into_raw(StrOwner::new(Str::new(text))) as usize,
-            ))));
+            .push(StrOwner::into_raw(StrOwner::new(Str::new(text))) as Word);
     }
     Ok(values.into_object())
 }
@@ -242,7 +241,7 @@ mod tests {
             let added = StrOwner::new(Str::new("new argument"));
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&first),
-                StrOwner::as_ptr(&added) as usize,
+                StrOwner::as_ptr(&added) as Word,
                 3,
             );
             assert_eq!(

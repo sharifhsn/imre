@@ -20,7 +20,7 @@ unsafe fn tuple_names<'a>(tuple: *const Word, start: usize) -> &'a [&'a Str] {
     unsafe {
         std::slice::from_raw_parts(
             tuple.add(start).cast(),
-            records::descriptor(tuple).length - start,
+            records::descriptor(tuple).len() - start,
         )
     }
 }
@@ -43,7 +43,7 @@ pub unsafe extern "C" fn imre_bind_source_keywords(
 ) {
     // SAFETY: tuple fields, strings and tagged small counts follow the checked call ABI.
     let bind = || unsafe {
-        let item = |t, i| tuple_item(t as usize as Word, i).1;
+        let item = |t, i| tuple_item(t as Word, i).1;
         let number = |i| Int::borrow(item(signature, i)).as_small().unwrap() as usize;
         let positional_only = number(0);
         let positional_count = number(1);
@@ -67,7 +67,7 @@ pub unsafe extern "C" fn imre_bind_source_keywords(
         object(source).0.with(|storage| {
             let dict = storage.dictionary();
             let mut keys = SmallVec::<[&str; 8]>::new();
-            keys.try_reserve(records::descriptor(explicit).length)
+            keys.try_reserve(records::descriptor(explicit).len())
                 .map_err(|_| Error::memory_error())?;
             keys.extend(tuple_names(explicit, 0).iter().map(|key| key.as_str()));
             let prefix = keys.len();
@@ -105,7 +105,7 @@ pub unsafe extern "C" fn imre_bind_source_keywords(
                 if let Some(slot) = slot {
                     mappings::dict_set(slots, Int::from_usize(slot).into_raw(), value)?;
                 } else {
-                    mappings::dict_set(rest, std::ptr::from_ref(key) as usize as Word, value)?;
+                    mappings::dict_set(rest, std::ptr::from_ref(key) as Word, value)?;
                 }
             }
             Ok(())

@@ -19,7 +19,7 @@ pub(super) unsafe fn member(word: Word) -> (WordKind, Word) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_annotation_kind(word: *const Word) -> u32 {
     // SAFETY: the member descriptor lives as long as the boxed value.
-    unsafe { member(crate::to_word(word as usize)).0.raw() }
+    unsafe { member(word as Word).0.raw() }
 }
 
 /// # Safety
@@ -27,13 +27,7 @@ pub unsafe extern "C" fn imre_annotation_kind(word: *const Word) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_annotation_equal(left: *const Word, right: *const Word) -> u32 {
     // SAFETY: the generic equality traversal reads only the retained exact members.
-    u32::from(unsafe {
-        values::equal(
-            crate::to_word(left as usize),
-            crate::to_word(right as usize),
-            WordKind::new(13),
-        )
-    })
+    u32::from(unsafe { values::equal(left as Word, right as Word, WordKind::new(13)) })
 }
 
 /// # Safety
@@ -42,8 +36,8 @@ pub unsafe extern "C" fn imre_annotation_equal(left: *const Word, right: *const 
 pub unsafe extern "C" fn imre_annotation_is(left: *const Word, right: *const Word) -> u32 {
     // SAFETY: the public identity is that of the two boxed members.
     unsafe {
-        let (ka, a) = member(crate::to_word(left as usize));
-        let (kb, b) = member(crate::to_word(right as usize));
+        let (ka, a) = member(left as Word);
+        let (kb, b) = member(right as Word);
         u32::from(ka == kb && (a == b || (ka.raw() == 11 && values::equal(a, b, ka))))
     }
 }
@@ -54,7 +48,7 @@ pub unsafe extern "C" fn imre_annotation_is(left: *const Word, right: *const Wor
 pub unsafe extern "C" fn imre_annotation_ref(word: *const Word, name: *const Str) -> *const Word {
     // SAFETY: the immutable member descriptor identifies its exact layout.
     unsafe {
-        let (kind, field) = member(crate::to_word(word as usize));
+        let (kind, field) = member(word as Word);
         if kind.raw() == 12 {
             super::records::imre_record_retain(field as *const Word);
             return field as *const Word;
@@ -132,10 +126,5 @@ pub(super) unsafe fn write_repr(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_forward_ref_equal(left: *const Word, right: *const Word) -> u32 {
     // SAFETY: the generated signature supplies both ForwardRef records.
-    u32::from(unsafe {
-        equal(
-            crate::to_word(left as usize),
-            crate::to_word(right as usize),
-        )
-    })
+    u32::from(unsafe { equal(left as Word, right as Word) })
 }

@@ -326,8 +326,8 @@ pub unsafe extern "C" fn imre_shutil_rmtree(
             .into());
         }
         // SAFETY: tag 3 identifies a live path object that an exception can retain.
-        let original = (tag == 3)
-            .then(|| unsafe { crate::ObjectOwner::acquire_word(crate::to_word(path as usize)) });
+        let original =
+            (tag == 3).then(|| unsafe { crate::ObjectOwner::acquire_word(path as Word) });
         let spelling;
         let bytes = if let Some(original) = &original {
             // SAFETY: original roots the path, and imre_path_text transfers one owner.

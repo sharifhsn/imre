@@ -33,7 +33,7 @@ pub unsafe extern "C" fn imre_sorted_record_rows(
     // SAFETY: the compiler supplies the count and both static descriptor arrays.
     unsafe {
         let descriptor = &*descriptor;
-        let fields = std::slice::from_raw_parts(columns, descriptor.length);
+        let fields = std::slice::from_raw_parts(columns, descriptor.len());
         let result = match count {
             2 => gather(&*sources.cast::<[_; 2]>(), descriptor, fields),
             3 => gather(&*sources.cast::<[_; 3]>(), descriptor, fields),
@@ -106,7 +106,7 @@ unsafe fn gather<const N: usize>(
             let record = std::ptr::NonNull::new(allocate_record(descriptor))?.as_ptr();
             // The record starts with zeroed fields, so the result can drop
             // a partially initialized row if a default insertion fails.
-            result.values.push(crate::to_word(record as usize));
+            result.values.push(record as Word);
             for (field, &column) in fields.iter().enumerate() {
                 let word = if column == 0 {
                     row.key.clone().into_word()

@@ -28,9 +28,9 @@ pub(in crate::objects) fn retain_live_owner(owner: &crate::ObjectOwner) {
             unsafe {
                 active.0.with_mut(|storage| {
                     let entries = storage.concrete_sequence_mut();
-                    entries.values.push(crate::to_word(
-                        crate::ObjectOwner::into_raw(owner.clone()) as usize,
-                    ));
+                    entries
+                        .values
+                        .push(crate::ObjectOwner::into_raw(owner.clone()) as Word);
                     entries.update_header();
                 });
                 // _active now owns the finalized object. Dropping it later releases its pipes.

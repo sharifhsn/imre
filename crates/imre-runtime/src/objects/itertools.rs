@@ -485,7 +485,7 @@ impl Accumulate {
                 }
             } else {
                 let sum = f64::from_bits(self.total.word as u64) + f64::from_bits(item.word as u64);
-                sum.to_bits() as crate::Word
+                sum.to_bits() as Word
             };
             // SAFETY: addition returned an owned word of the same numeric kind.
             unsafe { OwnedWord::from_owned(word, item.kind) }
@@ -615,7 +615,7 @@ mod tests {
         let mut cursor = unsafe { crate::ObjectOwner::from_raw(leaf) };
         for _ in 0..32_768 {
             // SAFETY: mode zero acquires the live iterator cursor.
-            let next = unsafe { imre_cycle(0, crate::ObjectOwner::as_ptr(&cursor) as usize) };
+            let next = unsafe { imre_cycle(0, crate::ObjectOwner::as_ptr(&cursor) as Word) };
             // SAFETY: the constructor transferred a new owner.
             cursor = unsafe { crate::ObjectOwner::from_raw(next) };
         }

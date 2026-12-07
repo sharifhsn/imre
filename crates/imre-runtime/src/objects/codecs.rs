@@ -9,7 +9,7 @@ use super::bytes::{DecodeIssue, ascii_decode_error, owned_input};
 use super::charmaps::Charmap;
 use super::exceptions::Result;
 use super::{Bytes, Error, Kind, Object, Storage, StorageCell, Str, finish, object};
-use crate::{BytesOwner, ObjectOwner, StrOwner};
+use crate::{BytesOwner, ObjectOwner, StrOwner, Word};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -204,7 +204,7 @@ pub unsafe extern "C" fn imre_codec_encode(
     // SAFETY: the typed operands stay live until conversion is complete.
     let result = unsafe {
         codec(info).encode(&*text, Some(&*errors), || {
-            Ok(StrOwner::acquire_word(crate::to_word(text as usize)))
+            Ok(StrOwner::acquire_word(text as Word))
         })
     };
     finish(result.and_then(encoded_bytes), std::ptr::null())
@@ -233,11 +233,7 @@ pub unsafe extern "C" fn imre_str_encode_options(
     let (encoding, errors) = unsafe { (&*encoding, &*errors) };
     let result = StrEncoder::lookup(encoding, errors).and_then(|encoder| {
         // SAFETY: the caller roots the original string through conversion and error construction.
-        unsafe {
-            encoder.encode(&*text, errors, || {
-                Ok(StrOwner::acquire_word(crate::to_word(text as usize)))
-            })
-        }
+        unsafe { encoder.encode(&*text, errors, || Ok(StrOwner::acquire_word(text as Word))) }
     });
     finish(result.and_then(encoded_bytes), std::ptr::null())
 }

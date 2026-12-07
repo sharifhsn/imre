@@ -30,8 +30,8 @@ impl Ignore {
         for entry in entries {
             let name = src.joined(Path::new(&entry.file_name()))?;
             let value = match name {
-                Name::Text(s) | Name::Path(s) => crate::to_word(StrOwner::into_raw(s) as usize),
-                Name::Bytes(b) => crate::to_word(crate::BytesOwner::into_raw(b) as usize),
+                Name::Text(s) | Name::Path(s) => StrOwner::into_raw(s) as Word,
+                Name::Bytes(b) => crate::BytesOwner::into_raw(b) as Word,
             };
             names.values.push(value);
         }
@@ -59,21 +59,18 @@ impl Ignore {
 impl Ignored {
     /// Retain the callback's container, so a custom copier can mutate it between entries.
     pub(super) fn contains(&self, name: &Name) -> Result<bool> {
-        let key = callback::handle(name) as usize;
+        let key = callback::handle(name) as Word;
         // SAFETY: key and all entries have the exact path kind checked at the call site.
         unsafe {
             if self.set {
-                Ok(mappings::imre_set_contains(
-                    crate::ObjectOwner::as_ptr(&self.names),
-                    crate::to_word(key),
-                ) != 0)
+                Ok(mappings::imre_set_contains(crate::ObjectOwner::as_ptr(&self.names), key) != 0)
             } else {
                 self.names.0.with(|s| {
                     let list = s.sequence()?;
                     Ok(list
                         .values
                         .iter()
-                        .any(|&word| values::equal(crate::to_word(key), word, list.kind)))
+                        .any(|&word| values::equal(key, word, list.kind)))
                 })
             }
         }
@@ -92,7 +89,7 @@ pub unsafe extern "C" fn imre_shutil_ignore_patterns_call(
     _path: *const (),
     names: *const Object,
 ) -> *const Object {
-    unsafe fn spelling<'a>(word: usize, kind: u32) -> Cow<'a, str> {
+    unsafe fn spelling<'a>(word: Word, kind: u32) -> Cow<'a, str> {
         // SAFETY: the containing list roots this exact immutable value.
         unsafe {
             if kind == 3 {
@@ -118,7 +115,7 @@ pub unsafe extern "C" fn imre_shutil_ignore_patterns_call(
                 .map_err(|_| Error::allocation())?;
             for &word in &source.values {
                 patterns.push(paths::Pattern::component(&spelling(
-                    crate::word_to_usize(word),
+                    word,
                     source.kind.raw(),
                 )));
             }
@@ -126,7 +123,7 @@ pub unsafe extern "C" fn imre_shutil_ignore_patterns_call(
                 let names = s.sequence()?;
                 let output = crate::ObjectOwner::from_raw(mappings::imre_set_new(names.kind.raw()));
                 for &name in &names.values {
-                    let text = spelling(crate::word_to_usize(name), names.kind.raw());
+                    let text = spelling(name, names.kind.raw());
                     if patterns.iter().any(|pattern| pattern.matches(&text)) {
                         mappings::set_add(crate::ObjectOwner::as_ptr(&output), name)?;
                     }

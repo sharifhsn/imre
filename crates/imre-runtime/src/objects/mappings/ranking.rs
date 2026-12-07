@@ -101,7 +101,7 @@ pub unsafe extern "C" fn imre_counter_most_common(
                     tuple.write(key);
                 }
                 tuple.add(1).write(entry.count.into_word());
-                result.values.push(crate::to_word(tuple as usize));
+                result.values.push(tuple as Word);
             }
             Some(crate::ObjectOwner::into_raw(result.into_object()))
         })

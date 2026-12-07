@@ -23,9 +23,9 @@ pub(super) struct Cursor {
 /// Allocates before acquiring the field owners, which transfer into the declared tuple layout.
 fn tuple<const N: usize>(
     layout: &'static RecordDescriptor,
-    fields: impl FnOnce() -> [usize; N],
+    fields: impl FnOnce() -> [Word; N],
 ) -> Result<OwnedWord, Error> {
-    debug_assert_eq!(layout.length, N);
+    debug_assert_eq!(layout.len(), N);
     // SAFETY: tuple metadata is immutable and lives for the whole program.
     let record = unsafe { records::allocate_record(layout) };
     if record.is_null() {
@@ -35,26 +35,25 @@ fn tuple<const N: usize>(
         // SAFETY: the producer supplies exactly its declared, owned field word.
         unsafe {
             let kind = WordKind::new(*layout.kinds.add(i));
-            OwnedWord::from_owned(crate::to_word(word), kind)
-                .initialize_record_field(record.add(i));
+            OwnedWord::from_owned(word, kind).initialize_record_field(record.add(i));
         }
     }
     // SAFETY: the new tuple transfers its one record reference.
-    Ok(unsafe { OwnedWord::from_owned(crate::to_word(record as usize), WordKind::new(6)) })
+    Ok(unsafe { OwnedWord::from_owned(record as Word, WordKind::new(6)) })
 }
 
-fn substring(input: &StrOwner, span: Range<usize>) -> usize {
+fn substring(input: &StrOwner, span: Range<usize>) -> Word {
     let s = if span.start == 0 && span.end == input.len() {
         StrOwner::clone(input)
     } else {
         literal_string(&input[span])
     };
-    StrOwner::into_raw(s) as usize
+    StrOwner::into_raw(s) as Word
 }
 
-fn key(input: &StrOwner, key: grammar::Key) -> usize {
+fn key(input: &StrOwner, key: grammar::Key) -> Word {
     match key {
-        grammar::Key::Integer(n) => crate::word_to_usize(unions::integer(Int::from_usize(n))),
+        grammar::Key::Integer(n) => unions::integer(Int::from_usize(n)),
         grammar::Key::Text(span) => substring(input, span),
     }
 }
@@ -107,7 +106,7 @@ impl Cursor {
                 .transpose(),
             Grammar::Field => grammar::field(input, pos)
                 .map_err(syntax)?
-                .map(|(attr, item)| tuple(self.row, || [usize::from(attr), key(input, item)]))
+                .map(|(attr, item)| tuple(self.row, || [Word::from(attr), key(input, item)]))
                 .transpose(),
         }
     }
@@ -121,7 +120,7 @@ pub unsafe extern "C" fn imre_formatter_parser(
     row: &'static RecordDescriptor,
 ) -> *const Object {
     // SAFETY: the caller roots the input; the cursor acquires another reference.
-    let input = unsafe { StrOwner::acquire_word(crate::to_word(input as usize)) };
+    let input = unsafe { StrOwner::acquire_word(input as Word) };
     crate::ObjectOwner::into_raw(Cursor::create(input, 0, Grammar::Markup, row))
 }
 
@@ -135,7 +134,7 @@ pub unsafe extern "C" fn imre_formatter_field_name_split(
     row: &'static RecordDescriptor,
 ) -> *mut Word {
     // SAFETY: the caller roots the input; the cursor acquires another reference.
-    let input = unsafe { StrOwner::acquire_word(crate::to_word(input as usize)) };
+    let input = unsafe { StrOwner::acquire_word(input as Word) };
     let value = grammar::first(&input)
         .map_err(syntax)
         .and_then(|(first, pos)| {
@@ -143,7 +142,7 @@ pub unsafe extern "C" fn imre_formatter_field_name_split(
                 [
                     key(&input, first),
                     crate::ObjectOwner::into_raw(Cursor::create(input, pos, Grammar::Field, row))
-                        as usize,
+                        as Word,
                 ]
             })
         })

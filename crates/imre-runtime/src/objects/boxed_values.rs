@@ -281,7 +281,7 @@ pub(super) fn length(kind: WordKind, word: Word) -> Result<Option<usize>, Error>
             }
             6 => {
                 let layout = records::descriptor(word as *const Word);
-                layout.class_semantics().is_none().then_some(layout.length)
+                layout.class_semantics().is_none().then(|| layout.len())
             }
             8 => Some((&*(word as *const Bytes)).len()),
             10 => super::string_enums::string_value(word).map(|s| s.chars().count()),

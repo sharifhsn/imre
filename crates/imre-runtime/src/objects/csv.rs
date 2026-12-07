@@ -337,9 +337,7 @@ impl Reader {
                 .map_err(|_| Error::allocation())?;
             fields
                 .values
-                .push(crate::to_word(crate::word_to_usize(crate::to_word(
-                    StrOwner::into_raw(StrOwner::new(Str::from(text))) as usize,
-                ))));
+                .push(StrOwner::into_raw(StrOwner::new(Str::from(text))) as Word);
             Ok(())
         });
         loop {
@@ -428,22 +426,14 @@ unsafe fn create(
     // SAFETY: the checked owner and kind agree; entering checks file closure as iter(file) does.
     let lines = unsafe {
         match kind {
-            0 => Lines::List(
-                crate::ObjectOwner::acquire_word(crate::to_word(source as usize)),
-                0,
-            ),
+            0 => Lines::List(crate::ObjectOwner::acquire_word(source as Word), 0),
             1 => {
                 if super::files::imre_text_enter(source) == 0 {
                     return ptr::null();
                 }
-                Lines::File(crate::ObjectOwner::acquire_word(crate::to_word(
-                    source as usize,
-                )))
+                Lines::File(crate::ObjectOwner::acquire_word(source as Word))
             }
-            2 => Lines::Text(
-                crate::StrOwner::acquire_word(crate::to_word(source as usize)),
-                0,
-            ),
+            2 => Lines::Text(crate::StrOwner::acquire_word(source as Word), 0),
             _ => unreachable!(),
         }
     };

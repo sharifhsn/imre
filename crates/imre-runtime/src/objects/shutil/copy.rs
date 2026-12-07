@@ -27,10 +27,8 @@ impl Name {
         // SAFETY: the compiler supplies the tag for the exact live allocation.
         unsafe {
             match tag {
-                0 => Self::Text(crate::StrOwner::acquire_word(crate::to_word(
-                    value as usize,
-                ))),
-                1 => Self::Bytes(crate::acquire_bytes(value as usize)),
+                0 => Self::Text(crate::StrOwner::acquire_word(value as Word)),
+                1 => Self::Bytes(crate::acquire_bytes(value as Word)),
                 2 => Self::Path(StrOwner::from_raw(paths::imre_path_text(value.cast()))),
                 _ => unreachable!(),
             }
@@ -233,7 +231,7 @@ mod moving;
 mod tree;
 
 /// Transfer one reference of the original path's concrete type to the caller.
-unsafe fn retain_handle(value: *const (), tag: u32) -> usize {
+unsafe fn retain_handle(value: *const (), tag: u32) -> Word {
     // SAFETY: the compiler roots the live str, bytes, or Path with this tag.
     unsafe {
         match tag {
@@ -243,7 +241,7 @@ unsafe fn retain_handle(value: *const (), tag: u32) -> usize {
             _ => unreachable!(),
         }
     }
-    value as usize
+    value as Word
 }
 
 /// # Safety
@@ -276,24 +274,19 @@ pub unsafe extern "C" fn imre_shutil_copy(
             if let Some(joined) = joined {
                 let value = joined.into_os_string();
                 return Ok(if dst_tag == 1 {
-                    crate::to_word(crate::BytesOwner::into_raw(crate::BytesOwner::new(
-                        value.into_vec(),
-                    )) as usize)
+                    crate::BytesOwner::into_raw(crate::BytesOwner::new(value.into_vec())) as Word
                 } else {
-                    crate::to_word(StrOwner::into_raw(StrOwner::new(
-                        super::super::paths::path_utf8(value)?,
-                    )) as usize)
+                    StrOwner::into_raw(StrOwner::new(super::super::paths::path_utf8(value)?))
+                        as Word
                 });
             }
             // SAFETY: return exactly one new reference of the original destination's type.
-            Ok(crate::to_word(
-                unsafe { retain_handle(dst, dst_tag) }
-                    | if matches!(op, 4 | 5) && dst_tag == 2 {
-                        6
-                    } else {
-                        0
-                    },
-            ))
+            Ok(unsafe { retain_handle(dst, dst_tag) }
+                | if matches!(op, 4 | 5) && dst_tag == 2 {
+                    6
+                } else {
+                    0
+                })
         }),
         0,
     )

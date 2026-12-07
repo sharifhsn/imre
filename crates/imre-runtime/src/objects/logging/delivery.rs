@@ -15,7 +15,7 @@ pub unsafe extern "C" fn imre_text_output_write(stream: *const Object, source: *
     let text = unsafe { &*source };
     // SAFETY: the caller roots the stream, and these sealed writes cannot reenter it.
     let result = unsafe {
-        let input = || Ok(StrOwner::acquire_word(crate::to_word(source as usize)));
+        let input = || Ok(StrOwner::acquire_word(source as Word));
         object(stream).0.with_mut(|s| match s {
             Storage::CodecWriter(writer) => writer.write(text, input).map(|()| 0),
             Storage::File(file) => file
@@ -53,7 +53,7 @@ pub unsafe extern "C" fn imre_text_output_file(stream: *const Object) -> *const 
     let file = unsafe {
         object(stream).0.with(|s| match s {
             Storage::CodecWriter(writer) => writer.stream.clone(),
-            Storage::File(_) => ObjectOwner::acquire_word(crate::to_word(stream as usize)),
+            Storage::File(_) => ObjectOwner::acquire_word(stream as Word),
             _ => unreachable!("checked text output stream"),
         })
     };
@@ -97,7 +97,7 @@ pub unsafe extern "C" fn imre_log_add_handler(logger: *const Object, handler: *c
     let result = unsafe {
         handler_list(logger).0.with_mut(|s| {
             let words = s.concrete_sequence_mut();
-            let handler = crate::to_word(handler as usize);
+            let handler = handler as Word;
             if !words.values.contains(&handler) {
                 words
                     .values
@@ -123,7 +123,7 @@ pub unsafe extern "C" fn imre_log_remove_handler(logger: *const Object, handler:
             let index = words
                 .values
                 .iter()
-                .position(|&word| word == crate::to_word(handler as usize))?;
+                .position(|&word| word == handler as Word)?;
             let word = words.values.remove(index);
             words.update_header();
             Some((words.kind, word))

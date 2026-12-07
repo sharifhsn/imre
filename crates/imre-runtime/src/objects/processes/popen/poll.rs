@@ -47,7 +47,7 @@ pub unsafe extern "C" fn imre_popen_set_poll(
     returns_none: bool,
 ) {
     // SAFETY: acquire the callable before replacing its previous owner.
-    let callable = unsafe { WordKind::new(6).acquire(crate::to_word(callable as usize)) };
+    let callable = unsafe { WordKind::new(6).acquire(callable as Word) };
     let replacement = Override {
         callable,
         returns_none,

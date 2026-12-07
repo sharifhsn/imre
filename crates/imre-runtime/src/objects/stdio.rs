@@ -277,6 +277,7 @@ fn write_piece(
 /// Both arrays cover `count` elements. Each word is rooted and matches the non-nullable kind at its index.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_print_scalars(kinds: *const u8, words: *const Word, count: Word) {
+    let count = crate::usize_of(count);
     let stream = match binding() {
         Binding::Original => original(false),
         Binding::File(stream) => stream,
@@ -286,8 +287,8 @@ pub unsafe extern "C" fn imre_print_scalars(kinds: *const u8, words: *const Word
     // SAFETY: the generated caller provides the checked kinds and words in argument order.
     let (kinds, words) = unsafe {
         (
-            std::slice::from_raw_parts(kinds, crate::word_to_usize(count)),
-            std::slice::from_raw_parts(words, crate::word_to_usize(count)),
+            std::slice::from_raw_parts(kinds, count),
+            std::slice::from_raw_parts(words, count),
         )
     };
     let write =

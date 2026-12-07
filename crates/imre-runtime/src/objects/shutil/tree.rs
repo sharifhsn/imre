@@ -35,7 +35,7 @@ pub(super) type TreeResult<T> = std::result::Result<T, Failure>;
 
 impl Failure {
     /// Publish the original raised object, including when a custom copier raised it.
-    pub(super) fn finish(result: TreeResult<usize>, sentinel: usize) -> usize {
+    pub(super) fn finish(result: TreeResult<Word>, sentinel: Word) -> Word {
         match result {
             Ok(word) => word,
             Err(Self::Native(error)) => error.returning(sentinel),
@@ -166,12 +166,10 @@ fn entry(
     Ok(None)
 }
 
-fn path_word(name: &Name) -> usize {
+fn path_word(name: &Name) -> Word {
     match name {
-        Name::Bytes(b) => crate::word_to_usize(
-            crate::to_word(crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as usize) | 1,
-        ),
-        Name::Text(s) | Name::Path(s) => StrOwner::into_raw(StrOwner::clone(s)) as usize,
+        Name::Bytes(b) => crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as Word | 1,
+        Name::Text(s) | Name::Path(s) => StrOwner::into_raw(StrOwner::clone(s)) as Word,
     }
 }
 
@@ -213,13 +211,10 @@ fn record(
         if tuple.is_null() {
             return Err(Error::allocation().into());
         }
-        tuple.write(crate::to_word(path_word(src)));
-        tuple.add(1).write(crate::to_word(path_word(dst)));
-        tuple
-            .add(2)
-            .cast::<*const Str>()
-            .write(StrOwner::into_raw(message));
-        errors.values.push(crate::to_word(tuple as usize));
+        tuple.write(path_word(src));
+        tuple.add(1).write(path_word(dst));
+        tuple.add(2).write(StrOwner::into_raw(message) as Word);
+        errors.values.push(tuple as Word);
     }
     Ok(())
 }
@@ -330,5 +325,5 @@ pub unsafe extern "C" fn imre_shutil_copytree(
         )
         .map(|()| retain_handle(dst, dst_tag))
     };
-    crate::to_word(Failure::finish(result, 0))
+    Failure::finish(result, 0)
 }

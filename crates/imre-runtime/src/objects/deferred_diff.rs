@@ -215,7 +215,7 @@ fn filter(
             StrOwner::into_raw(
                 StrOwner::try_new(Str::try_new(selected).map_err(|_| Error::memory_error())?)
                     .map_err(|_| Error::memory_error())?,
-            ) as usize as Word
+            ) as Word
         };
         result.values.push(element);
     }

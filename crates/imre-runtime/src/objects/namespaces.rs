@@ -28,7 +28,7 @@ fn absent(key: &Str) -> Error {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_namespace_wrap(dict: *const Object) -> *const Object {
     // SAFETY: the wrapper acquires a separate owner, as required by the ABI.
-    let dict = unsafe { crate::ObjectOwner::acquire_word(crate::to_word(dict as usize)) };
+    let dict = unsafe { crate::ObjectOwner::acquire_word(dict as Word) };
     crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
         Storage::SimpleNamespace(dict),
     ))))
@@ -50,7 +50,7 @@ pub unsafe extern "C" fn imre_namespace_get(namespace: *const Object, key: *cons
     let value = unsafe {
         mappings::lookup(
             crate::ObjectOwner::as_ptr(&dictionary(namespace)),
-            crate::to_word(key as usize),
+            key as Word,
         )
     };
     match value {
@@ -68,8 +68,8 @@ pub unsafe extern "C" fn imre_namespace_delete(namespace: *const Object, key: *c
     unsafe {
         let dict = dictionary(namespace);
         let ptr = crate::ObjectOwner::as_ptr(&dict);
-        if mappings::lookup(ptr, crate::to_word(key as usize)).is_some() {
-            mappings::imre_dict_delete(ptr, crate::to_word(key as usize));
+        if mappings::lookup(ptr, key as Word).is_some() {
+            mappings::imre_dict_delete(ptr, key as Word);
         } else {
             absent(&*key).raise();
         }

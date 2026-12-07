@@ -94,20 +94,14 @@ pub(crate) type Word = u64;
 
 const _: () = assert!(size_of::<Word>() == 8 && align_of::<BigInt>() >= 2);
 
-/// Widen a native length, index or address to an ABI word.
-#[allow(clippy::unnecessary_cast)]
-#[inline(always)]
-pub(crate) const fn to_word(value: usize) -> Word {
-    value as Word
-}
-
-/// Narrow an ABI word that carries a length, index or address. On 32-bit
-/// targets such a value always fits: it describes the 32-bit address space.
-#[allow(clippy::unnecessary_cast)]
-#[inline(always)]
-pub(crate) const fn word_to_usize(word: Word) -> usize {
-    debug_assert!(word <= usize::MAX as Word);
-    word as usize
+/// The length, index or byte offset a word carries (generated code passes
+/// these as `i64`). The identity on 64-bit targets. On 32-bit targets a word
+/// beyond the address space saturates to `usize::MAX`, which is what a negative
+/// sentinel or oversized index already is on 64-bit: bounds checks then reject
+/// it exactly as they do natively, where truncation could make it valid.
+#[inline]
+pub(crate) fn usize_of(word: Word) -> usize {
+    usize::try_from(word).unwrap_or(usize::MAX)
 }
 
 /// Lists use nonzero elements at least eight bytes wide, and a Vec allocation
@@ -581,7 +575,7 @@ impl Drop for List {
         self.release_range_hint();
         let values = self.0.words.0.get_mut();
         if self.0.flags.get() & ALL_I32_LIST_VALUES != 0
-            || values.iter().fold(1 as Word, |tags, value| tags & value.0) & 1 != 0
+            || values.iter().fold(1, |tags: Word, value| tags & value.0) & 1 != 0
         {
             // SAFETY: a low one bit proves each Int owns no allocation, so its
             // destructor has no effect. Exclusive List destruction owns the Vec;
@@ -650,7 +644,7 @@ pub(crate) fn compact_bytes(bytes: &mut Vec<u8>) {
 pub(crate) type BytesOwner = triomphe::Arc<Bytes>;
 
 /// The caller roots a byte handle for the duration of this ownership increment.
-unsafe fn acquire_bytes(word: usize) -> BytesOwner {
+unsafe fn acquire_bytes(word: Word) -> BytesOwner {
     if word == 0 {
         fail("TypeError", "unexpected null runtime handle");
     }
@@ -660,7 +654,7 @@ unsafe fn acquire_bytes(word: usize) -> BytesOwner {
 
 unsafe fn retain_bytes(value: *const Bytes) {
     // SAFETY: the caller roots this exact bytes handle.
-    let _ = BytesOwner::into_raw(unsafe { acquire_bytes(value as usize) });
+    let _ = BytesOwner::into_raw(unsafe { acquire_bytes(value as Word) });
 }
 
 unsafe fn release_bytes(value: *const Bytes) {
@@ -1095,8 +1089,9 @@ pub unsafe extern "C" fn imre_int_release(value: Word) {
 /// The byte span must be readable and contain a Ruff-validated integer literal.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_int_literal(data: *const u8, length: Word) -> Word {
+    let length = usize_of(length);
     // SAFETY: the caller owns the compiler-generated literal span.
-    let literal = unsafe { text(data, crate::word_to_usize(length)) };
+    let literal = unsafe { text(data, length) };
     Int::new(
         parse_integer_literal(literal)
             .unwrap_or_else(|| fail("ValueError", "invalid integer literal")),
@@ -1474,8 +1469,9 @@ pub extern "C" fn imre_none_str() -> *const Str {
 /// The byte span must remain readable for this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_literal(data: *const u8, length: Word) -> *const Str {
+    let length = usize_of(length);
     // SAFETY: the compiler supplies the readable constant span.
-    let literal = unsafe { text(data, crate::word_to_usize(length)) };
+    let literal = unsafe { text(data, length) };
     StrOwner::into_raw(objects::literal_string(literal))
 }
 
@@ -1484,8 +1480,9 @@ pub unsafe extern "C" fn imre_str_literal(data: *const u8, length: Word) -> *con
 /// the program's lifetime. A zero-length span may be null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_static_literal(data: *const u8, length: Word) -> *const Str {
+    let length = usize_of(length);
     // SAFETY: the compiler's string globals have static storage duration.
-    let literal: &'static str = unsafe { text(data, crate::word_to_usize(length)) };
+    let literal: &'static str = unsafe { text(data, length) };
     StrOwner::into_raw(if literal.len() <= 2 {
         objects::literal_string(literal)
     } else {
@@ -1521,7 +1518,7 @@ pub unsafe extern "C" fn imre_print_str(value: *const Str) {
     let text = unsafe { &*value };
     if let Err(error) = objects::stdio::write_line(text, || {
         // SAFETY: the caller roots this same string until the write returns.
-        Ok(unsafe { StrOwner::acquire_word(crate::to_word(value as usize)) })
+        Ok(unsafe { StrOwner::acquire_word(value as Word) })
     }) {
         error.raise();
     }
@@ -1660,14 +1657,9 @@ pub unsafe extern "C" fn imre_span_prepare_int_fields(
     output: *mut Word,
     mask: u32,
 ) {
+    let len = usize_of(len);
     // SAFETY: the span and field array are valid for the duration of the call.
-    unsafe {
-        prepare_int_fields(
-            std::slice::from_raw_parts(data, crate::word_to_usize(len)),
-            output,
-            mask,
-        )
-    };
+    unsafe { prepare_int_fields(std::slice::from_raw_parts(data, len), output, mask) };
 }
 
 /// Classify a short, space/newline-delimited ASCII record in two vector
@@ -1816,10 +1808,9 @@ pub unsafe extern "C" fn imre_str_split_int_field(value: *const Str, index: u32)
 /// The caller roots this valid UTF-8 span through the Python integer conversion.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_span_split_int_field(data: *const u8, len: Word, index: u32) -> Word {
+    let len = usize_of(len);
     // SAFETY: the span is copied from a successfully decoded line.
-    let text = unsafe {
-        std::str::from_utf8_unchecked(std::slice::from_raw_parts(data, crate::word_to_usize(len)))
-    };
+    let text = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(data, len)) };
     split_integer_field(text, index)
 }
 
@@ -1943,8 +1934,8 @@ pub unsafe extern "C" fn imre_input_finish(
     // SAFETY: both borrowed words have the native layouts declared above.
     let (file, prompt) = unsafe {
         (
-            ObjectOwner::acquire_word(crate::to_word(output as usize)),
-            StrOwner::acquire_word(crate::to_word(prompt as usize)),
+            ObjectOwner::acquire_word(output as Word),
+            StrOwner::acquire_word(prompt as Word),
         )
     };
     finish_input(objects::stdio::input_with_output(file, prompt))
@@ -2046,15 +2037,15 @@ fn index(raw: isize, length: usize) -> Result<usize> {
 /// The caller roots the exact integer and supplies the tuple's real length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_tuple_index(word: Word, length: Word) -> Word {
+    let length = usize_of(length);
     // SAFETY: the generated call preserves the exact integer for this conversion.
     let value = unsafe { Int::borrow(word) };
     let Some(raw) = signed_index(&value) else {
         return unrepresentable_subscript().returning(0);
     };
-    crate::to_word(
-        normalized_index(raw, crate::word_to_usize(length)).unwrap_or_else(|| {
-            Error::new(Kind::IndexError, "tuple index out of range").returning(0)
-        }),
+    normalized_index(raw, length).map_or_else(
+        || Error::new(Kind::IndexError, "tuple index out of range").returning(0),
+        |at| at as Word,
     )
 }
 
@@ -2103,13 +2094,16 @@ pub unsafe extern "C" fn imre_list_reverse(list: *const List) {
 /// The arguments must be live list and integer handles, respectively.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_get(list: *const List, at: Word) -> Word {
-    // A tagged integer fits isize, including on 32-bit targets.
+    // A tagged integer wider than isize takes the slow path.
     // SAFETY: the caller roots the index for this access.
-    if let Some(index) = unsafe { Int::borrow(at) }.as_small() {
+    if let Some(index) = unsafe { Int::borrow(at) }
+        .as_small()
+        .and_then(|n| isize::try_from(n).ok())
+    {
         // SAFETY: the short read cannot invoke user code or resize the list.
         let item = unsafe {
             (&*list).0.with(|items| {
-                normalized_index(index as isize, items.len())
+                normalized_index(index, items.len())
                     .map_or(0, |index| items[index].clone().into_raw())
             })
         };
@@ -2152,13 +2146,12 @@ unsafe fn list_get_slow(list: *const List, at: Word) -> Word {
 /// entry point; bounds are still checked, and the result owns one reference.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_get_index(list: *const List, at: Word) -> Word {
+    let at = usize_of(at);
     // SAFETY: the caller roots the list, and the owned clone cannot reenter.
     let owned = unsafe {
-        (&*list).0.with(|list| {
-            list.get(crate::word_to_usize(at))
-                .cloned()
-                .ok_or_else(Error::index)
-        })
+        (&*list)
+            .0
+            .with(|list| list.get(at).cloned().ok_or_else(Error::index))
     };
     finish(owned.map(Int::into_raw), 0)
 }
@@ -2174,14 +2167,13 @@ pub unsafe extern "C" fn imre_list_get_index(list: *const List, at: Word) -> Wor
 /// `imre_list_get_index`; current bounds are still checked.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_borrow_index(list: *const List, at: Word) -> Word {
+    let at = usize_of(at);
     // SAFETY: the caller roots the list and its element throughout consumption.
     // Only the word escapes this nonreentrant access, never a storage reference.
     let result = unsafe {
-        (&*list).0.with(|list| {
-            list.get(crate::word_to_usize(at))
-                .map(|value| value.0)
-                .ok_or_else(Error::index)
-        })
+        (&*list)
+            .0
+            .with(|list| list.get(at).map(|value| value.0).ok_or_else(Error::index))
     };
     finish(result, 0)
 }
@@ -2195,13 +2187,10 @@ pub unsafe extern "C" fn imre_list_borrow_index(list: *const List, at: Word) -> 
 /// is consumed. This does not acquire a reference; the word must not be released.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_borrow_index_proven(list: *const List, at: Word) -> Word {
+    let at = usize_of(at);
     // SAFETY: the caller proves the index is in bounds and roots its element.
     // Only its borrowed word escapes this nonreentrant storage access.
-    unsafe {
-        (&*list)
-            .0
-            .with(|values| values.get_unchecked(at as usize).0)
-    }
+    unsafe { (&*list).0.with(|values| values.get_unchecked(at).0) }
 }
 
 /// Borrows the contiguous, eight-byte-aligned tagged words in an integer list.
@@ -2225,11 +2214,12 @@ pub unsafe extern "C" fn imre_list_data_readonly(list: *const List) -> *const Wo
 /// The caller roots `word` and passes the length of a live integer list.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_view_index(word: Word, len: Word) -> Word {
+    let len = usize_of(len);
     // SAFETY: converting the rooted integer cannot reenter Python.
     let at = unsafe { Int::borrow(word) };
     finish(
         list_subscript_index(&at)
-            .and_then(|at| index(at, crate::word_to_usize(len)))
+            .and_then(|at| index(at, len))
             .map(|i| Int::from_usize(i).into_raw()),
         0,
     )
@@ -2247,7 +2237,7 @@ pub unsafe extern "C" fn imre_list_update_view(list: *const List, length: *mut W
     // lists may be updated through their raw pointers without moving storage.
     unsafe {
         (&*list).0.with_mut(|values| {
-            length.write(crate::to_word(values.len()));
+            length.write(values.len() as Word);
             values.as_mut_ptr().cast()
         })
     }
@@ -2291,14 +2281,13 @@ pub unsafe extern "C" fn imre_list_set(list: *const List, at: Word, value: Word)
 /// alias. The replacement is acquired before the displaced owner is released.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_set_index(list: *const List, at: Word, value: Word) -> u32 {
+    let at = usize_of(at);
     // SAFETY: the caller roots both handles for the operation.
     let value = unsafe { Int::borrow(value) };
     // SAFETY: replacement cannot reenter and returns the displaced owner.
     let old = unsafe {
         (&*list).0.with_mut(|list| {
-            let slot = list
-                .get_mut(crate::word_to_usize(at))
-                .ok_or_else(Error::index)?;
+            let slot = list.get_mut(at).ok_or_else(Error::index)?;
             Ok(std::mem::replace(slot, (*value).clone()))
         })
     };
@@ -2325,19 +2314,14 @@ pub unsafe extern "C" fn imre_list_copy_index(
     destination: Word,
     source: Word,
 ) -> u32 {
+    let (destination, source) = (usize_of(destination), usize_of(source));
     let mut copied = None;
     // SAFETY: the caller roots the list; cloning cannot reenter, and only the
     // displaced owner escapes this exclusive access. Self-copy acquires first.
     let old = unsafe {
         (&*list).0.with_mut(|list| {
-            copied = Some(
-                list.get(crate::word_to_usize(source))
-                    .ok_or_else(Error::index)?
-                    .clone(),
-            );
-            let slot = list
-                .get_mut(crate::word_to_usize(destination))
-                .ok_or_else(Error::index)?;
+            copied = Some(list.get(source).ok_or_else(Error::index)?.clone());
+            let slot = list.get_mut(destination).ok_or_else(Error::index)?;
             Ok(std::mem::replace(slot, copied.take().unwrap()))
         })
     };
@@ -2460,11 +2444,12 @@ pub unsafe extern "C" fn imre_list_try_open_append_window(
     remaining: Word,
     window: *mut ListAppendWindow,
 ) -> i32 {
+    let remaining = usize_of(remaining);
     // SAFETY: the caller proves exclusive access for the duration of this window.
     unsafe {
         let Some(owner) = list.as_ref() else { return 0 };
         owner.0.with_mut(|words| {
-            if words.capacity() - words.len() < crate::word_to_usize(remaining)
+            if words.capacity() - words.len() < remaining
                 || !words
                     .last()
                     .and_then(Int::as_small)
@@ -2535,7 +2520,7 @@ pub unsafe extern "C" fn imre_list_commit_append_window(window: *mut ListAppendW
     // SAFETY: the checked loop only writes initialized, tagged immediate integers.
     unsafe {
         let view = &mut *window;
-        (&*view.owner).0.with_mut(|words| {
+        (&*(view.owner as *const List)).0.with_mut(|words| {
             let data = words.as_mut_ptr();
             let initialized = usize::try_from(view.next.offset_from(data)).unwrap();
             assert!((words.len()..=words.capacity()).contains(&initialized));
@@ -2628,7 +2613,7 @@ pub unsafe extern "C" fn imre_list_len(list: *const List) -> Word {
     let length = unsafe { (&*list).0.with(Vec::len) };
     debug_assert!(length <= MAX_LIST_LEN);
     // Vec<Int>'s allocation limit guarantees that this is a small integer.
-    (crate::to_word(length) << 1) | 1
+    ((length as Word) << 1) | 1
 }
 
 /// Find the insertion point in an exact integer list without invoking user code.
@@ -2645,7 +2630,7 @@ pub unsafe extern "C" fn imre_list_bisect_left(list: *const List, needle: Word) 
             .0
             .with(|values| bisect_ints::<true>(values, &needle))
     };
-    (crate::to_word(index) << 1) | 1
+    ((index as Word) << 1) | 1
 }
 
 /// Find the insertion point after equal values in an exact integer list.
@@ -2662,7 +2647,7 @@ pub unsafe extern "C" fn imre_list_bisect_right(list: *const List, needle: Word)
             .0
             .with(|values| bisect_ints::<false>(values, &needle))
     };
-    (crate::to_word(index) << 1) | 1
+    ((index as Word) << 1) | 1
 }
 
 fn bisect_ints<const LEFT: bool>(values: &[Int], needle: &Int) -> usize {
@@ -2718,7 +2703,7 @@ fn bisect_ints_bounds<const LEFT: bool>(
     let mut high = hi as usize;
     if high <= values.len() {
         let index = low + bisect_ints::<LEFT>(&values[low..high], needle);
-        return Ok((crate::to_word(index) << 1) | 1);
+        return Ok(((index as Word) << 1) | 1);
     }
     while low < high {
         let mid = low + (high - low) / 2;
@@ -2870,16 +2855,14 @@ fn sum_ints<'a>(values: impl Iterator<Item = &'a Int> + Clone) -> Int {
     // the exact-count proof for a chain even though Chain cannot implement
     // ExactSizeIterator generally: its component lengths might overflow usize.
     if upper == Some(length) && length <= i32::MAX as usize {
-        let (sum, invalid) = values
-            .clone()
-            .fold((0_i64, 0 as Word), |(sum, invalid), value| {
-                // Biasing the tagged i32 interval into 33 bits also rejects heap
-                // words by their even tag. Decoding reads bits, never a pointer.
-                (
-                    sum.wrapping_add((value.0 as i64) >> 1),
-                    invalid | (value.0.wrapping_add((1 as Word) << 32) >> 33) | (!value.0 & 1),
-                )
-            });
+        let (sum, invalid) = values.clone().fold((0_i64, 0), |(sum, invalid), value| {
+            // Biasing the tagged i32 interval into 33 bits also rejects heap
+            // words by their even tag. Decoding reads bits, never a pointer.
+            (
+                sum.wrapping_add((value.0 as i64) >> 1),
+                invalid | (value.0.wrapping_add((1 as Word) << 32) >> 33) | (!value.0 & 1),
+            )
+        });
         if invalid == 0 {
             // At most 2^31-1 signed i32 values sum within
             // [-2^62+2^31, 2^62-2^32+1], including every prefix.
@@ -2912,9 +2895,9 @@ unsafe fn small_range_trips(start: Word, stop: Word, step: Word) -> Option<usize
     };
     // Differences of tagged-small values and a negated small step fit i64.
     if step > 0 && stop > start {
-        Some(((stop - start - 1) / step + 1) as usize)
+        Some(usize::try_from((stop - start - 1) / step + 1).unwrap_or(usize::MAX))
     } else if step < 0 && start > stop {
-        Some(((start - stop - 1) / -step + 1) as usize)
+        Some(usize::try_from((start - stop - 1) / -step + 1).unwrap_or(usize::MAX))
     } else {
         None
     }
@@ -2935,6 +2918,7 @@ pub unsafe extern "C" fn imre_list_reserve_range(
     step: Word,
     per_iteration: Word,
 ) {
+    let per_iteration = usize_of(per_iteration);
     if list.is_null() {
         return;
     }
@@ -2943,7 +2927,7 @@ pub unsafe extern "C" fn imre_list_reserve_range(
         return;
     };
     let capacity = trips
-        .saturating_mul(crate::word_to_usize(per_iteration))
+        .saturating_mul(per_iteration)
         .min(MAX_REUSED_LIST_CAPACITY);
     // SAFETY: the caller roots the list for this nonreentrant reservation.
     let list = unsafe { &*list };
@@ -4159,14 +4143,14 @@ mod tests {
             assert_eq!((&*list).0.with(Vec::capacity), 6);
             assert_eq!(imre_list_len(list), zero.0);
             imre_list_append(list, huge.0);
-            imre_list_reserve_range(list, zero.0, maximum.0, one.0, crate::to_word(usize::MAX));
+            imre_list_reserve_range(list, zero.0, maximum.0, one.0, Word::MAX);
             assert_eq!((&*list).0.with(Vec::capacity), 6);
             assert_eq!(
                 Int::borrow(imre_list_borrow_index(list, 0)).big(),
                 huge.big()
             );
             drop(Int(imre_list_pop(list)));
-            imre_list_reserve_range(list, zero.0, maximum.0, one.0, crate::to_word(usize::MAX));
+            imre_list_reserve_range(list, zero.0, maximum.0, one.0, Word::MAX);
             assert_eq!((&*list).0.with(Vec::capacity), 32_768);
             assert_eq!(imre_list_len(list), zero.0);
             assert_eq!(imre_error_pending(), 0);

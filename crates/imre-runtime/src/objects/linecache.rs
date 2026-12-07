@@ -104,10 +104,7 @@ fn stat(
         let key = StrOwner::new(Str::new("__file__"));
         // SAFETY: globals is string-to-string and both it and the key are rooted.
         let file = unsafe {
-            mappings::lookup(
-                std::ptr::from_ref(globals),
-                crate::to_word(StrOwner::as_ptr(&key) as usize),
-            )
+            mappings::lookup(std::ptr::from_ref(globals), StrOwner::as_ptr(&key) as Word)
         }?;
         // SAFETY: transfer the acquired, correctly typed string owner.
         unsafe { StrOwner::from_raw(file.into_word() as *const Str) }
@@ -156,7 +153,7 @@ fn remove(cache: &crate::ObjectOwner, key: &Str) {
     unsafe {
         if mappings::imre_dict_try_pop(
             crate::ObjectOwner::as_ptr(cache),
-            crate::to_word(std::ptr::from_ref(key) as usize),
+            std::ptr::from_ref(key) as Word,
             &mut old,
         ) != 0
         {
@@ -200,8 +197,7 @@ fn load(
             item.push('\n');
             StrOwner::new(item)
         };
-        list.values
-            .push(crate::to_word(StrOwner::into_raw(item) as usize));
+        list.values.push(StrOwner::into_raw(item) as Word);
     }
     let lines = list.into_object();
     let fullname = match original {
@@ -223,15 +219,12 @@ fn load(
                 "source record allocation failed",
             ));
         }
-        let owner = OwnedWord::from_owned(crate::to_word(record as usize), WordKind::new(6));
+        let owner = OwnedWord::from_owned(record as Word, WordKind::new(6));
         for (i, (kind, value)) in [
             (2, Int::new(size.into()).into_raw()),
             (7, mtime.to_bits() as Word),
-            (
-                5,
-                crate::to_word(crate::ObjectOwner::into_raw(lines.clone()) as usize),
-            ),
-            (3, crate::to_word(StrOwner::into_raw(fullname) as usize)),
+            (5, crate::ObjectOwner::into_raw(lines.clone()) as Word),
+            (3, StrOwner::into_raw(fullname) as Word),
         ]
         .into_iter()
         .enumerate()
@@ -241,7 +234,7 @@ fn load(
         }
         mappings::dict_set(
             crate::ObjectOwner::as_ptr(cache),
-            crate::to_word(StrOwner::as_ptr(name) as usize),
+            StrOwner::as_ptr(name) as Word,
             owner.word,
         )?;
     }
@@ -295,7 +288,7 @@ pub(super) unsafe fn cached_lines(
         if !update
             && let Some(entry) = mappings::lookup(
                 crate::ObjectOwner::as_ptr(cache),
-                crate::to_word(std::ptr::from_ref(name) as usize),
+                std::ptr::from_ref(name) as Word,
             )
         {
             return Ok(crate::ObjectOwner::acquire_word(entry_field(&entry, 2, 5)));
@@ -303,10 +296,10 @@ pub(super) unsafe fn cached_lines(
         remove(cache, name);
         match load(
             cache,
-            &crate::StrOwner::acquire_word(crate::to_word(std::ptr::from_ref(name) as usize)),
+            &crate::StrOwner::acquire_word(std::ptr::from_ref(name) as Word),
             globals,
             root,
-            &crate::StrOwner::acquire_word(crate::to_word(std::ptr::from_ref(newline) as usize)),
+            &crate::StrOwner::acquire_word(std::ptr::from_ref(newline) as Word),
             env,
             layout,
         ) {
@@ -329,7 +322,7 @@ fn check(cache: &crate::ObjectOwner, key: &Str) {
     let Some(entry) = (unsafe {
         mappings::lookup(
             crate::ObjectOwner::as_ptr(cache),
-            crate::to_word(std::ptr::from_ref(key) as usize),
+            std::ptr::from_ref(key) as Word,
         )
     }) else {
         return;
@@ -365,11 +358,7 @@ pub unsafe extern "C" fn imre_linecache_check(name: *const Str) {
                 cache.0.with(|s| {
                     s.dictionary()
                         .string_entries()
-                        .map(|(k, _)| {
-                            crate::StrOwner::acquire_word(crate::to_word(
-                                std::ptr::from_ref(k) as usize
-                            ))
-                        })
+                        .map(|(k, _)| crate::StrOwner::acquire_word(std::ptr::from_ref(k) as Word))
                         .collect::<Vec<_>>()
                 })
             };
@@ -392,9 +381,7 @@ pub unsafe extern "C" fn imre_linecache_line_int(
     unsafe {
         crate::finish(
             line_at(super::object(lines), n).map(|row| {
-                StrOwner::into_raw(
-                    row.unwrap_or_else(|| StrOwner::acquire_word(crate::to_word(missing as usize))),
-                )
+                StrOwner::into_raw(row.unwrap_or_else(|| StrOwner::acquire_word(missing as Word)))
             }),
             std::ptr::null(),
         )
@@ -443,8 +430,6 @@ pub unsafe extern "C" fn imre_linecache_line_float(
         .returning(std::ptr::null())
     } else {
         // SAFETY: the rooted literal transfers an independent return reference.
-        StrOwner::into_raw(unsafe {
-            crate::StrOwner::acquire_word(crate::to_word(missing as usize))
-        })
+        StrOwner::into_raw(unsafe { crate::StrOwner::acquire_word(missing as Word) })
     }
 }

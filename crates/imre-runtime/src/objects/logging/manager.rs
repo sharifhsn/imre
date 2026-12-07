@@ -65,9 +65,7 @@ pub unsafe extern "C" fn imre_log_manager_root(manager: *const Object) -> Word {
             None => Some(LOGGERS.with_borrow(|logs| logs.entries["root"].handle.clone())),
         })
     }
-    .map_or(0, |root| {
-        crate::to_word(ObjectOwner::into_raw(root) as usize)
-    })
+    .map_or(0, |root| ObjectOwner::into_raw(root) as Word)
 }
 
 /// # Safety

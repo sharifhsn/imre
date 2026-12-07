@@ -1,5 +1,4 @@
 //! Fixed-size OpenSSL digest contexts. Reading a digest always finalizes a copy.
-use crate::Word;
 use std::ffi::{c_int, c_uint, c_void};
 use std::ptr::{self, NonNull};
 
@@ -8,7 +7,7 @@ use super::{Digest, Error, Provider, Result};
 type CtxNew = unsafe extern "C" fn() -> *mut c_void;
 type CtxFree = unsafe extern "C" fn(*mut c_void);
 type Init = unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void) -> c_int;
-type Update = unsafe extern "C" fn(*mut c_void, *const c_void, Word) -> c_int;
+type Update = unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> c_int;
 type Copy = unsafe extern "C" fn(*mut c_void, *const c_void) -> c_int;
 type Final = unsafe extern "C" fn(*mut c_void, *mut u8, *mut c_uint) -> c_int;
 type BlockSize = unsafe extern "C" fn(*const c_void) -> c_int;
@@ -103,11 +102,7 @@ impl Stream {
     pub(in crate::dynamic::stdlib::hashlib) fn update(&mut self, data: &[u8]) -> Result<()> {
         // SAFETY: the exclusive context and input slice are live for the synchronous update.
         if unsafe {
-            (self.provider.stream.update)(
-                self.ctx.as_ptr(),
-                data.as_ptr().cast(),
-                crate::to_word(data.len()),
-            )
+            (self.provider.stream.update)(self.ctx.as_ptr(), data.as_ptr().cast(), data.len())
         } != 1
         {
             return Err(self.provider.error("digest update failed"));

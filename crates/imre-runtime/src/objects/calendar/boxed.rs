@@ -126,7 +126,7 @@ impl Calendar {
             CalendarNumber::Int(n) => n.0,
             CalendarNumber::Float(n) => {
                 mask |= 1 << i;
-                n.to_bits() as crate::Word
+                n.to_bits() as Word
             }
         });
         make_delta(mask, words).map(Self)

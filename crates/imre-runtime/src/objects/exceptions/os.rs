@@ -41,7 +41,7 @@ impl Filename {
                 unsafe {
                     crate::objects::values::try_write_unchecked_repr(
                         output,
-                        crate::to_word(crate::ObjectOwner::as_ptr(p) as usize),
+                        crate::ObjectOwner::as_ptr(p) as Word,
                         crate::objects::words::WordKind::new(5),
                     )
                 }
@@ -51,15 +51,9 @@ impl Filename {
 
     fn union_word(&self) -> Result<Word> {
         Ok(match self {
-            Self::Str(s) => crate::to_word(StrOwner::into_raw(StrOwner::clone(s)) as usize),
-            Self::Bytes(b) => {
-                crate::to_word(crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as usize)
-                    | 1
-            }
-            Self::Path(p) => {
-                crate::to_word(crate::ObjectOwner::into_raw(crate::ObjectOwner::clone(p)) as usize)
-                    | 6
-            }
+            Self::Str(s) => StrOwner::into_raw(StrOwner::clone(s)) as Word,
+            Self::Bytes(b) => crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as Word | 1,
+            Self::Path(p) => crate::ObjectOwner::into_raw(crate::ObjectOwner::clone(p)) as Word | 6,
             Self::SurrogateEscaped(_) => {
                 return Err(Error::new(
                     Kind::UnicodeDecodeError,

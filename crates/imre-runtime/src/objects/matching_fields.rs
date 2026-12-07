@@ -39,7 +39,7 @@ impl MatchingFields {
             Ok(Some((
                 OwnedWord::from_owned(self.index.clone().into_raw(), WordKind::new(2)),
                 Some(OwnedWord::from_owned(
-                    crate::to_word(StrOwner::into_raw(field) as usize),
+                    StrOwner::into_raw(field) as Word,
                     WordKind::new(3),
                 )),
             )))
@@ -60,8 +60,8 @@ pub unsafe extern "C" fn imre_str_matching_split_iter(
     // SAFETY: all three operands remain rooted until the iterator has acquired them.
     let (source, needle, start) = unsafe {
         (
-            StrOwner::acquire_word(crate::to_word(text as usize)),
-            StrOwner::acquire_word(crate::to_word(needle as usize)),
+            StrOwner::acquire_word(text as Word),
+            StrOwner::acquire_word(needle as Word),
             Int::clone(&Int::borrow(start)),
         )
     };

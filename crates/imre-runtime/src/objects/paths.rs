@@ -598,7 +598,7 @@ pub unsafe extern "C" fn imre_path_new(text: *const Str) -> *const Object {
     let spelling = unsafe { &*text };
     if is_normalized(spelling) {
         // SAFETY: the rooted input remains alive while its shared owner is acquired.
-        new_path(unsafe { crate::StrOwner::acquire_word(crate::to_word(text as usize)) })
+        new_path(unsafe { crate::StrOwner::acquire_word(text as Word) })
     } else {
         new_path(normalize(spelling))
     }
@@ -639,7 +639,7 @@ pub unsafe extern "C" fn imre_path_join(path: *const Object, child: *const Str) 
             if let Storage::PurePath(p) = storage {
                 return finish(
                     p.join(std::iter::once(crate::StrOwner::acquire_word(
-                        crate::to_word(child as usize),
+                        child as Word,
                     )))
                     .and_then(PurePath::into_object),
                     std::ptr::null(),
@@ -959,10 +959,7 @@ pub unsafe extern "C" fn imre_path_readlink(path: *const Object) -> *const Objec
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_path_link(path: *const Object, word: Word, tag: u32, kind: u32) {
     // SAFETY: the caller roots both path operands and supplies their representation.
-    finish(
-        unsafe { super::os::links::link(path, crate::word_to_usize(word), tag, kind) },
-        (),
-    );
+    finish(unsafe { super::os::links::link(path, word, tag, kind) }, ());
 }
 
 /// Match pathlib's retry order: create the leaf first, make missing parents with
@@ -1184,7 +1181,7 @@ pub unsafe extern "C" fn imre_path_glob(
             traversal::Glob::new(
                 Str::from(storage.path()),
                 &*pattern,
-                crate::word_to_usize(case),
+                case,
                 follow != 0,
                 recursive != 0,
             )
@@ -1723,13 +1720,13 @@ mod tests {
                 1
             );
             assert!(values::equal(
-                crate::ObjectOwner::as_ptr(&left) as usize,
-                crate::ObjectOwner::as_ptr(&right) as usize,
+                crate::ObjectOwner::as_ptr(&left) as Word,
+                crate::ObjectOwner::as_ptr(&right) as Word,
                 super::super::words::WordKind::new(5)
             ));
             assert_eq!(
                 StrOwner::from_raw(values::imre_value_repr(
-                    crate::ObjectOwner::as_ptr(&left) as usize,
+                    crate::ObjectOwner::as_ptr(&left) as Word,
                     5
                 ))
                 .as_str(),

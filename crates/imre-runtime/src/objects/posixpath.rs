@@ -59,10 +59,10 @@ impl<'a> Spelling<'a> {
             return Some(unsafe {
                 match self {
                     Self::Text(t) => OwnedSpelling::WholeText(StrOwner::acquire_word(
-                        crate::to_word(std::ptr::from_ref(*t) as usize),
+                        std::ptr::from_ref(*t) as Word,
                     )),
                     Self::Bytes(b) => OwnedSpelling::WholeBytes(crate::acquire_bytes(
-                        std::ptr::from_ref(*b) as usize,
+                        std::ptr::from_ref(*b) as Word,
                     )),
                 }
             });
@@ -101,7 +101,7 @@ pub unsafe extern "C" fn imre_posix_join(
     kind: u32,
 ) -> *const () {
     // SAFETY: the compiler passes an initialized array with exactly count entries.
-    let paths = unsafe { std::slice::from_raw_parts(paths, crate::word_to_usize(count)) };
+    let paths = unsafe { std::slice::from_raw_parts(paths, crate::usize_of(count)) };
     if let Some(&last) = paths.last() {
         // SAFETY: every argument has already been evaluated and rooted.
         let final_part = unsafe { Spelling::borrow(last, kind) };
@@ -250,7 +250,7 @@ pub unsafe extern "C" fn imre_posix_commonpath(list: *const super::Object, kind:
     if list.is_null() {
         return Error::new(Kind::TypeError, "'NoneType' object is not iterable").returning(0);
     }
-    let compute = |storage: &super::Storage| -> Result<crate::Word> {
+    let compute = |storage: &super::Storage| -> Result<Word> {
         let values = &storage.sequence()?.values;
         let Some(&first) = values.first() else {
             return Err(Error::new(
@@ -309,15 +309,13 @@ pub unsafe extern "C" fn imre_posix_commonpath(list: *const super::Object, kind:
             }
         }
         if bytes {
-            let owner = crate::to_word(
-                crate::BytesOwner::into_raw(crate::BytesOwner::new(prefix)) as usize
-            );
-            Ok(owner | crate::to_word(usize::from(kind == 2)))
+            let owner = crate::BytesOwner::into_raw(crate::BytesOwner::new(prefix)) as Word;
+            Ok(owner | Word::from(kind == 2))
         } else {
             let value = std::str::from_utf8(&prefix).expect("joined UTF-8 path components");
-            Ok(crate::to_word(StrOwner::into_raw(StrOwner::new(
+            Ok(StrOwner::into_raw(StrOwner::new(
                 Str::try_new(value).map_err(|_| Error::allocation())?,
-            )) as usize))
+            )) as Word)
         }
     };
     // SAFETY: the caller roots the list and each member; no callback can reenter the borrow.

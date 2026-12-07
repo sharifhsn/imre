@@ -1,5 +1,6 @@
 //! Boxed callers share the typed process control and file owners.
 use super::*;
+use crate::Word;
 use crate::objects::Words;
 
 #[derive(Clone)]
@@ -184,7 +185,7 @@ impl BoxedPopen {
             let owner = crate::BytesOwner::try_new(arg).map_err(|_| Error::allocation())?;
             words
                 .values
-                .push(crate::to_word(crate::BytesOwner::into_raw(owner) as usize));
+                .push(crate::BytesOwner::into_raw(owner) as Word);
         }
         let argv =
             crate::ObjectOwner::try_new(Object(crate::StorageCell::new(words.into_storage())))

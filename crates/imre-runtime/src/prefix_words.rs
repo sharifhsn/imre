@@ -1,7 +1,6 @@
 //! Each wide integer owns a slot in an immutable block of signed prefix rows.
 
-use super::{BigInt, Error, Int, Result, Shared};
-use crate::Word;
+use super::{BigInt, Error, Int, Result, Shared, Word};
 use num_bigint::Sign;
 
 // The three low union and extension tags stay available on every integer word.

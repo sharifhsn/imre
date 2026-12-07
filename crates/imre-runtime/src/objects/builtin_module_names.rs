@@ -51,10 +51,7 @@ fn typed_names(sources: &str, frozen_modules: bool) -> Result<OwnedWord, Error> 
         let text = StrOwner::try_new(text).map_err(|_| Error::allocation())?;
         // SAFETY: the field takes the single string reference just allocated.
         words.push(unsafe {
-            OwnedWord::from_owned(
-                crate::to_word(StrOwner::into_raw(text) as usize),
-                WordKind::new(3),
-            )
+            OwnedWord::from_owned(StrOwner::into_raw(text) as Word, WordKind::new(3))
         });
     }
     tuple_from_words(words.into_iter())
@@ -71,6 +68,7 @@ pub unsafe extern "C" fn imre_sys_builtin_module_names(
     length: Word,
     frozen_modules: bool,
 ) -> *const Word {
+    let length = crate::usize_of(length);
     let result: Result<OwnedWord, Error> = TYPED_NAMES.with(|cache| {
         if let Some(names) = cache.get() {
             return Ok(names.clone());
@@ -79,7 +77,7 @@ pub unsafe extern "C" fn imre_sys_builtin_module_names(
             &[]
         } else {
             // SAFETY: the executable owns all manifest bytes for this call.
-            unsafe { std::slice::from_raw_parts(manifest, crate::word_to_usize(length)) }
+            unsafe { std::slice::from_raw_parts(manifest, length) }
         };
         let sources = std::str::from_utf8(bytes).map_err(|_| {
             Error::new(Kind::SystemError, "invalid built-in module source manifest")

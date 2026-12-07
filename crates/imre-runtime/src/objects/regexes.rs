@@ -426,7 +426,7 @@ fn handle(storage: Storage) -> *const Object {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_regex_literal(data: *const u8, len: Word) -> *const Object {
     // SAFETY: the compiler emits initialized static bytes of this length.
-    let data = unsafe { std::slice::from_raw_parts(data, crate::word_to_usize(len)) };
+    let data = unsafe { std::slice::from_raw_parts(data, crate::usize_of(len)) };
     let literal = LiteralPattern::decode(data).expect("validated fixed regex literal");
     handle(Storage::RegexPattern(Box::new(Pattern::from_literal(
         literal,
@@ -527,7 +527,7 @@ fn collect_byte_fields(
         };
         parts
             .values
-            .push(crate::to_word(crate::BytesOwner::into_raw(bytes) as usize));
+            .push(crate::BytesOwner::into_raw(bytes) as Word);
     })
 }
 
@@ -579,11 +579,11 @@ fn collect_rows(
     text: &[u8],
     program: &[u8],
     layout: &super::records::RecordDescriptor,
-    field: impl Fn(std::ops::Range<usize>) -> usize,
+    field: impl Fn(std::ops::Range<usize>) -> Word,
 ) -> *const Object {
     let mut atoms = capture_atoms(program);
     let first = atoms.next().unwrap();
-    let mut spans = Vec::with_capacity(layout.length);
+    let mut spans = Vec::with_capacity(layout.len());
     let mut batch = super::records::RecordBatch::new(layout);
     let mut rows = super::Words::new(6);
     let mut search = 0;
@@ -608,7 +608,7 @@ fn collect_rows(
             end += len;
         }
         search = end;
-        debug_assert_eq!(spans.len(), layout.length);
+        debug_assert_eq!(spans.len(), layout.len());
         rows.values
             .try_reserve(1)
             .unwrap_or_else(|_| fail("MemoryError", "sequence allocation failed"));
@@ -623,9 +623,9 @@ fn collect_rows(
         for (index, span) in spans.drain(..).enumerate() {
             // SAFETY: every compulsory capture fills one distinct field of the
             // descriptor's string or bytes kind before publishing the tuple.
-            unsafe { row.add(index).write(crate::to_word(field(span))) };
+            unsafe { row.add(index).write(field(span)) };
         }
-        rows.values.push(crate::to_word(row as usize));
+        rows.values.push(row as Word);
     }
     crate::ObjectOwner::into_raw(rows.into_object())
 }
@@ -646,7 +646,7 @@ pub unsafe extern "C" fn imre_regex_collect_rows(
     // SAFETY: these pointers and lengths come from immutable compiler metadata.
     let (program, layout) = unsafe {
         (
-            std::slice::from_raw_parts(program, crate::word_to_usize(len)),
+            std::slice::from_raw_parts(program, crate::usize_of(len)),
             &*layout,
         )
     };
@@ -655,13 +655,13 @@ pub unsafe extern "C" fn imre_regex_collect_rows(
         let source =
             unsafe { std::mem::ManuallyDrop::new(crate::BytesOwner::from_raw(value.cast())) };
         collect_rows(&source, program, layout, |span| {
-            crate::BytesOwner::into_raw(super::bytes::copied_bytes(&source[span])) as usize
+            crate::BytesOwner::into_raw(super::bytes::copied_bytes(&source[span])) as Word
         })
     } else {
         // SAFETY: the clear flag identifies a rooted string owner.
         let source = unsafe { std::mem::ManuallyDrop::new(StrOwner::from_raw(value.cast())) };
         collect_rows(source.as_bytes(), program, layout, |span| {
-            StrOwner::into_raw(super::text::owned_string(&source[span])) as usize
+            StrOwner::into_raw(super::text::owned_string(&source[span])) as Word
         })
     }
 }
@@ -717,7 +717,7 @@ pub unsafe extern "C" fn imre_regex_collect_literals(
     flags: u32,
 ) -> *const Object {
     // SAFETY: the compiler supplies the matching constant address and length.
-    let program = unsafe { std::slice::from_raw_parts(program, crate::word_to_usize(len)) };
+    let program = unsafe { std::slice::from_raw_parts(program, crate::usize_of(len)) };
     let split = flags & 1 != 0;
     if flags & 2 != 0 {
         // SAFETY: the bytes flag identifies a rooted bytes owner.
@@ -755,7 +755,7 @@ pub unsafe extern "C" fn imre_regex_collect_unicode_runs(
     let (source, class) = unsafe {
         (
             std::mem::ManuallyDrop::new(StrOwner::from_raw(value)),
-            std::slice::from_raw_parts(class, crate::word_to_usize(len)),
+            std::slice::from_raw_parts(class, crate::usize_of(len)),
         )
     };
     let (members, ranges) = class.split_at(256);
@@ -898,16 +898,14 @@ pub unsafe extern "C" fn imre_regex_sub(
     // SAFETY: the static template is initialized even for an empty replacement;
     // neither the matching engine nor substitution can reenter the pattern.
     unsafe {
-        let template = std::slice::from_raw_parts(template, crate::word_to_usize(len));
+        let template = std::slice::from_raw_parts(template, crate::usize_of(len));
         object(pattern).0.with_mut(|storage| {
             let Storage::RegexPattern(compiled) = storage else {
                 unreachable!()
             };
             match compiled.substitute(&*text, template) {
                 Ok(Some(output)) => StrOwner::into_raw(StrOwner::new(Str::from(output))),
-                Ok(None) => {
-                    StrOwner::into_raw(crate::StrOwner::acquire_word(crate::to_word(text as usize)))
-                }
+                Ok(None) => StrOwner::into_raw(crate::StrOwner::acquire_word(text as Word)),
                 Err(_) => {
                     super::exceptions::sequence_allocation_failed();
                     ptr::null()
@@ -961,17 +959,17 @@ pub unsafe extern "C" fn imre_regex_execute(
                 return Ok(ptr::null());
             }
             let spans = compiled.visible_spans::<false>(input.len(), 0);
-            let pattern = crate::ObjectOwner::acquire_word(crate::to_word(pattern as usize));
+            let pattern = crate::ObjectOwner::acquire_word(pattern as Word);
             Ok(handle(if bytes {
                 Storage::RegexBytesMatch(Match {
                     pattern,
-                    text: crate::acquire_bytes(subject as usize),
+                    text: crate::acquire_bytes(subject as Word),
                     spans,
                 })
             } else {
                 Storage::RegexMatch(Match {
                     pattern,
-                    text: StrOwner::acquire_word(crate::to_word(subject as usize)),
+                    text: StrOwner::acquire_word(subject as Word),
                     spans,
                 })
             }))
@@ -1033,10 +1031,7 @@ impl FindIter {
                 }));
                 // SAFETY: the match transfers one object owner to the shared cursor ABI.
                 Some((
-                    super::OwnedWord::from_owned(
-                        crate::to_word(found as usize),
-                        super::words::WordKind::new(5),
-                    ),
+                    super::OwnedWord::from_owned(found as Word, super::words::WordKind::new(5)),
                     None,
                 ))
             })
@@ -1079,9 +1074,9 @@ pub unsafe extern "C" fn imre_regex_finditer_positions(
 unsafe fn retained_cursor(pattern: *const Object, text: *const Str) -> FindIter {
     FindIter {
         // SAFETY: each input remains rooted while the cursor acquires its owner.
-        pattern: unsafe { crate::ObjectOwner::acquire_word(crate::to_word(pattern as usize)) },
+        pattern: unsafe { crate::ObjectOwner::acquire_word(pattern as Word) },
         // SAFETY: the original text is live through this acquisition.
-        text: unsafe { crate::StrOwner::acquire_word(crate::to_word(text as usize)) },
+        text: unsafe { crate::StrOwner::acquire_word(text as Word) },
         offset: NonMaxUsize::new(0),
     }
 }
@@ -1090,7 +1085,7 @@ unsafe fn retained_cursor(pattern: *const Object, text: *const Str) -> FindIter 
 pub(super) trait Subject {
     const KIND: u32;
     fn offset(&self, spans: &Spans, byte: usize) -> usize;
-    fn owned_slice(&self, start: usize, end: usize) -> usize;
+    fn owned_slice(&self, start: usize, end: usize) -> Word;
     fn write_slice(&self, start: usize, end: usize, out: &mut String) -> std::fmt::Result;
 }
 
@@ -1099,13 +1094,13 @@ impl Subject for StrOwner {
     fn offset(&self, spans: &Spans, byte: usize) -> usize {
         spans.char_offset(self, byte)
     }
-    fn owned_slice(&self, start: usize, end: usize) -> usize {
+    fn owned_slice(&self, start: usize, end: usize) -> Word {
         let part = if start == 0 && end == self.len() {
             self.clone()
         } else {
             super::text::owned_string(&self[start..end])
         };
-        StrOwner::into_raw(part) as usize
+        StrOwner::into_raw(part) as Word
     }
     fn write_slice(&self, start: usize, end: usize, out: &mut String) -> std::fmt::Result {
         super::exceptions::write_quoted_repr(&self[start..end], out)
@@ -1117,13 +1112,13 @@ impl Subject for crate::BytesOwner {
     fn offset(&self, _spans: &Spans, byte: usize) -> usize {
         byte
     }
-    fn owned_slice(&self, start: usize, end: usize) -> usize {
+    fn owned_slice(&self, start: usize, end: usize) -> Word {
         let part = if start == 0 && end == self.len() {
             self.clone()
         } else {
             super::bytes::copied_bytes(&self[start..end])
         };
-        crate::BytesOwner::into_raw(part) as usize
+        crate::BytesOwner::into_raw(part) as Word
     }
     fn write_slice(&self, start: usize, end: usize, out: &mut String) -> std::fmt::Result {
         super::write_bytes_repr(out, &self[start..end]);
@@ -1153,7 +1148,7 @@ impl<T: Subject> Match<T> {
     }
 
     /// Nonparticipating captures return a null optional, even when empty slices are possible.
-    fn substring(&self, span: Option<(usize, usize)>) -> usize {
+    fn substring(&self, span: Option<(usize, usize)>) -> Word {
         span.map_or(0, |(start, end)| self.text.owned_slice(start, end))
     }
 
@@ -1186,7 +1181,7 @@ impl<T: Subject> Match<T> {
             // SAFETY: named selectors root a string. The match owns the pattern,
             // distinct from its own object, and read access cannot call user code.
             unsafe {
-                let name = (&*(selector as usize as *const Str)).as_str();
+                let name = (&*(selector as *const Str)).as_str();
                 self.pattern.0.with(|storage| {
                     let Storage::RegexPattern(pattern) = storage else {
                         unreachable!()
@@ -1260,11 +1255,11 @@ impl<T: Subject> Match<T> {
                     unreachable!()
                 };
                 for (index, name) in &pattern.named_groups {
-                    let key = crate::to_word(StrOwner::into_raw(StrOwner::clone(name)) as usize);
+                    let key = StrOwner::into_raw(StrOwner::clone(name)) as Word;
                     let capture = self.substring(self.spans.get(*index).unwrap());
                     entries.insert_unique(
                         OwnedWord::from_owned(key, key_kind),
-                        OwnedWord::from_owned(crate::to_word(capture), value_kind),
+                        OwnedWord::from_owned(capture, value_kind),
                     )?;
                 }
                 Ok(handle(Storage::Dictionary(
@@ -1366,9 +1361,7 @@ mod tests {
                     Some(prefix_chars as i64 + 2)
                 );
                 assert_eq!(
-                    *StrOwner::from_raw(
-                        imre_regex_group(m, &last as *const Str as usize, 1).cast()
-                    ),
+                    *StrOwner::from_raw(imre_regex_group(m, &last as *const Str as Word, 1).cast()),
                     "f"
                 );
                 assert_eq!(imre_regex_present(m, 5, 0), 0);
@@ -1471,7 +1464,7 @@ mod tests {
             assert!(imre_regex_group(m, 3, 0).is_null());
             let empty = Str::new("empty");
             assert_eq!(
-                *StrOwner::from_raw(imre_regex_group(m, &empty as *const Str as usize, 1).cast()),
+                *StrOwner::from_raw(imre_regex_group(m, &empty as *const Str as Word, 1).cast()),
                 ""
             );
             assert_eq!(
@@ -1488,11 +1481,7 @@ mod tests {
             );
             assert_eq!(imre_error_pending(), 0);
             let missing = Str::new("missing");
-            for (selector, named) in [
-                (&missing as *const Str as usize, 1),
-                (7, 0),
-                (usize::MAX, 0),
-            ] {
+            for (selector, named) in [(&missing as *const Str as Word, 1), (7, 0), (Word::MAX, 0)] {
                 assert!(imre_regex_group(m, selector, named).is_null());
                 let error = crate::ObjectOwner::from_raw(imre_error_take());
                 assert_eq!(

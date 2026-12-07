@@ -360,7 +360,7 @@ pub unsafe extern "C" fn imre_async_coroutine(
     // SAFETY: the caller roots the frame. Its owned reference drops with Call.
     unsafe { imre_record_retain(frame) };
     // SAFETY: kind 6 owns the fixed record retained directly above.
-    let frame = unsafe { OwnedWord::from_owned(crate::to_word(frame as usize), WordKind::new(6)) };
+    let frame = unsafe { OwnedWord::from_owned(frame as Word, WordKind::new(6)) };
     let call = Call {
         callback,
         frame,
@@ -554,9 +554,7 @@ pub unsafe extern "C" fn imre_async_abort_group(group: *const Object, error: *co
             };
             group
                 .error
-                .replace(Some(crate::ObjectOwner::acquire_word(crate::to_word(
-                    error as usize,
-                ))));
+                .replace(Some(crate::ObjectOwner::acquire_word(error as Word)));
         })
     };
 }
@@ -746,10 +744,8 @@ pub unsafe extern "C" fn imre_async_gather(
         let word = match outcome.as_ref().expect("all gather inputs completed") {
             Ok(value) if tagged && value.word != 0 => value.word | 4,
             Ok(value) => value.word,
-            Err(error) if kind & 0xff == 9 => {
-                crate::to_word(crate::ObjectOwner::as_ptr(error) as usize) | 3
-            }
-            Err(error) => crate::to_word(crate::ObjectOwner::as_ptr(error) as usize),
+            Err(error) if kind & 0xff == 9 => crate::ObjectOwner::as_ptr(error) as Word | 3,
+            Err(error) => crate::ObjectOwner::as_ptr(error) as Word,
         };
         // SAFETY: the outcome roots its word and the exact list acquires a
         // reference for the returned sequence before that owner is released.
@@ -797,7 +793,7 @@ mod tests {
             assert_eq!(
                 imre_seq_append(
                     crate::ObjectOwner::as_ptr(&output),
-                    crate::to_word(crate::StrOwner::as_ptr(&text) as usize),
+                    crate::StrOwner::as_ptr(&text) as Word,
                     3
                 ),
                 1,
@@ -816,7 +812,7 @@ mod tests {
         unsafe {
             let output = crate::imre_list_new();
             assert_eq!(
-                crate::imre_list_append(output, crate::to_word(Shared::as_ptr(&integer) as usize)),
+                crate::imre_list_append(output, Shared::as_ptr(&integer) as Word),
                 1,
             );
             assert_eq!(Shared::strong_count(&integer), 2);

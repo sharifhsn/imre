@@ -1,6 +1,7 @@
 //! Public decoder instances own their visible memo; each scan owns its key namespace.
 
 use super::readonly;
+use crate::Word;
 use crate::finish;
 use crate::objects::mappings::imre_dict_new;
 use crate::objects::{Object, Storage, StorageCell, Str, object};
@@ -42,10 +43,7 @@ pub unsafe extern "C" fn imre_json_decoder_decode(
     // JSONDecoder.decode treats U+FEFF as an ordinary invalid token. Only the
     // module-level loads entry checks for it before scanning a Unicode input.
     // SAFETY: the caller roots the text; only an exception needs another owner.
-    let result = unsafe {
-        readonly::loads(&*text, || {
-            Some(crate::StrOwner::acquire_word(crate::to_word(text as usize)))
-        })
-    };
+    let result =
+        unsafe { readonly::loads(&*text, || Some(crate::StrOwner::acquire_word(text as Word))) };
     finish(result, std::ptr::null())
 }

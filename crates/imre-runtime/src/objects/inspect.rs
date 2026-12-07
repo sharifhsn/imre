@@ -48,7 +48,7 @@ pub extern "C" fn imre_inspect_sentinel() -> *const Object {
 pub struct CoroutineTarget {
     adapter: *const (),
     // Negative for leaf functions. A partial retains its target in this frame slot.
-    slot: isize,
+    slot: i64,
     marker: *const u8,
 }
 

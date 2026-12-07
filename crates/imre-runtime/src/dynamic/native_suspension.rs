@@ -365,11 +365,12 @@ pub(super) unsafe extern "C" fn imre_dyn_suspend_operands(
 ) {
     // SAFETY: only the running generated entry publishes its next request.
     let data = unsafe { &mut *activation };
+    let mark = crate::usize_of(mark);
     data.step = Some(match kind {
-        0 => Step::Yield(value, crate::word_to_usize(mark)),
-        1 => Step::AsyncYield(value, crate::word_to_usize(mark)),
-        2 => Step::AwaitIterator(value, crate::word_to_usize(mark)),
-        3 => Step::YieldFrom(value, crate::word_to_usize(mark)),
+        0 => Step::Yield(value, mark),
+        1 => Step::AsyncYield(value, mark),
+        2 => Step::AwaitIterator(value, mark),
+        3 => Step::YieldFrom(value, mark),
         _ => Step::Failed(|| Error::new("SystemError", "invalid suspension operation")),
     });
 }

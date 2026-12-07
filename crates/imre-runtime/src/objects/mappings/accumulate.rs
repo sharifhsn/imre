@@ -1,5 +1,6 @@
 //! In-place arithmetic on exact integer dictionary values.
 use super::*;
+use crate::Word;
 
 /// Return the stored word for a rooted scalar key, keeping the borrow inside the update.
 unsafe fn value_slot<K: ScalarKey>(

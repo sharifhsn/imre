@@ -45,7 +45,8 @@ pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Optio
         let (left_tuple, right_tuple, position) = current;
         // SAFETY: the exact tuple type supplies this live immutable descriptor.
         let layout = unsafe { descriptor(left_tuple) };
-        for index in position..layout.length {
+        let length = layout.len();
+        for index in position..length {
             // SAFETY: both roots own corresponding tuples with the same layout.
             let order = unsafe {
                 let kind = WordKind::new(*layout.kinds.add(index));
@@ -55,13 +56,13 @@ pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Optio
                     0 => Ordering::Equal,
                     1 => left.cmp(&right),
                     10 => super::string_enums::compare(left, right),
-                    2 if left & right & 1 != 0 => (left as isize).cmp(&(right as isize)),
+                    2 if left & right & 1 != 0 => (left as i64).cmp(&(right as i64)),
                     2 => crate::imre_int_compare(left, right).cmp(&0),
                     3 => (&*(left as *const Str)).cmp(&*(right as *const Str)),
                     6 if left == right => Ordering::Equal,
                     6 => {
                         // Resume the siblings only if this child compares equal.
-                        if index + 1 < layout.length {
+                        if index + 1 < length {
                             pending.try_reserve(1).ok()?;
                             pending.push((left_tuple, right_tuple, index + 1));
                         }
@@ -93,13 +94,7 @@ pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Optio
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_record_equal(left: *const Word, right: *const Word) -> u32 {
     // SAFETY: the ABI promises both checked record roots for the entire traversal.
-    u32::from(unsafe {
-        equal(
-            crate::to_word(left as usize),
-            crate::to_word(right as usize),
-            WordKind::new(6),
-        )
-    })
+    u32::from(unsafe { equal(left as Word, right as Word, WordKind::new(6)) })
 }
 
 pub(super) enum Comparison {
@@ -142,7 +137,8 @@ unsafe fn record_field(left: *const Word, right: *const Word, position: usize) -
     if semantics.kind != TUPLE && semantics.flags & GENERATED_EQ == 0 {
         return Comparison::Done(false);
     }
-    for index in position..left_layout.length {
+    let length = left_layout.len();
+    for index in position..length {
         // SAFETY: the descriptor covers every initialized payload word. Tuples
         // compare all fields; classes have one immutable flag per declared field.
         unsafe {
@@ -173,7 +169,7 @@ unsafe fn record_field(left: *const Word, right: *const Word, position: usize) -
                 left: left_word,
                 right: right_word,
                 kind,
-                resume: (index + 1 < left_layout.length).then_some(index + 1),
+                resume: (index + 1 < length).then_some(index + 1),
             };
         }
     }
@@ -248,8 +244,7 @@ pub(super) unsafe fn try_equal(left: Word, right: Word, kind: WordKind) -> Resul
                                 _ => None,
                             };
                             Comparison::Done(numbers.is_some_and(|(flag, integer)| {
-                                Int::borrow(integer).big().to_usize()
-                                    == Some(crate::word_to_usize(flag))
+                                Int::borrow(integer).big().to_u64() == Some(flag as u64)
                             }))
                         } else {
                             Comparison::Child {
@@ -332,13 +327,7 @@ unsafe fn scalar_equal(left: Word, right: Word, kind: WordKind) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_sequence_equal(left: *const Object, right: *const Object) -> u32 {
     // SAFETY: the compiler verified both sequence layouts before calling.
-    u32::from(unsafe {
-        equal(
-            crate::to_word(left as usize),
-            crate::to_word(right as usize),
-            WordKind::new(5),
-        )
-    })
+    u32::from(unsafe { equal(left as Word, right as Word, WordKind::new(5)) })
 }
 
 unsafe fn object_element(left: *const Object, right: *const Object, position: usize) -> Comparison {
@@ -655,7 +644,7 @@ unsafe fn write_repr_with(
                             Ok(None)
                         }
                         Storage::Exception(_) => Ok(Some(ReprTask::Display(
-                            WordKind::new(5).acquire(crate::to_word(owner as usize)),
+                            WordKind::new(5).acquire(owner as Word),
                             None,
                         ))),
                         Storage::SourceModule { name, filename } => {
@@ -979,7 +968,7 @@ impl ReprTask {
                         _ => None,
                     })
                 }?;
-                Some((crate::to_word(owner as usize), WordKind::new(5), marker))
+                Some((owner as Word, WordKind::new(5), marker))
             }
             Self::Record(payload, 0, _) => {
                 // SAFETY: the record task carries the compiler's exact rooted descriptor.
@@ -991,7 +980,7 @@ impl ReprTask {
                 } else {
                     return None;
                 };
-                Some((crate::to_word(payload as usize), WordKind::new(6), marker))
+                Some((payload as Word, WordKind::new(6), marker))
             }
             _ => None,
         }
@@ -1000,12 +989,10 @@ impl ReprTask {
     fn root(&self) -> Option<(Word, WordKind)> {
         match *self {
             Self::ContextEnd(_, _) | Self::WrapList(..) => None,
-            Self::Context(ref view) => view
-                .owner()
-                .map(|owner| (crate::to_word(owner as usize), WordKind::new(5))),
+            Self::Context(ref view) => view.owner().map(|owner| (owner as Word, WordKind::new(5))),
             Self::Word(word, kind) => Some((word, kind)),
-            Self::Object(owner, _) => Some((crate::to_word(owner as usize), WordKind::new(5))),
-            Self::Record(record, _, _) => Some((crate::to_word(record as usize), WordKind::new(6))),
+            Self::Object(owner, _) => Some((owner as Word, WordKind::new(5))),
+            Self::Record(record, _, _) => Some((record as Word, WordKind::new(6))),
             Self::Display(..) | Self::Leave(_) | Self::KeySeparator | Self::DequeMembers(..) => {
                 None
             }
@@ -1082,7 +1069,7 @@ unsafe fn write_scalar(
             0 => output.write_str("None")?,
             10 => super::string_enums::write_repr(output, word)?,
             12 => super::annotations::write_repr(output, word)?,
-            14 => super::typing::write_repr(output, crate::word_to_usize(word))?,
+            14 => super::typing::write_repr(output, word)?,
             13 => {
                 let (member, value) = super::annotations::member(word);
                 write_repr_with(output, value, member, false, false)?;
@@ -1124,7 +1111,8 @@ unsafe fn write_scalar(
 }
 
 /// The compiler emits these bytes from already validated source identifiers.
-unsafe fn text<'a>(pointer: *const u8, length: usize) -> &'a str {
+unsafe fn text<'a>(pointer: *const u8, length: Word) -> &'a str {
+    let length = crate::usize_of(length);
     // SAFETY: metadata owns this immutable, valid UTF-8 slice for the process.
     unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(pointer, length)) }
 }
@@ -1143,7 +1131,7 @@ pub unsafe extern "C" fn imre_record_default_repr(payload: *const Word) -> *cons
         imre_object_base_repr(
             payload.cast(),
             semantics.qualified_name,
-            crate::to_word(semantics.qualified_name_len),
+            semantics.qualified_name_len,
         )
     }
 }
@@ -1160,7 +1148,7 @@ pub unsafe extern "C" fn imre_object_base_repr(
     length: Word,
 ) -> *const Str {
     // SAFETY: the compiler or record descriptor supplies this immutable class name.
-    let name = unsafe { text(name, crate::word_to_usize(length)) };
+    let name = unsafe { text(name, length) };
     let repr = super::base_object_repr(name, receiver.addr() as u64);
     let mut output = String::new();
     let result = write!(ReprWriter(&mut output), "{repr}");
@@ -1199,7 +1187,7 @@ unsafe fn fields_repr(
             }
             output.write_char('(')?;
         }
-        for index in position..layout.length {
+        for index in position..layout.len() {
             let field = if plain_tuple {
                 None
             } else {
@@ -1363,7 +1351,7 @@ mod tests {
             right.cast::<f64>().write(f64::NAN);
             assert_eq!(imre_record_equal(left, left), 1);
             assert_eq!(imre_record_equal(left, right), 0);
-            let rendered = StrOwner::from_raw(imre_value_repr(crate::to_word(left as usize), 6));
+            let rendered = StrOwner::from_raw(imre_value_repr(left as Word, 6));
             assert_eq!(rendered.as_str(), "Reading(value=nan)");
             left.cast::<f64>().write(-0.0);
             right.cast::<f64>().write(0.0);
@@ -1382,13 +1370,13 @@ mod tests {
         unsafe {
             for _ in 0..20_000 {
                 let parent = imre_seq_new(5);
-                imre_seq_append(parent, *chain.last().unwrap() as _, 5);
+                imre_seq_append(parent, *chain.last().unwrap() as Word, 5);
                 chain.push(parent);
             }
             let mut output = String::new();
             try_write_repr(
                 &mut ReprWriter(&mut output),
-                crate::to_word(*chain.last().unwrap() as usize),
+                *chain.last().unwrap() as Word,
                 WordKind::new(5),
             )
             .unwrap();

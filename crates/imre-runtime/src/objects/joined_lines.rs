@@ -3,6 +3,7 @@
 use super::{Boundaries, LineOffsets, Object, Str, Words, imre_str_splitlines, text};
 use crate::ObjectOwner;
 use crate::StrOwner;
+use crate::Word;
 
 /// Joins the remaining lines. Decline on allocation failure so that only the
 /// original split and final join determine whether Python sees MemoryError.
@@ -53,12 +54,10 @@ pub unsafe extern "C" fn imre_splitlines_joined_tail(
             // SAFETY: this is the original splitlines operation on the same rooted input.
             return unsafe { imre_str_splitlines(value) };
         };
-        result.values.push(crate::to_word(
-            StrOwner::into_raw(text::owned_string("")) as usize
-        ));
         result
             .values
-            .push(crate::to_word(StrOwner::into_raw(chunk) as usize));
+            .push(StrOwner::into_raw(text::owned_string("")) as Word);
+        result.values.push(StrOwner::into_raw(chunk) as Word);
     }
     ObjectOwner::into_raw(result.into_object())
 }

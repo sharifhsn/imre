@@ -169,7 +169,7 @@ fn sequence(items: impl Iterator<Item = ObjectOwner>) -> ObjectOwner {
     let mut words = Words::new(5);
     words
         .values
-        .extend(items.map(|item| crate::to_word(ObjectOwner::into_raw(item) as usize)));
+        .extend(items.map(|item| ObjectOwner::into_raw(item) as Word));
     words.into_object()
 }
 
@@ -509,7 +509,7 @@ fn parse(input: &StrOwner) -> Result<PatchSet, Error> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_patch_parse(text: *const Str) -> *const Object {
     // SAFETY: the caller roots this exact immutable string throughout acquisition.
-    let input = unsafe { StrOwner::acquire_word(crate::to_word(text as usize)) };
+    let input = unsafe { StrOwner::acquire_word(text as Word) };
     finish(
         parse(&input).map(|set| ObjectOwner::into_raw(boxed(Storage::PatchSet(set)))),
         ptr::null(),

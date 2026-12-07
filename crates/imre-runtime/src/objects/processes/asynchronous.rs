@@ -29,8 +29,7 @@ unsafe fn wait_for_process(handle: *const Object) -> bool {
         return true;
     }
     // SAFETY: the compiler roots this exact process through the await.
-    let owner: crate::ObjectOwner =
-        unsafe { crate::ObjectOwner::acquire_word(crate::to_word(handle as usize)) };
+    let owner: crate::ObjectOwner = unsafe { crate::ObjectOwner::acquire_word(handle as Word) };
     ready(&owner) || asyncio::suspend(Rc::new(move || ready(&owner))).is_none()
 }
 

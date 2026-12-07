@@ -39,10 +39,10 @@ impl Errors {
                 if tuple.is_null() {
                     return Err(Error::allocation());
                 }
-                tuple.write(crate::to_word(
-                    crate::ObjectOwner::into_raw(crate::ObjectOwner::clone(&self.entries)) as usize,
-                ));
-                let owned = OwnedWord::from_owned(crate::to_word(tuple as usize), WordKind::new(6));
+                tuple.write(
+                    crate::ObjectOwner::into_raw(crate::ObjectOwner::clone(&self.entries)) as Word,
+                );
+                let owned = OwnedWord::from_owned(tuple as Word, WordKind::new(6));
                 assert!(self.args.set(owned).is_ok());
             }
             Ok(self.args.get().unwrap().clone())
@@ -60,7 +60,7 @@ impl Errors {
         unsafe {
             values::try_write_unchecked_repr(
                 output,
-                crate::to_word(crate::ObjectOwner::as_ptr(&self.entries) as usize),
+                crate::ObjectOwner::as_ptr(&self.entries) as Word,
                 WordKind::new(5),
             )
         }
@@ -140,18 +140,9 @@ mod tests {
             let second = imre_shutil_tree_error_args(crate::ObjectOwner::as_ptr(&error), &layout);
             assert_eq!(first, second);
             drop(error);
-            assert_eq!(
-                *first,
-                crate::to_word(crate::ObjectOwner::as_ptr(&list) as usize)
-            );
-            drop(OwnedWord::from_owned(
-                crate::to_word(first as usize),
-                WordKind::new(6),
-            ));
-            drop(OwnedWord::from_owned(
-                crate::to_word(second as usize),
-                WordKind::new(6),
-            ));
+            assert_eq!(*first, crate::ObjectOwner::as_ptr(&list) as Word);
+            drop(OwnedWord::from_owned(first as Word, WordKind::new(6)));
+            drop(OwnedWord::from_owned(second as Word, WordKind::new(6)));
         }
         assert_eq!(crate::ObjectOwner::strong_count(&list), 1);
     }

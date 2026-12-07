@@ -432,7 +432,7 @@ pub unsafe extern "C" fn imre_bytes_io(initial: *const Bytes) -> *const Object {
         crate::BytesOwner::new(Vec::new())
     } else {
         // SAFETY: the caller keeps the bytes owner live throughout construction.
-        unsafe { crate::acquire_bytes(initial as usize) }
+        unsafe { crate::acquire_bytes(initial as Word) }
     };
     crate::ObjectOwner::into_raw(FileState::memory(data))
 }

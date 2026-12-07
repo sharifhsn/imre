@@ -1,7 +1,7 @@
 //! Copy caller-supplied descriptors before fork; change flags only in the child.
-use crate::Word;
 
 use super::*;
+use crate::Word;
 use crate::objects::records::descriptor;
 
 pub(super) fn push(output: &mut Vec<RawFd>, number: &Int) -> Result<()> {
@@ -19,7 +19,7 @@ pub(super) fn push(output: &mut Vec<RawFd>, number: &Int) -> Result<()> {
 ///
 /// # Safety
 /// The caller roots the collection and provides its exact storage kind.
-pub(super) unsafe fn nonempty(word: usize, kind: u32) -> bool {
+pub(super) unsafe fn nonempty(word: Word, kind: u32) -> bool {
     // SAFETY: each branch borrows the storage identified by kind.
     unsafe {
         match kind {
@@ -40,7 +40,7 @@ pub(super) unsafe fn nonempty(word: usize, kind: u32) -> bool {
 
 /// # Safety
 /// The native list, set, tuple or None and its elements must be rooted.
-pub(super) unsafe fn copy(word: usize, kind: u32) -> Result<Vec<RawFd>> {
+pub(super) unsafe fn copy(word: Word, kind: u32) -> Result<Vec<RawFd>> {
     unsafe fn scalar(fds: &mut Vec<RawFd>, word: Word, kind: WordKind) -> Result<()> {
         if kind.raw() == 1 {
             push(fds, &Int::small(i64::from(word != 0)).unwrap())
@@ -69,7 +69,7 @@ pub(super) unsafe fn copy(word: usize, kind: u32) -> Result<Vec<RawFd>> {
             6 => {
                 let tuple = word as *const Word;
                 let layout = descriptor(tuple);
-                for i in 0..layout.length {
+                for i in 0..layout.len() {
                     let kind = WordKind::new(*layout.kinds.add(i));
                     scalar(&mut fds, kind.read_record_field(tuple.add(i)), kind)?;
                 }

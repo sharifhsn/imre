@@ -222,7 +222,7 @@ pub unsafe extern "C" fn imre_shutil_move(
             &*layout,
             Callback::new(function, context, repr).map(|c| c.tagged(tagged)),
             (src, dst),
-            (src_tag == 2).then(|| crate::ObjectOwner::acquire_word(crate::to_word(src as usize))),
+            (src_tag == 2).then(|| crate::ObjectOwner::acquire_word(src as Word)),
         )
         .and_then(|out| {
             Ok(match out {
@@ -232,11 +232,11 @@ pub unsafe extern "C" fn imre_shutil_move(
                 }
                 Destination::Joined(path) => StrOwner::into_raw(StrOwner::new(
                     crate::objects::paths::path_utf8(path.into_os_string())?,
-                )) as usize,
+                )) as Word,
             })
         })
     };
-    crate::to_word(Failure::finish(result, 0))
+    Failure::finish(result, 0)
 }
 
 /// # Safety

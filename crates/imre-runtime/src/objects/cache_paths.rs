@@ -25,13 +25,11 @@ pub extern "C" fn imre_cache_paths_init(read_env: u32) {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_cache_config_get(prefix: u32) -> Word {
-    crate::to_word(crate::word_to_usize(CONFIG.with_borrow(|c| {
+    CONFIG.with_borrow(|c| {
         (if prefix != 0 { &c.prefix } else { &c.tag })
             .as_ref()
-            .map_or(0, |v| {
-                crate::to_word(crate::StrOwner::into_raw(v.clone()) as usize)
-            })
-    })))
+            .map_or(0, |v| crate::StrOwner::into_raw(v.clone()) as Word)
+    })
 }
 /// # Safety
 /// A nonzero optional word is a live, Rc-owned native string.

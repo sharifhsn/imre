@@ -103,9 +103,9 @@ unsafe fn pack(meta: Metadata, layout: *const RecordDescriptor) -> *mut Word {
     }
     let fields = [
         Int::from_usize(meta.mode() as usize),
-        Int::from_usize(meta.ino() as usize),
-        Int::from_usize(meta.dev() as usize),
-        Int::from_usize(meta.nlink() as usize),
+        Int::new(meta.ino().into()),
+        Int::new(meta.dev().into()),
+        Int::new(meta.nlink().into()),
         Int::from_usize(meta.uid() as usize),
         Int::from_usize(meta.gid() as usize),
         signed(meta.size() as i64),
@@ -209,5 +209,5 @@ pub unsafe extern "C" fn imre_stat_extra_int(result: *const Word, index: u32) ->
         11 => 3,
         _ => unreachable!("unknown stat field"),
     };
-    Int::from_usize(value as usize).into_raw()
+    Int::new(value.into()).into_raw()
 }

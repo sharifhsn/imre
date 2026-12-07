@@ -86,15 +86,13 @@ pub unsafe extern "C" fn imre_sys_getframemodulename(raw: Word) -> Word {
         )
         .returning(0);
     };
-    crate::to_word(crate::word_to_usize(MODULES.with_borrow(|frames| {
+    MODULES.with_borrow(|frames| {
         frames
             .iter()
             .rev()
             .nth(depth.max(0) as usize)
-            .map_or(0, |name| {
-                crate::to_word(StrOwner::into_raw(name.clone()) as usize)
-            })
-    })))
+            .map_or(0, |name| StrOwner::into_raw(name.clone()) as Word)
+    })
 }
 
 /// Convert the Python index to the C int used for a recursion limit or frame depth.

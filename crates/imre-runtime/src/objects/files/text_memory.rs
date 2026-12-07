@@ -469,7 +469,7 @@ pub unsafe extern "C" fn imre_string_io_newlines(
                 .filter(|(bit, _)| seen & bit != 0)
                 .map(|(_, s)| StrOwner::into_raw(StrOwner::new(Str::from(s))));
             if count == 1 {
-                return Ok(crate::to_word(spellings.next().unwrap() as usize));
+                return Ok(spellings.next().unwrap() as Word);
             }
             // SAFETY: the caller provides an immutable descriptor with exactly
             // count owned-string fields. Populate them before exposing the tuple.
@@ -481,7 +481,7 @@ pub unsafe extern "C" fn imre_string_io_newlines(
                 // SAFETY: i is within the freshly allocated zeroed payload.
                 unsafe { record.add(i).cast::<*const Str>().write(word) };
             }
-            Ok(crate::to_word(record as usize | 4))
+            Ok(record as Word | 4)
         }),
         0,
     )
@@ -519,9 +519,9 @@ pub unsafe extern "C" fn imre_string_io_readlines(
                         .values
                         .try_reserve(1)
                         .map_err(|_| Error::allocation())?;
-                    lines.values.push(crate::to_word(
-                        StrOwner::into_raw(StrOwner::new(line)) as usize
-                    ));
+                    lines
+                        .values
+                        .push(StrOwner::into_raw(StrOwner::new(line)) as Word);
                     if hint.is_some_and(|n| n > 0 && read > n as usize) {
                         break;
                     }

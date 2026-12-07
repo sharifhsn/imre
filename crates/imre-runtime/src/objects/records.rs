@@ -35,7 +35,7 @@ thread_local! {
 // align(8): tuple layout pointers carry LAYOUT_TAG in their low bits.
 #[repr(C, align(8))]
 pub struct RecordDescriptor {
-    pub length: usize,
+    pub length: Word,
     pub kinds: *const u32,
     /// Null for internal records without user-visible value operations.
     pub semantics: *const RecordSemantics,
@@ -49,9 +49,9 @@ pub struct RecordSemantics {
     pub kind: u32,
     pub flags: u32,
     pub name: *const u8,
-    pub name_len: usize,
+    pub name_len: Word,
     pub qualified_name: *const u8,
-    pub qualified_name_len: usize,
+    pub qualified_name_len: Word,
     pub fields: *const RecordField,
 }
 
@@ -94,6 +94,11 @@ impl TextMethod {
 pub(super) const EXACT_TUPLE: u32 = 1 << 5;
 
 impl RecordDescriptor {
+    /// Field count. Generated code emits it as `i64`; it always fits `usize`.
+    pub(crate) fn len(&self) -> usize {
+        crate::usize_of(self.length)
+    }
+
     /// Class and tuple records share storage but have distinct Python protocols.
     pub(super) fn class_semantics(&self) -> Option<&RecordSemantics> {
         // SAFETY: generated semantics are immutable and outlive the descriptor.
@@ -145,10 +150,11 @@ impl RecordDescriptor {
         if left.qualified_name_len == 0 || left.qualified_name_len != right.qualified_name_len {
             return false;
         }
+        let len = crate::usize_of(left.qualified_name_len);
         // SAFETY: generated class descriptors root nonempty immutable UTF-8 identifiers.
         unsafe {
-            std::slice::from_raw_parts(left.qualified_name, left.qualified_name_len)
-                == std::slice::from_raw_parts(right.qualified_name, right.qualified_name_len)
+            std::slice::from_raw_parts(left.qualified_name, len)
+                == std::slice::from_raw_parts(right.qualified_name, len)
         }
     }
 
@@ -185,7 +191,7 @@ impl RecordDescriptor {
         } else {
             0
         };
-        self.length
+        crate::usize_of(self.length)
             .checked_add(
                 usize::from(self.has_toml_hash())
                     + stat_words
@@ -198,7 +204,7 @@ impl RecordDescriptor {
 #[repr(C)]
 pub struct RecordField {
     pub name: *const u8,
-    pub name_len: usize,
+    pub name_len: Word,
     /// Bit zero includes the field in equality; bit one includes it in generated
     /// repr; bit two marks a string containing the complete record repr.
     pub flags: u32,
@@ -206,7 +212,6 @@ pub struct RecordField {
 
 #[repr(C)]
 struct Header {
-    // A Word keeps the header 16 bytes and 8-aligned on 32-bit targets too.
     references: Cell<Word>,
     /// Descriptor (untagged), shared block (bit 0), weak anchor (bit 1),
     /// or owned tuple layout (bit 2). An anchor retains the original tagged layout.
@@ -241,8 +246,8 @@ pub unsafe extern "C" fn imre_callable_init_cache(
             destination.add(3).write(*source.add(3));
             destination.add(4).write(*source.add(4));
         } else {
-            destination.add(3).write(crate::to_word(capacity as usize));
-            destination.add(4).write(crate::to_word(typed as usize));
+            destination.add(3).write(capacity as Word);
+            destination.add(4).write(typed as Word);
         }
     }
 }
@@ -353,7 +358,7 @@ impl Header {
 
 fn layout(length: usize) -> Layout {
     let size = length
-        .checked_mul(size_of::<usize>())
+        .checked_mul(size_of::<Word>())
         .and_then(|bytes| bytes.checked_add(size_of::<Header>()))
         .unwrap_or_else(|| fail("MemoryError", "record allocation is too large"));
     Layout::from_size_align(size, align_of::<Header>())
@@ -367,7 +372,7 @@ const BLOCK_WORDS: usize = 64;
 #[repr(C)]
 struct Block {
     descriptor: *const RecordDescriptor,
-    slots: UnsafeCell<[usize; BLOCK_WORDS]>,
+    slots: UnsafeCell<[Word; BLOCK_WORDS]>,
 }
 
 /// Hands out stable, independently owned records while decoding a typed array.
@@ -382,7 +387,7 @@ pub(super) struct RecordBatch<'a> {
 impl<'a> RecordBatch<'a> {
     /// Wide records with fewer than two slots per block use individual allocations.
     pub(super) fn new(descriptor: &'a RecordDescriptor) -> Option<Self> {
-        let words = layout(descriptor.allocated_words()).size() / size_of::<usize>();
+        let words = layout(descriptor.allocated_words()).size() / size_of::<Word>();
         (words <= BLOCK_WORDS / 2).then_some(Self {
             descriptor,
             words,
@@ -418,7 +423,7 @@ impl<'a> RecordBatch<'a> {
             let slot = (*block)
                 .slots
                 .get()
-                .cast::<usize>()
+                .cast::<Word>()
                 .add(self.next)
                 .cast::<Header>();
             self.next += self.words;
@@ -469,10 +474,9 @@ pub unsafe extern "C" fn imre_record_try_new_sized(
     descriptor: *const RecordDescriptor,
     words: Word,
 ) -> *mut Word {
+    let words = crate::usize_of(words);
     // SAFETY: the compiler supplies the complete payload size, including any private hash word.
-    checked_record_allocation(unsafe {
-        allocate_record_payload(&*descriptor, crate::word_to_usize(words))
-    })
+    checked_record_allocation(unsafe { allocate_record_payload(&*descriptor, words) })
 }
 
 /// Translate a failed native allocation to the pending Python exception.
@@ -563,7 +567,7 @@ pub unsafe extern "C" fn imre_record_class_value(
             if class.is_null() {
                 return class;
             }
-            class.write(crate::to_word(adapter as usize));
+            class.write(adapter as Word);
             crate::imre_str_retain(name);
             class.add(1).cast::<*const crate::Str>().write(name);
             *slot = class;
@@ -588,14 +592,15 @@ pub unsafe extern "C" fn imre_record_shallow_copy(source: *const Word) -> *mut W
         if copy.is_null() {
             return copy;
         }
-        for i in 0..layout.length {
+        let length = layout.len();
+        for i in 0..length {
             let kind = WordKind::new(layout.kinds.add(i).read());
             // A cold cached property may carry a zero, uninitialized owner.
             kind.retain(kind.read_record_field(source.add(i)));
         }
         // Byte-copy the original scalar and pointer representations, including
         // their provenance. Private hash-cache storage starts cold in the copy.
-        std::ptr::copy_nonoverlapping(source, copy, layout.length);
+        std::ptr::copy_nonoverlapping(source, copy, length);
         copy
     }
 }
@@ -608,7 +613,7 @@ pub(super) unsafe fn allocate_record(descriptor: *const RecordDescriptor) -> *mu
     // SAFETY: the caller provides immutable live metadata for this allocation.
     let descriptor_value = unsafe { &*descriptor };
     // Validate once before constructing an object whose destructor uses the kinds.
-    for index in 0..descriptor_value.length {
+    for index in 0..descriptor_value.len() {
         // SAFETY: the descriptor promises this many initialized kind entries.
         WordKind::new(unsafe { descriptor_value.kinds.add(index).read() });
     }
@@ -812,7 +817,7 @@ unsafe fn release_record_owner(payload: *const Word, pending: &ReleaseQueue) {
         // SAFETY: no live owner can reach this record now. Other records in
         // the block, and an active cursor, keep their own storage alive.
         unsafe {
-            release_fields::<true>(payload, descriptor, 0..descriptor.length);
+            release_fields::<true>(payload, descriptor, 0..descriptor.len());
             Shared::decrement_strong_count(block);
         }
     } else {
@@ -846,10 +851,10 @@ unsafe fn release_scalar_record(payload: *const Word) -> bool {
     // batch owns the inline payload, while a standalone record owns its layout.
     unsafe {
         if let Some(block) = header.block() {
-            release_fields::<true>(payload, descriptor, 0..descriptor.length);
+            release_fields::<true>(payload, descriptor, 0..descriptor.len());
             Shared::decrement_strong_count(block);
         } else {
-            release_fields::<false>(payload, descriptor, 0..descriptor.length);
+            release_fields::<false>(payload, descriptor, 0..descriptor.len());
             free_standalone(payload, descriptor);
         }
     }
@@ -913,12 +918,13 @@ unsafe fn release_standalone_fields(payload: *const Word, mut next: usize, pendi
         let queue = pending.borrow();
         (queue.len(), queue.capacity() - queue.len())
     };
-    while next < descriptor.length {
-        let end = next + release_batch_len(descriptor.length - next, room);
+    let length = descriptor.len();
+    while next < length {
+        let end = next + release_batch_len(length - next, room);
         // SAFETY: this frame owns the untouched fields starting at next.
         unsafe { release_fields::<false>(payload, descriptor, next..end) };
         next = end;
-        if next < descriptor.length && pending.borrow().len() > siblings {
+        if next < length && pending.borrow().len() > siblings {
             pending.borrow_mut().push(Release::Fields(payload, next));
             return;
         }
@@ -931,7 +937,7 @@ unsafe fn release_standalone_fields(payload: *const Word, mut next: usize, pendi
 unsafe fn free_standalone(payload: *const Word, descriptor: &RecordDescriptor) {
     // SAFETY: every field has transferred its owner and the constructor used this layout.
     unsafe {
-        let size = size_of::<Header>() + descriptor.allocated_words() * size_of::<usize>();
+        let size = size_of::<Header>() + descriptor.allocated_words() * size_of::<Word>();
         let layout = Layout::from_size_align_unchecked(size, align_of::<Header>());
         let header = payload.cast::<Header>().sub(1);
         // A suspended field-release frame still needs its tuple descriptor.
@@ -954,12 +960,9 @@ unsafe fn release_fields<const PACKED: bool>(
     // element first. Both kinds use the same native record layout.
     // SAFETY: semantic metadata, when present, lives as long as the descriptor.
     let is_tuple = unsafe { descriptor.semantics.as_ref() }.is_some_and(|value| value.kind == 1);
+    let length = descriptor.len();
     for field in fields {
-        let index = if is_tuple {
-            descriptor.length - 1 - field
-        } else {
-            field
-        };
+        let index = if is_tuple { length - 1 - field } else { field };
         // SAFETY: each nonzero owning word transfers the field's final reference.
         unsafe {
             let kind = WordKind::new(descriptor.kinds.add(index).read());
@@ -1007,7 +1010,7 @@ mod tests {
             assert!(!first.is_null());
             let text = StrOwner::new(Str::new("retained across blocks"));
             let weak = StrOwner::downgrade(&text);
-            replace(first, 0, StrOwner::as_ptr(&text) as usize, 3);
+            replace(first, 0, StrOwner::as_ptr(&text) as Word, 3);
             drop(text);
             for _ in 0..100 {
                 let next = imre_tuple_batch_try_new(layout::<2>());
@@ -1026,7 +1029,7 @@ mod tests {
         }
     }
 
-    unsafe fn replace(record: *mut Word, field: usize, word: usize, kind: u32) {
+    unsafe fn replace(record: *mut Word, field: usize, word: Word, kind: u32) {
         let kind = WordKind::new(kind);
         // SAFETY: tests provide exact descriptors and rooted values. Match the
         // generated acquire/store/release sequence, including self-assignment.
@@ -1098,30 +1101,30 @@ mod tests {
             // SAFETY: each record takes one string owner and both layouts outlive the queue.
             unsafe {
                 let record = imre_record_new(shape);
-                record.write(crate::to_word(StrOwner::into_raw(text.clone()) as usize));
+                record.write(StrOwner::into_raw(text.clone()) as Word);
                 record
             }
         };
         let mut words = Vec::new();
         for _ in 0..7 {
-            words.push(new_record(&descriptor) as usize);
+            words.push(new_record(&descriptor) as Word);
         }
         let observed = new_record(&scalar);
         // SAFETY: the record remains rooted until its queued owner is released.
         let observer = unsafe { weak::imre_weak_proxy_new(observed, false) };
-        let (last, previous) = (observed as usize, words[6]);
+        let (last, previous) = (observed as Word, words[6]);
         words.extend([0, last]);
         let shared = new_record(&scalar);
         // SAFETY: keep one independent owner after the sequence releases its tail.
         unsafe { imre_record_retain(shared) };
-        words.extend([shared as usize, new_record(&scalar) as usize]);
+        words.extend([shared as Word, new_record(&scalar) as Word]);
         let kind = WordKind::new(6 | crate::objects::words::NULLABLE);
         let queue = ReleaseQueue::default();
         release_sequence_batch(kind, words, &queue);
         let entries = queue.into_inner();
         assert!(matches!(entries.as_slice(),
             [Release::Record(a), Release::Record(b), Release::Sequence(k, rest)]
-                if *a as usize == last && *b as usize == previous && *k == kind && rest.len() == 6
+                if *a as Word == last && *b as Word == previous && *k == kind && rest.len() == 6
         ));
         for entry in entries {
             release(entry);
@@ -1144,7 +1147,7 @@ mod tests {
                 if i % 3 == 0 {
                     0
                 } else {
-                    crate::to_word(crate::ObjectOwner::into_raw(object.clone()) as usize)
+                    crate::ObjectOwner::into_raw(object.clone()) as Word
                 }
             })
             .collect();
@@ -1163,7 +1166,7 @@ mod tests {
                     let mut parent = crate::objects::Words::new(5);
                     parent
                         .values
-                        .push(crate::to_word(crate::ObjectOwner::into_raw(root) as usize));
+                        .push(crate::ObjectOwner::into_raw(root) as Word);
                     root = parent.into_object();
                 }
                 drop(root);
@@ -1193,12 +1196,12 @@ mod tests {
         // Both descriptors outlive every release, including the saved leaf.
         unsafe {
             let leaf = imre_record_new(&leaf_descriptor);
-            leaf.write(crate::to_word(StrOwner::into_raw(text.clone()) as usize));
+            leaf.write(StrOwner::into_raw(text.clone()) as Word);
             imre_record_retain(leaf);
             let mut root = leaf;
             for _ in 0..50_000 {
                 let parent = imre_record_new(&descriptor);
-                parent.write(root as usize);
+                parent.write(root as Word);
                 root = parent;
             }
             imre_record_release(root);
@@ -1259,15 +1262,15 @@ mod tests {
             let object = crate::ObjectOwner::from_raw(imre_seq_new(2));
             let weak_object = crate::ObjectOwner::downgrade(&object);
             let child = imre_record_new(&child_descriptor);
-            replace(child, 0, StrOwner::as_ptr(&text) as usize, 3);
+            replace(child, 0, StrOwner::as_ptr(&text) as Word, 3);
             let record = imre_record_new(&descriptor);
             assert!((0..kinds.len()).all(|index| record.add(index).read() == 0));
             replace(record, 1, 1, 1);
-            replace(record, 2, Shared::as_ptr(&integer) as usize, 2);
-            replace(record, 3, StrOwner::as_ptr(&text) as usize, 3);
-            replace(record, 4, crate::ListOwner::as_ptr(&list) as usize, 4);
-            replace(record, 5, crate::ObjectOwner::as_ptr(&object) as usize, 5);
-            replace(record, 6, child as usize, 6);
+            replace(record, 2, Shared::as_ptr(&integer) as Word, 2);
+            replace(record, 3, StrOwner::as_ptr(&text) as Word, 3);
+            replace(record, 4, crate::ListOwner::as_ptr(&list) as Word, 4);
+            replace(record, 5, crate::ObjectOwner::as_ptr(&object) as Word, 5);
+            replace(record, 6, child as Word, 6);
             // Nullable owning words remain absent; uninitialized regular owning
             // slots on a second record also require safe final cleanup.
             let unfinished = imre_record_new(&descriptor);
@@ -1297,7 +1300,7 @@ mod tests {
         };
         let text = StrOwner::new(Str::from("snapshot"));
         let weak = StrOwner::downgrade(&text);
-        let word = StrOwner::as_ptr(&text) as usize;
+        let word = StrOwner::as_ptr(&text) as Word;
         // SAFETY: metadata outlives the aliases; the replacement function models
         // exactly the compiler's owned field access protocol.
         unsafe {
@@ -1311,7 +1314,7 @@ mod tests {
             let saved = WordKind::new(3).acquire(WordKind::new(3).read_record_field(record));
             let replacement = StrOwner::new(Str::from("replacement"));
             let replacement_weak = StrOwner::downgrade(&replacement);
-            replace(record, 0, StrOwner::as_ptr(&replacement) as usize, 3);
+            replace(record, 0, StrOwner::as_ptr(&replacement) as Word, 3);
             drop(replacement);
             imre_record_release(record);
             assert_eq!(record.add(1).read(), 1);
@@ -1339,7 +1342,7 @@ mod tests {
             let row = imre_record_try_new(&layout);
             assert!(!row.is_null());
             for field in (0..kinds.len()).step_by(2) {
-                replace(row, field, crate::ObjectOwner::as_ptr(&leaf) as usize, 5);
+                replace(row, field, crate::ObjectOwner::as_ptr(&leaf) as Word, 5);
             }
             drop(leaf);
             imre_record_release(row);
@@ -1375,8 +1378,8 @@ mod tests {
                 }
                 let field = StrOwner::new(Str::new("owned field"));
                 fields.push(StrOwner::downgrade(&field));
-                replace(row, 0, StrOwner::as_ptr(&field) as usize, 3);
-                rows.values.push(row as usize);
+                replace(row, 0, StrOwner::as_ptr(&field) as Word, 3);
+                rows.values.push(row as Word);
             }
             assert!(blocks.len() > 1 && blocks.len() < fields.len());
             let escaped = rows.values[20] as *mut Word;
@@ -1399,7 +1402,7 @@ mod tests {
             );
 
             let replacement = StrOwner::new(Str::new("replacement"));
-            replace(escaped, 0, StrOwner::as_ptr(&replacement) as usize, 3);
+            replace(escaped, 0, StrOwner::as_ptr(&replacement) as Word, 3);
             assert_eq!(fields[20].strong_count(), 0);
             imre_record_release(escaped);
             assert_eq!(StrOwner::strong_count(&replacement), 1);
@@ -1425,7 +1428,7 @@ mod tests {
             let cache = imre_record_new(&descriptor);
             let exclusive = imre_record_try_cached_result(cache);
             assert_eq!(exclusive, cache);
-            replace(exclusive, 0, StrOwner::as_ptr(&original) as usize, 3);
+            replace(exclusive, 0, StrOwner::as_ptr(&original) as Word, 3);
             replace(exclusive, 1, Int::small(7).unwrap().into_raw(), 258);
             drop(original);
 
@@ -1433,7 +1436,7 @@ mod tests {
             assert_ne!(shared, cache);
             assert_eq!(shared.read(), 0);
             assert_eq!(shared.add(1).read(), 0);
-            replace(shared, 0, StrOwner::as_ptr(&replacement) as usize, 3);
+            replace(shared, 0, StrOwner::as_ptr(&replacement) as Word, 3);
             replace(shared, 1, Int::small(9).unwrap().into_raw(), 258);
             drop(replacement);
             assert_eq!(

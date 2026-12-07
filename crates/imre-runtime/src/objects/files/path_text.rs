@@ -217,7 +217,7 @@ pub unsafe extern "C" fn imre_path_write_text_options(
                     if value == text.as_str() {
                         // The string borrow covers the value. Its original allocation
                         // handle also covers the reference count that we increment.
-                        Ok(StrOwner::acquire_word(crate::to_word(text_handle as usize)))
+                        Ok(StrOwner::acquire_word(text_handle as Word))
                     } else {
                         StrOwner::try_new(Str::try_new(value).map_err(|_| Error::allocation())?)
                             .map_err(|_| Error::allocation())

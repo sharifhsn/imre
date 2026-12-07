@@ -26,13 +26,12 @@ unsafe fn decoded<'a>(word: *const c_void, is_bytes: bool) -> Result<&'a str> {
 
 fn owned(value: &str, is_bytes: bool) -> Result<Word> {
     if is_bytes {
-        Ok(crate::to_word(
-            BytesOwner::into_raw(bytes::owned_input(value.as_bytes())?) as usize,
-        ))
+        Ok(BytesOwner::into_raw(bytes::owned_input(value.as_bytes())?) as Word)
     } else {
-        Ok(crate::to_word(crate::checked_owned_str(
-            Str::try_new(value).map_err(|_| Error::memory_error())?,
-        )? as usize))
+        Ok(
+            crate::checked_owned_str(Str::try_new(value).map_err(|_| Error::memory_error())?)?
+                as Word,
+        )
     }
 }
 
@@ -367,9 +366,9 @@ pub unsafe extern "C" fn imre_url_property(
         netloc_property(netloc, property).and_then(|value| match value {
             None => Ok(0),
             Some(NetlocValue::Port(n)) => Ok(Int::from(i64::from(n)).into_raw()),
-            Some(NetlocValue::Text(v)) if is_bytes != 0 => Ok(crate::to_word(
-                BytesOwner::into_raw(bytes::owned_input(&v)?) as usize,
-            )),
+            Some(NetlocValue::Text(v)) if is_bytes != 0 => {
+                Ok(BytesOwner::into_raw(bytes::owned_input(&v)?) as Word)
+            }
             Some(NetlocValue::Text(v)) => owned(std::str::from_utf8(&v).unwrap(), false),
         }),
         0,
@@ -406,15 +405,15 @@ pub unsafe extern "C" fn imre_url_transcode(
                         // SAFETY: The input result keeps this string alive if the codec needs an error owner.
                         Ok(unsafe { crate::StrOwner::acquire_word(word) })
                     })?;
-                    encoded_bytes(data)? as usize
+                    encoded_bytes(data)? as Word
                 } else {
                     // SAFETY: decode is emitted only for the five byte fields of SplitResultBytes.
                     let data = unsafe { &*(word as *const Bytes) };
                     let text = codec.decode(data, Some(errors))?;
-                    crate::checked_owned_str(text.into())? as usize
+                    crate::checked_owned_str(text.into())? as Word
                 };
                 // SAFETY: The five-slot output receives a new owned word exactly once per iteration.
-                unsafe { out.add(i).write(crate::to_word(converted)) };
+                unsafe { out.add(i).write(converted) };
             }
             Ok(())
         })(),

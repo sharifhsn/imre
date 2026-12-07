@@ -27,12 +27,7 @@ fn owned(word: Word, kind: u32) -> OwnedWord {
 }
 
 pub(super) fn string(s: &str) -> OwnedWord {
-    owned(
-        crate::to_word(crate::word_to_usize(crate::to_word(
-            StrOwner::into_raw(StrOwner::new(Str::from(s))) as usize,
-        ))),
-        3,
-    )
+    owned(StrOwner::into_raw(StrOwner::new(Str::from(s))) as Word, 3)
 }
 fn integer(n: usize) -> OwnedWord {
     owned(Int::from_usize(n).into_raw(), 2)
@@ -71,7 +66,7 @@ pub(super) fn display(v: &OwnedWord) -> Result<String> {
 
 pub(super) fn owned_string(s: String) -> Result<OwnedWord> {
     StrOwner::try_new(Str::from(s))
-        .map(|text| owned(crate::to_word(StrOwner::into_raw(text) as usize), 3))
+        .map(|text| owned(StrOwner::into_raw(text) as Word, 3))
         .map_err(|_| Error::allocation())
 }
 
@@ -84,7 +79,7 @@ pub(super) fn tuple_len(v: &OwnedWord) -> Option<usize> {
     // SAFETY: semantics are static; kind one denotes an exact tuple.
     unsafe { d.semantics.as_ref() }
         .filter(|s| s.kind == 1)
-        .map(|_| d.length)
+        .map(|_| d.len())
 }
 
 pub(super) fn tuple_item(v: &OwnedWord, index: usize) -> OwnedWord {
@@ -307,7 +302,7 @@ impl Record {
                 // SAFETY: level owns this Int until lookup finishes.
                 let number = unsafe { Int::borrow(level.word) };
                 owned(
-                    crate::to_word(StrOwner::into_raw(super::levels::level_name(&number)) as usize),
+                    StrOwner::into_raw(super::levels::level_name(&number)) as Word,
                     3,
                 )
             }
@@ -627,7 +622,7 @@ fn next_argument(args: &mut impl Iterator<Item = OwnedWord>) -> Result<OwnedWord
 fn star_integer(args: &mut impl Iterator<Item = OwnedWord>) -> Result<Int> {
     let value = next_argument(args)?;
     match value.kind.raw() {
-        1 => Ok(Int::from_usize(crate::word_to_usize(value.word))),
+        1 => Ok(Int::from_usize(crate::usize_of(value.word))),
         2 => Ok(Int(value.into_word())),
         _ => Err(Error::new(Kind::TypeError, "* wants int")),
     }
@@ -1125,9 +1120,7 @@ pub unsafe extern "C" fn imre_logrecord_field_view(
         ),
         None if !default.is_null() => {
             // SAFETY: default is a rooted view; transfer one new owner of the same value.
-            ObjectOwner::into_raw(unsafe {
-                ObjectOwner::acquire_word(crate::to_word(default as usize))
-            })
+            ObjectOwner::into_raw(unsafe { ObjectOwner::acquire_word(default as Word) })
         }
         None => finish(Err(Fields::missing(key.as_str())), std::ptr::null()),
     }
@@ -1184,10 +1177,7 @@ fn read(value: &OwnedWord, want: u32) -> Result<Word> {
         if want & !NULLABLE == kind {
             return Ok(match kind {
                 1 => value.word + 1,
-                7 => crate::to_word(crate::word_to_usize(crate::to_word(Rc::into_raw(Rc::new(
-                    f64::from_bits(value.word as u64),
-                ))
-                    as usize))),
+                7 => Rc::into_raw(Rc::new(f64::from_bits(value.word as u64))) as Word,
                 _ => value.clone().into_word(),
             });
         }
@@ -1292,12 +1282,7 @@ pub unsafe extern "C" fn imre_str_percent_int(fmt: *const Str, integer: Word) ->
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_percent_text(fmt: *const Str, text: *const Str) -> *const Str {
     // SAFETY: the caller roots the format and the exact string allocation.
-    unsafe {
-        percent(
-            &*fmt,
-            WordKind::new(3).acquire(crate::to_word(text as usize)),
-        )
-    }
+    unsafe { percent(&*fmt, WordKind::new(3).acquire(text as Word)) }
 }
 
 /// # Safety
@@ -1326,7 +1311,7 @@ pub unsafe extern "C" fn imre_str_percent_pack(fmt: &Str, pack: &Object) -> *con
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_percent_dict(fmt: &Str, dict: *const Object) -> *const Str {
     // SAFETY: kind five retains the rooted dictionary through named lookups.
-    unsafe { percent(fmt, WordKind::new(5).acquire(crate::to_word(dict as usize))) }
+    unsafe { percent(fmt, WordKind::new(5).acquire(dict as Word)) }
 }
 
 /// Format the positional items of an exact tuple with the log-record formatter.
@@ -1337,12 +1322,7 @@ pub unsafe extern "C" fn imre_str_percent_dict(fmt: &Str, dict: *const Object) -
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_percent_tuple(fmt: *const Str, tuple: *const Word) -> *const Str {
     // SAFETY: kind six retains the tuple and its descriptor-typed fields until formatting ends.
-    unsafe {
-        percent(
-            &*fmt,
-            WordKind::new(6).acquire(crate::to_word(tuple as usize)),
-        )
-    }
+    unsafe { percent(&*fmt, WordKind::new(6).acquire(tuple as Word)) }
 }
 
 fn percent(fmt: &Str, value: OwnedWord) -> *const Str {

@@ -142,16 +142,13 @@ pub unsafe extern "C" fn imre_url_join(
                 // SAFETY: The returned reference acquires an independent owner of the selected layout.
                 let word = unsafe {
                     if bytes {
-                        crate::to_word(
-                            BytesOwner::into_raw(crate::acquire_bytes(value as usize)) as usize
-                        )
+                        BytesOwner::into_raw(crate::acquire_bytes(value as Word)) as Word
                     } else {
-                        crate::to_word(crate::StrOwner::into_raw(crate::StrOwner::acquire_word(
-                            crate::to_word(value as usize),
-                        )) as usize)
+                        crate::StrOwner::into_raw(crate::StrOwner::acquire_word(value as Word))
+                            as Word
                     }
                 };
-                return Ok(word | crate::to_word(usize::from(bytes && base_bytes != url_bytes)));
+                return Ok(word | Word::from(bytes && base_bytes != url_bytes));
             }
             if base_bytes != url_bytes {
                 return Err(Error::new(

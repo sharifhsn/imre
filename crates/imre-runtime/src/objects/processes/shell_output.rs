@@ -32,7 +32,7 @@ pub unsafe extern "C" fn imre_subprocess_shell_output(
             popen::LaunchConfig::basic(args, kind, std::ptr::null(), std::ptr::null(), streams, 0);
         config.shell = true;
         // SAFETY: the command uses the same rooted scalar/list/tuple ABI as Popen.
-        let command = unsafe { WordKind::new(kind).acquire(crate::to_word(args as usize)) };
+        let command = unsafe { WordKind::new(kind).acquire(args as Word) };
         // SAFETY: the borrowed config points only to the same rooted command.
         let popen::LaunchedChild::Process(child) = unsafe {
             launch_error::spawn(

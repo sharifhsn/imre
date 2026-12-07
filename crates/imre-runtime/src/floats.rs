@@ -22,7 +22,7 @@ use crate::objects::exceptions::string_repr;
 /// Returns a nullable-word owner. Bare float storage never calls this helper.
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_float_box(value: f64) -> Word {
-    crate::to_word(Rc::into_raw(Rc::new(value)) as usize)
+    Rc::into_raw(Rc::new(value)) as Word
 }
 
 /// # Safety
@@ -844,7 +844,7 @@ mod tests {
         ] {
             let value = Rc::new(f64::from_bits(bits));
             let weak = Rc::downgrade(&value);
-            let word = crate::to_word(Rc::into_raw(value) as usize);
+            let word = Rc::into_raw(value) as Word;
             // SAFETY: these exact rooted handles transfer one reference per release.
             unsafe {
                 imre_float_box_retain(word);

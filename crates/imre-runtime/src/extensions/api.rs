@@ -110,9 +110,10 @@ unsafe extern "C" fn imre_py_bytes_from_string_and_size(data: *const c_char, siz
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn imre_py_parse_count(args: Py, count: Word) -> c_int {
+    let count = crate::usize_of(count);
     // SAFETY: an extension must pass a rooted argument tuple.
     if let Some(Boxed::Tuple(values)) = unsafe { args.boxed() } {
-        if values.len() == crate::word_to_usize(count) {
+        if values.len() == count {
             return 1;
         }
         return extensions_error(
@@ -130,9 +131,10 @@ unsafe extern "C" fn imre_py_parse_count(args: Py, count: Word) -> c_int {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn imre_py_tuple_item(args: Py, index: Word) -> Py {
+    let index = crate::usize_of(index);
     // SAFETY: Python.h's format parser holds its argument tuple during this read.
     if let Some(Boxed::Tuple(values)) = unsafe { args.boxed() }
-        && let Some(value) = values.get(crate::word_to_usize(index))
+        && let Some(value) = values.get(index)
     {
         return value.as_py();
     }
@@ -219,7 +221,7 @@ unsafe extern "C" fn imre_py_list_set_item(value: Py, index: isize, item: Py) ->
     };
     // SAFETY: value roots the list, item roots the integer, and the runtime
     // acquires it before replacing and releasing the previous element.
-    if unsafe { imre_list_set_index(list, crate::to_word(index as usize), word) } == 0 {
+    if unsafe { imre_list_set_index(list, index as Word, word) } == 0 {
         -1
     } else {
         0

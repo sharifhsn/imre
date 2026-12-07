@@ -3,6 +3,7 @@ use super::super::mappings::{dict_set, imre_dict_new};
 use super::super::words::OwnedWord;
 use super::super::{Error, Kind, Object, Storage, StorageCell, Str};
 use super::super::{boxed_values, exceptions::Result};
+use crate::Word;
 use crate::{ObjectOwner, StrOwner};
 
 pub(super) enum Fields {
@@ -116,8 +117,8 @@ fn store(dict: &ObjectOwner, key: String, value: OwnedWord) -> Result<()> {
     unsafe {
         dict_set(
             ObjectOwner::as_ptr(dict),
-            crate::to_word(StrOwner::as_ptr(&key) as usize),
-            crate::to_word(ObjectOwner::as_ptr(&view) as usize),
+            StrOwner::as_ptr(&key) as Word,
+            ObjectOwner::as_ptr(&view) as Word,
         )
     }
 }

@@ -94,11 +94,12 @@ pub(super) fn copy(cmd: &OwnedWord) -> Result<Vec<CString>> {
             6 => {
                 let tuple = cmd.word as *const Word;
                 let layout = descriptor(tuple);
+                let length = layout.len();
                 let mut result = Vec::new();
                 result
-                    .try_reserve_exact(layout.length)
+                    .try_reserve_exact(length)
                     .map_err(|_| Error::allocation())?;
-                for i in 0..layout.length {
+                for i in 0..length {
                     let kind = WordKind::new(*layout.kinds.add(i));
                     result.push(element(kind.read_record_field(tuple.add(i)), kind)?);
                 }
@@ -114,7 +115,7 @@ pub(super) fn copy(cmd: &OwnedWord) -> Result<Vec<CString>> {
 pub(super) unsafe fn optional_path(value: *const (), kind: u32) -> Result<Option<CString>> {
     // SAFETY: the compiler restricts the optional to native path representations.
     (!value.is_null())
-        .then(|| unsafe { element(crate::to_word(value as usize), WordKind::new(kind)) })
+        .then(|| unsafe { element(value as Word, WordKind::new(kind)) })
         .transpose()
 }
 

@@ -2,6 +2,7 @@
 //! reference also keeps a module alive after the last local alias is discarded.
 
 use super::{Object, Storage, StorageCell, Str, object};
+use crate::Word;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -26,8 +27,8 @@ pub unsafe extern "C" fn imre_source_module(
         // SAFETY: retain independent references to the two rooted strings.
         let (name, filename) = unsafe {
             (
-                crate::StrOwner::acquire_word(crate::to_word(name as usize)),
-                crate::StrOwner::acquire_word(crate::to_word(filename as usize)),
+                crate::StrOwner::acquire_word(name as Word),
+                crate::StrOwner::acquire_word(filename as Word),
             )
         };
         let module = crate::ObjectOwner::new(Object(StorageCell::new(Storage::SourceModule {

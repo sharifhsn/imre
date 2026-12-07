@@ -265,16 +265,13 @@ unsafe extern "C" fn imre_extension_call(
     let Some(method) = (unsafe { find_method(&module, CStr::from_ptr(name)) }) else {
         return 0;
     };
-    let mut args = SmallVec::with_capacity(crate::word_to_usize(argc));
+    let argc = crate::usize_of(argc);
+    let mut args = SmallVec::with_capacity(argc);
     for index in 0..argc {
         // SAFETY: parallel arrays contain exactly argc entries, with borrowed
         // native handles of the compiler-verified type at each position.
-        let Some(value) = (unsafe {
-            Owned::from_native(
-                *kinds.add(crate::word_to_usize(index)),
-                *words.add(crate::word_to_usize(index)),
-            )
-        }) else {
+        let Some(value) = (unsafe { Owned::from_native(*kinds.add(index), *words.add(index)) })
+        else {
             return 0;
         };
         args.push(value);

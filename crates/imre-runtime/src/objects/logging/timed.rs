@@ -321,9 +321,9 @@ impl Handler {
             .map_err(|_| Error::allocation())?;
         for path in files {
             let name = super::super::paths::path_utf8(path.into_os_string())?;
-            names.values.push(crate::to_word(
-                StrOwner::into_raw(StrOwner::new(name)) as usize
-            ));
+            names
+                .values
+                .push(StrOwner::into_raw(StrOwner::new(name)) as Word);
         }
         Ok(names.into_object())
     }
@@ -454,15 +454,11 @@ read!(imre_log_file_rollover_at, Word, |h| h
 read!(imre_log_file_stream, Word, |h| h
     .stream
     .clone()
-    .map_or(0, |s| crate::to_word(
-        crate::ObjectOwner::into_raw(s) as usize
-    )));
+    .map_or(0, |s| crate::ObjectOwner::into_raw(s) as Word));
 read!(imre_log_file_at_time, Word, |h| h
     .clock
     .clone()
-    .map_or(0, |c| crate::to_word(
-        crate::ObjectOwner::into_raw(c) as usize
-    )));
+    .map_or(0, |c| crate::ObjectOwner::into_raw(c) as Word));
 read!(imre_log_file_utc, bool, |h| h.utc);
 read!(imre_log_file_delay, bool, |h| h.delay);
 read!(imre_log_file_deletions, *const Object, |h| finish(

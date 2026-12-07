@@ -11,7 +11,7 @@ out=wasm/build
 mkdir -p "$out"
 name=$(basename "$source" .py)
 
-# IMRE_WASM_PROFILE=debug keeps word_to_usize's no-truncation assertion.
+# IMRE_WASM_PROFILE=debug adds Rust's debug checks (misaligned pointers, overflow).
 profile=${IMRE_WASM_PROFILE:-release}
 profile_flag=$([ "$profile" = release ] && echo --release || true)
 "$CARGO" build --release -p imre-compiler

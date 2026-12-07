@@ -217,7 +217,7 @@ pub unsafe extern "C" fn imre_log_new(name: *const Str, level: Word) -> *const O
     // SAFETY: the name receives its own reference; the tagged integer is cloned.
     let (name, level) = unsafe {
         (
-            StrOwner::acquire_word(crate::to_word(name as usize)),
+            StrOwner::acquire_word(name as Word),
             (*Int::borrow(level)).clone(),
         )
     };
@@ -253,11 +253,11 @@ pub extern "C" fn imre_log_root(_logger: *const Object) -> *const Object {
 pub unsafe extern "C" fn imre_log_parent(logger: *const Object) -> Word {
     // SAFETY: the caller roots this logger while we acquire its name.
     let logger = unsafe { state(logger) };
-    crate::to_word(crate::word_to_usize(LOGGERS.with_borrow(|logs| {
+    LOGGERS.with_borrow(|logs| {
         logs.parent(&logger).map_or(0, |parent| {
-            crate::to_word(crate::ObjectOwner::into_raw(parent.handle.clone()) as usize)
+            crate::ObjectOwner::into_raw(parent.handle.clone()) as Word
         })
-    })))
+    })
 }
 
 /// # Safety

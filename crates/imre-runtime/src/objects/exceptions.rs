@@ -49,21 +49,24 @@ pub(crate) struct CodecErrorArgs<'a, T> {
 #[repr(C)]
 pub struct NamedDescriptor {
     name: *const u8,
-    length: usize,
+    length: Word,
     kinds: *const u32,
-    count: usize,
+    count: Word,
     base: u32,
 }
 
 impl NamedDescriptor {
     fn qualified_name(&self) -> &str {
         // SAFETY: the compiler emits a static UTF-8 class name with this length.
-        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.name, self.length)) }
+        unsafe {
+            let bytes = std::slice::from_raw_parts(self.name, crate::usize_of(self.length));
+            std::str::from_utf8_unchecked(bytes)
+        }
     }
 
     fn mro(&self) -> &[u32] {
         // SAFETY: the compiler emits count entries in C3 order in static storage.
-        unsafe { std::slice::from_raw_parts(self.kinds, self.count) }
+        unsafe { std::slice::from_raw_parts(self.kinds, crate::usize_of(self.count)) }
     }
 }
 
@@ -449,7 +452,7 @@ impl Error {
     }
 
     fn string_arg(text: impl Into<Str>) -> OwnedWord {
-        let word = crate::to_word(StrOwner::into_raw(StrOwner::new(text.into())) as usize);
+        let word = StrOwner::into_raw(StrOwner::new(text.into())) as Word;
         // SAFETY: kind 3 owns the transferred string allocation.
         unsafe { OwnedWord::from_owned(word, WordKind::new(3)) }
     }
@@ -551,10 +554,7 @@ impl Error {
     ) -> Self {
         // SAFETY: kind 8 owns the immutable input of the failed decode.
         let object = unsafe {
-            OwnedWord::from_owned(
-                crate::to_word(crate::BytesOwner::into_raw(bytes) as usize),
-                WordKind::new(8),
-            )
+            OwnedWord::from_owned(crate::BytesOwner::into_raw(bytes) as Word, WordKind::new(8))
         };
         Self::unicode_codec(
             Kind::UnicodeDecodeError,
@@ -574,12 +574,8 @@ impl Error {
         message: String,
     ) -> Self {
         // SAFETY: kind 3 owns the Unicode input of the failed encode.
-        let object = unsafe {
-            OwnedWord::from_owned(
-                crate::to_word(StrOwner::into_raw(text) as usize),
-                WordKind::new(3),
-            )
-        };
+        let object =
+            unsafe { OwnedWord::from_owned(StrOwner::into_raw(text) as Word, WordKind::new(3)) };
         Self::unicode_codec(
             Kind::UnicodeEncodeError,
             codec,
@@ -683,7 +679,7 @@ impl Error {
     }
 
     pub(super) fn string_key(key: Str) -> Self {
-        let word = crate::to_word(StrOwner::into_raw(StrOwner::new(key)) as usize);
+        let word = StrOwner::into_raw(StrOwner::new(key)) as Word;
         // SAFETY: the new string contributes one owned reference of exact kind 3.
         Self::key(unsafe { OwnedWord::from_owned(word, WordKind::new(3)) })
     }
@@ -917,7 +913,7 @@ pub unsafe extern "C" fn imre_prepare_directory_frame(
     });
     error.details = Some(crate::Shared::new(ExceptionDetails {
         directories: Some(Rc::new(DirectoryFrame {
-            managers: Vec::with_capacity(crate::word_to_usize(count)),
+            managers: Vec::with_capacity(crate::usize_of(count)),
             outer: None,
         })),
         ..ExceptionDetails::default()
@@ -961,9 +957,7 @@ pub unsafe extern "C" fn imre_error_frame_keep_directory(
                     .iter()
                     .any(|root| crate::ObjectOwner::as_ptr(root) == manager)
                 {
-                    roots.push(crate::ObjectOwner::acquire_word(crate::to_word(
-                        manager as usize,
-                    )));
+                    roots.push(crate::ObjectOwner::acquire_word(manager as Word));
                 }
             })
         }
@@ -1106,8 +1100,7 @@ pub unsafe extern "C" fn imre_async_exception_at(
     index: Word,
 ) -> *const Object {
     // SAFETY: only an immutable child owner leaves the group's storage.
-    let owner: crate::ObjectOwner =
-        unsafe { crate::ObjectOwner::acquire_word(crate::to_word(error as usize)) };
+    let owner: crate::ObjectOwner = unsafe { crate::ObjectOwner::acquire_word(error as Word) };
     // SAFETY: the owner roots the exact group while its child is acquired.
     let result = unsafe {
         owner.0.with(|storage| {
@@ -1141,10 +1134,8 @@ pub unsafe extern "C" fn imre_async_member_cause(
     // SAFETY: two ordinary, rooted exception objects are accessed in separate
     // scopes. No user code can reenter their storage during ownership transfer.
     unsafe {
-        let child: crate::ObjectOwner =
-            crate::ObjectOwner::acquire_word(crate::to_word(child as usize));
-        let group: crate::ObjectOwner =
-            crate::ObjectOwner::acquire_word(crate::to_word(group as usize));
+        let child: crate::ObjectOwner = crate::ObjectOwner::acquire_word(child as Word);
+        let group: crate::ObjectOwner = crate::ObjectOwner::acquire_word(group as Word);
         let mut snapshot = child.0.with(|storage| storage.exception().clone());
         snapshot.set_explicit_cause(None);
         let entry = Rc::new(CausedMember {
@@ -1305,9 +1296,9 @@ fn group_owns_exception(group: &crate::ObjectOwner, target: &crate::ObjectOwner)
                 if crate::ObjectOwner::ptr_eq(owner, target) {
                     return Ok(true);
                 }
-                crate::ObjectOwner::as_ptr(owner) as usize
+                crate::ObjectOwner::as_ptr(owner) as Word
             }
-            GroupMember::Caused(entry) => Rc::as_ptr(entry) as usize,
+            GroupMember::Caused(entry) => Rc::as_ptr(entry) as Word,
         };
         if visited.contains(&address) {
             continue;
@@ -1616,7 +1607,7 @@ unsafe fn acquire_exception(value: *const Object) -> Option<crate::ObjectOwner> 
     // SAFETY: the caller roots the object; only immutable kind metadata escapes.
     unsafe { object(value).0.with(Storage::exception_kind) };
     // SAFETY: the shape-checked handle remains rooted throughout acquisition.
-    Some(unsafe { crate::ObjectOwner::acquire_word(crate::to_word(value as usize)) })
+    Some(unsafe { crate::ObjectOwner::acquire_word(value as Word) })
 }
 
 impl Storage {
@@ -1699,8 +1690,8 @@ pub unsafe extern "C" fn imre_json_error_field(value: *const Object, field: u32)
             let exception = storage.exception();
             if let Payload::Json(e) = &exception.payload {
                 return Ok(match field {
-                    0 => crate::to_word(StrOwner::into_raw(e.msg.clone()) as usize),
-                    1 => crate::to_word(StrOwner::into_raw(e.doc.clone()) as usize),
+                    0 => StrOwner::into_raw(e.msg.clone()) as Word,
+                    1 => StrOwner::into_raw(e.doc.clone()) as Word,
                     2 => crate::Int::from_usize(e.pos).into_raw(),
                     3 => crate::Int::from_usize(e.lineno).into_raw(),
                     4 => crate::Int::from_usize(e.colno).into_raw(),
@@ -2122,7 +2113,7 @@ pub unsafe extern "C" fn imre_named_exception_record_new(
             imports::Positional(kind.acquire(word))
         });
         let payload = NamedPayload {
-            record: WordKind::new(6).acquire(crate::to_word(record as usize)),
+            record: WordKind::new(6).acquire(record as Word),
             text,
             repr,
             dataclass_repr: display_flags & 1 != 0,
@@ -2301,10 +2292,10 @@ pub unsafe extern "C" fn imre_exception_new(kind: u32, message: *const Str) -> *
         Payload::Empty
     } else if kind == Kind::KeyError {
         // SAFETY: the caller roots the immutable string argument.
-        Payload::Key(unsafe { WordKind::new(3).acquire(crate::to_word(message as usize)) })
+        Payload::Key(unsafe { WordKind::new(3).acquire(message as Word) })
     } else {
         // SAFETY: the non-null argument is a rooted StrOwner.
-        Payload::Message(unsafe { crate::StrOwner::acquire_word(crate::to_word(message as usize)) })
+        Payload::Message(unsafe { crate::StrOwner::acquire_word(message as Word) })
     };
     crate::ObjectOwner::into_raw(new_exception(kind, payload))
 }
@@ -2467,17 +2458,12 @@ pub unsafe extern "C" fn imre_exception_at_frame(
     split: u32,
     end: u32,
 ) -> *const Object {
+    let (file_len, name_len) = (crate::usize_of(file_len), crate::usize_of(name_len));
     // SAFETY: both slices borrow immutable strings embedded in the native program.
     let (file, name) = unsafe {
         (
-            std::str::from_utf8_unchecked(std::slice::from_raw_parts(
-                file,
-                crate::word_to_usize(file_len),
-            )),
-            std::str::from_utf8_unchecked(std::slice::from_raw_parts(
-                name,
-                crate::word_to_usize(name_len),
-            )),
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(file, file_len)),
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(name, name_len)),
         )
     };
     let record = |value: &Object| {
@@ -2930,7 +2916,7 @@ mod tests {
             assert!(!name.is_null());
             // SAFETY: creation transfers one string owner. The manager acquires its own reference.
             let (name, manager) = unsafe {
-                let manager = imre_directory_context_new(crate::to_word(name as usize));
+                let manager = imre_directory_context_new(name as Word);
                 (
                     StrOwner::from_raw(name),
                     crate::ObjectOwner::from_raw(manager),
@@ -3053,9 +3039,8 @@ mod tests {
         // SAFETY: each owner remains live for the acquisition of its exact word kind.
         unsafe {
             raise_key_from_none(
-                WordKind::new(3).acquire(crate::to_word(StrOwner::as_ptr(&key) as usize)),
-                WordKind::new(8)
-                    .acquire(crate::to_word(crate::BytesOwner::as_ptr(&encoded) as usize)),
+                WordKind::new(3).acquire(StrOwner::as_ptr(&key) as Word),
+                WordKind::new(8).acquire(crate::BytesOwner::as_ptr(&encoded) as Word),
             );
         }
         let raised = take_error(Kind::KeyError);
@@ -3294,7 +3279,7 @@ mod tests {
     fn caught_arithmetic_and_list_failures_preserve_owners_and_allow_recovery() {
         let big = crate::wide_owner(BigInt::from(1_u8) << 120_u32);
         let weak = Shared::downgrade(&big);
-        let integer = Int(Shared::into_raw(big) as usize);
+        let integer = Int(Shared::into_raw(big) as Word);
         // SAFETY: the constructor transfers one owned list reference.
         let list = unsafe { crate::ListOwner::from_raw(imre_list_new()) };
         let zero = Int::small(0).unwrap();
@@ -3339,7 +3324,7 @@ mod tests {
             imre_seq_set_index(
                 crate::ObjectOwner::as_ptr(&sequence),
                 0,
-                crate::to_word(StrOwner::as_ptr(&text) as usize),
+                StrOwner::as_ptr(&text) as Word,
                 3,
             );
             drop(take_error(Kind::IndexError));
@@ -3355,7 +3340,7 @@ mod tests {
             let weak_exception = crate::ObjectOwner::downgrade(&exception);
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&sequence),
-                crate::to_word(crate::ObjectOwner::as_ptr(&exception) as usize),
+                crate::ObjectOwner::as_ptr(&exception) as Word,
                 5,
             );
             drop(exception);
@@ -3384,14 +3369,14 @@ mod tests {
             assert_eq!(
                 imre_dict_get(
                     crate::ObjectOwner::as_ptr(&strings),
-                    crate::to_word(StrOwner::as_ptr(&string_key) as usize)
+                    StrOwner::as_ptr(&string_key) as Word
                 ),
                 0
             );
             assert_eq!(message(&take_error(Kind::KeyError)).as_str(), "\"a'b\\n\"");
             imre_dict_delete(
                 crate::ObjectOwner::as_ptr(&strings),
-                crate::to_word(StrOwner::as_ptr(&string_key) as usize),
+                StrOwner::as_ptr(&string_key) as Word,
             );
             assert_eq!(message(&take_error(Kind::KeyError)).as_str(), "\"a'b\\n\"");
             let integers = crate::ObjectOwner::from_raw(imre_dict_new(2, 2));
@@ -3479,9 +3464,8 @@ mod tests {
             });
         }
         // SAFETY: the local object owner roots the exception during acquisition.
-        let code_word = unsafe {
-            WordKind::new(5).acquire(crate::to_word(crate::ObjectOwner::as_ptr(&code) as usize))
-        };
+        let code_word =
+            unsafe { WordKind::new(5).acquire(crate::ObjectOwner::as_ptr(&code) as Word) };
         replace_pending(Some(new_exception(
             Kind::SystemExit,
             Payload::Exit(Some(code_word)),

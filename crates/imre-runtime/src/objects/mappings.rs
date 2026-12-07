@@ -118,9 +118,10 @@ unsafe fn hash_tuple<H: Hasher>(value: *const Word, state: &mut H) -> Result<(),
         let (value, position) = current;
         // SAFETY: the root owns every tuple in the traversal and its descriptor.
         let layout = unsafe { super::records::descriptor(value) };
+        let length = layout.len();
         if layout.has_toml_hash() {
             // SAFETY: the key boundary prepares this frozen record's cached hash.
-            let cached = unsafe { *value.add(layout.length) };
+            let cached = unsafe { *value.add(length) };
             debug_assert_ne!(cached, 0);
             cached.hash(state);
             let Some(next) = pending.pop() else {
@@ -135,7 +136,7 @@ unsafe fn hash_tuple<H: Hasher>(value: *const Word, state: &mut H) -> Result<(),
         }
         // SAFETY: a rooted record's semantic metadata is immutable and static.
         let semantics = unsafe { layout.semantics.as_ref() };
-        for index in position..layout.length {
+        for index in position..length {
             // SAFETY: the static layout covers each initialized concrete field.
             unsafe {
                 if semantics.is_some_and(|s| s.kind == 0 && (*s.fields.add(index)).flags & 1 == 0) {
@@ -156,7 +157,7 @@ unsafe fn hash_tuple<H: Hasher>(value: *const Word, state: &mut H) -> Result<(),
                     3 => (&*(word as *const Str)).hash(state),
                     5 => ObjectKey::borrow(word).hash(state),
                     6 => {
-                        if index + 1 < layout.length {
+                        if index + 1 < length {
                             pending.try_reserve(1).map_err(|_| Error::memory_error())?;
                             pending.push((value, index + 1));
                         }
@@ -294,13 +295,7 @@ impl TableKey for TupleKey {
 
     fn try_eq(&self, other: &Self) -> Result<bool, Self::Error> {
         // SAFETY: both keys root immutable records of the checked key type.
-        unsafe {
-            super::values::try_equal(
-                self.0 as usize as Word,
-                other.0 as usize as Word,
-                WordKind::new(6),
-            )
-        }
+        unsafe { super::values::try_equal(self.0 as Word, other.0 as Word, WordKind::new(6)) }
     }
 }
 
@@ -346,7 +341,7 @@ impl ScalarKey for IntKey {
 impl ScalarKey for StrOwner {
     const KIND: u32 = 3;
     fn word(&self) -> Word {
-        StrOwner::as_ptr(self) as usize as Word
+        StrOwner::as_ptr(self) as Word
     }
     unsafe fn borrow(word: Word) -> ManuallyDrop<Self> {
         // SAFETY: the caller roots an exact string handle; ManuallyDrop does not consume it.
@@ -357,13 +352,13 @@ impl ScalarKey for StrOwner {
         unsafe { StrOwner::from_raw(word as *const Str) }
     }
     fn into_word(self) -> Word {
-        StrOwner::into_raw(self) as usize as Word
+        StrOwner::into_raw(self) as Word
     }
 }
 impl ScalarKey for crate::BytesOwner {
     const KIND: u32 = 8;
     fn word(&self) -> Word {
-        crate::BytesOwner::as_ptr(self) as usize as Word
+        crate::BytesOwner::as_ptr(self) as Word
     }
     unsafe fn borrow(word: Word) -> ManuallyDrop<Self> {
         // SAFETY: the caller roots an exact bytes handle; ManuallyDrop does not consume it.
@@ -374,14 +369,14 @@ impl ScalarKey for crate::BytesOwner {
         unsafe { crate::BytesOwner::from_raw(word as *const Bytes) }
     }
     fn into_word(self) -> Word {
-        crate::BytesOwner::into_raw(self) as usize as Word
+        crate::BytesOwner::into_raw(self) as Word
     }
 }
 
 impl ScalarKey for ObjectKey {
     const KIND: u32 = 5;
     fn word(&self) -> Word {
-        crate::ObjectOwner::as_ptr(&self.0) as usize as Word
+        crate::ObjectOwner::as_ptr(&self.0) as Word
     }
     unsafe fn borrow(word: Word) -> ManuallyDrop<Self> {
         // SAFETY: the caller roots the exact object; the borrowed Rc is never dropped.
@@ -394,14 +389,14 @@ impl ScalarKey for ObjectKey {
         Self(unsafe { crate::ObjectOwner::from_raw(word as *const Object) })
     }
     fn into_word(self) -> Word {
-        crate::ObjectOwner::into_raw(self.0) as usize as Word
+        crate::ObjectOwner::into_raw(self.0) as Word
     }
 }
 
 impl ScalarKey for TupleKey {
     const KIND: u32 = 6;
     fn word(&self) -> Word {
-        self.0 as usize as Word
+        self.0 as Word
     }
     unsafe fn borrow(word: Word) -> ManuallyDrop<Self> {
         ManuallyDrop::new(Self(word as *const Word))
@@ -754,12 +749,12 @@ impl<K: ScalarKey> Table<K, Word> {
 /// Allocate the list factory's result before transferring any owner to a table.
 fn default_list(element: WordKind) -> OwnedWord {
     let (word, kind) = if element.raw() == 2 {
-        (crate::imre_list_new() as usize, 4)
+        (crate::imre_list_new() as Word, 4)
     } else {
-        (super::imre_seq_new(element.raw()) as usize, 5)
+        (super::imre_seq_new(element.raw()) as Word, 5)
     };
     // SAFETY: both constructors return a fresh strong owner of the selected kind.
-    unsafe { OwnedWord::from_owned(crate::to_word(word), WordKind::new(kind)) }
+    unsafe { OwnedWord::from_owned(word, WordKind::new(kind)) }
 }
 
 enum Tables<V> {
@@ -1152,7 +1147,7 @@ impl Mapping {
         // SAFETY: the table and the lookup key are both exact strings under live borrows.
         unsafe {
             table
-                .lookup(std::ptr::from_ref(key) as usize as Word)
+                .lookup(std::ptr::from_ref(key) as Word)
                 .map(|e| self.value_kind.acquire(e.value))
         }
     }
@@ -1621,12 +1616,7 @@ impl Set {
             let text = Str::try_new(name).map_err(|_| Error::allocation())?;
             let key = StrOwner::try_new(text).map_err(|_| Error::allocation())?;
             // SAFETY: transfer the newly owned native string to the set.
-            Ok(unsafe {
-                OwnedWord::from_owned(
-                    crate::to_word(StrOwner::into_raw(key) as usize),
-                    WordKind::new(3),
-                )
-            })
+            Ok(unsafe { OwnedWord::from_owned(StrOwner::into_raw(key) as Word, WordKind::new(3)) })
         });
         Self::string_set(keys, frozen)
     }
@@ -1999,7 +1989,7 @@ impl FunctionCache {
         &mut self,
         key: Word,
         word: Word,
-        capacity: usize,
+        capacity: i64,
     ) -> Result<Option<(OwnedWord, OwnedWord)>, Error> {
         // SAFETY: the caller roots both exact operands; displaced owners escape the borrow.
         unsafe {
@@ -2012,7 +2002,8 @@ impl FunctionCache {
                 let value = mapping.value_kind.acquire(word);
                 let old = mapping.insert(key, value)?;
                 debug_assert!(old.is_none());
-                if mapping.tables.len() <= capacity {
+                // A negative capacity is unbounded (`maxsize=None`).
+                if usize::try_from(capacity).map_or(true, |c| mapping.tables.len() <= c) {
                     return Ok(None);
                 }
 
@@ -2112,14 +2103,13 @@ pub unsafe extern "C" fn imre_cache_insert(
     state: *const Object,
     key: Word,
     word: Word,
-    capacity: Word,
+    capacity: i64,
 ) {
     // SAFETY: eviction transfers owners out of the storage borrow.
     let evicted = unsafe {
-        object(state).0.with_mut(|s| {
-            s.cache_mut()
-                .insert(key, word, crate::word_to_usize(capacity))
-        })
+        object(state)
+            .0
+            .with_mut(|s| s.cache_mut().insert(key, word, capacity))
     };
     drop(crate::finish(evicted, None));
 }
@@ -2158,7 +2148,7 @@ pub unsafe extern "C" fn imre_mapping_object_get(
     let found = unsafe { object(value).0.with(|s| s.dictionary().logging_key(&*key)) };
     let Some(field) = found else {
         // SAFETY: the same dictionary and string key remain rooted.
-        return unsafe { missing_key(value, key as usize as Word) }.returning(std::ptr::null());
+        return unsafe { missing_key(value, key as Word) }.returning(std::ptr::null());
     };
     if field.kind.raw() == 5 {
         // The only accepted object-handle value layout is the existing box.
@@ -2956,7 +2946,7 @@ pub unsafe extern "C" fn imre_dict_iter(value: *const Object, mode: u32) -> *con
 }
 unsafe fn new_iterator(value: *const Object, kind: IteratorKind) -> *const Object {
     // SAFETY: acquire an independent root before reading mutable cursor metadata.
-    let owner = unsafe { crate::ObjectOwner::acquire_word(value as usize as Word) };
+    let owner = unsafe { crate::ObjectOwner::acquire_word(value as Word) };
     // SAFETY: the independent owner roots storage; only an owned cursor and size escape.
     let (position, length, expected) = unsafe {
         owner.0.with_mut(|s| {
@@ -3042,8 +3032,9 @@ pub unsafe extern "C" fn imre_sorted_string_keys(
         };
         table
     }
+    let count = crate::usize_of(count);
     // SAFETY: every array element is an immutable, rooted dictionary handle.
-    let sources = unsafe { std::slice::from_raw_parts(sources, crate::word_to_usize(count)) };
+    let sources = unsafe { std::slice::from_raw_parts(sources, count) };
     let mut result = super::Words::new(3);
     for (index, &source) in sources.iter().enumerate() {
         let previous = &sources[..index];
@@ -3264,10 +3255,7 @@ unsafe fn filter_character_set(
                     };
                 present.then(|| {
                     super::text::try_owned_string(key).map(|key| {
-                        OwnedWord::from_owned(
-                            crate::to_word(StrOwner::into_raw(key) as usize),
-                            WordKind::new(3),
-                        )
+                        OwnedWord::from_owned(StrOwner::into_raw(key) as Word, WordKind::new(3))
                     })
                 })
             });
@@ -3388,12 +3376,8 @@ pub(super) fn pull(cursor: &Object) -> Result<Option<(OwnedWord, Option<OwnedWor
                 Storage::Repeat(iterator) => Ok(iterator.next().map(|value| (value, None))),
                 Storage::PathIterator(iterator) => iterator.next().map(|path| {
                     // A non-null path transfers its owner to the caller of pull().
-                    (!path.is_null()).then(|| {
-                        (
-                            OwnedWord::from_owned(crate::to_word(path as usize), WordKind::new(5)),
-                            None,
-                        )
-                    })
+                    (!path.is_null())
+                        .then(|| (OwnedWord::from_owned(path as Word, WordKind::new(5)), None))
                 }),
                 Storage::StringIterator(iterator) => Ok(iterator.next()),
                 Storage::RegexIterator(iterator) => Ok(iterator.next::<false>(&mut 0)),
@@ -3551,7 +3535,7 @@ mod tests {
             key.add(1).write(integer(7));
             for i in 0..20_000 {
                 let parent = imre_record_new(&layout);
-                parent.write(key as usize as Word);
+                parent.write(key as Word);
                 parent.add(1).write(integer(i));
                 key = parent;
                 std::ptr::from_ref(&layout).hash(&mut expected);
@@ -3641,11 +3625,11 @@ mod tests {
             let dict = crate::ObjectOwner::as_ptr(&mapping);
             let list = crate::ObjectOwner::from_raw(imre_dict_get(
                 dict,
-                crate::ObjectOwner::as_ptr(&original) as usize as Word,
+                crate::ObjectOwner::as_ptr(&original) as Word,
             ) as *const Object);
             let again = crate::ObjectOwner::from_raw(imre_dict_get(
                 dict,
-                crate::ObjectOwner::as_ptr(&equal) as usize as Word,
+                crate::ObjectOwner::as_ptr(&equal) as Word,
             ) as *const Object);
             assert!(crate::ObjectOwner::ptr_eq(&list, &again));
             assert_eq!(crate::ObjectOwner::strong_count(&equal), 1);
@@ -3658,7 +3642,7 @@ mod tests {
             assert_eq!(
                 imre_set_contains(
                     crate::ObjectOwner::as_ptr(&keys),
-                    crate::ObjectOwner::as_ptr(&equal) as usize as Word
+                    crate::ObjectOwner::as_ptr(&equal) as Word
                 ),
                 1
             );
@@ -3678,7 +3662,7 @@ mod tests {
                 let key = StrOwner::new(Str::new(key));
                 imre_dict_set(
                     pointer,
-                    StrOwner::as_ptr(&key) as usize as Word,
+                    StrOwner::as_ptr(&key) as Word,
                     integer(index as i64),
                 );
             }
@@ -3718,7 +3702,7 @@ mod tests {
             for (index, key) in keys.iter().enumerate() {
                 imre_dict_set(
                     pointer,
-                    StrOwner::as_ptr(key) as usize as Word,
+                    StrOwner::as_ptr(key) as Word,
                     integer(index as i64),
                 );
             }
@@ -3742,7 +3726,7 @@ mod tests {
             let alias = dictionary.clone();
             imre_dict_set(
                 crate::ObjectOwner::as_ptr(&alias),
-                StrOwner::as_ptr(&keys[0]) as usize as Word,
+                StrOwner::as_ptr(&keys[0]) as Word,
                 integer(-7),
             );
             let changed =
@@ -3750,7 +3734,7 @@ mod tests {
             changed.0.with(|values| {
                 assert!(values.iter().all(|value| value.as_small() == Some(-7)));
             });
-            imre_dict_delete(pointer, StrOwner::as_ptr(&keys[0]) as usize as Word);
+            imre_dict_delete(pointer, StrOwner::as_ptr(&keys[0]) as Word);
             assert!(imre_dict_gather_str_int(&Str::new("a"), pointer).is_null());
             let error = crate::ObjectOwner::from_raw(imre_error_take());
             assert_eq!(
@@ -3760,11 +3744,7 @@ mod tests {
             let message =
                 StrOwner::from_raw(imre_exception_message(crate::ObjectOwner::as_ptr(&error)));
             assert_eq!(message.as_str(), "'a'");
-            imre_dict_set(
-                pointer,
-                StrOwner::as_ptr(&keys[0]) as usize as Word,
-                integer(29),
-            );
+            imre_dict_set(pointer, StrOwner::as_ptr(&keys[0]) as Word, integer(29));
             let restored =
                 crate::ListOwner::from_raw(imre_dict_gather_str_int(&Str::new("a"), pointer));
             restored
@@ -3784,7 +3764,7 @@ mod tests {
             let dictionary = crate::ObjectOwner::from_raw(imre_dict_new(3, 2));
             let mapping = crate::ObjectOwner::as_ptr(&dictionary);
             let key = StrOwner::new(Str::new("a"));
-            let key_word = StrOwner::as_ptr(&key) as usize as Word;
+            let key_word = StrOwner::as_ptr(&key) as Word;
             let text = Str::new("aaaa");
             let gather = || crate::ListOwner::from_raw(imre_dict_gather_str_int(&text, mapping));
             let accepts_i32 =
@@ -3810,7 +3790,7 @@ mod tests {
                 crate::imre_list_set_index(
                     crate::ListOwner::as_ptr(&alias),
                     0,
-                    Shared::as_ptr(&big) as usize as Word
+                    Shared::as_ptr(&big) as Word
                 ),
                 1
             );
@@ -3833,8 +3813,8 @@ mod tests {
             let key = StrOwner::new(Str::new("a"));
             imre_dict_set(
                 crate::ObjectOwner::as_ptr(&dictionary),
-                StrOwner::as_ptr(&key) as usize as Word,
-                Shared::as_ptr(&integer) as usize as Word,
+                StrOwner::as_ptr(&key) as Word,
+                Shared::as_ptr(&integer) as Word,
             );
             drop(integer);
             assert_eq!(weak.strong_count(), 1);
@@ -3869,7 +3849,7 @@ mod tests {
             assert_eq!(weak.strong_count(), 4);
             imre_dict_set(
                 crate::ObjectOwner::as_ptr(&dictionary),
-                StrOwner::as_ptr(&key) as usize as Word,
+                StrOwner::as_ptr(&key) as Word,
                 Int::from_usize(7).into_raw(),
             );
             assert_eq!(weak.strong_count(), 3);
@@ -3899,7 +3879,7 @@ mod tests {
     #[test]
     fn character_gather_tracks_heap_value_transitions_in_its_ascii_cache() {
         let large = crate::wide_owner(BigInt::from(1_u128 << 120));
-        let heap_word = Shared::as_ptr(&large) as usize as Word;
+        let heap_word = Shared::as_ptr(&large) as Word;
         // SAFETY: every key/value remains rooted, and successful results and
         // pending failures each transfer exactly one owner to Rc.
         unsafe {
@@ -3921,7 +3901,7 @@ mod tests {
                 (0, integer(0), 1),
                 (2, heap_word, 1),
             ] {
-                imre_dict_set(pointer, StrOwner::as_ptr(&keys[key]) as usize as Word, word);
+                imre_dict_set(pointer, StrOwner::as_ptr(&keys[key]) as Word, word);
                 assert_eq!(count(), expected);
                 let before = Shared::strong_count(&large);
                 let gathered = crate::ListOwner::from_raw(imre_dict_gather_str_int(
@@ -3936,15 +3916,11 @@ mod tests {
                 drop(gathered);
                 assert_eq!(Shared::strong_count(&large), before);
             }
-            imre_dict_delete(pointer, StrOwner::as_ptr(&keys[1]) as usize as Word);
+            imre_dict_delete(pointer, StrOwner::as_ptr(&keys[1]) as Word);
             assert_eq!(count(), 0);
-            imre_dict_set(
-                pointer,
-                StrOwner::as_ptr(&keys[1]) as usize as Word,
-                heap_word,
-            );
+            imre_dict_set(pointer, StrOwner::as_ptr(&keys[1]) as Word, heap_word);
             assert_eq!(count(), 1);
-            imre_dict_delete(pointer, StrOwner::as_ptr(&keys[1]) as usize as Word);
+            imre_dict_delete(pointer, StrOwner::as_ptr(&keys[1]) as Word);
             assert_eq!(count(), 0);
             assert!(imre_dict_gather_str_int(&Str::new("aa\0z"), pointer).is_null());
             let error = crate::ObjectOwner::from_raw(imre_error_take());
@@ -4019,18 +3995,14 @@ mod tests {
                 let key = StrOwner::new(Str::from(*text));
                 imre_dict_set(
                     dictionary,
-                    StrOwner::as_ptr(&key) as usize as Word,
+                    StrOwner::as_ptr(&key) as Word,
                     integer(index as i64),
                 );
             }
             for (index, text) in texts.iter().enumerate() {
                 let key = StrOwner::new(Str::from(*text));
                 assert_eq!(
-                    Int(imre_dict_get(
-                        dictionary,
-                        StrOwner::as_ptr(&key) as usize as Word
-                    ))
-                    .as_small(),
+                    Int(imre_dict_get(dictionary, StrOwner::as_ptr(&key) as Word)).as_small(),
                     Some(index as i64)
                 );
             }
@@ -4045,10 +4017,7 @@ mod tests {
         let value = crate::wide_owner(BigInt::from(1_u128 << 100));
         let key_weak = Shared::downgrade(&key);
         let value_weak = Shared::downgrade(&value);
-        let (key_word, value_word) = (
-            Shared::as_ptr(&key) as usize as Word,
-            Shared::as_ptr(&value) as usize as Word,
-        );
+        let (key_word, value_word) = (Shared::as_ptr(&key) as Word, Shared::as_ptr(&value) as Word);
         let dictionary = imre_dict_new(2, 2);
         // SAFETY: the dictionary roots its existing key/value during self-assignment;
         // the equal deletion key is independently owned. Snapshots are consumed once.
@@ -4081,8 +4050,8 @@ mod tests {
             let pointer = crate::ObjectOwner::as_ptr(&dictionary);
             imre_dict_set(
                 pointer,
-                StrOwner::as_ptr(&key) as usize as Word,
-                StrOwner::as_ptr(&value) as usize as Word,
+                StrOwner::as_ptr(&key) as Word,
+                StrOwner::as_ptr(&value) as Word,
             );
             drop((key, value));
             let (mut key, mut value) = (0, 0);
@@ -4140,7 +4109,7 @@ mod tests {
             let result = crate::ObjectOwner::from_raw(imre_dict_get_default(
                 dictionary,
                 integer(0),
-                crate::ObjectOwner::as_ptr(&default) as usize as Word,
+                crate::ObjectOwner::as_ptr(&default) as Word,
             ) as *const Object);
             drop(default);
             imre_object_release(dictionary);
@@ -4167,11 +4136,7 @@ mod tests {
         // its owner after the external dictionary reference is released.
         unsafe {
             for key in [0, 1] {
-                imre_dict_set(
-                    pointer,
-                    integer(key),
-                    StrOwner::as_ptr(&original) as usize as Word,
-                );
+                imre_dict_set(pointer, integer(key), StrOwner::as_ptr(&original) as Word);
             }
             let iterator = imre_dict_iter(pointer, 1);
             let (mut key, mut value) = (0, 0);
@@ -4182,7 +4147,7 @@ mod tests {
                 imre_dict_set(
                     pointer,
                     integer(key),
-                    StrOwner::as_ptr(&replacement) as usize as Word,
+                    StrOwner::as_ptr(&replacement) as Word,
                 );
             }
             drop((original, replacement, dictionary));
@@ -4345,8 +4310,8 @@ mod tests {
         // SAFETY: all keys are canonical rooted Int words. Every yielded owner
         // is transferred into Int before its independent output slot is reused.
         unsafe {
-            imre_set_add(set, Shared::as_ptr(&original) as usize as Word);
-            imre_set_add(set, Shared::as_ptr(&equal) as usize as Word);
+            imre_set_add(set, Shared::as_ptr(&original) as Word);
+            imre_set_add(set, Shared::as_ptr(&equal) as Word);
             assert_eq!(Int(imre_set_len(set)).as_small(), Some(1));
             drop(equal);
             assert!(equal_weak.upgrade().is_none());
@@ -4403,9 +4368,9 @@ mod tests {
             for text in texts {
                 let key = StrOwner::new(Str::from(text));
                 keys_weak.push(StrOwner::downgrade(&key));
-                imre_set_add(pointer, StrOwner::as_ptr(&key) as usize as Word);
+                imre_set_add(pointer, StrOwner::as_ptr(&key) as Word);
                 let duplicate = StrOwner::new(Str::from(text));
-                imre_set_add(pointer, StrOwner::as_ptr(&duplicate) as usize as Word);
+                imre_set_add(pointer, StrOwner::as_ptr(&duplicate) as Word);
             }
             assert_eq!(Int(imre_set_len(pointer)).as_small(), Some(4));
             let iterator = imre_set_iter(pointer);

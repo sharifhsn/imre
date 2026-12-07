@@ -1,10 +1,10 @@
 //! Store sparse exceptions by occupied block, or one alternate scalar row and a bitmap.
-use crate::Word;
 mod ranked_writes;
 mod spaced_writes;
 mod word_writes;
 
 use super::{Error, Result};
+use crate::Word;
 use std::collections::HashMap;
 
 const BLOCK: usize = u64::BITS as usize;
@@ -317,8 +317,8 @@ impl Sparse {
     /// occupy adjacent scalar rows; every untouched slot shares the default.
     pub(super) fn span(&self, at: usize, len: usize, default: &[Word]) -> super::ReadSpan {
         let uniform = |count| super::ReadSpan {
-            start: at,
-            len: count,
+            start: at as Word,
+            len: count as Word,
             index_mask: 0,
             data: default.as_ptr(),
         };
@@ -348,9 +348,9 @@ impl Sparse {
                 // Equal neighboring payloads can share the first row of this borrowed span.
                 let repeated = count > 1 && words[..words.len() - width] == words[width..];
                 return super::ReadSpan {
-                    start: at,
-                    len: count,
-                    index_mask: if repeated { 0 } else { usize::MAX },
+                    start: at as Word,
+                    len: count as Word,
+                    index_mask: if repeated { 0 } else { Word::MAX },
                     data: words.as_ptr(),
                 };
             }
@@ -657,8 +657,8 @@ impl Binary {
             (self.row.as_slice(), bits.trailing_ones())
         };
         super::ReadSpan {
-            start: at,
-            len: (count as usize).min(BLOCK - offset).min(len - at),
+            start: at as Word,
+            len: (count as usize).min(BLOCK - offset).min(len - at) as Word,
             index_mask: 0,
             data: row.as_ptr(),
         }
@@ -847,25 +847,27 @@ mod page_tests {
 
     /// Cross-check the entire span partition, including arbitrarily long gaps,
     /// without allocating or visiting one element per logical default row.
-    fn check(rows: &Sparse, expected: &BTreeMap<usize, [usize; 2]>, len: usize) {
+    fn check(rows: &Sparse, expected: &BTreeMap<usize, [Word; 2]>, len: usize) {
         let default = [0, 0];
         let mut at = 0;
         while at < len {
             let span = rows.span(at, len, &default);
-            assert_eq!(span.start, at);
-            assert!((1..=len - at).contains(&span.len));
-            let end = at + span.len;
+            let span_len = crate::usize_of(span.len);
+            assert_eq!(crate::usize_of(span.start), at);
+            assert!((1..=len - at).contains(&span_len));
+            let end = at + span_len;
             if span.data == default.as_ptr() {
                 assert_eq!(span.index_mask, 0);
                 assert!(expected.range(at..end).next().is_none());
             } else {
-                assert!(span.index_mask == 0 || span.index_mask == usize::MAX);
+                assert!(span.index_mask == 0 || span.index_mask == Word::MAX);
                 for i in at..end {
                     // SAFETY: the span borrows one edited payload or a contiguous
                     // run of edits. Each row has two initialized words.
                     let payload = unsafe {
                         std::slice::from_raw_parts(
-                            span.data.add(((i - at) & span.index_mask) * 2),
+                            (span.data as *const Word)
+                                .add(((i - at) & crate::usize_of(span.index_mask)) * 2),
                             2,
                         )
                     };
@@ -886,8 +888,8 @@ mod page_tests {
 
     #[test]
     fn modular_promotion_uses_distinct_payload_bytes() {
-        let row = [1usize; 4];
-        let base = [0usize; 4];
+        let row = [1 as Word; 4];
+        let base = [0 as Word; 4];
         let words = 256;
         let required = (words * size_of::<u64>()).div_ceil(std::mem::size_of_val(&row));
         let n = words * BLOCK;
@@ -920,7 +922,7 @@ mod page_tests {
         assert_eq!((run.len, run.index_mask), (4, 0));
         assert!(sparse.put(62, &[1, 3]).is_ok());
         let run = sparse.span(60, 128, &default);
-        assert_eq!((run.len, run.index_mask), (4, usize::MAX));
+        assert_eq!((run.len, run.index_mask), (4, Word::MAX));
     }
 
     #[test]
@@ -1057,7 +1059,7 @@ mod page_tests {
         let mut expected = BTreeMap::new();
         let far = usize::MAX - 8191;
         for at in [far, 8191, 0, 4097, 63, 65, 4096, 64, 4095, far + 63] {
-            let row = [at, !at];
+            let row = [at as Word, !at as Word];
             assert!(sparse.put(at, &row).is_ok());
             expected.insert(at, row);
         }
@@ -1076,7 +1078,7 @@ mod page_tests {
         let pages = Pages::ORDERED_LIMIT + 1;
         for i in (0..pages).rev() {
             let at = i * BLOCK * BLOCK + i % BLOCK;
-            let row = [i, !i];
+            let row = [i as Word, !i as Word];
             assert!(sparse.put(at, &row).is_ok());
             expected.insert(at, row);
         }

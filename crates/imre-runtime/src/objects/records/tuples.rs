@@ -16,11 +16,10 @@ pub unsafe extern "C" fn imre_str_tuple_contains(
 ) -> bool {
     // SAFETY: the static element type guarantees a live string pointer in every field.
     unsafe {
-        let fields =
-            std::slice::from_raw_parts(tuple.cast::<*const crate::Str>(), descriptor(tuple).length);
+        let fields = std::slice::from_raw_parts(tuple, descriptor(tuple).len());
         fields
             .iter()
-            .any(|&field| (*field).as_str() == (*needle).as_str())
+            .any(|&field| (*(field as *const crate::Str)).as_str() == (*needle).as_str())
     }
 }
 
@@ -146,13 +145,13 @@ impl TupleBuilder {
     }
 
     fn len(&self) -> usize {
-        self.metadata.as_ref().unwrap().descriptor.length
+        self.metadata.as_ref().unwrap().descriptor.len()
     }
 
     fn push(&mut self, item: OwnedWord) {
         let i = self.len();
         let meta = Rc::get_mut(self.metadata.as_mut().unwrap()).unwrap();
-        assert!(i < (self.allocation.size() - size_of::<Header>()) / size_of::<usize>());
+        assert!(i < (self.allocation.size() - size_of::<Header>()) / size_of::<Word>());
         meta.kinds.push(item.kind.raw());
         // SAFETY: the reserved, aligned slot at i is private and uninitialized.
         unsafe {
@@ -173,10 +172,7 @@ impl TupleBuilder {
                 references: Cell::new(1),
                 descriptor: Cell::new(descriptor),
             });
-            OwnedWord::from_owned(
-                crate::to_word(self.base.as_ptr().add(1) as usize),
-                WordKind::new(6),
-            )
+            OwnedWord::from_owned(self.base.as_ptr().add(1) as Word, WordKind::new(6))
         }
     }
 }
@@ -190,7 +186,7 @@ impl Drop for TupleBuilder {
                 release_fields::<false>(
                     self.base.as_ptr().add(1).cast(),
                     &meta.descriptor,
-                    0..meta.descriptor.length,
+                    0..meta.descriptor.len(),
                 );
                 dealloc(self.base.as_ptr().cast(), self.allocation);
             }
@@ -203,7 +199,7 @@ impl Drop for TupleBuilder {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_tuple_len(tuple: *const Word) -> Word {
     // SAFETY: no tuple mutation or destruction can overlap the length read.
-    Int::from_usize(unsafe { descriptor(tuple) }.length).into_raw()
+    Int::from_usize(unsafe { descriptor(tuple) }.len()).into_raw()
 }
 
 /// Borrow the flat tagged words of a homogeneous native tuple-compatible record.
@@ -213,7 +209,7 @@ pub unsafe extern "C" fn imre_tuple_len(tuple: *const Word) -> Word {
 /// is a canonical integer and whose descriptor length matches the initialized payload.
 unsafe fn int_tuple_fields<'a>(tuple: *const Word) -> &'a [Int] {
     // SAFETY: integer record fields have the same transparent word layout as Int.
-    unsafe { std::slice::from_raw_parts(tuple.cast::<Int>(), descriptor(tuple).length) }
+    unsafe { std::slice::from_raw_parts(tuple.cast::<Int>(), descriptor(tuple).len()) }
 }
 
 /// Find the left insertion point in a native integer tuple-compatible record.
@@ -225,7 +221,7 @@ pub unsafe extern "C" fn imre_tuple_bisect_left(tuple: *const Word, needle: Word
     // SAFETY: exact integer comparison neither invokes user code nor mutates the rooted tuple.
     let index =
         unsafe { crate::bisect_ints::<true>(int_tuple_fields(tuple), &Int::borrow(needle)) };
-    crate::to_word((index << 1) | 1)
+    ((index as Word) << 1) | 1
 }
 
 /// Find the right insertion point in a native integer tuple-compatible record.
@@ -237,7 +233,7 @@ pub unsafe extern "C" fn imre_tuple_bisect_right(tuple: *const Word, needle: Wor
     // SAFETY: exact integer comparison neither invokes user code nor mutates the rooted tuple.
     let index =
         unsafe { crate::bisect_ints::<false>(int_tuple_fields(tuple), &Int::borrow(needle)) };
-    crate::to_word((index << 1) | 1)
+    ((index as Word) << 1) | 1
 }
 
 unsafe fn tuple_bisect_bounds<const LEFT: bool>(
@@ -309,7 +305,7 @@ pub unsafe extern "C" fn imre_tuple_get(tuple: *const Word, index: Word) -> Word
             )
             .returning(0);
         };
-        let Ok(i) = crate::index(i, desc.length) else {
+        let Ok(i) = crate::index(i, desc.len()) else {
             return Error::new(Kind::IndexError, "tuple index out of range").returning(0);
         };
         let kind = WordKind::new(*desc.kinds.add(i));
@@ -362,7 +358,7 @@ mod tests {
                     imre_tuple_buffer_push(
                         crate::ObjectOwner::as_ptr(&buffer),
                         3,
-                        crate::StrOwner::as_ptr(&text) as usize
+                        crate::StrOwner::as_ptr(&text) as Word
                     ),
                     1
                 );
@@ -380,8 +376,7 @@ mod tests {
         for _ in 0..96 {
             let mut child = TupleBuilder::new(1).ok().unwrap();
             // SAFETY: the shared string roots this exact representation.
-            child
-                .push(unsafe { WordKind::new(3).acquire(crate::StrOwner::as_ptr(&text) as usize) });
+            child.push(unsafe { WordKind::new(3).acquire(crate::StrOwner::as_ptr(&text) as Word) });
             outer.push(child.finish());
         }
         let tuple = outer.finish();

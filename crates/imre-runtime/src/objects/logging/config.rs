@@ -210,11 +210,8 @@ fn level(value: &Value) -> Result<Int> {
 fn logger_level(name: &str, level: Option<Int>) -> Rc<super::Logger> {
     let key = Str::from(name);
     // SAFETY: the string is live through lookup and each result transfers an owner.
-    let handle = unsafe {
-        crate::ObjectOwner::from_raw(super::imre_log_get(crate::to_word(
-            &key as *const Str as usize,
-        )))
-    };
+    let handle =
+        unsafe { crate::ObjectOwner::from_raw(super::imre_log_get(&key as *const Str as Word)) };
     // SAFETY: lookup returned an owned native logger handle.
     let logger = unsafe { state(crate::ObjectOwner::as_ptr(&handle)) };
     if let Some(level) = level {

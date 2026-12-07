@@ -180,10 +180,10 @@ impl TimeoutError {
                 Deadline::Float(seconds) => seconds.to_bits() as Word,
             },
             2 | 4 => self.stdout.as_ref().map_or(0, |value| {
-                crate::BytesOwner::into_raw(value.clone()) as usize as Word
+                crate::BytesOwner::into_raw(value.clone()) as Word
             }),
             3 => self.stderr.as_ref().map_or(0, |value| {
-                crate::BytesOwner::into_raw(value.clone()) as usize as Word
+                crate::BytesOwner::into_raw(value.clone()) as Word
             }),
             _ => fail("SystemError", "invalid timeout exception field"),
         }
@@ -220,7 +220,7 @@ fn returncode(status: ExitStatus) -> i32 {
 
 fn exit_word(returncode: i32) -> Word {
     // Every signed 32-bit exit code fits the signed 63-bit small representation.
-    ((i64::from(returncode) as Word) << 1) | 1
+    ((returncode as Word) << 1) | 1
 }
 
 fn cstring(bytes: &[u8]) -> Result<CString> {
@@ -1280,7 +1280,7 @@ unsafe fn environment_snapshot(
         if unsafe {
             imre_dict_contains(
                 crate::ObjectOwner::as_ptr(&result),
-                crate::to_word(StrOwner::as_ptr(&key) as usize),
+                StrOwner::as_ptr(&key) as Word,
             )
         } == 0
         {
@@ -1290,8 +1290,8 @@ unsafe fn environment_snapshot(
             unsafe {
                 super::mappings::dict_set(
                     crate::ObjectOwner::as_ptr(&result),
-                    crate::to_word(StrOwner::as_ptr(&key) as usize),
-                    crate::to_word(StrOwner::as_ptr(&value) as usize),
+                    StrOwner::as_ptr(&key) as Word,
+                    StrOwner::as_ptr(&value) as Word,
                 )?;
             }
         }
@@ -1322,8 +1322,8 @@ pub extern "C" fn imre_environb_copy() -> *const Object {
         let result = unsafe {
             super::mappings::dict_set(
                 crate::ObjectOwner::as_ptr(&dict),
-                crate::to_word(crate::BytesOwner::as_ptr(&key) as usize),
-                crate::to_word(crate::BytesOwner::as_ptr(&value) as usize),
+                crate::BytesOwner::as_ptr(&key) as Word,
+                crate::BytesOwner::as_ptr(&value) as Word,
             )
         };
         if let Err(error) = result {
@@ -1355,7 +1355,7 @@ unsafe fn prepare_process(
     let config = popen::LaunchConfig::basic(args.cast(), 5, cwd, env, 0, 0);
     // SAFETY: the legacy arguments have their original word representations.
     let (launch, cwd, _) = unsafe {
-        let cmd = WordKind::new(5).acquire(crate::to_word(args as usize));
+        let cmd = WordKind::new(5).acquire(args as Word);
         validate_command_shape(&cmd, &config)?;
         prepare_command(&cmd, &config, None, None, || Ok(ChildAttributes::default()))?
     };
@@ -1461,8 +1461,8 @@ unsafe fn prepare_command(
 fn completed_stream(data: Vec<u8>, kind: WordKind) -> Result<OwnedWord> {
     let word = match kind.raw() {
         0 => 0,
-        3 => StrOwner::into_raw(StrOwner::new(decode_utf8_text(data)?)) as usize as Word,
-        8 => crate::BytesOwner::into_raw(crate::BytesOwner::new(data)) as usize as Word,
+        3 => StrOwner::into_raw(StrOwner::new(decode_utf8_text(data)?)) as Word,
+        8 => crate::BytesOwner::into_raw(crate::BytesOwner::new(data)) as Word,
         _ => fail("SystemError", "invalid process output field kind"),
     };
     // SAFETY: each arm transfers its correctly typed owned allocation, or None.
@@ -1602,7 +1602,7 @@ mod tests {
             unsafe {
                 imre_seq_append(
                     crate::ObjectOwner::as_ptr(&result),
-                    crate::to_word(StrOwner::as_ptr(&value) as usize),
+                    StrOwner::as_ptr(&value) as Word,
                     3,
                 )
             };
@@ -1620,8 +1620,8 @@ mod tests {
             unsafe {
                 crate::objects::mappings::imre_dict_set(
                     crate::ObjectOwner::as_ptr(&result),
-                    crate::to_word(StrOwner::as_ptr(&key) as usize),
-                    crate::to_word(StrOwner::as_ptr(&value) as usize),
+                    StrOwner::as_ptr(&key) as Word,
+                    StrOwner::as_ptr(&value) as Word,
                 );
             }
         }
@@ -1761,7 +1761,7 @@ mod tests {
     ) -> std::result::Result<Completed, crate::ObjectOwner> {
         const KINDS: [u32; 4] = [5, 2, 3, 3];
         let descriptor = Box::new(RecordDescriptor {
-            length: KINDS.len(),
+            length: KINDS.len() as Word,
             kinds: KINDS.as_ptr(),
             semantics: std::ptr::null(),
         });
@@ -1776,7 +1776,7 @@ mod tests {
         );
         let deadline = timeout
             .as_ref()
-            .map_or(0, |value| crate::to_word(std::ptr::from_ref(value).addr()));
+            .map_or(0, |value| std::ptr::from_ref(value) as Word);
         // SAFETY: the inputs remain rooted and the descriptor is retained with
         // every returned record; pending errors transfer into an independent Rc.
         unsafe {
@@ -1898,7 +1898,7 @@ mod tests {
             let addition = StrOwner::new(Str::new("mutated"));
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&args),
-                crate::to_word(StrOwner::as_ptr(&addition) as usize),
+                StrOwner::as_ptr(&addition) as Word,
                 3,
             );
         }
@@ -1982,7 +1982,7 @@ mod tests {
             );
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&args),
-                crate::to_word(StrOwner::as_ptr(&addition) as usize),
+                StrOwner::as_ptr(&addition) as Word,
                 3,
             );
             imre_subprocess_check(result.payload);
@@ -2031,7 +2031,7 @@ mod tests {
             let addition = StrOwner::new(Str::new("newest"));
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&args),
-                crate::to_word(StrOwner::as_ptr(&addition) as usize),
+                StrOwner::as_ptr(&addition) as Word,
                 3,
             );
         }
@@ -2395,8 +2395,8 @@ mod tests {
         unsafe {
             crate::objects::mappings::imre_dict_set(
                 crate::ObjectOwner::as_ptr(&copy),
-                crate::to_word(StrOwner::as_ptr(&key) as usize),
-                crate::to_word(StrOwner::as_ptr(&value) as usize),
+                StrOwner::as_ptr(&key) as Word,
+                StrOwner::as_ptr(&value) as Word,
             )
         };
         // A boolean-only assertion avoids printing any inherited environment value.

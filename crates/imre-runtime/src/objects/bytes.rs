@@ -1,5 +1,5 @@
 //! Immutable byte values with exact ownership, Python repr, and strict UTF-8.
-use crate::Word;
+use crate::{Word, usize_of};
 
 mod output_window;
 
@@ -193,6 +193,7 @@ pub unsafe extern "C" fn imre_byte_output_reserve_range(
     step: Word,
     per_iteration: Word,
 ) {
+    let per_iteration = usize_of(per_iteration);
     if output.is_null() {
         return;
     }
@@ -200,9 +201,7 @@ pub unsafe extern "C" fn imre_byte_output_reserve_range(
     let Some(trips) = (unsafe { crate::small_range_trips(start, stop, step) }) else {
         return;
     };
-    let capacity = trips
-        .saturating_mul(crate::word_to_usize(per_iteration))
-        .min(256);
+    let capacity = trips.saturating_mul(per_iteration).min(256);
     // SAFETY: the private output is rooted and no storage borrow escapes.
     unsafe {
         super::object(output).0.with_mut(|storage| {
@@ -432,7 +431,7 @@ pub unsafe extern "C" fn imre_int_to_bytes(
 pub(super) fn native_size(value: &Int) -> Result<isize> {
     value
         .as_small()
-        .map(|value| value as isize)
+        .and_then(|value| isize::try_from(value).ok())
         .or_else(|| value.big().to_isize())
         .ok_or_else(|| {
             Error::new(
@@ -500,8 +499,9 @@ pub(super) fn copied_bytes(data: &[u8]) -> crate::BytesOwner {
 /// `data` points to `length` initialized bytes for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_bytes_literal(data: *const u8, length: Word) -> *const Bytes {
+    let length = usize_of(length);
     // SAFETY: the compiler passes a live constant byte array, including for length zero.
-    let data = unsafe { std::slice::from_raw_parts(data, crate::word_to_usize(length)) };
+    let data = unsafe { std::slice::from_raw_parts(data, length) };
     crate::BytesOwner::into_raw(copied_bytes(data))
 }
 
@@ -728,10 +728,9 @@ pub unsafe extern "C" fn imre_bytes_get(value: *const Bytes, at: Word) -> Word {
     // negative tagged index could fit an exceptionally large bytes allocation.
     if at & 1 != 0
         && (at as i64) >= 0
-        && let Ok(index) = usize::try_from(at >> 1)
-        && let Some(&byte) = value.get(index)
+        && let Some(&byte) = value.get(usize_of(at >> 1))
     {
-        return crate::to_word((usize::from(byte) << 1) | 1);
+        return (Word::from(byte) << 1) | 1;
     }
     // SAFETY: the caller roots the exact canonical integer and bytes value.
     unsafe { bytes_get_slow(value, at) }
@@ -743,11 +742,10 @@ pub unsafe extern "C" fn imre_bytes_get(value: *const Bytes, at: Word) -> Word {
 /// tagged byte, or zero with the same IndexError as ordinary bytes indexing.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_bytes_get_index(value: *const Bytes, at: Word) -> Word {
+    let at = usize_of(at);
     // SAFETY: the immutable bytes allocation remains rooted throughout the read.
-    if let Ok(index) = usize::try_from(at)
-        && let Some(&byte) = unsafe { &*value }.get(index)
-    {
-        crate::to_word((usize::from(byte) << 1) | 1)
+    if let Some(&byte) = unsafe { &*value }.get(at) {
+        (Word::from(byte) << 1) | 1
     } else {
         bytes_index_error(at)
     }
@@ -756,8 +754,8 @@ pub unsafe extern "C" fn imre_bytes_get_index(value: *const Bytes, at: Word) -> 
 /// Preserves index-sized conversion errors without expanding the checked load.
 #[cold]
 #[inline(never)]
-fn bytes_index_error(at: Word) -> Word {
-    let message = if at > isize::MAX as Word {
+fn bytes_index_error(at: usize) -> Word {
+    let message = if at > isize::MAX as usize {
         "cannot fit 'int' into an index-sized integer"
     } else {
         "index out of range"
@@ -979,7 +977,7 @@ pub unsafe extern "C" fn imre_str_encode(value: *const Str) -> *const Bytes {
     // SAFETY: the input is rooted and its encoded bytes remain readable for the copy.
     let value = unsafe { &*value };
     // SAFETY: the UTF-8 byte slice satisfies the literal helper's initialized range.
-    unsafe { imre_bytes_literal(value.as_ptr(), crate::to_word(value.len())) }
+    unsafe { imre_bytes_literal(value.as_ptr(), value.len() as Word) }
 }
 
 /// Retain an immutable copy of a borrowed input buffer.
@@ -1097,7 +1095,7 @@ pub unsafe extern "C" fn imre_bytes_decode(value: *const Bytes) -> *const Str {
         // SAFETY: this caller still roots the exact byte object passed to the failing decode.
         .map_err(|error| {
             // SAFETY: this exact bytes input remains rooted; acquire takes an owner for the error.
-            decode_owned_error(unsafe { crate::acquire_bytes(value as usize) }, error)
+            decode_owned_error(unsafe { crate::acquire_bytes(value as Word) }, error)
         });
     finish(result, std::ptr::null())
 }
@@ -1131,7 +1129,7 @@ pub unsafe extern "C" fn imre_bytes_decode_splitlines(value: *const Bytes) -> *c
     let bytes = unsafe { &*value };
     let result = std::str::from_utf8(bytes)
         // SAFETY: this caller still roots the exact byte object passed to the failing decode.
-        .map_err(|error| decode_owned_error(unsafe { crate::acquire_bytes(value as usize) }, error))
+        .map_err(|error| decode_owned_error(unsafe { crate::acquire_bytes(value as Word) }, error))
         .and_then(|text| {
             super::split_lines(text, |range| super::text::try_owned_string(&text[range]))
         });
@@ -1151,7 +1149,7 @@ pub unsafe extern "C" fn imre_bytes_validate_utf8(value: *const Bytes) -> *const
     let bytes = unsafe { &*value };
     if let Err(error) = std::str::from_utf8(bytes) {
         // SAFETY: the validator's caller roots this exact immutable byte owner.
-        return decode_owned_error(unsafe { crate::acquire_bytes(value as usize) }, error)
+        return decode_owned_error(unsafe { crate::acquire_bytes(value as Word) }, error)
             .returning(std::ptr::null());
     }
     // SAFETY: the rooted exact crate::BytesOwner allocation provides the returned owner.
@@ -1180,7 +1178,7 @@ impl BytesIterator {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_bytes_iter(value: *const Bytes) -> *const Object {
     // SAFETY: the rooted source acquires an independent owner for the cursor.
-    let owner = unsafe { crate::acquire_bytes(value as usize) };
+    let owner = unsafe { crate::acquire_bytes(value as Word) };
     crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
         Storage::BytesIterator(BytesIterator { owner, position: 0 }),
     ))))

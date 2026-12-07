@@ -88,7 +88,7 @@ pub unsafe extern "C" fn imre_context_new(callback: Callback, frame: *const Word
     // SAFETY: the fiber keeps one independent frame owner until its body completes.
     unsafe { imre_record_retain(frame) };
     // SAFETY: the preceding retain transferred one native record owner.
-    let frame = unsafe { OwnedWord::from_owned(crate::to_word(frame as usize), WordKind::new(6)) };
+    let frame = unsafe { OwnedWord::from_owned(frame as Word, WordKind::new(6)) };
     let fiber = Coroutine::new(move |yielder, _| {
         CURRENT.set(yielder);
         // SAFETY: the frame roots this thunk's exact parameters.
@@ -173,7 +173,7 @@ pub unsafe extern "C" fn imre_context_exit(handle: *const Object) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_context_throw(handle: *const Object, error: *const Object) -> u32 {
     // SAFETY: acquire the injected exception independently of the caller's handler.
-    let error = unsafe { crate::ObjectOwner::acquire_word(crate::to_word(error as usize)) };
+    let error = unsafe { crate::ObjectOwner::acquire_word(error as Word) };
     // SAFETY: the caller roots the exact manager handle through this operation.
     let manager = unsafe { manager(handle) };
     u32::from(exit(&manager, Some(error)))

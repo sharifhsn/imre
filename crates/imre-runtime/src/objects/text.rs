@@ -636,9 +636,7 @@ pub(super) fn push_part(parts: &mut Words, source: &StrOwner, value: &str) {
     } else {
         owned_string(value)
     };
-    parts
-        .values
-        .push(crate::to_word(StrOwner::into_raw(value) as usize));
+    parts.values.push(StrOwner::into_raw(value) as Word);
 }
 
 /// Whitespace runs count as one split; a zero limit only strips the starting end.
@@ -822,9 +820,7 @@ fn shell_words(source: &str, comments: bool, posix: bool) -> Result<Words> {
                     word.push(c);
                     parts
                         .values
-                        .push(crate::to_word(crate::word_to_usize(crate::to_word(
-                            StrOwner::into_raw(StrOwner::new(std::mem::take(&mut word))) as usize,
-                        ))));
+                        .push(StrOwner::into_raw(StrOwner::new(std::mem::take(&mut word))) as Word);
                     started = false;
                 }
             }
@@ -856,9 +852,7 @@ fn shell_words(source: &str, comments: bool, posix: bool) -> Result<Words> {
                 if posix && started {
                     parts
                         .values
-                        .push(crate::to_word(crate::word_to_usize(crate::to_word(
-                            StrOwner::into_raw(StrOwner::new(std::mem::take(&mut word))) as usize,
-                        ))));
+                        .push(StrOwner::into_raw(StrOwner::new(std::mem::take(&mut word))) as Word);
                     started = false;
                 }
             }
@@ -866,9 +860,7 @@ fn shell_words(source: &str, comments: bool, posix: bool) -> Result<Words> {
                 if started {
                     parts
                         .values
-                        .push(crate::to_word(crate::word_to_usize(crate::to_word(
-                            StrOwner::into_raw(StrOwner::new(std::mem::take(&mut word))) as usize,
-                        ))));
+                        .push(StrOwner::into_raw(StrOwner::new(std::mem::take(&mut word))) as Word);
                     started = false;
                 }
             }
@@ -882,9 +874,9 @@ fn shell_words(source: &str, comments: bool, posix: bool) -> Result<Words> {
         return Err(Error::new(Kind::ValueError, "No closing quotation"));
     }
     if started {
-        parts.values.push(crate::to_word(
-            StrOwner::into_raw(StrOwner::new(word)) as usize
-        ));
+        parts
+            .values
+            .push(StrOwner::into_raw(StrOwner::new(word)) as Word);
     }
     Ok(parts)
 }

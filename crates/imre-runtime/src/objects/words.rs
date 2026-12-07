@@ -4,9 +4,8 @@
 //! per record field. Only temporary owners carry their own kind. Bit 256 marks
 //! a nullable value; optional booleans use 0=None, 1=False, and 2=True.
 //! Bare float words hold all binary64 bits; nullable floats instead own an Rc<f64>.
-use crate::Word;
 
-use crate::StrOwner;
+use crate::{StrOwner, Word};
 use smallvec::SmallVec;
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
@@ -70,7 +69,7 @@ impl WordKind {
     pub(super) unsafe fn read_record_field(self, field: *const Word) -> Word {
         if self.is_pointer_field() {
             // SAFETY: this exact descriptor denotes a pointer-typed field.
-            unsafe { field.cast::<*const ()>().read() as usize as Word }
+            unsafe { field.cast::<*const ()>().read() as Word }
         } else if self.0 == 7 {
             // SAFETY: nonnullable float fields use LLVM double storage.
             unsafe { field.cast::<f64>().read().to_bits() as Word }
@@ -253,9 +252,9 @@ impl Words {
         let mut words = Self::new(3);
         words.header = u32::MAX;
         words.kind = WordKind::DEFERRED;
-        words.values.push(crate::to_word(
-            allocator_api2::boxed::Box::into_raw(owner) as usize
-        ));
+        words
+            .values
+            .push(allocator_api2::boxed::Box::into_raw(owner) as Word);
         Ok(words)
     }
 
@@ -272,9 +271,7 @@ impl Words {
     fn with_rows(rows: RowOwner) -> Self {
         let mut words = Self::new(6);
         words.kind = WordKind::STRUCT_ROWS;
-        words
-            .values
-            .push(crate::to_word(RowOwner::into_raw(rows) as usize));
+        words.values.push(RowOwner::into_raw(rows) as Word);
         words.update_header();
         words
     }
@@ -520,10 +517,10 @@ impl Words {
     pub(super) unsafe fn contains_string(&self, needle: &Str) -> bool {
         debug_assert_eq!(self.kind.raw(), 3);
         // SAFETY: the list independently roots every exact string being compared.
-        let text = |word: usize| unsafe { &*(word as *const Str) };
+        let text = |word: Word| unsafe { &*(word as *const Str) };
         let scan = || {
             self.values.iter().position(|&word| {
-                let item = text(crate::word_to_usize(word));
+                let item = text(word);
                 std::ptr::eq(item, needle) || item == needle
             })
         };
@@ -541,15 +538,15 @@ impl Words {
             return scan().is_some();
         }
         self.values
-            .binary_search_by(|&word| text(crate::word_to_usize(word)).cmp(needle))
+            .binary_search_by(|&word| text(word).cmp(needle))
             .is_ok()
     }
 }
 
 #[repr(C)]
 pub struct SequenceLayout {
-    header: usize,
-    inline_words: usize,
+    header: Word,
+    inline_words: Word,
 }
 
 /// Acknowledge the launcher before user code runs. Only programs that access
@@ -581,8 +578,8 @@ fn sequence_layout() -> SequenceLayout {
     };
     let base = std::ptr::from_ref(&*storage).addr();
     SequenceLayout {
-        header: std::ptr::from_ref(&words.header).addr() - base,
-        inline_words: words.values.as_ptr().addr() - base,
+        header: (std::ptr::from_ref(&words.header).addr() - base) as Word,
+        inline_words: (words.values.as_ptr().addr() - base) as Word,
     }
 }
 
@@ -620,8 +617,8 @@ mod tests {
     fn repeated_nullable_words_keep_each_alias_alive() {
         let owner = StrOwner::new(Str::const_new("alias"));
         let mut source = Words::new(NULLABLE | 3);
-        let first = crate::to_word(StrOwner::into_raw(owner.clone()) as usize);
-        let second = crate::to_word(StrOwner::into_raw(owner.clone()) as usize);
+        let first = StrOwner::into_raw(owner.clone()) as Word;
+        let second = StrOwner::into_raw(owner.clone()) as Word;
         source.values.extend_from_slice(&[first, 0, second]);
 
         let Ok(result) = source.repeated(3) else {
@@ -660,7 +657,7 @@ mod tests {
         unsafe {
             let child = crate::ObjectOwner::from_raw(imre_seq_new(1));
             let weak = crate::ObjectOwner::downgrade(&child);
-            let word = crate::ObjectOwner::as_ptr(&child) as usize;
+            let word = crate::ObjectOwner::as_ptr(&child) as Word;
             let sequence = crate::ObjectOwner::from_raw(imre_seq_new(5));
             let alias = crate::ObjectOwner::clone(&sequence);
             let layout = sequence_layout();
@@ -747,7 +744,7 @@ mod tests {
         unsafe {
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&input),
-                StrOwner::as_ptr(&held) as usize,
+                StrOwner::as_ptr(&held) as Word,
                 3,
             );
             let diff = crate::ObjectOwner::from_raw(imre_ndiff_deferred(
@@ -783,15 +780,15 @@ mod tests {
             let value = f64::from_bits(bits);
             // SAFETY: bare descriptors accept all f64 bits and read double fields.
             unsafe {
-                let owner = bare.acquire(bits as usize);
-                assert_eq!(owner.word, bits as usize);
+                let owner = bare.acquire(bits as Word);
+                assert_eq!(owner.word, bits as Word);
                 assert_eq!(
                     bare.read_record_field(std::ptr::from_ref(&value).cast()),
-                    bits as usize
+                    bits as Word
                 );
             }
             let boxed = Rc::new(value);
-            let word = Rc::as_ptr(&boxed) as usize;
+            let word = Rc::as_ptr(&boxed) as Word;
             // SAFETY: boxed roots this exact optional-float allocation.
             let owner = unsafe { nullable.acquire(word) };
             assert_eq!(Rc::strong_count(&boxed), 2);

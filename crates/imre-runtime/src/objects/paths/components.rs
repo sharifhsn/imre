@@ -177,9 +177,7 @@ pub unsafe extern "C" fn imre_path_suffixes(path: *const Object) -> *const Objec
             while let Some(start) = dots.next() {
                 let end = dots.peek().copied().unwrap_or(name.len());
                 let suffix = try_owned_string(&name[start..end])?;
-                suffixes
-                    .values
-                    .push(crate::to_word(StrOwner::into_raw(suffix) as usize));
+                suffixes.values.push(StrOwner::into_raw(suffix) as Word);
             }
             crate::ObjectOwner::try_new(Object(StorageCell::new(suffixes.into_storage())))
                 .map(crate::ObjectOwner::into_raw)

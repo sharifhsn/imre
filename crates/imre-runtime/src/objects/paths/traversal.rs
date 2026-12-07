@@ -1,5 +1,6 @@
 //! Lazy POSIX glob selectors. Directory snapshots own names and release the descriptor before yielding.
 
+use crate::Word;
 use regex_automata::meta::Regex;
 use std::ffi::OsString;
 use std::fs;
@@ -125,7 +126,7 @@ impl Glob {
     pub(super) fn new(
         root: Str,
         pattern: &str,
-        case: usize,
+        case: Word,
         follow: bool,
         recursive: bool,
     ) -> Result<Self> {

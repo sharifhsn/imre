@@ -669,9 +669,7 @@ pub unsafe extern "C" fn imre_path_match(
             if p.windows_path() {
                 let pattern = PurePath::new(
                     true,
-                    vec![crate::StrOwner::acquire_word(crate::to_word(
-                        pattern as usize,
-                    ))],
+                    vec![crate::StrOwner::acquire_word(pattern as crate::Word)],
                 )?;
                 receiver.matches(Spelling::of_pure(&pattern), case, full != 0)
             } else {

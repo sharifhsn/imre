@@ -70,10 +70,10 @@ impl Rows {
         self.layout
     }
 
-    fn direct_view(&self) -> Option<(*const Word, usize)> {
+    fn direct_view(&self) -> Option<(*const Word, Word)> {
         match &self.storage {
-            RowStorage::Packed(words) => Some((words.as_ptr(), usize::MAX)),
-            RowStorage::Periodic { words, mask } => Some((words.as_ptr(), *mask)),
+            RowStorage::Packed(words) => Some((words.as_ptr(), Word::MAX)),
+            RowStorage::Periodic { words, mask } => Some((words.as_ptr(), *mask as Word)),
             RowStorage::Repeated(base, edits) if edits.len() == 0 => {
                 Some((base.word as *const Word, 0))
             }
@@ -92,9 +92,10 @@ impl Rows {
         };
         debug_assert_eq!(order.len(), self.len);
         if edits.len() != 0 {
+            let width = self.layout.len();
             let mut out = Overrides::default();
             for (new, &old) in order.iter().enumerate() {
-                if let Some(row) = edits.get(old, self.layout.length) {
+                if let Some(row) = edits.get(old, width) {
                     out.put(new, row)?;
                 }
             }
@@ -109,7 +110,7 @@ impl Rows {
             unreachable!()
         };
         self.boxed.take();
-        let width = self.layout.length;
+        let width = self.layout.len();
         for i in 0..width {
             words.swap(a * width + i, b * width + i);
         }
@@ -117,7 +118,7 @@ impl Rows {
 
     pub(super) fn row(&self, at: usize) -> &[Word] {
         debug_assert!(at < self.len);
-        let width = self.layout.length;
+        let width = self.layout.len();
         match &self.storage {
             RowStorage::Packed(words) => &words[at * width..(at + 1) * width],
             RowStorage::Periodic { words, mask } => {
@@ -132,8 +133,9 @@ impl Rows {
 
     pub(super) fn owned_row(&self, at: usize) -> Result<OwnedWord> {
         debug_assert!(at < self.len);
+        let width = self.layout.len();
         if let RowStorage::Repeated(base, edits) = &self.storage
-            && edits.get(at, self.layout.length).is_none()
+            && edits.get(at, width).is_none()
         {
             return Ok(base.clone());
         }
@@ -143,11 +145,8 @@ impl Rows {
             if record.is_null() {
                 return Err(Error::allocation());
             }
-            record.copy_from_nonoverlapping(self.row(at).as_ptr(), self.layout.length);
-            Ok(OwnedWord::from_owned(
-                crate::to_word(record as usize),
-                WordKind::new(6),
-            ))
+            record.copy_from_nonoverlapping(self.row(at).as_ptr(), width);
+            Ok(OwnedWord::from_owned(record as Word, WordKind::new(6)))
         }
     }
 
@@ -185,7 +184,7 @@ impl Rows {
     /// Preserve the same representable size limit in both layouts, without
     /// reserving the hypothetical dense buffer just to repeat a single value.
     fn word_count(&self, len: usize) -> Result<usize> {
-        len.checked_mul(self.layout.length)
+        len.checked_mul(self.layout.len())
             .filter(|&words| words <= MAX_LIST_LEN)
             .ok_or_else(Error::allocation)
     }
@@ -197,7 +196,7 @@ impl Rows {
             words
                 .try_reserve_exact(target.saturating_sub(words.len()))
                 .map_err(|_| Error::allocation())?;
-            let current = self.len * self.layout.length;
+            let current = self.len * self.layout.len();
             words.truncate(current);
             if words.len() < current {
                 tile(words, current);
@@ -205,7 +204,7 @@ impl Rows {
             self.storage = RowStorage::Packed(std::mem::take(words));
         }
         if let RowStorage::Repeated(base, edits) = &self.storage {
-            let width = self.layout.length;
+            let width = self.layout.len();
             let mut words = Vec::new();
             words
                 .try_reserve_exact(target)
@@ -240,7 +239,7 @@ impl Rows {
         }
         if let RowStorage::Repeated(base, edits) = &self.storage {
             let mut result = self.with_default(base.clone(), self.len);
-            for (at, row) in edits.iter(self.layout.length) {
+            for (at, row) in edits.iter(self.layout.len()) {
                 result.set(at, row)?;
             }
             for row in rows {
@@ -259,7 +258,7 @@ impl Rows {
     }
 
     pub(super) fn append(&mut self, row: &[Word]) -> Result<()> {
-        debug_assert_eq!(row.len(), self.layout.length);
+        debug_assert_eq!(row.len(), self.layout.len());
         if let RowStorage::Packed(words) = &mut self.storage {
             // Vec checks the dense byte-size limit as part of this reservation.
             words
@@ -278,7 +277,7 @@ impl Rows {
         if at >= self.len {
             return Err(Error::index());
         }
-        let width = self.layout.length;
+        let width = self.layout.len();
         if let RowStorage::Packed(words) = &mut self.storage {
             words[at * width..(at + 1) * width].copy_from_slice(row);
         } else {
@@ -290,7 +289,7 @@ impl Rows {
 
     fn write_shared(&mut self, at: usize, len: usize, row: &[Word]) -> Result<()> {
         self.word_count(len)?;
-        let width = self.layout.length;
+        let width = self.layout.len();
         if let RowStorage::Periodic { words, mask } = &self.storage {
             let offset = (at & mask) * width;
             if words[offset..offset + width] != *row {
@@ -339,12 +338,13 @@ impl Rows {
             .ok_or_else(|| Error::new(super::Kind::IndexError, "pop from empty list"))?;
         let result = self.owned_row(last)?;
         self.len = last;
+        let width = self.layout.len();
         if let RowStorage::Packed(words) = &mut self.storage {
-            words.truncate(last * self.layout.length);
+            words.truncate(last * width);
         } else if last == 0 {
             self.storage = RowStorage::Packed(Vec::new());
         } else if let RowStorage::Repeated(_, edits) = &mut self.storage {
-            edits.remove(last, self.layout.length);
+            edits.remove(last, width);
         }
         self.boxed.take();
         Ok(result.into_word())
@@ -386,7 +386,7 @@ impl Rows {
             return false;
         }
         // SAFETY: the typed loop roots this record until its new owner is acquired.
-        let base = unsafe { WordKind::new(6).acquire(crate::to_word(row as usize)) };
+        let base = unsafe { WordKind::new(6).acquire(row as Word) };
         let mut replacement = self.with_default(base, self.len);
         let mut previous = at;
         for _ in 0..omitted {
@@ -409,6 +409,7 @@ impl Rows {
 
     pub(super) fn slice(&self, indices: SliceIndices) -> Result<Words> {
         let len = indices.len();
+        let width = self.layout.len();
         let mut out = Self::new(self.layout);
         if len != 0 {
             if let RowStorage::Repeated(base, edits) = &self.storage {
@@ -416,12 +417,12 @@ impl Rows {
                 // A sparse slice takes work proportional to the smaller side.
                 if len < edits.len() {
                     for (dest, source) in indices.enumerate() {
-                        if let Some(row) = edits.get(source, self.layout.length) {
+                        if let Some(row) = edits.get(source, width) {
                             out.set(dest, row)?;
                         }
                     }
                 } else {
-                    for (source, row) in edits.iter(self.layout.length) {
+                    for (source, row) in edits.iter(width) {
                         if let Some(dest) = indices.position_of(source) {
                             out.set(dest, row)?;
                         }
@@ -441,13 +442,14 @@ impl Rows {
     pub(super) fn repeat(&self, count: usize) -> Result<Words> {
         let len = self.len.checked_mul(count).ok_or_else(Error::allocation)?;
         let target = self.word_count(len)?;
+        let width = self.layout.len();
         let mut out = Self::new(self.layout);
         if len != 0 {
             if self.len == 1 {
                 out = self.with_default(self.owned_row(0)?, len);
             } else if let RowStorage::Repeated(base, edits) = &self.storage {
                 out = self.with_default(base.clone(), len);
-                for (at, row) in edits.iter(self.layout.length) {
+                for (at, row) in edits.iter(width) {
                     for copy in 0..count {
                         out.set(copy * self.len + at, row)?;
                     }
@@ -458,7 +460,7 @@ impl Rows {
                 tile(words, target);
                 out.len = len;
             } else if let RowStorage::Periodic { words: source, .. } = &self.storage {
-                let cycle = self.len * self.layout.length;
+                let cycle = self.len * width;
                 let words = out.writable(len)?;
                 words.extend_from_slice(&source[..source.len().min(cycle)]);
                 tile(words, cycle);
@@ -473,7 +475,7 @@ impl Rows {
     /// The source is an initialized, independently rooted payload of the exact layout.
     pub(super) unsafe fn payload<'a>(&self, ptr: *const Word) -> &'a [Word] {
         // SAFETY: the caller roots the entire exact scalar payload through its use.
-        unsafe { std::slice::from_raw_parts(ptr, self.layout.length) }
+        unsafe { std::slice::from_raw_parts(ptr, self.layout.len()) }
     }
 }
 
@@ -534,9 +536,9 @@ pub unsafe extern "C" fn imre_struct_cycle_prefix(
 /// Borrowed dictionary rows. Sparse indexed counts omit the flat tag array.
 #[repr(C)]
 pub struct BinaryRead {
-    rows: [*const Word; 2],
-    bits: *const u64,
-    words: usize,
+    rows: [Word; 2],
+    bits: Word,
+    words: Word,
 }
 
 /// Expose two rows and their tags if both occur before the last element.
@@ -562,14 +564,14 @@ pub unsafe extern "C" fn imre_struct_binary_prefix(
                 return -1;
             };
             let last = rows.len - 1;
-            let count = edits.len() - usize::from(edits.get(last, rows.layout.length).is_some());
+            let count = edits.len() - usize::from(edits.get(last, rows.layout.len()).is_some());
             if count == 0 || count == last {
                 return -1;
             }
             out.write(BinaryRead {
-                rows: [base.word as *const Word, binary.row.as_ptr()],
-                bits: binary.bits.as_ptr(),
-                words: binary.bits.len(),
+                rows: [base.word, binary.row.as_ptr() as Word],
+                bits: binary.bits.as_ptr() as Word,
+                words: binary.bits.len() as Word,
             });
             count as i64
         })
@@ -610,7 +612,7 @@ pub unsafe extern "C" fn imre_struct_sparse_indexed_count(
             let (periods, tail) = (visits / n, visits % n);
             let mut alternate = None;
             let mut hits = 0;
-            for (i, (at, row)) in edits.iter(rows.layout.length).enumerate() {
+            for (i, (at, row)) in edits.iter(rows.layout.len()).enumerate() {
                 if i.is_multiple_of(1024)
                     && crate::signals::TRIPPED.load(std::sync::atomic::Ordering::Relaxed)
                 {
@@ -635,8 +637,8 @@ pub unsafe extern "C" fn imre_struct_sparse_indexed_count(
                 return -1;
             };
             out.write(BinaryRead {
-                rows: [base.word as *const Word, alternate.as_ptr()],
-                bits: std::ptr::null(),
+                rows: [base.word, alternate.as_ptr() as Word],
+                bits: 0,
                 words: 0,
             });
             hits as i64
@@ -651,30 +653,29 @@ pub unsafe extern "C" fn imre_struct_sparse_indexed_count(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_struct_binary_ordered(
     view: *const BinaryRead,
-    mut at: Word,
+    at: Word,
     end: Word,
     mut sum: f64,
     default: f64,
     alternate: f64,
 ) -> f64 {
     // SAFETY: the query initialized this descriptor; the originating list owns its bitmap.
-    let bits = unsafe { std::slice::from_raw_parts((*view).bits, (*view).words) };
+    let bits = unsafe {
+        std::slice::from_raw_parts((*view).bits as *const u64, crate::usize_of((*view).words))
+    };
+    let (mut at, end) = (crate::usize_of(at), crate::usize_of(end));
     let terms = [default, alternate];
     let width = u64::BITS as usize;
     while at < end {
         // Appending default rows need not extend the bitmap.
-        let offset = at % crate::to_word(width);
-        let mut tags = bits
-            .get(crate::word_to_usize(at / crate::to_word(width)))
-            .copied()
-            .unwrap_or(0)
-            >> offset;
-        let count = (width - crate::word_to_usize(offset)).min(crate::word_to_usize(end - at));
+        let offset = at % width;
+        let mut tags = bits.get(at / width).copied().unwrap_or(0) >> offset;
+        let count = (width - offset).min(end - at);
         for _ in 0..count {
             sum += terms[(tags & 1) as usize];
             tags >>= 1;
         }
-        at += crate::to_word(count);
+        at += count;
     }
     sum
 }
@@ -739,7 +740,7 @@ pub unsafe extern "C" fn imre_struct_set_modular(
             let RowStorage::Repeated(base, edits) = &mut rows.storage else {
                 return 0;
             };
-            let base = base_row(base, rows.layout.length);
+            let base = base_row(base, rows.layout.len());
             let Some(binary) = edits.for_modular_writes(at, value, base, n, step, count) else {
                 return 0;
             };
@@ -794,7 +795,7 @@ pub unsafe extern "C" fn imre_struct_try_fill_empty(
             {
                 return false;
             }
-            let base = WordKind::new(6).acquire(crate::to_word(row as usize));
+            let base = WordKind::new(6).acquire(row as Word);
             *rows = rows.with_default(base, len);
             words.update_header();
             true
@@ -851,7 +852,7 @@ pub unsafe extern "C" fn imre_struct_read_view(
             let (data, mask) = rows
                 .and_then(Rows::direct_view)
                 .unwrap_or((std::ptr::null(), 0));
-            *index_mask = crate::to_word(mask);
+            *index_mask = mask;
             data
         })
     }
@@ -861,9 +862,9 @@ pub unsafe extern "C" fn imre_struct_read_view(
 /// within a span is masked before indexing its scalar payload.
 #[repr(C)]
 pub struct ReadSpan {
-    start: usize,
-    len: usize,
-    index_mask: usize,
+    start: Word,
+    len: Word,
+    index_mask: Word,
     data: *const Word,
 }
 
@@ -872,36 +873,35 @@ pub struct ReadSpan {
 /// bounds, and `out` points to the compiler's private four-word read cursor.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_struct_seek_span(list: *const Object, at: Word, out: *mut ReadSpan) {
+    let at = crate::usize_of(at);
     // SAFETY: all payload pointers borrow scalar words from this rooted list.
     unsafe {
         object(list).0.with(|s| {
             let seq = s.sequence_storage();
             let span = if let Some(rows) = seq.rows() {
                 match &rows.storage {
-                    RowStorage::Repeated(base, edits) => edits.span(
-                        crate::word_to_usize(at),
-                        rows.len,
-                        base_row(base, rows.layout.length),
-                    ),
+                    RowStorage::Repeated(base, edits) => {
+                        edits.span(at, rows.len, base_row(base, rows.layout.len()))
+                    }
                     RowStorage::Periodic { words, mask } => ReadSpan {
                         start: 0,
-                        len: rows.len,
-                        index_mask: *mask,
+                        len: rows.len as Word,
+                        index_mask: *mask as Word,
                         data: words.as_ptr(),
                     },
                     RowStorage::Packed(_) => ReadSpan {
-                        start: crate::word_to_usize(at),
-                        len: rows.len - crate::word_to_usize(at),
-                        index_mask: usize::MAX,
-                        data: rows.row(crate::word_to_usize(at)).as_ptr(),
+                        start: at as Word,
+                        len: (rows.len - at) as Word,
+                        index_mask: Word::MAX,
+                        data: rows.row(at).as_ptr(),
                     },
                 }
             } else {
                 ReadSpan {
-                    start: crate::word_to_usize(at),
+                    start: at as Word,
                     len: 1,
                     index_mask: 0,
-                    data: seq.values[crate::word_to_usize(at)] as *const Word,
+                    data: seq.values[at] as *const Word,
                 }
             };
             out.write(span);
@@ -914,14 +914,15 @@ pub unsafe extern "C" fn imre_struct_seek_span(list: *const Object, at: Word, ou
 /// caller copies the payload before any mutation or release of the list.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_struct_row(list: *const Object, at: Word) -> *const Word {
+    let at = crate::usize_of(at);
     // SAFETY: the borrow ends before the caller's immediate nonreentrant read.
     unsafe {
         object(list).0.with(|s| {
             let words = s.sequence_storage();
             if let Some(rows) = words.rows() {
-                rows.row(crate::word_to_usize(at)).as_ptr()
+                rows.row(at).as_ptr()
             } else {
-                words.values[crate::word_to_usize(at)] as *const Word
+                words.values[at] as *const Word
             }
         })
     }
@@ -981,7 +982,7 @@ impl Rows {
         if !std::ptr::eq(self.layout, other.layout) || self.len != other.len {
             return false;
         }
-        let width = self.layout.length;
+        let width = self.layout.len();
         match (&self.storage, &other.storage) {
             (RowStorage::Periodic { mask: a, .. }, RowStorage::Periodic { mask: b, .. }) => {
                 (0..self.len.min((a | b) + 1)).all(|i| self.equal_row(self.row(i), other.row(i)))
@@ -1019,7 +1020,7 @@ impl Rows {
     }
 
     fn contains(&self, needle: &[Word]) -> bool {
-        let width = self.layout.length;
+        let width = self.layout.len();
         match &self.storage {
             RowStorage::Periodic { words, .. } => words
                 .chunks_exact(width)
@@ -1147,7 +1148,7 @@ mod tests {
                     1,
                     1,
                     0,
-                    crate::ObjectOwner::as_ptr(&rows) as usize as Word,
+                    crate::ObjectOwner::as_ptr(&rows) as Word,
                     &list,
                 );
                 assert!(result.is_null());
@@ -1188,7 +1189,7 @@ mod tests {
             );
             crate::ObjectOwner::from_raw(itertools::imre_islice(
                 4,
-                ptr as usize as Word,
+                ptr as Word,
                 0,
                 crate::Int::small(3).unwrap().0,
                 0,
@@ -1269,7 +1270,7 @@ mod tests {
         ok(clustered.rows_mut().unwrap().set(64, &[3, 1]));
         assert_eq!(
             scattered.rows().unwrap().direct_view().unwrap().1,
-            usize::MAX
+            Word::MAX
         );
         assert!(clustered.rows().unwrap().direct_view().is_none());
         for (at, expected) in [(0, [2, 1]), (1, [3, 1]), (2, [0, 0]), (4032, [64, 1])] {
@@ -1344,7 +1345,7 @@ mod tests {
         assert_eq!(rows.row(cutoff + 1), minus);
         let third = [1.0_f64.to_bits() as Word, 1];
         ok(rows.set(cutoff + 1, &third));
-        assert_eq!(rows.direct_view().unwrap().1, usize::MAX);
+        assert_eq!(rows.direct_view().unwrap().1, Word::MAX);
         assert_eq!(rows.row(cutoff), plus);
         assert_eq!(rows.row(cutoff + 1), third);
         // The box captured before mutation remains independently rooted.

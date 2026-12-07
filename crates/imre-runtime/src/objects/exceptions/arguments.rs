@@ -76,7 +76,7 @@ const TUPLE: RecordSemantics = RecordSemantics {
 fn layout<const N: usize>() -> &'static RecordDescriptor {
     const {
         &RecordDescriptor {
-            length: N,
+            length: N as Word,
             kinds: [5; N].as_ptr(),
             semantics: &TUPLE,
         }
@@ -99,12 +99,7 @@ fn text_argument(value: std::fmt::Arguments<'_>) -> Result<OwnedWord> {
 
 fn string(text: crate::StrOwner) -> OwnedWord {
     // SAFETY: the pointer transfers exactly one owned native string.
-    unsafe {
-        OwnedWord::from_owned(
-            crate::to_word(StrOwner::into_raw(text) as usize),
-            WordKind::new(3),
-        )
-    }
+    unsafe { OwnedWord::from_owned(StrOwner::into_raw(text) as Word, WordKind::new(3)) }
 }
 
 fn tuple(fields: Fields) -> Result<OwnedWord> {
@@ -130,12 +125,9 @@ fn tuple(fields: Fields) -> Result<OwnedWord> {
         }
         for (i, field) in views.into_iter().enumerate() {
             raw.add(i)
-                .write(crate::to_word(crate::ObjectOwner::into_raw(field) as usize));
+                .write(crate::ObjectOwner::into_raw(field) as Word);
         }
-        Ok(OwnedWord::from_owned(
-            crate::to_word(raw as usize),
-            WordKind::new(6),
-        ))
+        Ok(OwnedWord::from_owned(raw as Word, WordKind::new(6)))
     }
 }
 
@@ -189,9 +181,7 @@ fn project(exception: &Exception, owner: &crate::ObjectOwner) -> Result<crate::O
                 for member in members {
                     values
                         .values
-                        .push(crate::to_word(
-                            crate::ObjectOwner::into_raw(member.get(owner)) as usize,
-                        ));
+                        .push(crate::ObjectOwner::into_raw(member.get(owner)) as Word);
                 }
                 values.update_header();
                 crate::ObjectOwner::try_new(Object(StorageCell::new(Storage::Sequence(values))))
@@ -201,7 +191,7 @@ fn project(exception: &Exception, owner: &crate::ObjectOwner) -> Result<crate::O
                 text_argument(format_args!("unhandled errors in a TaskGroup"))?,
                 OwnedWord {
                     kind: WordKind::new(5),
-                    word: crate::to_word(crate::ObjectOwner::into_raw(list) as usize)
+                    word: crate::ObjectOwner::into_raw(list) as Word
                 }
             ]
         }
@@ -216,8 +206,7 @@ fn project(exception: &Exception, owner: &crate::ObjectOwner) -> Result<crate::O
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_exception_args(value: *const Object) -> *const Object {
     // SAFETY: the input is a rooted exception object throughout the operation.
-    let owner: crate::ObjectOwner =
-        unsafe { crate::ObjectOwner::acquire_word(crate::to_word(value as usize)) };
+    let owner: crate::ObjectOwner = unsafe { crate::ObjectOwner::acquire_word(value as Word) };
     // SAFETY: projection retains only sealed fields and cannot call user code.
     let result = unsafe {
         owner.0.with_mut(|s| {
@@ -312,7 +301,7 @@ pub unsafe extern "C" fn imre_exception_tuple_identity(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_system_exit_from_tuple(args: *const Word) -> *const Object {
     // SAFETY: the exception owns its original argument vector as its exit code.
-    let tuple = unsafe { WordKind::new(6).acquire(crate::to_word(args as usize)) };
+    let tuple = unsafe { WordKind::new(6).acquire(args as Word) };
     crate::ObjectOwner::into_raw(new_exception(
         Kind::SystemExit,
         Payload::ExitArguments(imports::Positional(tuple)),

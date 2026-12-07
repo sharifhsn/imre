@@ -524,7 +524,7 @@ fn word(n: i32) -> Word {
 macro_rules! socket_constants {
     ($($name:ident = $value:expr),* $(,)?) => {$(
         #[unsafe(no_mangle)]
-        pub static $name: Word = (($value as i64 as Word) << 1) | 1;
+        pub static $name: Word = (($value as Word) << 1) | 1;
     )*};
 }
 
@@ -1808,7 +1808,7 @@ pub(crate) fn address(host: &[u8], port: i32, name: &str) -> Result<libc::sockad
 unsafe fn unpack(pair: *const Word, name: &str) -> Result<libc::sockaddr_in> {
     // SAFETY: the compiler verified and rooted both fields.
     unsafe {
-        let host = (&**pair.cast::<*const Str>()).as_str();
+        let host = (&*(*pair as *const Str)).as_str();
         let encoded;
         let host = if host.is_ascii() {
             host.as_bytes()
@@ -2005,8 +2005,7 @@ unsafe fn addr_tuple(layout: *const RecordDescriptor, addr: libc::sockaddr_in) -
     // SAFETY: the descriptor describes (str, int); initialize and transfer both owners.
     unsafe {
         let pair = imre_record_new(layout);
-        pair.cast::<*const Str>()
-            .write(crate::StrOwner::into_raw(host));
+        pair.write(crate::StrOwner::into_raw(host) as Word);
         pair.add(1).write(word(i32::from(port)));
         pair
     }
@@ -2172,11 +2171,8 @@ pub unsafe extern "C" fn imre_socket_accept(
         // SAFETY: both descriptors match these transferred owners. No fallible syscall remains.
         unsafe {
             let pair = imre_record_new(layout);
-            pair.cast::<*const Object>()
-                .write(crate::ObjectOwner::into_raw(child));
-            pair.add(1)
-                .cast::<*mut Word>()
-                .write(addr_tuple(addr_layout, a));
+            pair.write(crate::ObjectOwner::into_raw(child) as Word);
+            pair.add(1).write(addr_tuple(addr_layout, a) as Word);
             Ok(pair)
         }
     });

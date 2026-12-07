@@ -1,8 +1,9 @@
 //! Stable sorting with a fallible native Python comparison.
 use super::{List, apply_order, object};
+use crate::Int;
+use crate::Word;
 use crate::objects::exceptions::{Error, imre_error_pending};
 use crate::objects::words::WordKind;
-use crate::{Int, Word};
 use num_traits::Signed;
 use smallvec::SmallVec;
 

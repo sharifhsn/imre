@@ -81,8 +81,7 @@ fn month_grid(year: &Int, month: &Int, firstweekday: i32) -> exceptions::Result<
         );
         let week = crate::ListOwner::try_new(crate::List::new(values))
             .map_err(|_| Error::memory_error())?;
-        rows.values
-            .push(crate::to_word(crate::ListOwner::into_raw(week) as usize));
+        rows.values.push(crate::ListOwner::into_raw(week) as Word);
     }
     Ok(crate::ObjectOwner::into_raw(rows.into_object()))
 }

@@ -120,12 +120,12 @@ pub unsafe extern "C" fn imre_log_handler_rename(handler: *const Word, old: Word
 pub unsafe extern "C" fn imre_log_handler_lookup(name: *const Str) -> Word {
     // SAFETY: the caller owns name for this operation.
     let name = unsafe { &*name }.as_str();
-    crate::to_word(HANDLERS.with_borrow(|names| {
+    HANDLERS.with_borrow(|names| {
         names
             .get(name)
             .and_then(|entry| entry.handler.upgrade())
-            .map_or(0, |record| record as usize)
-    }))
+            .map_or(0, |record| record as Word)
+    })
 }
 
 /// Return a frozen snapshot of the names of live handlers.
@@ -155,7 +155,7 @@ mod tests {
             semantics: std::ptr::null(),
         };
         let name = StrOwner::new(Str::from("replacement"));
-        let key = StrOwner::as_ptr(&name) as usize;
+        let key = StrOwner::as_ptr(&name) as Word;
         // SAFETY: the layout and name live through every use and both owners
         // of the second record are released separately.
         unsafe {
@@ -165,7 +165,7 @@ mod tests {
             imre_log_handler_rename(second, 0, key);
             imre_record_release(first);
             let owned = imre_log_handler_lookup(StrOwner::as_ptr(&name));
-            assert_eq!(owned, second as usize);
+            assert_eq!(owned, second as Word);
             imre_record_release(second);
             assert!(HANDLERS.with_borrow(|names| names.contains_key("replacement")));
             imre_record_release(owned as *const Word);

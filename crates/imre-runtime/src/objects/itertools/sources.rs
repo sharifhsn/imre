@@ -56,7 +56,7 @@ impl Sequence {
                 6 => {
                     let tuple = owner.word as *const Word;
                     let layout = records::descriptor(tuple);
-                    (index < layout.length).then(|| {
+                    (index < layout.len()).then(|| {
                         let kind = WordKind::new(*layout.kinds.add(index));
                         kind.acquire(kind.read_record_field(tuple.add(index)))
                     })

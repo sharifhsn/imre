@@ -110,7 +110,7 @@ unsafe fn has_directory(cmd: &OwnedWord, config: &popen::LaunchConfig) -> bool {
         if config.shell { None } else { argv::first(cmd) }
     } else {
         Some((
-            crate::to_word(config.executable as usize),
+            config.executable as Word,
             WordKind::new(config.executable_kind),
         ))
     };
@@ -239,13 +239,11 @@ pub(super) unsafe fn spawn(
         // SAFETY: failure does not release the original command or its arguments.
         let name = site.map(|site| unsafe {
             match site {
-                Site::Directory => filename(
-                    crate::to_word(config.cwd as usize),
-                    WordKind::new(config.cwd_kind),
-                    true,
-                ),
+                Site::Directory => {
+                    filename(config.cwd as Word, WordKind::new(config.cwd_kind), true)
+                }
                 Site::Executable if !config.executable.is_null() => filename(
-                    crate::to_word(config.executable as usize),
+                    config.executable as Word,
                     WordKind::new(config.executable_kind),
                     !direct,
                 ),
@@ -277,7 +275,7 @@ unsafe fn filename(word: Word, kind: WordKind, keep_path: bool) -> Filename {
     unsafe {
         match kind.raw() {
             3 => Filename::Str(StrOwner::acquire_word(word)),
-            8 => Filename::Bytes(crate::acquire_bytes(crate::word_to_usize(word))),
+            8 => Filename::Bytes(crate::acquire_bytes(word)),
             5 if keep_path => Filename::Path(crate::ObjectOwner::acquire_word(word)),
             5 => object(word as *const Object)
                 .0

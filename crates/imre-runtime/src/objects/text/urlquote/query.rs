@@ -21,7 +21,7 @@ fn component(input: &[u8], bytes: bool, encoding: &str, errors: &str) -> Result<
         input = Cow::Owned(spaced);
     }
     let (word, kind) = if bytes {
-        (encoded_bytes(unquoted(&input)?)? as usize, 8)
+        (encoded_bytes(unquoted(&input)?)? as Word, 8)
     } else {
         let text = if input.contains(&b'%') {
             // The UTF-8 input was split on whole scalars and ASCII delimiters.
@@ -33,10 +33,10 @@ fn component(input: &[u8], bytes: bool, encoding: &str, errors: &str) -> Result<
             let raw = unsafe { std::str::from_utf8_unchecked(&input) };
             StrOwner::into_raw(crate::objects::text::try_owned_string(raw)?)
         };
-        (text as usize, 3)
+        (text as Word, 3)
     };
     // SAFETY: The allocation above has transferred one owner of the selected kind.
-    Ok(unsafe { OwnedWord::from_owned(crate::to_word(word), WordKind::new(kind)) })
+    Ok(unsafe { OwnedWord::from_owned(word, WordKind::new(kind)) })
 }
 
 /// # Safety
@@ -77,7 +77,7 @@ pub unsafe extern "C" fn imre_parse_qsl(
                     let text = unsafe { &*separator.cast::<Str>() };
                     Codec::Ascii.encode(text, Some("strict"), || {
                         // SAFETY: The encode error retains the same rooted str separator.
-                        Ok(unsafe { StrOwner::acquire_word(crate::to_word(separator as usize)) })
+                        Ok(unsafe { StrOwner::acquire_word(separator as Word) })
                     })?;
                 } else {
                     Codec::Ascii.decode(sep, Some("strict"))?;
@@ -142,7 +142,7 @@ pub unsafe extern "C" fn imre_parse_qsl(
                         }
                         key.initialize_record_field(pair);
                         value.initialize_record_field(pair.add(1));
-                        pairs.values.push(crate::to_word(pair as usize));
+                        pairs.values.push(pair as Word);
                     }
                 }
             }

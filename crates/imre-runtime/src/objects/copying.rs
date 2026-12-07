@@ -59,7 +59,7 @@ impl Graph {
                         // SAFETY: fresh, aligned slots have the original field kinds.
                         unsafe { value.initialize_record_field(output.add(i)) };
                     }
-                    self.remember(&mut results, source, crate::to_word(output as usize))?;
+                    self.remember(&mut results, source, output as Word)?;
                     continue;
                 }
             };
@@ -90,7 +90,7 @@ impl Graph {
                         })
                     }?;
                     let list = crate::try_new_list(values).map_err(|_| Error::memory_error())?;
-                    crate::ListOwner::into_raw(list) as usize as Word
+                    crate::ListOwner::into_raw(list) as Word
                 }
                 5 => {
                     // Do not inspect the source cell here; copy() may have been
@@ -101,7 +101,7 @@ impl Graph {
                     // SAFETY: kind 5 roots an Object for the pending traversal.
                     let input = unsafe { crate::ObjectOwner::acquire_word(source.word) };
                     push(&mut self.pending, (input, output.clone()))?;
-                    crate::ObjectOwner::into_raw(output) as usize as Word
+                    crate::ObjectOwner::into_raw(output) as Word
                 }
                 6 => {
                     let record = source.word as *const Word;
@@ -111,7 +111,7 @@ impl Graph {
                         push(&mut results, source)?;
                         continue;
                     }
-                    let len = metadata.length;
+                    let len = metadata.len();
                     work.try_reserve(len.checked_add(1).ok_or_else(Error::allocation)?)
                         .map_err(|_| Error::allocation())?;
                     work.push(Task::Tuple(source, len));
@@ -233,21 +233,21 @@ mod tests {
             let key = Int::small(1).unwrap().0;
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&input),
-                crate::ObjectOwner::as_ptr(&map) as usize as Word,
+                crate::ObjectOwner::as_ptr(&map) as Word,
                 5,
             );
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&input),
-                crate::ObjectOwner::as_ptr(&map) as usize as Word,
+                crate::ObjectOwner::as_ptr(&map) as Word,
                 5,
             );
             imre_dict_set(
                 crate::ObjectOwner::as_ptr(&map),
                 key,
-                crate::ObjectOwner::as_ptr(&input) as usize as Word,
+                crate::ObjectOwner::as_ptr(&input) as Word,
             );
             let copy = crate::ObjectOwner::from_raw(imre_deep_copy(
-                crate::ObjectOwner::as_ptr(&input) as usize as Word,
+                crate::ObjectOwner::as_ptr(&input) as Word,
                 5,
             ) as *const Object);
             let first = crate::ObjectOwner::from_raw(imre_seq_get_index(
@@ -289,8 +289,8 @@ mod tests {
             tuple
                 .cast::<*const Object>()
                 .write(crate::ObjectOwner::into_raw(list.clone()));
-            imre_seq_append(crate::ObjectOwner::as_ptr(&list), tuple as usize as Word, 6);
-            let copied_tuple = imre_deep_copy(tuple as usize as Word, 6) as *const Word;
+            imre_seq_append(crate::ObjectOwner::as_ptr(&list), tuple as Word, 6);
+            let copied_tuple = imre_deep_copy(tuple as Word, 6) as *const Word;
             assert_ne!(copied_tuple, tuple);
             let copied_list = copied_tuple.cast::<*const Object>().read();
             assert_ne!(copied_list, crate::ObjectOwner::as_ptr(&list));
@@ -328,7 +328,7 @@ mod tests {
                 wrapper.add(1).cast::<*const Word>().write(root);
                 root = wrapper;
             }
-            let copy = imre_deep_copy(root as usize as Word, 6) as *const Word;
+            let copy = imre_deep_copy(root as Word, 6) as *const Word;
             assert_eq!(root.cast_const(), copy);
             imre_record_release(copy);
             imre_record_release(root);

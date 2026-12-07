@@ -34,7 +34,7 @@ impl Levels {
         ] {
             let name = StrOwner::new(Str::from(name));
             let number = Int::small(number).unwrap();
-            let key = StrOwner::as_ptr(&name) as usize as Word;
+            let key = StrOwner::as_ptr(&name) as Word;
             // SAFETY: each input remains rooted while the typed dictionary acquires it.
             unsafe {
                 imre_dict_set(crate::ObjectOwner::as_ptr(&levels.names), key, number.0);
@@ -51,7 +51,7 @@ impl Levels {
         unsafe {
             lookup(
                 crate::ObjectOwner::as_ptr(&self.names),
-                std::ptr::from_ref(name) as usize as Word,
+                std::ptr::from_ref(name) as Word,
             )
         }
         .map(|value| Int(value.into_word()))
@@ -96,11 +96,11 @@ pub unsafe extern "C" fn imre_log_add_level(level: Word, name: *const Str) {
             imre_dict_set(
                 crate::ObjectOwner::as_ptr(&levels.numbers),
                 level,
-                crate::to_word(name as usize),
+                name as Word,
             );
             imre_dict_set(
                 crate::ObjectOwner::as_ptr(&levels.names),
-                crate::to_word(name as usize),
+                name as Word,
                 level,
             );
         }
@@ -123,7 +123,7 @@ pub unsafe extern "C" fn imre_log_level_for_name(name: *const Str) -> Word {
     // SAFETY: the caller retains the string until lookup completes.
     let name = unsafe { &*name };
     number_for(name).map_or_else(
-        || StrOwner::into_raw(StrOwner::new(Str::from(format!("Level {name}")))) as usize as Word,
+        || StrOwner::into_raw(StrOwner::new(Str::from(format!("Level {name}")))) as Word,
         super::super::unions::integer,
     )
 }
@@ -146,7 +146,7 @@ pub extern "C" fn imre_log_names_copy() -> *const Object {
         unsafe {
             levels.names.0.with(|storage| {
                 for (name, level) in storage.dictionary().string_entries() {
-                    imre_dict_set(copy, std::ptr::from_ref(name) as usize as Word, level);
+                    imre_dict_set(copy, std::ptr::from_ref(name) as Word, level);
                 }
             });
         }

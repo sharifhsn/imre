@@ -1,8 +1,8 @@
 //! Append-only rows of integer pairs whose row and tuple identities never escape.
 use super::{Object, Storage, StorageCell, object};
-use crate::Word;
 use crate::objects::exceptions::{Error, finish};
 use crate::{Int, ObjectOwner, index, list_subscript_index};
+use crate::{Word, usize_of};
 // The last cell doubles as a row length while fewer than four cells are live.
 // Real cells have one of their low two bits set. A larger multiple of four
 // refers to an overflow row, so the common case uses exactly four words.
@@ -13,7 +13,7 @@ fn inline_len(last: Word) -> Option<usize> {
     if last & 3 != 0 {
         Some(4)
     } else if last < 16 {
-        Some((last >> 2) as usize)
+        Some(usize_of(last >> 2))
     } else {
         None
     }
@@ -33,7 +33,7 @@ impl Table {
         let row = &self.rows[row];
         match inline_len(row[3]) {
             Some(len) => &row[..len],
-            None => &self.overflow[(row[3] >> 2) as usize - 4],
+            None => &self.overflow[usize_of((row[3] >> 2) - 4)],
         }
     }
 
@@ -50,7 +50,7 @@ impl Table {
             (x as u32 as Word) | ((y as u32 as Word) << 32)
         } else {
             self.wide.try_reserve(1).map_err(|_| Error::allocation())?;
-            ((self.wide.len() << 2) | 2) as Word
+            ((self.wide.len() as Word) << 2) | 2
         };
         let row = &mut self.rows[row];
         match inline_len(row[3]) {
@@ -62,15 +62,15 @@ impl Table {
                     .map_err(|_| Error::allocation())?;
                 cells.extend_from_slice(row);
                 cells.push(cell);
-                row[3] = ((self.overflow.len() + 4) << 2) as Word;
+                row[3] = ((self.overflow.len() + 4) as Word) << 2;
                 self.overflow.push(cells);
             }
             Some(len) => {
-                row[3] = ((len + 1) << 2) as Word;
+                row[3] = ((len + 1) as Word) << 2;
                 row[len] = cell;
             }
             None => {
-                let cells = &mut self.overflow[(row[3] >> 2) as usize - 4];
+                let cells = &mut self.overflow[usize_of((row[3] >> 2) - 4)];
                 cells.try_reserve(1).map_err(|_| Error::allocation())?;
                 cells.push(cell);
             }
@@ -139,15 +139,15 @@ pub unsafe extern "C" fn imre_pair_table_try_add_rows(table: *const Object, stop
     if stop & 1 == 0 || !(1..=1_048_576).contains(&(stop >> 1)) {
         return false;
     }
-    let count = stop >> 1;
+    let count = usize_of(stop >> 1);
     // SAFETY: the checked loop performs no other operations or callbacks.
     unsafe {
         object(table).0.with_mut(|s| {
             let rows = &mut s.pair_table_mut().rows;
-            if rows.try_reserve_exact(crate::word_to_usize(count)).is_err() {
+            if rows.try_reserve_exact(count).is_err() {
                 return false;
             }
-            rows.resize_with(rows.len() + crate::word_to_usize(count), Row::default);
+            rows.resize_with(rows.len() + count, Row::default);
             true
         })
     }
@@ -183,11 +183,8 @@ pub unsafe extern "C" fn imre_pair_table_push(
     // SAFETY: inputs are rooted, and cloning a native int cannot reenter.
     let result = unsafe {
         object(table).0.with_mut(|s| {
-            s.pair_table_mut().push(
-                crate::word_to_usize(row >> 1),
-                &Int::borrow(x),
-                &Int::borrow(y),
-            )?;
+            s.pair_table_mut()
+                .push(usize_of(row >> 1), &Int::borrow(x), &Int::borrow(y))?;
             Ok(1)
         })
     };
@@ -212,9 +209,9 @@ pub unsafe extern "C" fn imre_pair_table_len(table: *const Object) -> Word {
 pub unsafe extern "C" fn imre_pair_table_row_len(table: *const Object, row: Word) -> Word {
     // SAFETY: rows can grow or move, so acquire the current row on each call.
     unsafe {
-        object(table).0.with(|s| {
-            Int::from_usize(s.pair_table().values(crate::word_to_usize(row >> 1)).len()).into_raw()
-        })
+        object(table)
+            .0
+            .with(|s| Int::from_usize(s.pair_table().values(usize_of(row >> 1)).len()).into_raw())
     }
 }
 
@@ -231,13 +228,13 @@ pub unsafe extern "C" fn imre_pair_table_field(
     // SAFETY: only an independently owned integer escapes this read.
     let result = unsafe {
         object(table).0.with(|s| {
-            let values = s.pair_table().values(crate::word_to_usize(row >> 1));
+            let values = s.pair_table().values(usize_of(row >> 1));
             let i = index(list_subscript_index(&Int::borrow(at))?, values.len())?;
             let cell = values[i];
             if cell & 1 != 0 {
                 Ok((cell >> (32 * field)) as i32 as i64 as Word)
             } else {
-                Ok(s.pair_table().wide[(cell >> 2) as usize][field as usize]
+                Ok(s.pair_table().wide[usize_of(cell >> 2)][field as usize]
                     .clone()
                     .into_raw())
             }

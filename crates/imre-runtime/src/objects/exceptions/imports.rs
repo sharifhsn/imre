@@ -72,7 +72,7 @@ pub(super) struct Positional(pub(super) OwnedWord);
 impl Positional {
     fn len(&self) -> usize {
         // SAFETY: the exception owns the positional tuple.
-        unsafe { records::descriptor(self.0.word as *const Word) }.length
+        unsafe { records::descriptor(self.0.word as *const Word) }.len()
     }
 
     fn item(&self, index: usize) -> (WordKind, Word) {
@@ -111,7 +111,7 @@ impl Positional {
 /// `tuple` is a live, compiler-described immutable tuple.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_exception_tuple_view(tuple: *const Word) -> *const Object {
-    view(WordKind::new(6), crate::to_word(tuple as usize))
+    view(WordKind::new(6), tuple as Word)
 }
 
 fn view(kind: WordKind, word: Word) -> *const Object {
@@ -157,10 +157,10 @@ pub unsafe extern "C" fn imre_exception_keyword_message(
 ) -> *const Str {
     // SAFETY: the compiler describes this bounds-checked tuple as all exact strings.
     unsafe {
-        let count = records::descriptor(names).length;
+        let count = records::descriptor(names).len();
         let choices: Vec<_> = (0..count)
             .map(|i| {
-                let (kind, ptr) = tuple_item(crate::to_word(names as usize), i);
+                let (kind, ptr) = tuple_item(names as Word, i);
                 debug_assert_eq!(kind.raw(), 3);
                 (&*(ptr as *const Str)).as_str()
             })
@@ -169,9 +169,7 @@ pub unsafe extern "C" fn imre_exception_keyword_message(
             Some(spelling) => crate::StrOwner::into_raw(crate::StrOwner::new(
                 format!("{}. Did you mean '{spelling}'?", *prefix).into(),
             )),
-            None => crate::StrOwner::into_raw(crate::StrOwner::acquire_word(crate::to_word(
-                prefix as usize,
-            ))),
+            None => crate::StrOwner::into_raw(crate::StrOwner::acquire_word(prefix as Word)),
         }
     }
 }
@@ -232,12 +230,12 @@ pub unsafe extern "C" fn imre_import_error_new(
     unsafe {
         let named = descriptor.as_ref();
         let (msg_kind, msg) = if records::descriptor(args).length == 1 {
-            tuple_item(crate::to_word(args as usize), 0)
+            tuple_item(args as Word, 0)
         } else {
             (WordKind::new(0), 0)
         };
         let payload = Import {
-            args: Positional(WordKind::new(6).acquire(crate::to_word(args as usize))),
+            args: Positional(WordKind::new(6).acquire(args as Word)),
             msg: msg_kind.acquire(msg),
             fields: [(name_kind, name), (path_kind, path), (from_kind, from)].map(|(k, w)| {
                 let (kind, word) = concrete(WordKind::new(k), w);
@@ -327,7 +325,7 @@ pub unsafe extern "C" fn imre_import_error_reject_reset(
             let Payload::Import(import) = &mut exception.payload else {
                 unreachable!()
             };
-            import.args = Positional(WordKind::new(6).acquire(crate::to_word(args as usize)));
+            import.args = Positional(WordKind::new(6).acquire(args as Word));
         });
         Error::new(Kind::TypeError, (&*message).as_str()).raise();
     }
@@ -388,7 +386,8 @@ pub(in crate::objects) unsafe fn type_name(
                 if let Some(semantic) = records::descriptor(word as *const Word).semantics.as_ref()
                     && !semantic.name.is_null()
                 {
-                    let bytes = std::slice::from_raw_parts(semantic.name, semantic.name_len);
+                    let len = crate::usize_of(semantic.name_len);
+                    let bytes = std::slice::from_raw_parts(semantic.name, len);
                     return std::str::from_utf8_unchecked(bytes).to_owned().into();
                 }
             }
@@ -492,10 +491,7 @@ pub unsafe extern "C" fn imre_exception_field_index(
             3 => {
                 let ch = (&*(word as *const Str)).chars().nth(i).unwrap();
                 let s = StrOwner::new(Str::from(ch.to_string()));
-                view(
-                    WordKind::new(3),
-                    crate::to_word(StrOwner::as_ptr(&s) as usize),
-                )
+                view(WordKind::new(3), StrOwner::as_ptr(&s) as Word)
             }
             4..=6 => finish(
                 sequence_item(kind, word, i).map(|(k, w)| view(k, w)),
@@ -504,10 +500,7 @@ pub unsafe extern "C" fn imre_exception_field_index(
             10 => {
                 let text = super::super::string_enums::string_value(word).expect("sized StrEnum");
                 let ch = StrOwner::new(Str::from(text.chars().nth(i).unwrap().to_string()));
-                view(
-                    WordKind::new(3),
-                    crate::to_word(StrOwner::as_ptr(&ch) as usize),
-                )
+                view(WordKind::new(3), StrOwner::as_ptr(&ch) as Word)
             }
             8 => view(
                 WordKind::new(2),

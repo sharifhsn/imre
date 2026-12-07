@@ -3,6 +3,7 @@ use super::super::Object;
 use super::super::exceptions::Result;
 use super::super::files::errno_with_filenames;
 use super::syscall_path;
+use crate::Word;
 use crate::os_unix::ffi::OsStringExt;
 use rustix::fs::{CWD, readlinkat_raw, symlinkat};
 use std::ffi::{CStr, OsString};
@@ -79,7 +80,7 @@ pub(crate) fn symlink_at(source: &CStr, dir_fd: i32, destination: &CStr) -> io::
 /// The caller roots the destination Path and the source str, bytes, or tagged str | bytes.
 pub(in crate::objects) unsafe fn link(
     path: *const Object,
-    word: usize,
+    word: Word,
     tag: u32,
     kind: u32,
 ) -> Result<()> {

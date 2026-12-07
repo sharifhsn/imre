@@ -56,9 +56,10 @@ unsafe extern "C" fn original_len(_receiver: *const Word, argument: *const Word)
         match class.as_bytes() {
             b"str" => crate::imre_str_len(value as *const crate::Str),
             b"bytes" => super::bytes::imre_bytes_len(value as *const super::Bytes),
-            b"tuple" => {
-                crate::Int::from_usize(records::descriptor(value as *const Word).length).into_raw()
-            }
+            b"tuple" => crate::Int::from_usize(crate::usize_of(
+                records::descriptor(value as *const Word).length,
+            ))
+            .into_raw(),
             b"list" if value_kind.base() == 4 => crate::imre_list_len(value as *const crate::List),
             b"list" => super::imre_seq_len(value as *const Object),
             b"dict" => super::mappings::imre_dict_len(value as *const Object),
@@ -91,10 +92,7 @@ pub unsafe extern "C" fn imre_builtins_len(
                 callable
                     .cast::<*const ()>()
                     .write(original_len as *const ());
-                *slot = Some(OwnedWord::from_owned(
-                    crate::to_word(callable as usize),
-                    WordKind::new(6),
-                ));
+                *slot = Some(OwnedWord::from_owned(callable as Word, WordKind::new(6)));
             }
         }
         slot.as_ref().unwrap().clone().into_word() as *const Word
@@ -106,7 +104,7 @@ pub unsafe extern "C" fn imre_builtins_len(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_builtins_set_len(callable: *const Word) {
     // SAFETY: acquire before releasing the previous binding, including on self-assignment.
-    let owner = unsafe { WordKind::new(6).acquire(crate::to_word(callable as usize)) };
+    let owner = unsafe { WordKind::new(6).acquire(callable as Word) };
     drop(LEN.replace(Some(owner)));
 }
 

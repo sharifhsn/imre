@@ -1,8 +1,8 @@
 //! Native parsing for a fixed declaration of long options. Parsing checks all
 //! input before constructing the compiler-described, owned namespace record.
-use crate::Word as AbiWord;
 
 use crate::StrOwner;
+use crate::Word as AbiWord;
 use std::borrow::Cow;
 use std::collections::{HashSet, TryReserveError};
 use std::io::{self, Write};
@@ -861,9 +861,7 @@ pub unsafe extern "C" fn imre_argparse_parse(
                 Ok(text) => text,
                 Err(error) => return error.returning(std::ptr::null_mut()),
             };
-            extras
-                .values
-                .push(crate::to_word(StrOwner::into_raw(text) as usize));
+            extras.values.push(StrOwner::into_raw(text) as AbiWord);
         }
     }
     // SAFETY: every slot receives exactly one owner of its declared kind. All
@@ -871,7 +869,7 @@ pub unsafe extern "C" fn imre_argparse_parse(
     unsafe {
         let layout = parsed.child.map_or(layout, |index| *children.add(index));
         let layout_ref = &*layout;
-        if layout_ref.length != parsed.words.len() {
+        if layout_ref.len() != parsed.words.len() {
             fail("SystemError", "argparse namespace layout mismatch");
         }
         let result = imre_record_new(layout);
@@ -879,7 +877,7 @@ pub unsafe extern "C" fn imre_argparse_parse(
             let word = match field {
                 Word::Option(option, values) => option.word(values),
                 Word::Command(value) => value.map_or(Ok(0), |name| {
-                    owned_text(name).map(|text| crate::to_word(StrOwner::into_raw(text) as usize))
+                    owned_text(name).map(|text| StrOwner::into_raw(text) as AbiWord)
                 }),
             };
             let word = match word {

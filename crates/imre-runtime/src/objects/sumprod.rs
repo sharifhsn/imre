@@ -97,7 +97,7 @@ unsafe fn reduce_float_lists(left: *const Object, right: *const Object) -> Resul
     // SAFETY: exact floats have no callbacks; neither shared borrow escapes the call.
     unsafe {
         object(left).0.with_pair(&object(right).0, |a, b| {
-            let float = |word: &crate::Word| Scalar::Float(f64::from_bits(*word as u64));
+            let float = |word: &Word| Scalar::Float(f64::from_bits(*word as u64));
             reduce(&mut Lists {
                 left: a.sequence()?.values.iter().map(float),
                 right: b.sequence()?.values.iter().map(float),
@@ -144,9 +144,7 @@ pub unsafe extern "C" fn imre_sumprod_number_lists(
             unsafe {
                 match value {
                     Scalar::Int(i) => super::boxed_values::imre_box_value(2, i.0),
-                    Scalar::Float(f) => {
-                        super::boxed_values::imre_box_value(7, crate::to_word(f.to_bits() as usize))
-                    }
+                    Scalar::Float(f) => super::boxed_values::imre_box_value(7, f.to_bits() as Word),
                 }
             }
         }),

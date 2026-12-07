@@ -138,7 +138,7 @@ unsafe fn separators(
                 {
                     return std::str::from_utf8_unchecked(std::slice::from_raw_parts(
                         info.name,
-                        info.name_len,
+                        crate::usize_of(info.name_len),
                     ));
                 }
             }
@@ -236,7 +236,7 @@ unsafe fn separators(
                     // The rows stay rooted while we classify the two separators.
                     let child = schema.child();
                     debug_assert_eq!(child.kind, RECORD);
-                    let item = |i| field(crate::to_word(rows.row(i).as_ptr() as usize), child);
+                    let item = |i| field(rows.row(i).as_ptr() as Word, child);
                     return pair(item(0), item(1));
                 }
                 let words = &s.sequence()?.values;
@@ -628,9 +628,7 @@ impl Encoder<'_> {
                             let child = schema.child();
                             debug_assert_eq!(child.kind, RECORD);
                             return self.array(
-                                (0..rows.len()).map(|i| {
-                                    (crate::to_word(rows.row(i).as_ptr() as usize), child)
-                                }),
+                                (0..rows.len()).map(|i| (rows.row(i).as_ptr() as Word, child)),
                                 depth,
                             );
                         }
@@ -680,7 +678,7 @@ impl Encoder<'_> {
                             let info = &*(*schema.record).semantics;
                             std::str::from_utf8_unchecked(std::slice::from_raw_parts(
                                 info.name,
-                                info.name_len,
+                                crate::usize_of(info.name_len),
                             ))
                         }
                     };

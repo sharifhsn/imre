@@ -1,8 +1,8 @@
 //! Opaque, single-threaded Python.h references. Tagged native values preserve
 //! list identity and allow PyList_GetItem to borrow the actual stored integer.
-use crate::Word;
 
 use super::{ModuleDef, Py, extensions_error};
+use crate::Word;
 use crate::objects::records::{imre_record_release, imre_record_retain};
 use crate::{
     Bytes, Int, Kind, List, imre_int_release, imre_int_retain, imre_list_release, imre_list_retain,
@@ -30,7 +30,7 @@ pub(super) enum Boxed {
 thread_local! {
     // Aliases to an existing callable must compare equal as PyObject pointers
     // while C owns it. Weak interning never prolongs the receiver's lifetime.
-    static CALLBACKS: RefCell<HashMap<usize, Weak<Boxed>>> = RefCell::default();
+    static CALLBACKS: RefCell<HashMap<Word, Weak<Boxed>>> = RefCell::default();
     static EMPTY_TUPLE: Cell<Option<Rc<Boxed>>> = const { Cell::new(None) };
 }
 
@@ -65,7 +65,7 @@ impl Drop for Boxed {
     fn drop(&mut self) {
         match self {
             Self::IntCallback(record) => {
-                let _ = CALLBACKS.try_with(|cache| cache.borrow_mut().remove(&(*record as usize)));
+                let _ = CALLBACKS.try_with(|cache| cache.borrow_mut().remove(&(*record as Word)));
                 // SAFETY: this handle owns one callable record reference.
                 unsafe { imre_record_release(*record) };
             }
@@ -119,18 +119,17 @@ impl Owned {
         let value = match kind {
             0 => Py::NONE,
             1 => Py::integer(word),
-            2 => Py::bits(word | BYTES as Word),
-            3 => Py::bits(word | LIST as Word),
+            2 => Py((word as *mut std::ffi::c_void).map_addr(|address| address | BYTES)),
+            3 => Py((word as *mut std::ffi::c_void).map_addr(|address| address | LIST)),
             4 => {
                 let object = CALLBACKS.with_borrow_mut(|cache| {
-                    let key = crate::word_to_usize(word);
-                    if let Some(existing) = cache.get(&key).and_then(Weak::upgrade) {
+                    if let Some(existing) = cache.get(&word).and_then(Weak::upgrade) {
                         return existing;
                     }
                     // SAFETY: the exact callable word points to a rooted native record.
                     unsafe { imre_record_retain(word as *const Word) };
                     let object = Rc::new(Boxed::IntCallback(word as *const Word));
-                    cache.insert(key, Rc::downgrade(&object));
+                    cache.insert(word, Rc::downgrade(&object));
                     object
                 });
                 return Some(Self(Py(Rc::into_raw(object).cast_mut().cast())));
@@ -161,15 +160,15 @@ impl Owned {
                 }
                 2 if let Some(bytes) = value.bytes() => {
                     crate::retain_bytes(bytes);
-                    Some(crate::to_word(bytes as usize))
+                    Some(bytes as Word)
                 }
                 3 if let Some(list) = value.list() => {
                     imre_list_retain(list);
-                    Some(crate::to_word(list as usize))
+                    Some(list as Word)
                 }
                 4 if let Some(Boxed::IntCallback(record)) = value.boxed() => {
                     imre_record_retain(*record);
-                    Some(crate::to_word(*record as usize))
+                    Some(*record as Word)
                 }
                 _ => extensions_error(
                     Kind::TypeError,
@@ -200,26 +199,25 @@ impl Py {
     // All non-null pointers with this tag carry an aligned crate::BytesOwner address.
     pub(super) const NONE: Self = Self(std::ptr::without_provenance_mut(BYTES));
 
-    pub(super) fn bits(word: Word) -> Self {
-        Self(std::ptr::with_exposed_provenance_mut(crate::word_to_usize(
-            word,
-        )))
+    pub(super) fn bits(word: usize) -> Self {
+        Self(std::ptr::with_exposed_provenance_mut(word))
     }
 
     pub(super) fn integer(word: Word) -> Self {
-        Self::bits(if word & 1 == 1 {
+        let word = if word & 1 == 1 {
             word
         } else {
-            word | crate::to_word(BIG_INT)
-        })
+            word | BIG_INT as Word
+        };
+        Self::bits(crate::usize_of(word))
     }
 
     pub(super) fn int_word(self) -> Option<Word> {
         let word = self.0.addr();
         if word & 1 == 1 {
-            Some(crate::to_word(word))
+            Some(word as Word)
         } else if word & MASK == BIG_INT {
-            Some(crate::to_word(word & !MASK))
+            Some((word & !MASK) as Word)
         } else {
             None
         }

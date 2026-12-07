@@ -9,8 +9,8 @@ use crate::shared::Shared;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
-// Members are shared allocations, whose value addresses are 8-aligned on
-// every target, even where `Str`, `Bytes` or `Object` alone are 4-aligned.
+// Every member address is a shared allocation, whose alignment is `ALIGN`, not
+// the narrower alignment of the value type on 32-bit targets.
 const _: () = assert!(crate::shared::ALIGN >= 8 && align_of::<Word>() >= 8);
 
 /// Recovers the original address and the runtime descriptor for its owner.
@@ -52,7 +52,7 @@ pub unsafe extern "C" fn imre_union_from_float(word: Word, optional: bool) -> Wo
         word
     };
     // SAFETY: kind 7 takes the unboxed float bits; the result owns the box.
-    unsafe { crate::to_word(super::boxed_values::imre_box_value(7, bits) as usize) | 2 }
+    unsafe { (super::boxed_values::imre_box_value(7, bits) as Word) | 2 }
 }
 
 /// # Safety
@@ -82,7 +82,7 @@ pub unsafe extern "C" fn imre_union_into_float(word: Word, optional: bool) -> Wo
 /// inside the union; an existing large integer transfers its allocation.
 pub(super) fn integer(value: Int) -> Word {
     let word = match value.as_small() {
-        Some(small) => Shared::into_raw(crate::wide_owner(BigInt::from(small))) as usize as Word,
+        Some(small) => Shared::into_raw(crate::wide_owner(BigInt::from(small))) as Word,
         None => value.into_raw(),
     };
     word | 7
@@ -184,7 +184,7 @@ pub unsafe extern "C" fn imre_string_iterable_len(value: Word) -> Word {
     }
     debug_assert_eq!(value & 7, 4);
     // SAFETY: the tuple owns a live descriptor with its fixed, bounded arity.
-    crate::to_word((unsafe { super::records::descriptor(word as *const Word).length } << 1) | 1)
+    (unsafe { super::records::descriptor(word as *const Word).length } << 1) | 1
 }
 
 /// Returns the original list for live iteration, or copies immutable tuple field references.
@@ -203,7 +203,7 @@ pub unsafe extern "C" fn imre_string_iterable_list(value: Word) -> *const Object
     let fields = word as *const Word;
     // SAFETY: the descriptor describes the rooted tuple payload and all its initialized str fields.
     let entries =
-        unsafe { std::slice::from_raw_parts(fields, super::records::descriptor(fields).length) };
+        unsafe { std::slice::from_raw_parts(fields, super::records::descriptor(fields).len()) };
     let mut words = super::Words::new(3);
     if words.values.try_reserve_exact(entries.len()).is_err() {
         return super::finish(Err(super::Error::allocation()), std::ptr::null());
@@ -224,8 +224,8 @@ mod tests {
     fn tagged_members_keep_exact_owners_and_truth_values() {
         let text = StrOwner::new(Str::from("text"));
         let bytes = crate::BytesOwner::new(Bytes::new());
-        let text_word = StrOwner::as_ptr(&text) as usize as Word;
-        let bytes_word = crate::BytesOwner::as_ptr(&bytes) as usize as Word | 1;
+        let text_word = StrOwner::as_ptr(&text) as Word;
+        let bytes_word = crate::BytesOwner::as_ptr(&bytes) as Word | 1;
         // SAFETY: both locals root their exact tagged payloads throughout.
         unsafe {
             assert_eq!(imre_union_truthy(text_word), 1);

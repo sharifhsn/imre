@@ -1,5 +1,6 @@
 use super::{Error, Str, Words};
 use crate::StrOwner;
+use crate::Word;
 use std::cmp::Ordering;
 
 /// Each UTF-8 row stores its common byte prefix with the previous row and its
@@ -192,14 +193,13 @@ impl Packed {
                     .map_err(|_| Error::memory_error())?;
                 }
                 if side & 1 != 0 {
-                    left.values.push(crate::to_word(
-                        StrOwner::into_raw(StrOwner::clone(&string)) as usize
-                    ));
+                    left.values
+                        .push(StrOwner::into_raw(StrOwner::clone(&string)) as Word);
                 }
                 if side & 2 != 0 {
-                    right.values.push(crate::to_word(
-                        StrOwner::into_raw(StrOwner::clone(&string)) as usize
-                    ));
+                    right
+                        .values
+                        .push(StrOwner::into_raw(StrOwner::clone(&string)) as Word);
                 }
             }
         }

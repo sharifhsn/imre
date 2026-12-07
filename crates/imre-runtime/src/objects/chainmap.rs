@@ -19,7 +19,7 @@ impl Storage {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_chainmap_new(maps: *const Object) -> *const Object {
     // SAFETY: the caller keeps the input list alive until its owner is acquired.
-    let maps = unsafe { crate::ObjectOwner::acquire_word(maps as usize as Word) };
+    let maps = unsafe { crate::ObjectOwner::acquire_word(maps as Word) };
     crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
         Storage::ChainMap(maps),
     ))))
@@ -42,7 +42,7 @@ pub unsafe extern "C" fn imre_chainmap_maps(value: *const Object) -> *const Obje
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_chainmap_set_maps(value: *const Object, maps: *const Object) {
     // SAFETY: acquire the new list before replacing the old one, including self-assignment.
-    let maps = unsafe { crate::ObjectOwner::acquire_word(maps as usize as Word) };
+    let maps = unsafe { crate::ObjectOwner::acquire_word(maps as Word) };
     // SAFETY: the receiver is rooted and no borrowed list reference escapes.
     let old = unsafe {
         object(value).0.with_mut(|s| {

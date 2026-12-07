@@ -362,6 +362,7 @@ pub unsafe extern "C" fn hstrerror(_code: c_int) -> *const c_char {
 }
 
 pub unsafe extern "C" fn sigemptyset(set: *mut sigset_t) -> c_int {
+    // SAFETY: the caller passes a writable sigset_t, as for libc's sigemptyset.
     unsafe { *set = 0 };
     0
 }
@@ -392,21 +393,26 @@ unsafe fn copy_c(dst: *mut c_char, len: usize, src: &core::ffi::CStr) -> bool {
     if bytes.len() > len {
         return false;
     }
+    // SAFETY: `dst` has `len` writable bytes, and `bytes` fits within them.
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr().cast(), dst, bytes.len()) };
     true
 }
 
 pub unsafe extern "C" fn gethostname(name: *mut c_char, len: size_t) -> c_int {
+    // SAFETY: the caller passes `len` writable bytes at `name`, as for gethostname.
     if unsafe { copy_c(name, len, c"localhost") } {
         0
     } else {
+        // SAFETY: errno is this thread's own location.
         unsafe { *libc::__errno_location() = libc::ENAMETOOLONG };
         -1
     }
 }
 
 pub unsafe extern "C" fn uname(buf: *mut utsname) -> c_int {
+    // SAFETY: the caller passes a writable utsname, as for uname.
     let u = unsafe { &mut *buf };
+    // SAFETY: each utsname field is a 65-byte array.
     unsafe {
         copy_c(u.sysname.as_mut_ptr(), 65, c"wasi");
         copy_c(u.nodename.as_mut_ptr(), 65, c"localhost");

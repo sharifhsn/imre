@@ -100,6 +100,7 @@ const _: () = assert!(size_of::<Word>() == 8 && align_of::<BigInt>() >= 2);
 /// sentinel or oversized index already is on 64-bit: bounds checks then reject
 /// it exactly as they do natively, where truncation could make it valid.
 #[inline]
+#[allow(clippy::useless_conversion)] // Word is usize on 64-bit targets.
 pub(crate) fn usize_of(word: Word) -> usize {
     usize::try_from(word).unwrap_or(usize::MAX)
 }
@@ -1349,7 +1350,10 @@ fn integer_shift(value: &Int, count: &Int, left: bool) -> Result<Int> {
             "too many digits in integer",
         ));
     }
-    Ok(Int::new(value.as_ref() << shift as usize))
+    // On 32-bit targets a shift that passes the digit limit can still exceed usize.
+    let shift = usize::try_from(shift)
+        .map_err(|_| Error::new(Kind::OverflowError, "too many digits in integer"))?;
+    Ok(Int::new(value.as_ref() << shift))
 }
 
 /// Return the population count of the magnitude of a canonical integer.
@@ -2520,7 +2524,7 @@ pub unsafe extern "C" fn imre_list_commit_append_window(window: *mut ListAppendW
     // SAFETY: the checked loop only writes initialized, tagged immediate integers.
     unsafe {
         let view = &mut *window;
-        (&*(view.owner as *const List)).0.with_mut(|words| {
+        (&*view.owner).0.with_mut(|words| {
             let data = words.as_mut_ptr();
             let initialized = usize::try_from(view.next.offset_from(data)).unwrap();
             assert!((words.len()..=words.capacity()).contains(&initialized));

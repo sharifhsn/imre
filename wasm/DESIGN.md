@@ -119,6 +119,12 @@ Known limitations on wasm32:
 - `extensions::Py` (CPython-style native extensions) keeps tagged ints in a
   pointer-sized handle, so a wide int cannot cross it. WASI cannot load
   native extensions anyway.
+- Files and zip members larger than 4 GiB: disk `seek`/`tell` results
+  (`files/seekable.rs`) and zip member sizes and offsets
+  (`zipfile.rs`, `zipfile/member.rs`) pass through `usize`, so they wrap on
+  wasm32. These are 32-bit address-space limits in upstream's I/O paths, not
+  value-word bugs. The clippy truncation audit lists them; everything else it
+  flags is an in-memory id, index or chunk delta.
 - `regexes::Match` no longer fits a `MappingIterator` payload with 32-bit
   pointers; that size assertion is 64-bit only, and objects grow slightly.
 

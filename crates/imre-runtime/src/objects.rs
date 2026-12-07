@@ -1971,8 +1971,8 @@ mod tests {
             // SAFETY: a tagged integer always initializes the descriptor.
             let part = unsafe { part.assume_init() };
             let range = scratch[1..41].as_ptr_range();
-            assert!(range.contains(&(part.data as *const u8)));
-            assert!((part.data as *const u8).wrapping_add(part.length as usize) <= range.end);
+            assert!(range.contains(&part.data));
+            assert!(part.data.wrapping_add(usize_of(part.length)) <= range.end);
             // SAFETY: the checked span remains live and immutable in scratch.
             assert_eq!(unsafe { part.as_str() }, value.to_string());
         }
@@ -2020,11 +2020,11 @@ mod tests {
                 assert_eq!(part.data, scratch.cast_const());
                 assert_eq!(part.length, expected.len() as Word);
                 assert_eq!(
-                    std::str::from_utf8(&buffer[1..1 + part.length as usize]).unwrap(),
+                    std::str::from_utf8(&buffer[1..1 + usize_of(part.length)]).unwrap(),
                     expected
                 );
                 assert!(
-                    buffer[1 + part.length as usize..21]
+                    buffer[1 + usize_of(part.length)..21]
                         .iter()
                         .all(|byte| *byte == 0xcc)
                 );

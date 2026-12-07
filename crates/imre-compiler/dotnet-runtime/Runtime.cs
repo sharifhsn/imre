@@ -56,7 +56,7 @@ public static partial class Runtime
             ((Instance)record).Fields[shape.Names[slot]] = value;
         return null;
     }
-    public static object Record(string name) => new Instance(name);
+    public static object Record(string name) => new NamedInstance(name);
     public static object? Field(object record, object name) => ((Instance)record).Fields[(string)name];
     public static object? SetField(object record, object name, object? value)
     {

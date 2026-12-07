@@ -58,12 +58,21 @@ pub(super) fn emit_record_classes(
     let instance_cref =
         asm.alloc_class_ref(ClassRef::new(instance_name, Some(support), false, [].into()));
     let instance_ty = Type::ClassRef(instance_cref);
-    // Instance..ctor(string) is called with `call` (`MethodKind::Instance`); `OBJ` as the
+    // Instance..ctor() is called with `call` (`MethodKind::Instance`); `OBJ` as the
     // implicit receiver slot satisfies cilly's typechecker for any subclass `this`, while PE
-    // export strips `inputs()[0]` for `HASTHIS` signatures.
-    let base_ctor_sig = asm.sig([OBJ, Type::PlatformString], Type::Void);
+    // export strips `inputs()[0]` for `HASTHIS` signatures. Records keep no per-object name
+    // or field map: the name is a per-class virtual override.
+    let base_ctor_sig = asm.sig([OBJ], Type::Void);
     let base_ctor_ref =
         asm.new_methodref(instance_cref, ".ctor", base_ctor_sig, MethodKind::Instance, []);
+    let base_name_sig = asm.sig([instance_ty], Type::PlatformString);
+    let base_name_ref = asm.new_methodref(
+        instance_cref,
+        "get_ClassName",
+        base_name_sig,
+        MethodKind::Virtual,
+        [],
+    );
     let base_pop_sig = asm.sig([instance_ty, OBJ], Type::Void);
     let base_pop_ref = asm.new_methodref(
         instance_cref,
@@ -142,9 +151,7 @@ pub(super) fn emit_record_classes(
         let ctor_sig = asm.sig([rec_ty], Type::Void);
         let ctor_name = asm.alloc_string(".ctor");
         let this = asm.alloc_node(CILNode::LdArg(0));
-        let qualified = asm.alloc_string(module.class_metadata[c].qualified_name.clone());
-        let name_node = asm.alloc_node(Const::PlatformString(qualified));
-        let call_base = asm.alloc_root(CILRoot::call(base_ctor_ref, [this, name_node]));
+        let call_base = asm.alloc_root(CILRoot::call(base_ctor_ref, [this]));
         let ret = asm.alloc_root(CILRoot::VoidRet);
         let ctor_def = MethodDef::new(
             Access::Public,
@@ -159,6 +166,26 @@ pub(super) fn emit_record_classes(
             vec![None],
         );
         let ctor_ref = asm.new_method(ctor_def).0;
+
+        let name_sig = asm.sig([rec_ty], Type::PlatformString);
+        let name_method = asm.alloc_string("get_ClassName");
+        let qualified = asm.alloc_string(module.class_metadata[c].qualified_name.clone());
+        let name_node = asm.alloc_node(Const::PlatformString(qualified));
+        let name_ret = asm.alloc_root(CILRoot::Ret(name_node));
+        let name_def = MethodDef::new(
+            Access::Public,
+            class_def_idx,
+            name_method,
+            name_sig,
+            MethodKind::Virtual,
+            MethodImpl::MethodBody {
+                blocks: vec![BasicBlock::new(vec![name_ret], 0, None)],
+                locals: vec![],
+            },
+            vec![None],
+        )
+        .with_override(base_name_ref);
+        asm.new_method(name_def);
 
         let pop_sig = asm.sig([rec_ty, OBJ], Type::Void);
         let pop_name = asm.alloc_string("PopulateFields");

@@ -14,6 +14,6 @@ if [ -z "$main" ]; then
     -Wl,-z,stack-size=1048576 -Wl,--export=__stack_pointer "$@" -o "$main"
 fi
 F="--enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int --enable-multivalue --enable-reference-types"
-"$BINARYEN/wasm-opt" $F -O2 --asyncify --pass-arg=asyncify-imports@imre_fiber.suspend "$main" -o "$tmp/async.wasm"
+"$BINARYEN/wasm-opt" -g $F -O2 --asyncify --pass-arg=asyncify-imports@imre_fiber.suspend "$main" -o "$tmp/async.wasm"
 "$BINARYEN/wasm-as" $F "$here/imre_fiber.wat" -o "$tmp/fiber.wasm"
-"$BINARYEN/wasm-merge" $F "$tmp/async.wasm" imre_main "$tmp/fiber.wasm" imre_fiber -o "$out"
+"$BINARYEN/wasm-merge" -g $F "$tmp/async.wasm" imre_main "$tmp/fiber.wasm" imre_fiber -o "$out"

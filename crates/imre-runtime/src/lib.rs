@@ -673,6 +673,8 @@ unsafe fn release_bytes(value: *const Bytes) {
 fn initialize_io() {
     static INITIALIZED: Once = Once::new();
     INITIALIZED.call_once(|| {
+        // WASI delivers no signals: a broken pipe is only EPIPE.
+        #[cfg(unix)]
         for signal in [libc::SIGPIPE, libc::SIGXFSZ] {
             // SAFETY: SIG_IGN is a valid disposition for both fixed signals.
             if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {

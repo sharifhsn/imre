@@ -9,3 +9,4 @@ __pycache__/
 /wasm/fiber/build/
 /wasm/build/
 /wasm/last-check.json
+/wasm/last-hello.txt

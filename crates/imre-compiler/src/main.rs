@@ -506,7 +506,8 @@ fn run() -> Result<ExitCode, String> {
     };
     let native_inputs = match units {
         units if !split && units.len() == 1 => {
-            let ir = &units[0].llvm_ir;
+            let ir = wasi_entry(&units[0].llvm_ir, target_os);
+            let ir: &str = &ir;
             let mut file = tempfile::Builder::new()
                 .prefix("imre-")
                 .suffix(".ll")
@@ -529,7 +530,7 @@ fn run() -> Result<ExitCode, String> {
                 // LLVM uses source_filename in its internal symbol identities and module hash.
                 let id = blake3::hash(unit.llvm_ir.as_bytes());
                 writeln!(file, "source_filename = \"imre-{id}\"")
-                    .and_then(|()| file.write_all(unit.llvm_ir.as_bytes()))
+                    .and_then(|()| file.write_all(wasi_entry(&unit.llvm_ir, target_os).as_bytes()))
                     .map_err(|e| e.to_string())?;
                 inputs.push(path);
             }
@@ -619,7 +620,11 @@ fn run() -> Result<ExitCode, String> {
             // Fibers switch C/Rust shadow stacks through __stack_pointer
             // (wasm/fiber/README.md); the imre_fiber imports are merged in
             // after linking.
-            linker.args(["-Wl,--export=__stack_pointer", "-Wl,-z,stack-size=1048576"]);
+            linker.args([
+                "-Wl,--export=__stack_pointer",
+                "-Wl,--export-if-defined=imre_fiber_entry",
+                "-Wl,-z,stack-size=1048576",
+            ]);
             linker.arg(if link.keep_dead_code {
                 "-Wl,--no-gc-sections"
             } else {
@@ -915,6 +920,22 @@ fn linux_target(target: &OsStr) -> bool {
         }
         _ => false,
     }
+}
+
+/// wasi-libc's startup calls `__main_void`, or `__main_argc_argv` when the
+/// program takes arguments. Clang's C frontend gives `main` those names; IR
+/// bypasses it, so a WASI build renames the entry definition here.
+fn wasi_entry<'a>(ir: &'a str, target_os: &str) -> std::borrow::Cow<'a, str> {
+    if target_os != "wasi" {
+        return ir.into();
+    }
+    ir.replacen("define i32 @main()", "define i32 @__main_void()", 1)
+        .replacen(
+            "define i32 @main(i32 %argc, ptr %argv)",
+            "define i32 @__main_argc_argv(i32 %argc, ptr %argv)",
+            1,
+        )
+        .into()
 }
 
 fn target_os(target: Option<&OsStr>) -> &'static str {

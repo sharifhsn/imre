@@ -12,7 +12,7 @@ case $backend in
 wasmfx)
   $CC -Wl,-z,stack-size=1048576 -Wl,--export=__stack_pointer test/fiber_test.c -o build/test_main.wasm
   "$BINARYEN/wasm-as" $F wasmfx/imre_fiber.wat -o build/imre_fiber_ss.wasm
-  "$BINARYEN/wasm-merge" $F build/test_main.wasm imre_main build/imre_fiber_ss.wasm imre_fiber -o build/test_ss.wasm
+  "$BINARYEN/wasm-merge" -g $F build/test_main.wasm imre_main build/imre_fiber_ss.wasm imre_fiber -o build/test_ss.wasm
   "$WASMTIME" run -C cache=n -W stack-switching=y,function-references=y,exceptions=y,gc=y,multi-memory=y build/test_ss.wasm
   ;;
 asyncify)

@@ -62,8 +62,12 @@ pub fn compile_application_with_runtime(
                 crate::verify_after(&fixed.ir.0, "managed loop fusion")?;
                 crate::record_copies::scalarize(&mut fixed.ir.0);
                 crate::verify_after(&fixed.ir.0, "managed record copy scalarization")?;
+                let escapes = crate::escape::run(&mut fixed.ir.0);
+                crate::verify_after(&fixed.ir.0, "managed escape analysis")?;
                 crate::tuples::scalarize(&mut fixed.ir.0);
                 crate::verify_after(&fixed.ir.0, "managed tuple scalarization")?;
+                crate::escape::report(&fixed.ir.0, escapes);
+                crate::escape::dump(&fixed.ir.0, "after escape analysis and tuple scalarization");
                 crate::digit_sums::specialize(&mut fixed.ir.0);
                 crate::verify_after(&fixed.ir.0, "managed digit reduction fusion")?;
                 forward_text_writes(&mut fixed.ir.0);
@@ -170,8 +174,17 @@ fn emit(
     };
     let record_classes = emit_record_classes(&mut asm, module, support, runtime, types)?;
     let fields = RuntimeFields::new(&mut asm, runtime, py_int, py_int_list);
-    let globals: Vec<_> = (0..module.globals.len())
-        .map(|i| asm.add_static(OBJ, format!("_global_{i}"), false, owner, None, false))
+    // Globals of unboxed value types (e.g. escape-analysis return slots) get
+    // typed static fields, so reads and writes avoid boxing.
+    let global_types: Vec<Type> = module
+        .globals
+        .iter()
+        .map(|&ty| typed_global(module, ty, types, &record_classes))
+        .collect();
+    let globals: Vec<_> = global_types
+        .iter()
+        .enumerate()
+        .map(|(i, &ty)| asm.add_static(ty, format!("_global_{i}"), false, owner, None, false))
         .collect();
     let mut statics = StaticValues::default();
     let all_functions: Vec<&ir::Function> =
@@ -656,6 +669,21 @@ fn managed_ir_type(
             .get(c)
             .and_then(Option::as_ref)
             .map_or(OBJ, |rec| Type::ClassRef(rec.class_ref)),
+        _ => OBJ,
+    }
+}
+
+/// Static field type for a module global: exact for int/bool/str, else object.
+fn typed_global(
+    module: &ir::Module,
+    ty: ir::Type,
+    types: ManagedTypes,
+    record_classes: &[Option<RecordClassInfo>],
+) -> Type {
+    match ty {
+        ir::Type::Int | ir::Type::Bool | ir::Type::Str => {
+            managed_ir_type(module, ty, types, record_classes)
+        }
         _ => OBJ,
     }
 }

@@ -19,16 +19,18 @@ impl<'a> Body<'a> {
                 self.temp_value(caught)
             }
             Builtin::GlobalSet(i) if a.len() == 1 => {
-                let n = self.value_as(a[0], OBJ);
+                let field_ty = self.asm[self.globals[*i]].tpe();
+                let n = self.value_as(a[0], field_ty);
                 let r = self.asm.set_static_field(self.globals[*i], n);
                 self.push(r);
                 Value::pure(self.none(), OBJ)
             }
             Builtin::GlobalGet(i) if a.len() == 0 => {
+                let field_ty = self.asm[self.globals[*i]].tpe();
                 let n = self
                     .asm
                     .alloc_node(CILNode::LdStaticField(self.globals[*i]));
-                Value::deferred(n, OBJ)
+                Value::deferred(n, field_ty)
             }
             Builtin::IsInstance(kinds) if a.len() == 1 => match kinds.as_slice() {
                 [] => Value::pure(self.asm.alloc_node(Const::Bool(false)), Type::Bool),

@@ -7,6 +7,7 @@ mod contracts;
 mod digit_sums;
 mod dynamic;
 mod effects;
+mod escape;
 use imre_regex as fixed_regex;
 mod case_membership;
 mod frontend;

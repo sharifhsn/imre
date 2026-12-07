@@ -4,10 +4,10 @@ pub(crate) mod langinfo;
 pub(crate) mod localeconv;
 
 use crate::objects::Codec;
+use crate::os_unix::ffi::OsStrExt;
 use std::borrow::Cow;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::sync::{Mutex, Once, OnceLock};
 
 struct Locale {

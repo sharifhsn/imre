@@ -32,7 +32,7 @@ impl Deferred {
         let (text, start) = if let Some((owner, start)) = source.shared {
             (
                 StrOwner::clone(owner),
-                start + (raw.as_ptr() as usize - source.text.as_ptr() as usize),
+                start + (raw.as_ptr().addr() - source.text.as_ptr().addr()),
             )
         } else {
             if !unicode_scalars(original) {
@@ -62,7 +62,7 @@ impl Deferred {
             }
             Some((
                 Rc::clone(patched),
-                raw.as_ptr() as usize - patched.as_ptr() as usize,
+                raw.as_ptr().addr() - patched.as_ptr().addr(),
             ))
         });
         Ok(Some(Rc::new(Self {

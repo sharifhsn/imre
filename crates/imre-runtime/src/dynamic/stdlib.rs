@@ -87,6 +87,11 @@ pub(super) mod signal;
 pub(super) mod socket;
 #[cfg(unix)]
 pub(super) mod ssl;
+#[cfg(unix)]
+const SSL_MEMORY_BIO: &str = ssl::provider::bio::CLASS;
+/// No `ssl` module without Unix sockets, so no instance carries this name.
+#[cfg(not(unix))]
+const SSL_MEMORY_BIO: &str = "_ssl.MemoryBIO";
 pub(super) mod structseq;
 pub(super) mod structure;
 mod subprocess;
@@ -239,7 +244,7 @@ pub(in crate::dynamic) fn diagnostic_type_name(
         if let Some(
             name @ (hashlib::md5::CLASS
             | datetime::isocalendar::CLASS
-            | ssl::provider::bio::CLASS
+            | SSL_MEMORY_BIO
             | value::SSL_ERROR_TYPE),
         ) = ty.heap_type()
         {
@@ -2954,6 +2959,7 @@ pub(super) fn call(
     if name == "_socket.gethostbyname_ex" {
         return socket::call(ctx, "gethostbyname_ex", args, kwargs);
     }
+    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
     if name == "_socket.getprotobyname" {
         return socket::getprotobyname(ctx, args, kwargs);
     }

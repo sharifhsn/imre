@@ -107,7 +107,7 @@ pub(super) fn wait(
                 std::ptr::null_mut(),
                 timeout
                     .as_mut()
-                    .map_or(std::ptr::null_mut(), std::ptr::from_mut),
+                    .map_or(std::ptr::null_mut(), std::ptr::from_mut) as _,
             )
         };
         if rc >= 0 {

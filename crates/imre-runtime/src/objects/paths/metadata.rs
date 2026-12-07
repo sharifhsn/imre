@@ -2,10 +2,10 @@
 
 use super::super::{Object, Storage, StorageCell, Str, object, os};
 use crate::StrOwner;
+use crate::os_unix::fs::MetadataExt;
 use rustix::fs::FileType;
 use std::cell::OnceCell;
 use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt;
 
 /// One path's data, independent of the owner so a saved view can outlive the path.
 pub(in crate::objects) struct Info {
@@ -75,8 +75,12 @@ fn has_type(ty: FileType, kind: u32) -> bool {
         1 => ty == FileType::Directory,
         2 => ty == FileType::RegularFile,
         3 => ty == FileType::Symlink,
+        #[cfg(unix)]
         4 => ty == FileType::Fifo,
+        #[cfg(unix)]
         5 => ty == FileType::Socket,
+        #[cfg(target_os = "wasi")]
+        4 | 5 => false,
         6 => ty == FileType::BlockDevice,
         7 => ty == FileType::CharacterDevice,
         _ => unreachable!("unknown file type query"),

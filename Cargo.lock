@@ -796,6 +796,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "imre-libc-compat"
+version = "0.1.5"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "imre-regex"
 version = "0.1.5"
 dependencies = [
@@ -825,10 +832,10 @@ dependencies = [
  "hashbrown 0.17.1",
  "icu_properties",
  "imre-ast",
+ "imre-libc-compat",
  "imre-regex",
  "indexmap",
  "itoa",
- "libc",
  "liblzma",
  "liblzma-sys",
  "linux-raw-sys",

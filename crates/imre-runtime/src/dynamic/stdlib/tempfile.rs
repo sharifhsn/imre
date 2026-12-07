@@ -1,9 +1,9 @@
 //! Filesystem primitives for the runtime-loaded tempfile module.
 
+use crate::os_unix::ffi::{OsStrExt, OsStringExt};
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use super::{Context, Error, Id, NONE, Result, Value};

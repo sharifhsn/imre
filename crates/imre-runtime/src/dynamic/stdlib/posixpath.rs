@@ -129,7 +129,7 @@ fn relative_parts<T: Copy + Eq + From<u8>>(path: &[T], start: &[T]) -> Vec<T> {
 
 /// POSIX spelling operations for realpath preserve Python code points until each filesystem lookup.
 fn realpath_op(ctx: &mut Context, op: &str, args: &[Id]) -> Result<Id> {
-    use std::os::unix::ffi::OsStrExt;
+    use crate::os_unix::ffi::OsStrExt;
 
     let [path] = args else {
         return Err(Error::new("TypeError", "expected one path argument"));

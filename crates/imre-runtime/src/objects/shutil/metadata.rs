@@ -3,9 +3,11 @@
 #[cfg(target_os = "macos")]
 use super::{Error, Kind};
 use super::{Name, Result};
-use rustix::fs::{AtFlags, CWD, Mode, Timespec, Timestamps, chmodat, utimensat};
+use crate::os_unix::fs::MetadataExt;
+use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, utimensat};
+#[cfg(unix)]
+use rustix::fs::{Mode, chmodat};
 use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt;
 
 fn follow_links(src: &Name, dst: &Name, follow: bool) -> bool {
     follow || !(src.path().is_symlink() && dst.path().is_symlink())
@@ -25,13 +27,20 @@ fn chmod(dst: &Name, st: &Metadata, follow: bool) -> Result<()> {
     } else {
         AtFlags::SYMLINK_NOFOLLOW
     };
-    chmodat(
+    #[cfg(unix)]
+    return chmodat(
         CWD,
         dst.checked_path()?,
         Mode::from_raw_mode((st.mode() & 0o7777) as _),
         flags,
     )
-    .map_err(|e| dst.error(e.into()))
+    .map_err(|e| dst.error(e.into()));
+    // WASI has no mode bits, only a read-only flag, which follows symlinks.
+    #[cfg(target_os = "wasi")]
+    {
+        let _ = flags;
+        std::fs::set_permissions(dst.checked_path()?, st.permissions()).map_err(|e| dst.error(e))
+    }
 }
 
 pub(super) fn copymode(src: &Name, dst: &Name, follow: bool) -> Result<()> {
@@ -50,11 +59,11 @@ pub(super) fn copystat(src: &Name, dst: &Name, follow: bool) -> Result<()> {
     let times = Timestamps {
         last_access: Timespec {
             tv_sec: st.atime(),
-            tv_nsec: st.atime_nsec(),
+            tv_nsec: st.atime_nsec() as _,
         },
         last_modification: Timespec {
             tv_sec: st.mtime(),
-            tv_nsec: st.mtime_nsec(),
+            tv_nsec: st.mtime_nsec() as _,
         },
     };
     utimensat(CWD, dst.checked_path()?, &times, flags).map_err(|e| dst.error(e.into()))?;
@@ -62,8 +71,8 @@ pub(super) fn copystat(src: &Name, dst: &Name, follow: bool) -> Result<()> {
     chmod(dst, &st, follow)?;
     #[cfg(target_os = "macos")]
     {
+        use crate::os_unix::ffi::OsStrExt;
         use std::os::macos::fs::MetadataExt as DarwinMetadata;
-        use std::os::unix::ffi::OsStrExt;
         let dst_c = std::ffi::CString::new(dst.path().as_os_str().as_bytes())
             .map_err(|_| Error::new(Kind::ValueError, "embedded null byte"))?;
         // SAFETY: both calls borrow the terminated path and retain no pointers.
@@ -86,10 +95,10 @@ pub(super) fn copystat(src: &Name, dst: &Name, follow: bool) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn copyxattr(src: &Name, dst: &Name, follow: bool) -> Result<()> {
+    use crate::os_unix::ffi::OsStrExt;
     use rustix::fs::{XattrFlags, getxattr, lgetxattr, listxattr, llistxattr, lsetxattr, setxattr};
     use rustix::io::Errno;
     use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
 
     // Linux bounds each name list and each attribute value at 64 KiB. Retry a
     // short buffer: the names and values may change between successive calls.

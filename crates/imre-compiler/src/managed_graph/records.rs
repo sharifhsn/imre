@@ -5,7 +5,11 @@ pub(super) struct RecordClassInfo {
     pub(super) class_ref: Interned<ClassRef>,
     pub(super) ctor_ref: Interned<MethodRef>,
     pub(super) fields: Vec<Interned<FieldDesc>>,
+    /// Logical CLR type of each field as seen by expression lowering (`PyInt` for `int`).
     pub(super) field_types: Vec<Type>,
+    /// `int` slots stored as a raw Int64 (see `Instance.LoadInt`/`StoreInt`).
+    pub(super) raw_int: Vec<bool>,
+    pub(super) instance: Interned<ClassRef>,
 }
 
 pub(super) fn emit_record_classes(
@@ -94,6 +98,10 @@ pub(super) fn emit_record_classes(
     let box_int_ref = asm.new_methodref(types.py_int, "Box", box_int_sig, MethodKind::Static, []);
     let box_bool_sig = asm.sig([Type::Bool], OBJ);
     let box_bool_ref = asm.new_methodref(runtime, "Boolean", box_bool_sig, MethodKind::Static, []);
+    let i32_ty = Type::Int(cilly::Int::I32);
+    let load_int_sig = asm.sig([Type::Int(cilly::Int::I64), OBJ, i32_ty], py_int_ty);
+    let load_int_ref =
+        asm.new_methodref(instance_cref, "LoadInt", load_int_sig, MethodKind::Static, []);
 
     let mut out = Vec::with_capacity(class_count);
     for c in 0..class_count {
@@ -106,6 +114,7 @@ pub(super) fn emit_record_classes(
         let mut field_types = Vec::with_capacity(ir_fields.len());
         let mut def_fields = Vec::with_capacity(ir_fields.len());
         let mut field_descs = Vec::with_capacity(ir_fields.len());
+        let mut raw_int = Vec::with_capacity(ir_fields.len());
         for (slot, &ir_ty) in ir_fields.iter().enumerate() {
             let clr_ty = match ir_ty {
                 ir::Type::Int => py_int_ty,
@@ -126,10 +135,13 @@ pub(super) fn emit_record_classes(
                     .map_or(OBJ, Type::ClassRef),
                 _ => OBJ,
             };
+            let is_raw_int = clr_ty == py_int_ty;
+            let storage_ty = if is_raw_int { Type::Int(cilly::Int::I64) } else { clr_ty };
             let fname = asm.alloc_string(format!("_f{slot}"));
-            def_fields.push((clr_ty, fname, None));
-            field_descs.push(asm.alloc_field(FieldDesc::new(rec_cref, fname, clr_ty)));
+            def_fields.push((storage_ty, fname, None));
+            field_descs.push(asm.alloc_field(FieldDesc::new(rec_cref, fname, storage_ty)));
             field_types.push(clr_ty);
+            raw_int.push(is_raw_int);
         }
 
         let class_name_interned = asm.alloc_string(format!("__imre_rec_{c}"));
@@ -194,6 +206,13 @@ pub(super) fn emit_record_classes(
             let this = asm.alloc_node(CILNode::LdArg(0));
             let map = asm.alloc_node(CILNode::LdArg(1));
             let loaded = asm.ld_field(this, fdesc);
+            let loaded = if raw_int[slot] {
+                let this = asm.alloc_node(CILNode::LdArg(0));
+                let index = asm.alloc_node(Const::I32(slot as i32));
+                asm.alloc_node(CILNode::call(load_int_ref, [loaded, this, index]))
+            } else {
+                loaded
+            };
             let boxed = if fty == py_int_ty {
                 asm.alloc_node(CILNode::call(box_int_ref, [loaded]))
             } else if fty == Type::Bool {
@@ -226,12 +245,93 @@ pub(super) fn emit_record_classes(
             ctor_ref,
             fields: field_descs,
             field_types,
+            raw_int,
+            instance: instance_cref,
         }));
     }
     Ok(out)
 }
 
 impl<'a> Body<'a> {
+    fn record_int_call(
+        &mut self,
+        instance: Interned<ClassRef>,
+        name: &str,
+        types: &[Type],
+        out: Type,
+        args: Vec<Node>,
+    ) -> Node {
+        let sig = self.asm.sig(types, out);
+        let method = self
+            .asm
+            .new_methodref(instance, name, sig, MethodKind::Static, []);
+        self.asm.alloc_node(CILNode::call(method, args))
+    }
+    /// Read a raw Int64 `int` slot as a logical `PyInt`, or directly as Int64 when the
+    /// read is range-proven small (|v| < 2^62 excludes the out-of-line marker).
+    pub(super) fn load_raw_int(
+        &mut self,
+        instance: Interned<ClassRef>,
+        object: Value,
+        field: Interned<FieldDesc>,
+        rec_ty: Type,
+        slot: usize,
+        small: bool,
+    ) -> Value {
+        let receiver = self.value_as(object, rec_ty);
+        let raw = self.asm.ld_field(receiver, field);
+        if small {
+            return Value::deferred(raw, I64);
+        }
+        let record = self.value_as(object, OBJ);
+        let index = self.asm.alloc_node(Const::I32(slot as i32));
+        let py_int = self.py_int_type();
+        let i32_type = Type::Int(cilly::Int::I32);
+        let n = self.record_int_call(
+            instance,
+            "LoadInt",
+            &[I64, OBJ, i32_type],
+            py_int,
+            vec![raw, record, index],
+        );
+        Value::deferred(n, py_int)
+    }
+    /// Encode a value for a raw Int64 `int` slot; `object` must be side-effect free.
+    pub(super) fn store_raw_int(
+        &mut self,
+        instance: Interned<ClassRef>,
+        object: Value,
+        field: Interned<FieldDesc>,
+        rec_ty: Type,
+        slot: usize,
+        value: Value,
+    ) {
+        let receiver = self.value_as(object, rec_ty);
+        let record = self.value_as(object, OBJ);
+        let index = self.asm.alloc_node(Const::I32(slot as i32));
+        let i32_type = Type::Int(cilly::Int::I32);
+        let raw = if value.ty == I64 {
+            self.record_int_call(
+                instance,
+                "StoreInt64",
+                &[I64, OBJ, i32_type],
+                I64,
+                vec![value.node, record, index],
+            )
+        } else {
+            let py_int = self.py_int_type();
+            let v = self.value_as(value, py_int);
+            self.record_int_call(
+                instance,
+                "StoreInt",
+                &[py_int, OBJ, i32_type],
+                I64,
+                vec![v, record, index],
+            )
+        };
+        let root = self.asm.set_field(field, receiver, raw);
+        self.push(root);
+    }
     pub(super) fn record_layout(&mut self, class: usize) -> Node {
         let field = if let Some(&field) = self.statics.layouts.get(&class) {
             field

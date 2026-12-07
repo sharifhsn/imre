@@ -12,9 +12,9 @@
 (module
   (type $ft (func (param i64) (result i64)))
   (type $ct (cont $ft))
-  (tag $yield (param i64) (result i64))
-
   (import "imre_main" "imre_fiber_entry" (func $entry (param i64) (result i64)))
+
+  (tag $yield (param i64) (result i64))
 
   (memory $fm 1)
   (table $conts 0 (ref null $ct))

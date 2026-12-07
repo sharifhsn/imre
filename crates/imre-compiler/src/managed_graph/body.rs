@@ -30,7 +30,11 @@ impl<'a> Body<'a> {
         spec_has_deopt: bool,
         spec_out_result_arg: Option<u32>,
     ) -> Self {
-        let result_ty = if spec_mode { spec_ret_val_ty } else { ret_type };
+        let result_ty = if spec_mode || spec_out_result_arg.is_some() {
+            spec_ret_val_ty
+        } else {
+            ret_type
+        };
         let result = if result_ty == Type::Void || returns_none {
             None
         } else {
@@ -175,7 +179,7 @@ impl<'a> Body<'a> {
             self.push(deopt_ret);
         }
         self.current = Some(flow.ret);
-        let ret_root = if self.spec_mode {
+        let ret_root = if self.spec_mode || self.spec_out_result_arg.is_some() {
             if let Some(out_arg) = self.spec_out_result_arg {
                 let result_slot = self.result.expect("spec out-result slot");
                 let addr = self.asm.alloc_node(CILNode::LdArg(out_arg));
@@ -1116,6 +1120,18 @@ impl<'a> Body<'a> {
             .map(|(&value, &ty)| self.value_as(value, ty))
             .collect::<Vec<_>>();
         let ret_ty = self.method_returns[index];
+        let declared = self.asm[self.methods[index]].sig();
+        if self.asm[declared].inputs().len() > self.method_params[index].len() {
+            // Typed fallible return: `object` failure status plus a `ref T` result.
+            let mut args = args;
+            let out = self.slot(ret_ty);
+            args.push(self.asm.alloc_node(CILNode::LdLocA(out)));
+            let n = self
+                .asm
+                .alloc_node(CILNode::call(self.methods[index], args));
+            self.checked_null_ok(n, flow);
+            return self.temp_value(out);
+        }
         if !self.method_can_fail[index] {
             if ret_ty == Type::Void {
                 let call = self.asm.alloc_root(CILRoot::call(self.methods[index], args));

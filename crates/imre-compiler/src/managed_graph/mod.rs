@@ -222,6 +222,7 @@ fn emit(
     let mut method_params = Vec::new();
     let mut method_returns = Vec::new();
     let mut method_returns_none = Vec::new();
+    let mut out_results: Vec<Option<Type>> = Vec::new();
     let mut spec_plans: Vec<Option<SpecFunctionInfo>> = Vec::with_capacity(all_functions.len());
     for (i, &f) in all_functions.iter().enumerate() {
         let local_types = &all_local_types[i];
@@ -264,21 +265,28 @@ fn emit(
             .collect::<Vec<_>>();
         let returns_none = f.returns == ir::Type::None;
         let is_entry = i == module.functions.len();
-        let internal_ret = if is_entry || can_fail[i] {
-            OBJ
-        } else {
-            match f.returns {
-                ir::Type::None => Type::Void,
-                ir::Type::Int => {
-                    if returns_all_small(f, &function_ranges[i]) {
-                        I64
-                    } else {
-                        Type::ClassRef(types.py_int)
-                    }
+        let value_ret = match f.returns {
+            ir::Type::None => Type::Void,
+            ir::Type::Int => {
+                if returns_all_small(f, &function_ranges[i]) {
+                    I64
+                } else {
+                    Type::ClassRef(types.py_int)
                 }
-                other => managed_ir_type(module, other, types, &record_classes),
             }
+            other => managed_ir_type(module, other, types, &record_classes),
         };
+        // Typed fallible returns: a private, non-speculated function that can raise returns
+        // its failure (`null` = success) and writes a typed result through a trailing `ref T`,
+        // so ints, bools and records never round-trip through `object`.
+        let out_result = !is_entry
+            && can_fail[i]
+            && access == Access::Private
+            && !spec_analysis.eligible[i]
+            && value_ret != Type::Void
+            && value_ret != OBJ;
+        out_results.push(out_result.then_some(value_ret));
+        let internal_ret = if is_entry || can_fail[i] { OBJ } else { value_ret };
         let split_public = !is_entry
             && access == Access::Public
             && called_internally[i]
@@ -305,7 +313,14 @@ fn emit(
                     None,
                 )
             };
-        let wrapper_ref = asm.static_mref(&impl_name, parameter_types.clone(), ret_type);
+        let wrapper_ref = if let Some(Some(value_ty)) = out_results.last() {
+            let out_ty = asm.alloc_type(*value_ty);
+            let mut sig_params = parameter_types.clone();
+            sig_params.push(Type::Ref(out_ty));
+            asm.static_mref(&impl_name, sig_params, ret_type)
+        } else {
+            asm.static_mref(&impl_name, parameter_types.clone(), ret_type)
+        };
         let spec_plan = if spec_analysis.eligible[i] {
             let spec_params: Vec<Type> = f
                 .params
@@ -359,7 +374,7 @@ fn emit(
         };
         refs.push(wrapper_ref);
         method_params.push(parameter_types);
-        method_returns.push(ret_type);
+        method_returns.push(out_results.last().copied().flatten().unwrap_or(ret_type));
         method_returns_none.push(returns_none);
         spec_plans.push(spec_plan);
         declarations.push((impl_params, impl_access, name, public_wrapper));
@@ -494,17 +509,21 @@ fn emit(
                 &mut statics,
                 ranges,
                 local_types,
-                method_returns[i],
+                if out_results[i].is_some() { OBJ } else { method_returns[i] },
                 method_returns[i],
                 can_fail[i],
                 method_returns_none[i],
                 function_has_try(f),
                 false,
                 false,
-                None,
+                out_results[i].map(|_| f.params.len() as u32),
             )
             .finish(f, access == Access::Public)
             .map_err(|e| format!("{name}: {e}"))?;
+            let mut params = params;
+            if out_results[i].is_some() {
+                params.push(None);
+            }
             let reference = &asm[refs[i]];
             asm.new_method(MethodDef::new(
                 access,

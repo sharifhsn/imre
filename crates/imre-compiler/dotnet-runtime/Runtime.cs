@@ -95,6 +95,18 @@ public static partial class Runtime
         idx.TryGetInt64(out long smallIdx)
             ? ListGetSmallAt(list, smallIdx)
             : Fail("IndexError", "list index out of range");
+    // Typed record lists (`__imre_list_N`) resolve indexes here and keep their own storage.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int ResolveListIndex(long idx, int count)
+    {
+        if (idx < 0) idx += count;
+        return (ulong)idx < (ulong)count ? (int)idx : -1;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int ResolveListIndexPyInt(PyInt idx, int count) =>
+        idx.TryGetInt64(out long smallIdx) ? ResolveListIndex(smallIdx, count) : -1;
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static object ListIndexOutOfRange() => Fail("IndexError", "list index out of range");
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static object? ListSetSmallItem(List<object?> list, long idx, object? value)
     {

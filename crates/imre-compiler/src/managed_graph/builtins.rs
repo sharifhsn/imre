@@ -11,6 +11,19 @@ impl<'a> Body<'a> {
         flow: Flow,
     ) -> Result<Value> {
         let a = self.eval_operands(args, flow)?;
+        if matches!(
+            b,
+            Builtin::Len
+                | Builtin::Bool
+                | Builtin::Append
+                | Builtin::SequenceGetInBounds
+                | Builtin::ListGetBoundedInBounds { .. }
+                | Builtin::ListGet(_)
+                | Builtin::ListGetBounded { .. }
+        ) && let Some(list) = args.first().and_then(|first| self.typed_list(first.ty))
+        {
+            return self.typed_list_builtin(list, b, &a, flow);
+        }
         let py_int = self.py_int_type();
         let py_int_list = self.py_int_list_type();
         Ok(match b {

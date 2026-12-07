@@ -48,6 +48,12 @@ impl<'a> Body<'a> {
             ty if ty == self.obj_list_type() => {
                 self.raw("ListToBool", &[ty], Type::Bool, vec![value.node])
             }
+            ty if let Some(list) = self.typed_list_of_clr(ty) => {
+                let length = self.typed_list_len(list, value);
+                let zero = self.asm.alloc_node(Const::I64(0));
+                let empty = self.asm.alloc_node(CILNode::BinOp(length, zero, BinOp::Eq));
+                self.invert_bool(empty)
+            }
             ty if ty == self.str_int_map_type() => {
                 self.str_int_map_call("ToBool", &[ty], Type::Bool, vec![value.node])
             }

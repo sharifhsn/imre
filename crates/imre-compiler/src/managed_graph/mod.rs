@@ -25,6 +25,7 @@ mod body;
 mod branch;
 mod builtins;
 mod expr;
+mod flat;
 mod hoist;
 mod records;
 mod spec_i64;
@@ -679,6 +680,15 @@ fn managed_ir_type(
         ir::Type::Bool => Type::Bool,
         ir::Type::Str => Type::PlatformString,
         ir::Type::ListInt => Type::ClassRef(types.py_int_list),
+        ir::Type::List(_)
+            if let Some((c, true)) = flat::carried_class(module, ty)
+                && let Some(list) = record_classes
+                    .get(c)
+                    .and_then(Option::as_ref)
+                    .and_then(|rec| rec.list) =>
+        {
+            Type::ClassRef(list.class_ref)
+        }
         ir::Type::List(_) | ir::Type::Tuple(_) => Type::ClassRef(types.obj_list),
         ir::Type::Dict(_) if is_str_int_dict(module, ty) => Type::ClassRef(types.str_int_map),
         ir::Type::Dict(_) => Type::ClassRef(types.py_dict),

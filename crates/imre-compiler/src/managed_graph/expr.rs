@@ -624,6 +624,10 @@ impl<'a> Body<'a> {
                 let args = self.eval_operands(xs, flow)?;
                 self.int_list(&args)
             }
+            E::List(xs) if let Some(list) = self.typed_list(v.ty) => {
+                let args = self.eval_operands(xs, flow)?;
+                self.typed_list_display(list, &args)
+            }
             E::List(xs) | E::Tuple(xs) => {
                 let args = self.eval_operands(xs, flow)?;
                 self.list(&args)

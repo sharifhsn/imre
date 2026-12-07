@@ -476,12 +476,16 @@ pub(super) fn write_quoted_repr(
 /// CPython gives the empty bytes literal and every possible one-byte slice a
 /// fixed identity. Build the complete alphabet together so all copies can use it.
 pub(super) fn copied_bytes(data: &[u8]) -> crate::BytesOwner {
-    static ALPHABET: std::sync::LazyLock<[crate::BytesOwner; 257]> =
-        std::sync::LazyLock::new(|| {
-            std::array::from_fn(|i| {
-                crate::BytesOwner::new(if i == 256 { Vec::new() } else { vec![i as u8] })
-            })
-        });
+    fn alphabet() -> [crate::BytesOwner; 257] {
+        std::array::from_fn(|i| crate::BytesOwner::new(if i == 256 { Vec::new() } else { vec![i as u8] }))
+    }
+    #[cfg(target_pointer_width = "64")]
+    static ALPHABET: std::sync::LazyLock<[crate::BytesOwner; 257]> = std::sync::LazyLock::new(alphabet);
+    // The 32-bit owner is not atomic, so each thread keeps its own alphabet.
+    #[cfg(target_pointer_width = "32")]
+    thread_local! {
+        static ALPHABET: [crate::BytesOwner; 257] = alphabet();
+    }
     let index = match data {
         [] => 256,
         [byte] => usize::from(*byte),
@@ -492,7 +496,10 @@ pub(super) fn copied_bytes(data: &[u8]) -> crate::BytesOwner {
             return crate::BytesOwner::new(value);
         }
     };
-    crate::BytesOwner::clone(&ALPHABET[index])
+    #[cfg(target_pointer_width = "64")]
+    return crate::BytesOwner::clone(&ALPHABET[index]);
+    #[cfg(target_pointer_width = "32")]
+    ALPHABET.with(|alphabet| crate::BytesOwner::clone(&alphabet[index]))
 }
 
 /// # Safety

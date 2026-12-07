@@ -189,6 +189,15 @@ impl<T> Shared<T> {
         Ok(value)
     }
 
+    /// The value itself when this is its only owner, otherwise a clone.
+    #[cfg(target_pointer_width = "32")]
+    pub(crate) fn unwrap_or_clone(this: Self) -> T
+    where
+        T: Clone,
+    {
+        Self::try_unwrap(this).unwrap_or_else(|this| (*this).clone())
+    }
+
     pub(crate) fn get_mut(this: &mut Self) -> Option<&mut T> {
         // SAFETY: this owner keeps the counters live.
         let allocation = unsafe { this.0.as_ref() };

@@ -655,7 +655,13 @@ pub(crate) fn compact_bytes(bytes: &mut Vec<u8>) {
     *bytes = unsafe { Vec::from_raw_parts(data, len, capacity) };
 }
 /// All byte handles crossing the native ABI point into this strong owner.
+#[cfg(target_pointer_width = "64")]
 pub(crate) type BytesOwner = triomphe::Arc<Bytes>;
+/// Closed unions tag the three low bits of a bytes address. triomphe's single
+/// 4-byte counter would put the value at offset 4 on 32-bit targets, so wasm32
+/// uses the 8-aligned shared allocation that str and list already use.
+#[cfg(target_pointer_width = "32")]
+pub(crate) type BytesOwner = Shared<Bytes>;
 
 /// The caller roots a byte handle for the duration of this ownership increment.
 unsafe fn acquire_bytes(word: Word) -> BytesOwner {
@@ -663,7 +669,11 @@ unsafe fn acquire_bytes(word: Word) -> BytesOwner {
         fail("TypeError", "unexpected null runtime handle");
     }
     // SAFETY: the caller supplies the data pointer of a live BytesOwner.
-    unsafe { triomphe::ArcBorrow::from_ptr(word as *const Bytes) }.clone_arc()
+    #[cfg(target_pointer_width = "64")]
+    return unsafe { triomphe::ArcBorrow::from_ptr(word as *const Bytes) }.clone_arc();
+    // SAFETY: the caller supplies the data pointer of a live BytesOwner.
+    #[cfg(target_pointer_width = "32")]
+    return unsafe { Shared::acquire_word(word) };
 }
 
 unsafe fn retain_bytes(value: *const Bytes) {

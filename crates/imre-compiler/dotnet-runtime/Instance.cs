@@ -18,7 +18,6 @@ internal sealed class RecordShape(string className, string[] names)
 public class Instance
 {
     private static readonly ConditionalWeakTable<Instance, Dictionary<string, object?>> SideFields = new();
-    private static readonly ConditionalWeakTable<object, Dictionary<int, PyInt>> BigInts = new();
 
     protected Instance() { }
 
@@ -48,37 +47,6 @@ public class Instance
 
     public static void AddField(object map, string name, object? value) =>
         ((Dictionary<string, object?>)map)[name] = value;
-
-    // An `int` record slot holds the raw Int64 value, like a native record's i64 slot.
-    // `long.MinValue` marks a value kept out of line: a BigInteger, or long.MinValue itself.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static PyInt LoadInt(long raw, object record, int slot) =>
-        raw != long.MinValue ? new PyInt(raw) : LoadBigInt(record, slot);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static long StoreInt(PyInt value, object record, int slot) =>
-        value.big is null && value.small != long.MinValue ? value.small : StoreBigInt(record, slot, value);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static long StoreInt64(long value, object record, int slot) =>
-        value != long.MinValue ? value : StoreBigInt(record, slot, new PyInt(value));
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static PyInt LoadBigInt(object record, int slot)
-    {
-        var values = BigInts.GetOrCreateValue(record);
-        lock (values)
-            return values[slot];
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static long StoreBigInt(object record, int slot, PyInt value)
-    {
-        var values = BigInts.GetOrCreateValue(record);
-        lock (values)
-            values[slot] = value;
-        return long.MinValue;
-    }
 }
 
 internal sealed class NamedInstance(string className) : Instance

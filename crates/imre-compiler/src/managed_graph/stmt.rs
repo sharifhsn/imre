@@ -387,16 +387,10 @@ impl<'a> Body<'a> {
                     let field = rec.fields[slot];
                     let field_ty = rec.field_types[slot];
                     let rec_ty = Type::ClassRef(rec.class_ref);
-                    if rec.raw_int[slot] {
-                        let instance = rec.instance;
-                        let o = if o.kind == ValueKind::Deferred { self.materialize(o) } else { o };
-                        self.store_raw_int(instance, o, field, rec_ty, slot, v);
-                    } else {
-                        let object = self.value_as(o, rec_ty);
-                        let val = self.value_as(v, field_ty);
-                        let root = self.asm.set_field(field, object, val);
-                        self.push(root);
-                    }
+                    let object = self.value_as(o, rec_ty);
+                    let val = self.value_as(v, field_ty);
+                    let root = self.asm.set_field(field, object, val);
+                    self.push(root);
                 } else {
                     let (layout, slot) = self.class_field(obj.ty, f.slot())?;
                     let object = self.value_as(o, OBJ);
@@ -421,18 +415,12 @@ impl<'a> Body<'a> {
                 if let Some(rec) = self.record_classes.get(class).and_then(Option::as_ref) {
                     let field = rec.fields[slot_idx];
                     let field_clr_ty = rec.field_types[slot_idx];
-                    let raw_int = rec.raw_int[slot_idx];
-                    let instance = rec.instance;
                     let rec_ty = Type::ClassRef(rec.class_ref);
                     let o = self.eval(obj, flow)?;
                     let o = self.materialize(o);
-                    let mut old = if raw_int {
-                        self.load_raw_int(instance, o, field, rec_ty, slot_idx, false)
-                    } else {
-                        let object = self.value_as(o, rec_ty);
-                        let old_node = self.asm.ld_field(object, field);
-                        Value::deferred(old_node, field_clr_ty)
-                    };
+                    let object = self.value_as(o, rec_ty);
+                    let old_node = self.asm.ld_field(object, field);
+                    let mut old = Value::deferred(old_node, field_clr_ty);
                     if self.spec_mode && field_ir_ty == ir::Type::Int {
                         old = self.spec_unbox_int(old);
                     }
@@ -451,14 +439,10 @@ impl<'a> Body<'a> {
                         false,
                         flow,
                     )?;
-                    if raw_int {
-                        self.store_raw_int(instance, o, field, rec_ty, slot_idx, updated);
-                    } else {
-                        let object = self.value_as(o, rec_ty);
-                        let val = self.value_as(updated, field_clr_ty);
-                        let root = self.asm.set_field(field, object, val);
-                        self.push(root);
-                    }
+                    let object = self.value_as(o, rec_ty);
+                    let val = self.value_as(updated, field_clr_ty);
+                    let root = self.asm.set_field(field, object, val);
+                    self.push(root);
                 } else {
                     let (layout, slot) = self.class_field(obj.ty, slot_idx)?;
                     let o = self.eval(obj, flow)?;

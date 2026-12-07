@@ -598,15 +598,6 @@ impl<'a> Body<'a> {
                     let field_ty = rec.field_types[*idx];
                     let rec_ty = Type::ClassRef(rec.class_ref);
                     let o = self.eval(obj, flow)?;
-                    if rec.raw_int[*idx] {
-                        let instance = rec.instance;
-                        let o = if small || o.kind != ValueKind::Deferred {
-                            o
-                        } else {
-                            self.materialize(o)
-                        };
-                        return Ok(self.load_raw_int(instance, o, field, rec_ty, *idx, small));
-                    }
                     let object = self.value_as(o, rec_ty);
                     let loaded = self.asm.ld_field(object, field);
                     if small && field_ty == self.py_int_type() {

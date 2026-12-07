@@ -4735,6 +4735,68 @@ impl<'a> Checker<'a> {
         slot
     }
 
+    /// Order fixed tuples of different lengths, such as `sys.version_info >= (3, 11)`.
+    /// With an equal common prefix the longer tuple is greater, so the comparison
+    /// reduces to the prefixes with a strict or inclusive operator.
+    fn unequal_tuple_order(&mut self, left: &Expr, right: &Expr, op: ast::CmpOp) -> Option<Expr> {
+        use ast::CmpOp::{Gt, GtE, Lt, LtE};
+        if !matches!((left.ty, right.ty), (Type::Tuple(_), Type::Tuple(_))) {
+            return None;
+        }
+        let (a, b) = (self.types.fields(left.ty)?, self.types.fields(right.ty)?);
+        let width = a.len().min(b.len());
+        let prefix = a[..width].to_vec();
+        if width == 0 || a.len() == b.len() || prefix != b[..width] {
+            return None;
+        }
+        let ty = self.types.tuple(prefix.clone());
+        let op = match (op, a.len() > b.len()) {
+            (Gt | GtE, true) => GtE,
+            (Lt | LtE, true) => Lt,
+            (Lt | LtE, false) => LtE,
+            (Gt | GtE, false) => Gt,
+            _ => return None,
+        };
+        if !self.types.ordered_key(ty) {
+            return None;
+        }
+        let mut body = Vec::with_capacity(2);
+        let mut slots = Vec::with_capacity(2);
+        let mut operands = Vec::with_capacity(2);
+        for operand in [left, right] {
+            let slot = self.hidden(operand.ty);
+            body.push(Statement::Assign(slot, operand.clone()));
+            slots.push(slot);
+            operands.push(if operand.ty == ty {
+                self.local(slot)
+            } else {
+                let fields = prefix
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &field)| Expr {
+                        ty: field,
+                        kind: ExprKind::Field(Box::new(self.local(slot)), index),
+                    })
+                    .collect();
+                Expr {
+                    ty,
+                    kind: ExprKind::Tuple(fields),
+                }
+            });
+        }
+        Some(Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Scope {
+                body,
+                value: Box::new(Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Compare(operands, vec![op]),
+                }),
+                clear: slots,
+            },
+        })
+    }
+
     /// Reads a hidden binding at its storage type, without source-level narrowing.
     fn local(&self, slot: usize) -> Expr {
         Expr::local(slot, self.locals[slot])
@@ -11769,6 +11831,11 @@ impl<'a> Checker<'a> {
                     });
                 }
                 let mut values = self.numeric_union_comparison(values);
+                if let ([left, right], [op]) = (values.as_slice(), compare.ops.as_ref())
+                    && let Some(result) = self.unequal_tuple_order(left, right, *op)
+                {
+                    return Ok(result);
+                }
                 if let Some(result) = text::slice_equality(self.types, &mut values, &compare.ops) {
                     return Ok(result);
                 }

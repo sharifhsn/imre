@@ -5,3 +5,4 @@
 /benchmarks/**/target/
 __pycache__/
 *.pyc
+/wasm/last-check*.txt

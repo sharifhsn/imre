@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use corosensei::{Coroutine, CoroutineResult, Yielder};
+use crate::fiber::{Coroutine, CoroutineResult, Yielder};
 
 use super::exceptions::{
     active_exception, propagates_context_exception, replace_pending, swap_active, take_pending,

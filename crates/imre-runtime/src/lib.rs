@@ -35,6 +35,7 @@
 mod dynamic;
 mod extensions;
 mod fault_handler;
+mod fiber;
 mod floats;
 mod format_grammar;
 mod input;

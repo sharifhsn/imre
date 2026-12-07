@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::mem;
 use std::rc::Weak;
 
-use corosensei::{Coroutine, CoroutineResult, Yielder};
+use crate::fiber::{Coroutine, CoroutineResult, Yielder};
 
 use super::exceptions::{replace_pending, swap_active, take_pending, wrap_stop_iteration};
 use super::records::imre_record_retain;

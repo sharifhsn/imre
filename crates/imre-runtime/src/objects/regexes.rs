@@ -318,9 +318,13 @@ pub(super) struct Match<T = StrOwner> {
 }
 
 // Directly storing short capture snapshots must fit an existing Object payload.
-// With 32-bit pointers the inline spans outweigh the iterator's fields.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Match>() <= size_of::<super::mappings::MappingIterator>());
+// With 32-bit pointers the inline spans outweigh the iterator's fields (32 vs
+// 20 bytes), but a Match still fits the payload: object storage stays 48
+// bytes, the same as on 64-bit targets.
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(size_of::<Match>() <= 32 && size_of::<super::Storage>() == 48);
 
 pub(super) enum Spans {
     Short {

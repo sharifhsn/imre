@@ -35,11 +35,11 @@ fn chmod(dst: &Name, st: &Metadata, follow: bool) -> Result<()> {
         flags,
     )
     .map_err(|e| dst.error(e.into()));
-    // WASI has no mode bits, only a read-only flag, which follows symlinks.
+    // WASI has no permission bits to copy.
     #[cfg(target_os = "wasi")]
     {
-        let _ = flags;
-        std::fs::set_permissions(dst.checked_path()?, st.permissions()).map_err(|e| dst.error(e))
+        let _ = (flags, st);
+        Err(dst.error(std::io::Error::from_raw_os_error(libc::ENOSYS)))
     }
 }
 

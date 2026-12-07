@@ -1839,10 +1839,10 @@ pub(super) fn call(
             #[cfg(unix)]
             "posix.abort" => unsafe { libc::abort() },
             "posix.getpid" => ctx.int(i64::from(std::process::id())),
-            "posix.geteuid" => ctx.alloc(Value::Int(crate::objects::os::geteuid())),
-            "posix.getuid" => ctx.alloc(Value::Int(crate::objects::os::getuid())),
-            "posix.getgid" => ctx.alloc(Value::Int(crate::objects::os::getgid())),
-            "posix.getegid" => ctx.alloc(Value::Int(crate::objects::os::getegid())),
+            "posix.geteuid" => ctx.alloc(Value::Int(crate::objects::os::geteuid()?)),
+            "posix.getuid" => ctx.alloc(Value::Int(crate::objects::os::getuid()?)),
+            "posix.getgid" => ctx.alloc(Value::Int(crate::objects::os::getgid()?)),
+            "posix.getegid" => ctx.alloc(Value::Int(crate::objects::os::getegid()?)),
             #[cfg(target_os = "linux")]
             "posix.getresgid" | "posix.getresuid" => {
                 let ids = if name == "posix.getresgid" {

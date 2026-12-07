@@ -605,6 +605,8 @@ impl Launch {
         restore_signals: bool,
         inherited_pipe: Option<&libc::sigaction>,
     ) -> io::Result<()> {
+        // WASI never reaches a forked child.
+        #[cfg(not(target_os = "wasi"))]
         if let Some(mask) = attributes.mask {
             // SAFETY: this is the forked child; umask never fails.
             unsafe { libc::umask(mask) };

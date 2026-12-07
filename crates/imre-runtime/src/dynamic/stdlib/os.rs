@@ -1107,9 +1107,16 @@ pub(super) fn descriptor(
     if name == "umask" {
         let mask = builtins::one_positional_arg("posix.umask", args, kwargs)?;
         let mask = c_int(ctx, mask)?;
+        // WASI has no permission bits, so there is no mask to report.
+        #[cfg(target_os = "wasi")]
+        let _ = mask;
+        #[cfg(target_os = "wasi")]
+        return Err(super::os_error(std::io::Error::from_raw_os_error(
+            libc::ENOSYS,
+        )));
         // SAFETY: umask takes a numeric mode and returns the process's previous mask.
-        let previous = unsafe { libc::umask(mask as libc::mode_t) };
-        return Ok(ctx.int(i64::from(previous)));
+        #[cfg(not(target_os = "wasi"))]
+        return Ok(ctx.int(i64::from(unsafe { libc::umask(mask as libc::mode_t) })));
     }
     #[cfg(target_os = "linux")]
     if name == "tcgetpgrp" {

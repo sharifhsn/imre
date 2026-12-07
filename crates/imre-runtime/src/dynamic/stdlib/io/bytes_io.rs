@@ -153,7 +153,9 @@ impl BytesIo {
 
     fn read(&self, ctx: &mut Context, limit: Option<usize>, line: bool) -> Result<Id> {
         if let Some(initial) = self.initial(ctx) {
-            let pos = self.file_mut(ctx)?.seek(SeekFrom::Current(0))? as usize;
+            let pos = self.file_mut(ctx)?.seek(SeekFrom::Current(0))?;
+            // A position past the address space is past the end of the buffer.
+            let pos = usize::try_from(pos).unwrap_or(usize::MAX);
             let data = ctx.bytes_like(initial)?;
             let remaining = data.get(pos..).unwrap_or_default();
             let end = limit.unwrap_or(usize::MAX).min(remaining.len());
@@ -510,7 +512,9 @@ pub(super) fn call(
         "readinto" => {
             let len = super::super::files::readinto_bytes(ctx, args[0])?.len();
             if let Some(initial) = stream.initial(ctx) {
-                let pos = stream.file_mut(ctx)?.seek(SeekFrom::Current(0))? as usize;
+                let pos = stream.file_mut(ctx)?.seek(SeekFrom::Current(0))?;
+                // A position past the address space is past the end of the buffer.
+                let pos = usize::try_from(pos).unwrap_or(usize::MAX);
                 let (target, range) = ctx
                     .writable_byte_span(args[0])?
                     .expect("validated destination");

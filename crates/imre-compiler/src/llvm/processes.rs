@@ -733,7 +733,8 @@ impl Emitter<'_, '_> {
                     self.checked_line(format!("call void @imre_os_{name}({words})"));
                     none()
                 } else if returns == Type::Int {
-                    let operand = self.instruction(format!("call i64 @imre_os_{name}()"));
+                    // Raises on targets without users (WASI).
+                    let operand = self.checked_instruction(format!("call i64 @imre_os_{name}()"));
                     Value {
                         ty: returns,
                         operand,

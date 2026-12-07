@@ -1,4 +1,5 @@
 use super::{Error, Int, Kind, RangeTransfer, Result, c_int, finish};
+use crate::Word;
 
 unsafe fn count_word(word: usize) -> Result<usize> {
     // SAFETY: the caller roots a native integer.
@@ -34,7 +35,7 @@ unsafe fn offset_word(word: usize) -> Result<Option<i64>> {
 /// # Safety
 /// The caller roots the native integer word.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_os_check_copy_count(word: usize) {
+pub unsafe extern "C" fn imre_os_check_copy_count(word: Word) {
     // SAFETY: guaranteed by the caller.
     finish(unsafe { count_word(word) }.map(|_| ()), ());
 }
@@ -44,7 +45,7 @@ pub unsafe extern "C" fn imre_os_check_copy_count(word: usize) {
 /// # Safety
 /// The caller roots the optional integer word.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_os_check_copy_offset(word: usize) {
+pub unsafe extern "C" fn imre_os_check_copy_offset(word: Word) {
     // SAFETY: guaranteed by the caller.
     finish(unsafe { offset_word(word) }.map(|_| ()), ());
 }
@@ -53,12 +54,12 @@ pub unsafe extern "C" fn imre_os_check_copy_offset(word: usize) {
 /// The caller roots the descriptors, count, and optional integer offsets for the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_os_copy_file_range(
-    src: usize,
-    dst: usize,
-    count: usize,
-    offset_src: usize,
-    offset_dst: usize,
-) -> usize {
+    src: Word,
+    dst: Word,
+    count: Word,
+    offset_src: Word,
+    offset_dst: Word,
+) -> Word {
     finish(
         (|| {
             let src = c_int(src)?;

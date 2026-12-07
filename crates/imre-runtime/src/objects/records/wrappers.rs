@@ -1,5 +1,6 @@
 //! Function links retain their targets just as an entry in a function's dict does.
 use super::{Header, RecordDescriptor, descriptor, imre_record_release, imre_record_retain};
+use crate::Word;
 use crate::objects::exceptions::{Error, Kind};
 
 const PYTHON_FUNCTION: u32 = 3;
@@ -12,7 +13,7 @@ pub(super) fn is_function(layout: &RecordDescriptor) -> bool {
 /// # Safety
 /// The caller roots a function with an owned link. A plain function has no
 /// receiver, while a cache retains its invocation context separately.
-unsafe fn link(function: *const usize) -> *mut *const usize {
+unsafe fn link(function: *const Word) -> *mut *const Word {
     // SAFETY: only generated Python function layouts reach this accessor.
     unsafe {
         let index = if descriptor(function).length == 2 {
@@ -20,13 +21,13 @@ unsafe fn link(function: *const usize) -> *mut *const usize {
         } else {
             2
         };
-        function.add(index).cast::<*const usize>().cast_mut()
+        function.add(index).cast::<*const Word>().cast_mut()
     }
 }
 
 /// # Safety
 /// Both operands are rooted. The receiver has storage for an owned public link.
-pub(super) unsafe fn write_wrapped(wrapper: *const usize, value: *const usize) {
+pub(super) unsafe fn write_wrapped(wrapper: *const Word, value: *const Word) {
     // SAFETY: initialization only writes the reserved field.
     unsafe {
         debug_assert!(is_function(descriptor(wrapper)));
@@ -38,7 +39,7 @@ pub(super) unsafe fn write_wrapped(wrapper: *const usize, value: *const usize) {
 /// # Safety
 /// Both operands are rooted. The receiver has an initialized, possibly null link.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_function_set_wrapped(wrapper: *const usize, value: *const usize) {
+pub unsafe extern "C" fn imre_function_set_wrapped(wrapper: *const Word, value: *const Word) {
     // SAFETY: publish the new owner before releasing the old one, including on self-assignment.
     unsafe {
         let old = link(wrapper).read();
@@ -50,7 +51,7 @@ pub unsafe extern "C" fn imre_function_set_wrapped(wrapper: *const usize, value:
 /// # Safety
 /// The caller roots the function and takes one reference to a successful result.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_function_get_wrapped(wrapper: *const usize) -> *const usize {
+pub unsafe extern "C" fn imre_function_get_wrapped(wrapper: *const Word) -> *const Word {
     // SAFETY: a function's link is null or owns a live callable.
     unsafe {
         debug_assert!(is_function(descriptor(wrapper)));
@@ -74,7 +75,7 @@ pub unsafe extern "C" fn imre_function_get_wrapped(wrapper: *const usize) -> *co
 /// # Safety
 /// The starting function has one remaining owner. All links stay live until
 /// the final step, which transfers exactly one reference to the release queue.
-pub(super) unsafe fn release_unowned_cycle(first: *const usize) {
+pub(super) unsafe fn release_unowned_cycle(first: *const Word) {
     let mut function = first;
     loop {
         // SAFETY: the preceding rooted function owns this edge, and the
@@ -149,7 +150,7 @@ mod tests {
                 witness
                     .cast::<*const Str>()
                     .write(StrOwner::into_raw(text.clone()));
-                records[0].add(1).cast::<*mut usize>().write(witness);
+                records[0].add(1).cast::<*mut Word>().write(witness);
                 for (index, &record) in records.iter().enumerate() {
                     let next = records[(index + 1) % size];
                     imre_record_retain(next);

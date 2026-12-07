@@ -3,6 +3,7 @@ use super::exceptions::{Error, Kind, Result, finish};
 use super::records::{RecordDescriptor, allocate_record};
 use super::time::Deadline;
 use super::{Int, List, Object, Storage, StorageCell, Words, c_int, errno_error, object};
+use crate::Word;
 use std::{cell::RefCell, io, ptr, time::Duration};
 
 #[derive(Default)]
@@ -110,12 +111,7 @@ pub extern "C" fn imre_poll_new() -> *const Object {
 /// # Safety
 /// The caller roots a poll object and integer arguments. A zero mask word is omitted.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_poll_update(
-    owner: *const Object,
-    mode: u32,
-    word: usize,
-    mask: usize,
-) {
+pub unsafe extern "C" fn imre_poll_update(owner: *const Object, mode: u32, word: Word, mask: Word) {
     finish(
         (|| {
             let fd = fd(word)?;
@@ -167,7 +163,7 @@ pub(crate) fn poll_mask(mask: &Int) -> Result<i16> {
         })
 }
 
-fn fd(word: usize) -> Result<i32> {
+fn fd(word: Word) -> Result<i32> {
     checked_fd(c_int(word)?)
 }
 
@@ -213,7 +209,7 @@ pub(crate) fn wait<T: Default, E: From<Error>>(
 }
 
 // Nullable floats own their payload; bare floats contain the bits directly.
-unsafe fn timeout(tag: u32, word: usize, poll: bool) -> Result<Option<Duration>> {
+unsafe fn timeout(tag: u32, word: Word, poll: bool) -> Result<Option<Duration>> {
     use super::words::NULLABLE;
     if tag == 0 || tag & NULLABLE != 0 && word == 0 {
         return Ok(None);
@@ -221,7 +217,7 @@ unsafe fn timeout(tag: u32, word: usize, poll: bool) -> Result<Option<Duration>>
     let value = match tag & !NULLABLE {
         1 | 2 => {
             let n = if tag & !NULLABLE == 1 {
-                Some((word - usize::from(tag & NULLABLE != 0)) as i64)
+                Some((word - Word::from(tag & NULLABLE != 0)) as i64)
             } else {
                 (word & 1 != 0).then_some((word as i64) >> 1)
             };
@@ -297,7 +293,7 @@ pub(crate) fn float_timeout(value: f64, poll: bool) -> Result<Option<Duration>> 
 pub unsafe extern "C" fn imre_poll_wait(
     owner: *const Object,
     tag: u32,
-    word: usize,
+    word: Word,
     pair: *const RecordDescriptor,
 ) -> *const Object {
     // SAFETY: the caller roots a poll object. Only the owned handle leaves storage.
@@ -330,7 +326,7 @@ pub unsafe extern "C" fn imre_poll_wait(
                     .write(Int::from_usize(usize::from(event.revents as u16)).into_raw());
                 tuple
             };
-            out.values.push(tuple as usize);
+            out.values.push(tuple as Word);
         }
         Ok(crate::ObjectOwner::into_raw(out.into_object()))
     })();
@@ -404,7 +400,7 @@ impl SelectFds {
                 r,
                 w,
                 x,
-                tv.as_mut().map_or(ptr::null_mut(), ptr::from_mut),
+                tv.as_mut().map_or(ptr::null_mut(), ptr::from_mut) as _,
             )
         };
         Ok((syscall_result(count)? != 0).then_some(self))
@@ -427,7 +423,7 @@ pub unsafe extern "C" fn imre_select_wait(
     w: *const List,
     x: *const List,
     tag: u32,
-    word: usize,
+    word: Word,
     out: *mut *const List,
 ) {
     finish(

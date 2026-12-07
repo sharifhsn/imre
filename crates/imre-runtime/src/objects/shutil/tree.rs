@@ -1,5 +1,6 @@
 //! Snapshot each source directory before creating its destination. Finish siblings
 //! after a filesystem failure and retain each (source, destination, message) tuple.
+use crate::Word;
 
 use crate::StrOwner;
 use std::ffi::OsString;
@@ -34,7 +35,7 @@ pub(super) type TreeResult<T> = std::result::Result<T, Failure>;
 
 impl Failure {
     /// Publish the original raised object, including when a custom copier raised it.
-    pub(super) fn finish(result: TreeResult<usize>, sentinel: usize) -> usize {
+    pub(super) fn finish(result: TreeResult<Word>, sentinel: Word) -> Word {
         match result {
             Ok(word) => word,
             Err(Self::Native(error)) => error.returning(sentinel),
@@ -165,10 +166,10 @@ fn entry(
     Ok(None)
 }
 
-fn path_word(name: &Name) -> usize {
+fn path_word(name: &Name) -> Word {
     match name {
-        Name::Bytes(b) => crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as usize | 1,
-        Name::Text(s) | Name::Path(s) => StrOwner::into_raw(StrOwner::clone(s)) as usize,
+        Name::Bytes(b) => crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as Word | 1,
+        Name::Text(s) | Name::Path(s) => StrOwner::into_raw(StrOwner::clone(s)) as Word,
     }
 }
 
@@ -212,11 +213,8 @@ fn record(
         }
         tuple.write(path_word(src));
         tuple.add(1).write(path_word(dst));
-        tuple
-            .add(2)
-            .cast::<*const Str>()
-            .write(StrOwner::into_raw(message));
-        errors.values.push(tuple as usize);
+        tuple.add(2).write(StrOwner::into_raw(message) as Word);
+        errors.values.push(tuple as Word);
     }
     Ok(())
 }
@@ -302,7 +300,7 @@ pub unsafe extern "C" fn imre_shutil_copytree(
     ignore: Option<ignore::Function>,
     ignore_context: *const (),
     ignore_set: u32,
-) -> usize {
+) -> Word {
     // SAFETY: the caller roots both handles and owns the static compiler layout.
     let result = unsafe {
         let src = Name::from_handle(src, src_tag);

@@ -12,7 +12,10 @@ use std::ptr::NonNull;
 use allocator_api2::alloc::AllocError;
 use allocator_api2::boxed::Box;
 
-#[repr(C)]
+/// Tagged words use the three low bits of a value address, so every shared
+/// allocation is at least 8-aligned. That already holds on 64-bit hosts; on
+/// 32-bit targets (wasm32) `align(8)` keeps it.
+#[repr(C, align(8))]
 struct Allocation<T> {
     // The first field is the value pointer exposed to generated code.
     value: UnsafeCell<MaybeUninit<T>>,
@@ -20,6 +23,9 @@ struct Allocation<T> {
     // Strong owners collectively hold one weak count until the value drops.
     weak: Cell<usize>,
 }
+
+/// Minimum alignment of every value address a `Shared` exposes.
+pub(crate) const ALIGN: usize = align_of::<Allocation<()>>();
 
 #[repr(transparent)]
 pub(crate) struct Shared<T>(NonNull<Allocation<T>>);
@@ -114,7 +120,7 @@ impl<T> Shared<T> {
     }
 
     /// Acquire one strong count while the supplied string word stays rooted.
-    pub(crate) unsafe fn acquire_word(word: usize) -> Self {
+    pub(crate) unsafe fn acquire_word(word: crate::Word) -> Self {
         // SAFETY: the caller roots this exact native value for the acquisition.
         let owner = ManuallyDrop::new(unsafe { Self::from_raw(word as *const T) });
         Self::clone(&owner)
@@ -130,7 +136,7 @@ impl<T> Shared<T> {
     ///
     /// # Safety
     /// Every non-null word must point to a live value owned by this Shared type.
-    pub(crate) unsafe fn retain_repeated_words(words: &[usize], copies: usize) {
+    pub(crate) unsafe fn retain_repeated_words(words: &[crate::Word], copies: usize) {
         for &word in words {
             if let Some(allocation) = NonNull::new(word as *mut Allocation<T>) {
                 // SAFETY: a raw Shared value points to the first field of its live allocation.

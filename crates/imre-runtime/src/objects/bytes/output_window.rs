@@ -1,4 +1,5 @@
 //! Bounded writable spans for private byte outputs selected by the native emitter.
+use crate::{Word, usize_of};
 
 use super::{ByteOutput, Bytes, Object, Storage, imre_byte_output_finish};
 use crate::objects;
@@ -7,8 +8,8 @@ use crate::objects;
 #[repr(C)]
 pub struct ByteOutputCursor {
     next: *mut u8,
-    remaining: usize,
-    bits: usize,
+    remaining: Word,
+    bits: Word,
 }
 
 impl ByteOutput {
@@ -23,7 +24,8 @@ impl ByteOutput {
     fn window(&mut self) -> ByteOutputCursor {
         ByteOutputCursor {
             next: self.bytes.spare_capacity_mut().as_mut_ptr().cast(),
-            remaining: self.bytes.capacity().min(objects::MAX_LIST_LEN) - self.bytes.len(),
+            remaining: (self.bytes.capacity().min(objects::MAX_LIST_LEN) - self.bytes.len())
+                as Word,
             bits: 0,
         }
     }
@@ -36,7 +38,7 @@ impl ByteOutput {
         if cursor.next.is_null() {
             return;
         }
-        let len = self.bytes.capacity().min(objects::MAX_LIST_LEN) - cursor.remaining;
+        let len = self.bytes.capacity().min(objects::MAX_LIST_LEN) - usize_of(cursor.remaining);
         // SAFETY: generated code initialized all consumed spare slots.
         unsafe { self.bytes.set_len(len) };
         self.invalid |= cursor.bits & !0x1fe != 0;
@@ -50,12 +52,13 @@ impl ByteOutput {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_byte_output_reserve_window(
     output: *const Object,
-    start: usize,
-    stop: usize,
-    step: usize,
-    per_iteration: usize,
+    start: Word,
+    stop: Word,
+    step: Word,
+    per_iteration: Word,
     cursor: *mut ByteOutputCursor,
 ) {
+    let per_iteration = usize_of(per_iteration);
     if output.is_null() {
         return;
     }
@@ -85,9 +88,9 @@ pub unsafe extern "C" fn imre_byte_output_reserve_window(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_byte_output_grow_window(
     output: *const Object,
-    first: usize,
-    second: usize,
-    count: usize,
+    first: Word,
+    second: Word,
+    count: Word,
     cursor: *mut ByteOutputCursor,
 ) -> i32 {
     // SAFETY: the caller owns this buffer and every initialized cursor slot.

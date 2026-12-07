@@ -1,4 +1,5 @@
 //! Preserve OS error fields as values; a rendered error is not a source of errno.
+use crate::Word;
 use allocator_api2::boxed::Box;
 
 use super::{
@@ -8,10 +9,10 @@ use super::{
 use crate::Bytes;
 use crate::StrOwner;
 use crate::objects::values::ReprWriter;
+use crate::os_unix::ffi::OsStringExt;
 use ruff_python_literal::escape::{Escape, UnicodeEscape};
 use std::ffi::OsString;
 use std::fmt::Write;
-use std::os::unix::ffi::OsStringExt;
 
 #[derive(Clone)]
 pub(in crate::objects) enum Filename {
@@ -40,7 +41,7 @@ impl Filename {
                 unsafe {
                     crate::objects::values::try_write_unchecked_repr(
                         output,
-                        crate::ObjectOwner::as_ptr(p) as usize,
+                        crate::ObjectOwner::as_ptr(p) as Word,
                         crate::objects::words::WordKind::new(5),
                     )
                 }
@@ -48,13 +49,11 @@ impl Filename {
         }
     }
 
-    fn union_word(&self) -> Result<usize> {
+    fn union_word(&self) -> Result<Word> {
         Ok(match self {
-            Self::Str(s) => StrOwner::into_raw(StrOwner::clone(s)) as usize,
-            Self::Bytes(b) => crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as usize | 1,
-            Self::Path(p) => {
-                crate::ObjectOwner::into_raw(crate::ObjectOwner::clone(p)) as usize | 6
-            }
+            Self::Str(s) => StrOwner::into_raw(StrOwner::clone(s)) as Word,
+            Self::Bytes(b) => crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as Word | 1,
+            Self::Path(p) => crate::ObjectOwner::into_raw(crate::ObjectOwner::clone(p)) as Word | 6,
             Self::SurrogateEscaped(_) => {
                 return Err(Error::new(
                     Kind::UnicodeDecodeError,
@@ -139,7 +138,7 @@ impl Error {
 /// # Safety
 /// The exception is rooted and field is an index into the four public fields.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_os_error_field(value: *const Object, field: u32) -> usize {
+pub unsafe extern "C" fn imre_os_error_field(value: *const Object, field: u32) -> Word {
     // SAFETY: the rooted immutable payload retains each projected owner.
     let result = unsafe {
         object(value).0.with(|storage| {

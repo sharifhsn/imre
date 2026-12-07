@@ -1,6 +1,7 @@
 //! Native list adapters for the shared sum-of-products reducer.
 use super::exceptions::{Error, Kind, Result, finish};
 use super::{Object, object};
+use crate::Word;
 use crate::sumprod::{Number, Operands, Side, reduce};
 use crate::{Int, List, integer_binary};
 
@@ -70,7 +71,7 @@ impl<I: Iterator<Item = Scalar>> Operands for Lists<I> {
 /// Both lists stay rooted. No operation can call Python while their storage is
 /// borrowed. The caller owns the integer returned on success.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_sumprod_int_lists(left: *const List, right: *const List) -> usize {
+pub unsafe extern "C" fn imre_sumprod_int_lists(left: *const List, right: *const List) -> Word {
     // SAFETY: both lists stay rooted and the reduction uses only exact integers.
     let result = unsafe {
         let (left, right) = (&*left, &*right);
@@ -96,7 +97,7 @@ unsafe fn reduce_float_lists(left: *const Object, right: *const Object) -> Resul
     // SAFETY: exact floats have no callbacks; neither shared borrow escapes the call.
     unsafe {
         object(left).0.with_pair(&object(right).0, |a, b| {
-            let float = |word: &usize| Scalar::Float(f64::from_bits(*word as u64));
+            let float = |word: &Word| Scalar::Float(f64::from_bits(*word as u64));
             reduce(&mut Lists {
                 left: a.sequence()?.values.iter().map(float),
                 right: b.sequence()?.values.iter().map(float),
@@ -143,9 +144,7 @@ pub unsafe extern "C" fn imre_sumprod_number_lists(
             unsafe {
                 match value {
                     Scalar::Int(i) => super::boxed_values::imre_box_value(2, i.0),
-                    Scalar::Float(f) => {
-                        super::boxed_values::imre_box_value(7, f.to_bits() as usize)
-                    }
+                    Scalar::Float(f) => super::boxed_values::imre_box_value(7, f.to_bits() as Word),
                 }
             }
         }),

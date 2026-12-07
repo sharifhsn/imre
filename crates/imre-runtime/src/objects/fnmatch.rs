@@ -1,5 +1,6 @@
 //! POSIX shell patterns treat path separators and leading dots as ordinary characters.
 use crate::StrOwner;
+use crate::Word;
 use std::borrow::Cow;
 
 use super::exceptions::{Error, Kind, Result, finish};
@@ -68,9 +69,9 @@ pub unsafe extern "C" fn imre_fnmatch(
 
 /// The indirect-call ABI passes two borrowed str | bytes | Path words. Normalizing
 /// on POSIX leaves str and bytes untouched and asks a Path for its spelling.
-unsafe fn match_callback(name: usize, pat: usize, normcase: bool) -> bool {
-    const PATH: usize = 6;
-    let tag = |word: usize| word & 7;
+unsafe fn match_callback(name: Word, pat: Word, normcase: bool) -> bool {
+    const PATH: Word = 6;
+    let tag = |word: Word| word & 7;
     if !normcase && (tag(pat) == PATH || tag(name) == PATH) {
         let message = if tag(pat) == PATH {
             "object of type 'PosixPath' has no len()"
@@ -86,7 +87,7 @@ unsafe fn match_callback(name: usize, pat: usize, normcase: bool) -> bool {
     };
     let name_text = path_text(name);
     let pat_text = path_text(pat);
-    let spelling = |word: usize, text: &Option<StrOwner>| {
+    let spelling = |word: Word, text: &Option<StrOwner>| {
         text.as_ref()
             .map_or((word & !7) as *const (), |s| StrOwner::as_ptr(s).cast())
     };
@@ -104,11 +105,7 @@ unsafe fn match_callback(name: usize, pat: usize, normcase: bool) -> bool {
 /// # Safety
 /// Both arguments are rooted, tagged str | bytes | Path words.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_fnmatch_callback(
-    _context: *const (),
-    name: usize,
-    pat: usize,
-) -> bool {
+pub unsafe extern "C" fn imre_fnmatch_callback(_context: *const (), name: Word, pat: Word) -> bool {
     // SAFETY: the caller supplies the ordinary matcher callback signature.
     unsafe { match_callback(name, pat, true) }
 }
@@ -118,8 +115,8 @@ pub unsafe extern "C" fn imre_fnmatch_callback(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_fnmatchcase_callback(
     _context: *const (),
-    name: usize,
-    pat: usize,
+    name: Word,
+    pat: Word,
 ) -> bool {
     // SAFETY: the caller supplies the ordinary matcher callback signature.
     unsafe { match_callback(name, pat, false) }
@@ -291,7 +288,7 @@ pub unsafe extern "C" fn imre_fnmatch_parts(
     for part in parts {
         words
             .values
-            .push(StrOwner::into_raw(StrOwner::new(Str::from(part))) as usize);
+            .push(StrOwner::into_raw(StrOwner::new(Str::from(part))) as Word);
     }
     let indices = crate::new_list(stars.into_iter().map(crate::Int::from_usize).collect());
     // SAFETY: both slots in the fresh tuple now receive their independent owners.

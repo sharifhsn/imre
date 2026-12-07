@@ -1,5 +1,6 @@
 //! The argument tuple exposed by BaseException, independent of its display message.
 use super::*;
+use crate::Word;
 use crate::objects::records::{self, RecordDescriptor, RecordSemantics};
 use crate::objects::words::Words;
 use smallvec::{SmallVec, smallvec};
@@ -75,7 +76,7 @@ const TUPLE: RecordSemantics = RecordSemantics {
 fn layout<const N: usize>() -> &'static RecordDescriptor {
     const {
         &RecordDescriptor {
-            length: N,
+            length: N as Word,
             kinds: [5; N].as_ptr(),
             semantics: &TUPLE,
         }
@@ -98,7 +99,7 @@ fn text_argument(value: std::fmt::Arguments<'_>) -> Result<OwnedWord> {
 
 fn string(text: crate::StrOwner) -> OwnedWord {
     // SAFETY: the pointer transfers exactly one owned native string.
-    unsafe { OwnedWord::from_owned(StrOwner::into_raw(text) as usize, WordKind::new(3)) }
+    unsafe { OwnedWord::from_owned(StrOwner::into_raw(text) as Word, WordKind::new(3)) }
 }
 
 fn tuple(fields: Fields) -> Result<OwnedWord> {
@@ -124,9 +125,9 @@ fn tuple(fields: Fields) -> Result<OwnedWord> {
         }
         for (i, field) in views.into_iter().enumerate() {
             raw.add(i)
-                .write(crate::ObjectOwner::into_raw(field) as usize);
+                .write(crate::ObjectOwner::into_raw(field) as Word);
         }
-        Ok(OwnedWord::from_owned(raw as usize, WordKind::new(6)))
+        Ok(OwnedWord::from_owned(raw as Word, WordKind::new(6)))
     }
 }
 
@@ -180,7 +181,7 @@ fn project(exception: &Exception, owner: &crate::ObjectOwner) -> Result<crate::O
                 for member in members {
                     values
                         .values
-                        .push(crate::ObjectOwner::into_raw(member.get(owner)) as usize);
+                        .push(crate::ObjectOwner::into_raw(member.get(owner)) as Word);
                 }
                 values.update_header();
                 crate::ObjectOwner::try_new(Object(StorageCell::new(Storage::Sequence(values))))
@@ -190,7 +191,7 @@ fn project(exception: &Exception, owner: &crate::ObjectOwner) -> Result<crate::O
                 text_argument(format_args!("unhandled errors in a TaskGroup"))?,
                 OwnedWord {
                     kind: WordKind::new(5),
-                    word: crate::ObjectOwner::into_raw(list) as usize
+                    word: crate::ObjectOwner::into_raw(list) as Word
                 }
             ]
         }
@@ -205,7 +206,7 @@ fn project(exception: &Exception, owner: &crate::ObjectOwner) -> Result<crate::O
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_exception_args(value: *const Object) -> *const Object {
     // SAFETY: the input is a rooted exception object throughout the operation.
-    let owner: crate::ObjectOwner = unsafe { crate::ObjectOwner::acquire_word(value as usize) };
+    let owner: crate::ObjectOwner = unsafe { crate::ObjectOwner::acquire_word(value as Word) };
     // SAFETY: projection retains only sealed fields and cannot call user code.
     let result = unsafe {
         owner.0.with_mut(|s| {
@@ -269,7 +270,7 @@ pub unsafe extern "C" fn imre_exception_tuple_identity(
     left: *const Object,
     right: *const Object,
 ) -> u32 {
-    fn tuple(view: *const Object) -> Option<(usize, bool)> {
+    fn tuple(view: *const Object) -> Option<(Word, bool)> {
         // SAFETY: the caller roots the view and its original record through this comparison.
         unsafe {
             if super::super::errno::with_nonscalar_member(object(view), |_| ()).is_some() {
@@ -279,7 +280,7 @@ pub unsafe extern "C" fn imre_exception_tuple_identity(
             if kind.raw() != 6 {
                 return None;
             }
-            let layout = records::descriptor(word as *const usize);
+            let layout = records::descriptor(word as *const Word);
             let meta = layout.semantics.as_ref()?;
             if meta.kind != 1 {
                 return None;
@@ -298,9 +299,9 @@ pub unsafe extern "C" fn imre_exception_tuple_identity(
 /// # Safety
 /// The argument is a rooted, exact immutable tuple with at least two items.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_system_exit_from_tuple(args: *const usize) -> *const Object {
+pub unsafe extern "C" fn imre_system_exit_from_tuple(args: *const Word) -> *const Object {
     // SAFETY: the exception owns its original argument vector as its exit code.
-    let tuple = unsafe { WordKind::new(6).acquire(args as usize) };
+    let tuple = unsafe { WordKind::new(6).acquire(args as Word) };
     crate::ObjectOwner::into_raw(new_exception(
         Kind::SystemExit,
         Payload::ExitArguments(imports::Positional(tuple)),

@@ -1,4 +1,5 @@
 //! Whole-file text conversion uses the same descriptor, buffering, and close path as binary I/O.
+use crate::Word;
 
 use super::super::codecs::{Codec, StrEncoder, option_error};
 use super::super::{Storage, StorageCell};
@@ -67,7 +68,7 @@ fn options(encoding: Option<&str>, newline: Option<&str>) -> Result<Codec> {
 }
 
 // An optional native string is an owned pointer word, or zero for None.
-unsafe fn string_option<'a>(word: usize) -> Option<&'a str> {
+unsafe fn string_option<'a>(word: Word) -> Option<&'a str> {
     // SAFETY: the caller roots each non-null string until its I/O operation returns.
     unsafe { (word as *const Str).as_ref() }.map(Str::as_str)
 }
@@ -110,9 +111,9 @@ fn open_text_output(
 pub unsafe extern "C" fn imre_path_open_text_output(
     path: *const Object,
     mode: *const Str,
-    encoding: usize,
-    errors: usize,
-    newline: usize,
+    encoding: Word,
+    errors: Word,
+    newline: Word,
 ) -> *const Object {
     // SAFETY: the caller roots every operand for this synchronous operation.
     let (path, mode, encoding, errors, newline) = unsafe {
@@ -155,9 +156,9 @@ pub(super) fn read(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_path_read_text_options(
     path: *const Object,
-    encoding: usize,
-    errors: usize,
-    newline: usize,
+    encoding: Word,
+    errors: Word,
+    newline: Word,
 ) -> *const Str {
     // SAFETY: the path and options remain immutably rooted for synchronous I/O.
     let (path, encoding, errors, newline) = unsafe {
@@ -185,10 +186,10 @@ pub unsafe extern "C" fn imre_path_read_text_options(
 pub unsafe extern "C" fn imre_path_write_text_options(
     path: *const Object,
     text_handle: *const Str,
-    encoding: usize,
-    errors: usize,
-    newline: usize,
-) -> usize {
+    encoding: Word,
+    errors: Word,
+    newline: Word,
+) -> Word {
     // SAFETY: the path, data and options remain immutably rooted for synchronous I/O.
     let (path, text, encoding, errors, newline) = unsafe {
         (
@@ -216,7 +217,7 @@ pub unsafe extern "C" fn imre_path_write_text_options(
                     if value == text.as_str() {
                         // The string borrow covers the value. Its original allocation
                         // handle also covers the reference count that we increment.
-                        Ok(StrOwner::acquire_word(text_handle as usize))
+                        Ok(StrOwner::acquire_word(text_handle as Word))
                     } else {
                         StrOwner::try_new(Str::try_new(value).map_err(|_| Error::allocation())?)
                             .map_err(|_| Error::allocation())
@@ -232,7 +233,7 @@ pub unsafe extern "C" fn imre_path_write_text_options(
 /// # Safety
 /// The diagnostic string stays rooted until the pending TypeError owns its message.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_path_write_type_error(message: *const Str) -> usize {
+pub unsafe extern "C" fn imre_path_write_type_error(message: *const Str) -> Word {
     // SAFETY: the compiler supplies an immutable rooted string.
     finish(
         Err(Error::new(Kind::TypeError, unsafe { &*message }.as_str())),
@@ -243,7 +244,7 @@ pub unsafe extern "C" fn imre_path_write_type_error(message: *const Str) -> usiz
 /// # Safety
 /// The data is a rooted optional str/bytes union; tag zero is str and tag one is bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_path_write_bytes_union(path: *const Object, data: usize) -> usize {
+pub unsafe extern "C" fn imre_path_write_bytes_union(path: *const Object, data: Word) -> Word {
     if data & 7 == 1 {
         // SAFETY: removing the tag restores the rooted bytes pointer.
         return unsafe {
@@ -265,11 +266,11 @@ pub unsafe extern "C" fn imre_path_write_bytes_union(path: *const Object, data: 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_path_write_text_union(
     path: *const Object,
-    data: usize,
-    encoding: usize,
-    errors: usize,
-    newline: usize,
-) -> usize {
+    data: Word,
+    encoding: Word,
+    errors: Word,
+    newline: Word,
+) -> Word {
     if data != 0 && data & 7 == 0 {
         // SAFETY: the nonzero untagged word is the rooted string.
         return unsafe {

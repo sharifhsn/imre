@@ -2,6 +2,7 @@
 //! input before constructing the compiler-described, owned namespace record.
 
 use crate::StrOwner;
+use crate::Word as AbiWord;
 use std::borrow::Cow;
 use std::collections::{HashSet, TryReserveError};
 use std::io::{self, Write};
@@ -773,7 +774,7 @@ pub unsafe extern "C" fn imre_argparse_parse(
     description: *const Str,
     argv: *const Object,
     process_argv: bool,
-) -> *mut usize {
+) -> *mut AbiWord {
     // SAFETY: these immutable inputs remain rooted during parsing and construction.
     let (schema, description, argv) = unsafe { (&*schema, &*description, &*argv) };
     let parser = match Parser::from_schema(schema) {
@@ -860,7 +861,7 @@ pub unsafe extern "C" fn imre_argparse_parse(
                 Ok(text) => text,
                 Err(error) => return error.returning(std::ptr::null_mut()),
             };
-            extras.values.push(StrOwner::into_raw(text) as usize);
+            extras.values.push(StrOwner::into_raw(text) as AbiWord);
         }
     }
     // SAFETY: every slot receives exactly one owner of its declared kind. All
@@ -868,7 +869,7 @@ pub unsafe extern "C" fn imre_argparse_parse(
     unsafe {
         let layout = parsed.child.map_or(layout, |index| *children.add(index));
         let layout_ref = &*layout;
-        if layout_ref.length != parsed.words.len() {
+        if layout_ref.len() != parsed.words.len() {
             fail("SystemError", "argparse namespace layout mismatch");
         }
         let result = imre_record_new(layout);
@@ -876,7 +877,7 @@ pub unsafe extern "C" fn imre_argparse_parse(
             let word = match field {
                 Word::Option(option, values) => option.word(values),
                 Word::Command(value) => value.map_or(Ok(0), |name| {
-                    owned_text(name).map(|text| StrOwner::into_raw(text) as usize)
+                    owned_text(name).map(|text| StrOwner::into_raw(text) as AbiWord)
                 }),
             };
             let word = match word {
@@ -897,7 +898,7 @@ pub unsafe extern "C" fn imre_argparse_parse(
             return result;
         }
         let pair = imre_record_new(pair_layout);
-        pair.cast::<*mut usize>().write(result);
+        pair.cast::<*mut AbiWord>().write(result);
         pair.add(1)
             .cast::<*const Object>()
             .write(crate::ObjectOwner::into_raw(extras.into_object()));

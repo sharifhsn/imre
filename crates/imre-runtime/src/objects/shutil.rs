@@ -1,13 +1,14 @@
 //! POSIX executable lookup shares the caller's credentials and current working directory.
 use crate::StrOwner;
+use crate::Word;
 mod copy;
 mod rmtree;
 
+use crate::os_unix::ffi::OsStringExt;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::mem::MaybeUninit;
-use std::os::unix::ffi::OsStringExt;
 
 use num_traits::ToPrimitive;
 
@@ -194,7 +195,7 @@ unsafe fn spelling<'a>(handle: *const (), bytes: u32) -> &'a [u8] {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_shutil_which(
     cmd: *const (),
-    mode: usize,
+    mode: Word,
     path: *const (),
     cmd_bytes: u32,
     path_bytes: u32,

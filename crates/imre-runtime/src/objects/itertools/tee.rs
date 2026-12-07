@@ -1,5 +1,6 @@
 //! Forks root their current block. Only the leading fork pulls from the source;
 //! lagging forks read the saved owners, including after the leader is dropped.
+use crate::Word;
 
 use super::*;
 use crate::tee::{Block as Data, Position, Store};
@@ -116,17 +117,18 @@ impl Fork {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_tee(
     mode: u32,
-    source: usize,
+    source: Word,
     layout: *const records::RecordDescriptor,
-) -> *mut usize {
+) -> *mut Word {
     // SAFETY: new records start all-zero and own each initialized pointer field.
     unsafe {
         let tuple = records::imre_record_try_new(layout);
-        if tuple.is_null() || (*layout).length == 0 {
+        let length = (*layout).len();
+        if tuple.is_null() || length == 0 {
             return tuple;
         }
         let first = Fork::from_source(sources::acquire(mode, source));
-        for i in 0..(*layout).length {
+        for i in 0..length {
             let fork = adapter(Adapter::Tee(first.copy()));
             tuple
                 .cast::<*const Object>()

@@ -5,6 +5,7 @@
 use super::super::{Boundaries, LineOffsets, Object, Str, Words, exceptions, owned_line};
 use super::{Deferred, View, suffix};
 use crate::StrOwner;
+use crate::Word;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 pub(super) struct TextLines {
@@ -163,7 +164,7 @@ impl TextLines {
         for row in rows {
             result
                 .values
-                .push(StrOwner::into_raw(owned_line(source, row)?) as usize);
+                .push(StrOwner::into_raw(owned_line(source, row)?) as Word);
         }
         result.update_header();
         Ok(result)
@@ -202,7 +203,7 @@ impl TextLines {
             } else {
                 owned_line(&source, selected.clone())?
             };
-            materialized.values.push(StrOwner::into_raw(owner) as usize);
+            materialized.values.push(StrOwner::into_raw(owner) as Word);
             rows.push(selected);
         }
         materialized.update_header();

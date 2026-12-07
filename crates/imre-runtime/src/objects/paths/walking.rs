@@ -2,6 +2,7 @@
 //! list that decides which directories the next pull visits.
 
 use crate::StrOwner;
+use crate::Word;
 use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
@@ -98,7 +99,7 @@ impl Walker {
                             .map_err(|_| Error::allocation())?;
                         names
                             .values
-                            .push(StrOwner::into_raw(StrOwner::new(Str::from(name))) as usize);
+                            .push(StrOwner::into_raw(StrOwner::new(Str::from(name))) as Word);
                     }
                     let dirs = dirs.into_object();
                     let visit = Work::Descend(path.clone(), dirs.clone());
@@ -141,14 +142,14 @@ impl Walker {
             if fields.is_null() {
                 return Err(Error::allocation());
             }
-            fields.write(path_with_text(PathText::from_parsed_string(path)) as usize);
+            fields.write(path_with_text(PathText::from_parsed_string(path)) as Word);
             fields
                 .add(1)
-                .write(crate::ObjectOwner::into_raw(row.dirs) as usize);
+                .write(crate::ObjectOwner::into_raw(row.dirs) as Word);
             fields
                 .add(2)
-                .write(crate::ObjectOwner::into_raw(row.files) as usize);
-            Ok(OwnedWord::from_owned(fields as usize, WordKind::new(6)))
+                .write(crate::ObjectOwner::into_raw(row.files) as Word);
+            Ok(OwnedWord::from_owned(fields as Word, WordKind::new(6)))
         }
     }
 }

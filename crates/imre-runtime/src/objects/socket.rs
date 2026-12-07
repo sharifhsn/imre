@@ -1,4 +1,5 @@
 //! A socket closes its descriptor on explicit close or drop, unless detached.
+use crate::Word;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod message;
 
@@ -516,14 +517,14 @@ fn socket_call_interruptible<T>(
     }
 }
 
-fn word(n: i32) -> usize {
+fn word(n: i32) -> Word {
     Int::small(i64::from(n)).unwrap().into_raw()
 }
 
 macro_rules! socket_constants {
     ($($name:ident = $value:expr),* $(,)?) => {$(
         #[unsafe(no_mangle)]
-        pub static $name: usize = (($value as usize) << 1) | 1;
+        pub static $name: Word = (($value as Word) << 1) | 1;
     )*};
 }
 
@@ -795,7 +796,7 @@ pub(crate) fn socketpair(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_socket_new(family: usize, ty: usize, proto: usize) -> *const Object {
+pub extern "C" fn imre_socket_new(family: Word, ty: Word, proto: Word) -> *const Object {
     finish(
         (|| {
             let family = c_int(family)?;
@@ -1804,10 +1805,10 @@ pub(crate) fn address(host: &[u8], port: i32, name: &str) -> Result<libc::sockad
 
 /// # Safety
 /// The operand is a rooted tuple with the exact fields (str, int).
-unsafe fn unpack(pair: *const usize, name: &str) -> Result<libc::sockaddr_in> {
+unsafe fn unpack(pair: *const Word, name: &str) -> Result<libc::sockaddr_in> {
     // SAFETY: the compiler verified and rooted both fields.
     unsafe {
-        let host = (&**pair.cast::<*const Str>()).as_str();
+        let host = (&*(*pair as *const Str)).as_str();
         let encoded;
         let host = if host.is_ascii() {
             host.as_bytes()
@@ -1838,7 +1839,7 @@ pub(crate) fn bind(s: &Object, addr: &SocketAddress) -> Result<()> {
 /// # Safety
 /// The operand is a rooted exact (str, int) address tuple.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_socket_bind(s: &Object, pair: *const usize) {
+pub unsafe extern "C" fn imre_socket_bind(s: &Object, pair: *const Word) {
     // SAFETY: unpack borrows the declared fields.
     finish(
         unsafe { unpack(pair, "bind") }
@@ -1855,7 +1856,7 @@ pub(crate) fn listen(s: &Object, backlog: i32) -> Result<()> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_socket_listen(s: &Object, backlog: usize) {
+pub extern "C" fn imre_socket_listen(s: &Object, backlog: Word) {
     finish(c_int(backlog).and_then(|n| listen(s, n)), ());
 }
 
@@ -1871,7 +1872,7 @@ fn shutdown_fd(raw: RawFd, how: i32) -> Result<()> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_socket_shutdown(s: &Object, how: usize) {
+pub extern "C" fn imre_socket_shutdown(s: &Object, how: Word) {
     finish(c_int(how).and_then(|n| shutdown(s, n)), ());
 }
 
@@ -1976,7 +1977,7 @@ fn connect_result(raw: RawFd) -> io::Result<()> {
 /// # Safety
 /// The operand is a rooted exact (str, int) address tuple.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_socket_connect(s: &Object, pair: *const usize) {
+pub unsafe extern "C" fn imre_socket_connect(s: &Object, pair: *const Word) {
     // SAFETY: the call retains the exact address tuple.
     finish(
         unsafe { unpack(pair, "connect") }.and_then(|addr| {
@@ -1998,14 +1999,13 @@ pub(crate) fn connect_address(s: &Object, addr: &SocketAddress) -> Result<()> {
 
 // Caller supplies the generated tuple descriptor so repr, projection and release
 // use precisely the same layout as a tuple literal.
-unsafe fn addr_tuple(layout: *const RecordDescriptor, addr: libc::sockaddr_in) -> *mut usize {
+unsafe fn addr_tuple(layout: *const RecordDescriptor, addr: libc::sockaddr_in) -> *mut Word {
     let (host, port) = endpoint(&addr);
     let host = crate::StrOwner::new(Str::from(host.to_string()));
     // SAFETY: the descriptor describes (str, int); initialize and transfer both owners.
     unsafe {
         let pair = imre_record_new(layout);
-        pair.cast::<*const Str>()
-            .write(crate::StrOwner::into_raw(host));
+        pair.write(crate::StrOwner::into_raw(host) as Word);
         pair.add(1).write(word(i32::from(port)));
         pair
     }
@@ -2090,7 +2090,7 @@ pub(crate) fn endpoint(addr: &libc::sockaddr_in) -> (Ipv4Addr, u16) {
 pub unsafe extern "C" fn imre_socket_sockname(
     s: &Object,
     layout: *const RecordDescriptor,
-) -> *mut usize {
+) -> *mut Word {
     // SAFETY: the caller supplied the exact tuple layout.
     finish(
         socket_name(s, false)
@@ -2165,17 +2165,14 @@ pub unsafe extern "C" fn imre_socket_accept(
     s: &Object,
     layout: *const RecordDescriptor,
     addr_layout: *const RecordDescriptor,
-) -> *mut usize {
+) -> *mut Word {
     let result = accept(s, super::stdlib::check_interrupt).and_then(|(child, a)| {
         let a = a.ipv4()?;
         // SAFETY: both descriptors match these transferred owners. No fallible syscall remains.
         unsafe {
             let pair = imre_record_new(layout);
-            pair.cast::<*const Object>()
-                .write(crate::ObjectOwner::into_raw(child));
-            pair.add(1)
-                .cast::<*mut usize>()
-                .write(addr_tuple(addr_layout, a));
+            pair.write(crate::ObjectOwner::into_raw(child) as Word);
+            pair.add(1).write(addr_tuple(addr_layout, a) as Word);
             Ok(pair)
         }
     });
@@ -2185,7 +2182,7 @@ pub unsafe extern "C" fn imre_socket_accept(
 /// # Safety
 /// Size is a rooted Python int word for the duration of conversion.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_socket_recv(s: &Object, size: usize, flags: usize) -> *const Bytes {
+pub unsafe extern "C" fn imre_socket_recv(s: &Object, size: Word, flags: Word) -> *const Bytes {
     let result = (|| {
         // SAFETY: the caller roots the int; as_small avoids allocating on the common path.
         let size = unsafe { Int::borrow(size) };
@@ -2373,7 +2370,7 @@ pub(crate) fn send_until(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_socket_send(s: &Object, data: &Bytes, flags: usize) -> usize {
+pub extern "C" fn imre_socket_send(s: &Object, data: &Bytes, flags: Word) -> Word {
     finish(
         c_int(flags)
             .and_then(|flags| send(s, data, flags))
@@ -2383,7 +2380,7 @@ pub extern "C" fn imre_socket_send(s: &Object, data: &Bytes, flags: usize) -> us
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_socket_sendall(s: &Object, data: &Bytes, flags: usize) {
+pub extern "C" fn imre_socket_sendall(s: &Object, data: &Bytes, flags: Word) {
     finish(
         c_int(flags).and_then(|flags| {
             SendAll::run(s, flags, |send| {
@@ -2450,7 +2447,7 @@ impl<'a> SendAll<'a> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_socket_fileno(s: &Object) -> usize {
+pub extern "C" fn imre_socket_fileno(s: &Object) -> Word {
     finish(fileno(s).map(word), 0)
 }
 
@@ -2481,7 +2478,7 @@ fn set_blocking(raw: RawFd, blocking: bool) -> io::Result<()> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_socket_setblocking(s: &Object, flag: usize) {
+pub extern "C" fn imre_socket_setblocking(s: &Object, flag: Word) {
     finish(set_blocking_mode(s, flag != word(0)), ());
 }
 
@@ -2601,7 +2598,7 @@ pub extern "C" fn imre_socket_get_inheritable(s: &Object) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_socket_set_inheritable(s: &Object, value: usize) {
+pub extern "C" fn imre_socket_set_inheritable(s: &Object, value: Word) {
     finish(
         fileno(s).map(|raw| super::os::imre_os_set_inheritable(word(raw), value)),
         (),
@@ -2609,7 +2606,7 @@ pub extern "C" fn imre_socket_set_inheritable(s: &Object, value: usize) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_socket_setsockopt(s: &Object, level: usize, name: usize, value: usize) {
+pub extern "C" fn imre_socket_setsockopt(s: &Object, level: Word, name: Word, value: Word) {
     finish(
         (|| {
             let level = c_int(level)?;
@@ -2627,12 +2624,7 @@ pub extern "C" fn imre_socket_setsockopt(s: &Object, level: usize, name: usize, 
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_socket_setsockopt_bytes(
-    s: &Object,
-    level: usize,
-    name: usize,
-    value: &Bytes,
-) {
+pub extern "C" fn imre_socket_setsockopt_bytes(s: &Object, level: Word, name: Word, value: &Bytes) {
     finish(
         (|| {
             set_option(
@@ -2673,7 +2665,7 @@ fn int_option(raw: RawFd, level: i32, name: i32) -> Result<i32> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_socket_getsockopt(s: &Object, level: usize, name: usize) -> usize {
+pub extern "C" fn imre_socket_getsockopt(s: &Object, level: Word, name: Word) -> Word {
     finish(
         (|| get_option(s, c_int(level)?, c_int(name)?).map(word))(),
         word(0),

@@ -1,5 +1,6 @@
 use super::*;
 use crate::StrOwner;
+use crate::Word;
 use crate::objects::{mappings, values};
 use std::borrow::Cow;
 
@@ -29,8 +30,8 @@ impl Ignore {
         for entry in entries {
             let name = src.joined(Path::new(&entry.file_name()))?;
             let value = match name {
-                Name::Text(s) | Name::Path(s) => StrOwner::into_raw(s) as usize,
-                Name::Bytes(b) => crate::BytesOwner::into_raw(b) as usize,
+                Name::Text(s) | Name::Path(s) => StrOwner::into_raw(s) as Word,
+                Name::Bytes(b) => crate::BytesOwner::into_raw(b) as Word,
             };
             names.values.push(value);
         }
@@ -58,7 +59,7 @@ impl Ignore {
 impl Ignored {
     /// Retain the callback's container, so a custom copier can mutate it between entries.
     pub(super) fn contains(&self, name: &Name) -> Result<bool> {
-        let key = callback::handle(name) as usize;
+        let key = callback::handle(name) as Word;
         // SAFETY: key and all entries have the exact path kind checked at the call site.
         unsafe {
             if self.set {
@@ -84,11 +85,11 @@ impl Ignored {
 /// is a rooted list with the same exact string or bytes kind.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_shutil_ignore_patterns_call(
-    context: *const usize,
+    context: *const Word,
     _path: *const (),
     names: *const Object,
 ) -> *const Object {
-    unsafe fn spelling<'a>(word: usize, kind: u32) -> Cow<'a, str> {
+    unsafe fn spelling<'a>(word: Word, kind: u32) -> Cow<'a, str> {
         // SAFETY: the containing list roots this exact immutable value.
         unsafe {
             if kind == 3 {

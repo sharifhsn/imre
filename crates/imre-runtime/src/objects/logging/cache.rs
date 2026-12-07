@@ -1,4 +1,5 @@
 //! Logger enablement caches are public, live dictionaries with manager-wide invalidation.
+use crate::Word;
 
 use super::*;
 use crate::ObjectOwner;
@@ -18,7 +19,7 @@ impl EnabledCache {
     }
     pub(super) fn insert(&self, IntKey(level): IntKey, enabled: bool) -> Result<()> {
         // SAFETY: the map acquires the key and stores a boolean word.
-        unsafe { dict_set(ObjectOwner::as_ptr(&self.0), level.0, usize::from(enabled)) }
+        unsafe { dict_set(ObjectOwner::as_ptr(&self.0), level.0, Word::from(enabled)) }
     }
     pub(super) fn clear(&self) {
         // SAFETY: the cache stays rooted while its old keys are discarded.
@@ -29,7 +30,7 @@ impl EnabledCache {
 /// # Safety
 /// The exact integer level stays rooted until the manager stores its own reference.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_disable(level: usize) {
+pub unsafe extern "C" fn imre_log_disable(level: Word) {
     // SAFETY: the borrowed integer is cloned before returning to the caller.
     let value = (*unsafe { Int::borrow(level) }).clone();
     LOGGERS.with_borrow_mut(|logs| {
@@ -49,7 +50,7 @@ pub unsafe extern "C" fn imre_log_enabled_cache(logger: *const Object) -> *const
 /// # Safety
 /// The error description is Python's repr of the invalid level, rooted by the caller.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_invalid_level(description: *const Str) -> usize {
+pub unsafe extern "C" fn imre_log_invalid_level(description: *const Str) -> Word {
     // SAFETY: formatting borrows the live description only during this call.
     let description = unsafe { &*description };
     Error::new(

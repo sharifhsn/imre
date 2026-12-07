@@ -1,6 +1,7 @@
 //! Stable sorting with a fallible native Python comparison.
 use super::{List, apply_order, object};
 use crate::Int;
+use crate::Word;
 use crate::objects::exceptions::{Error, imre_error_pending};
 use crate::objects::words::WordKind;
 use num_traits::Signed;
@@ -17,7 +18,7 @@ struct Callback {
 
 impl Callback {
     /// Both borrowed words belong to the private saved list for the full call.
-    unsafe fn less(self, a: usize, b: usize) -> Result<bool, ()> {
+    unsafe fn less(self, a: Word, b: Word) -> Result<bool, ()> {
         // SAFETY: the frontend checked both parameter types; LLVM passes their
         // physical ABI independently of the element's storage descriptor.
         unsafe {
@@ -40,39 +41,40 @@ impl Callback {
         type Function<A, R> = unsafe extern "C" fn(*const (), A, A) -> R;
         // SAFETY: argument and result types match this closed native callable's
         // adapter signature. Only a successful integer return transfers an owner.
-        let less =
-            unsafe {
-                match self.result {
-                    1 => {
-                        std::mem::transmute::<*const (), Function<A, bool>>(self.target)(
-                            self.context,
-                            a,
-                            b,
-                        );
-                        false // Both Python booleans compare >= 0.
-                    }
-                    2 => {
-                        let word = std::mem::transmute::<*const (), Function<A, usize>>(
-                            self.target,
-                        )(self.context, a, b);
-                        if imre_error_pending() != 0 {
-                            return Err(());
-                        }
-                        let value = Int(word);
-                        value
-                            .as_small()
-                            .map_or_else(|| value.big().is_negative(), |small| small < 0)
-                    }
-                    7 => {
-                        std::mem::transmute::<*const (), Function<A, f64>>(self.target)(
-                            self.context,
-                            a,
-                            b,
-                        ) < 0.0
-                    }
-                    _ => unreachable!("checked comparator return"),
+        let less = unsafe {
+            match self.result {
+                1 => {
+                    std::mem::transmute::<*const (), Function<A, bool>>(self.target)(
+                        self.context,
+                        a,
+                        b,
+                    );
+                    false // Both Python booleans compare >= 0.
                 }
-            };
+                2 => {
+                    let word = std::mem::transmute::<*const (), Function<A, Word>>(self.target)(
+                        self.context,
+                        a,
+                        b,
+                    );
+                    if imre_error_pending() != 0 {
+                        return Err(());
+                    }
+                    let value = Int(word);
+                    value
+                        .as_small()
+                        .map_or_else(|| value.big().is_negative(), |small| small < 0)
+                }
+                7 => {
+                    std::mem::transmute::<*const (), Function<A, f64>>(self.target)(
+                        self.context,
+                        a,
+                        b,
+                    ) < 0.0
+                }
+                _ => unreachable!("checked comparator return"),
+            }
+        };
         if imre_error_pending() == 0 {
             Ok(less)
         } else {
@@ -82,6 +84,7 @@ impl Callback {
 }
 
 type Indices = SmallVec<[usize; 32]>;
+type WordBuf = SmallVec<[Word; 32]>;
 type Runs = SmallVec<[(usize, usize); 8]>;
 
 /// Stably order values using Python's fallible less-than operation.
@@ -206,7 +209,7 @@ pub unsafe extern "C" fn imre_sort_by_comparator(
     result: u32,
     reverse: u32,
 ) {
-    let mut words = Indices::new();
+    let mut words = WordBuf::new();
     // SAFETY: only borrowed words escape the storage borrow. The private list,
     // still rooted by the caller, continues to own every referenced object.
     let copied: Result<(), Error> = unsafe {

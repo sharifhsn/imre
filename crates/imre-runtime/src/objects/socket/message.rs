@@ -1,6 +1,7 @@
 //! Vectored socket I/O and control messages using the target's native socket ABI.
 use super::{Deadline, Error, Kind, Result, SocketAddress, SocketName, errno_error};
 use super::{socket_call_interruptible, unpack_socket_name};
+use crate::Word;
 use allocator_api2::boxed::Box;
 use std::{io, ptr, slice};
 
@@ -51,7 +52,7 @@ pub(crate) fn control_size(length: isize, padded: bool) -> Result<usize> {
 /// # Safety
 /// The caller keeps the Python integer word alive for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_socket_control_size(length: usize, padded: bool) -> usize {
+pub unsafe extern "C" fn imre_socket_control_size(length: Word, padded: bool) -> Word {
     // SAFETY: the input word is rooted by the typed caller.
     let integer = unsafe { super::Int::borrow(length) };
     let result = crate::signed_index(&integer)

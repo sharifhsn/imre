@@ -3,7 +3,7 @@
 
 use super::exceptions::Error;
 use super::{Str, Words, python_whitespace};
-use crate::StrOwner;
+use crate::{StrOwner, Word};
 use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -516,7 +516,7 @@ pub(super) unsafe fn materialize_words(
         tagged.push_str(line);
         words
             .values
-            .push(StrOwner::into_raw(allocation(StrOwner::try_new(tagged))?) as usize);
+            .push(StrOwner::into_raw(allocation(StrOwner::try_new(tagged))?) as Word);
         Ok(())
     })?;
     words.update_header();
@@ -532,7 +532,7 @@ mod tests {
         for &line in lines {
             words
                 .values
-                .push(StrOwner::into_raw(StrOwner::new(Str::from(line))) as usize);
+                .push(StrOwner::into_raw(StrOwner::new(Str::from(line))) as Word);
         }
         words
     }

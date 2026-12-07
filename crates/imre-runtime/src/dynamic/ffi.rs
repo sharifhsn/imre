@@ -1,4 +1,5 @@
 //! ABI between LLVM-generated Python functions and Imre-owned objects.
+use crate::Word;
 
 use std::borrow::Cow;
 use std::ffi::{CStr, c_char};
@@ -1934,7 +1935,7 @@ fn pull_pair(ctx: &mut Context, iter: Id, items: &mut [Id; 2]) -> Result<i32> {
 pub(super) unsafe extern "C" fn imre_dyn_permanent_sequence(
     ctx: *mut Context,
     data: *const u8,
-    len: usize,
+    len: Word,
     tuple: bool,
 ) -> Id {
     // SAFETY: the legacy entry supplies the same permanent handles as a byte count.
@@ -1950,11 +1951,12 @@ pub(super) unsafe extern "C" fn imre_dyn_permanent_sequence(
 pub(super) unsafe extern "C" fn imre_dyn_build_sequence(
     ctx: *mut Context,
     data: *const Id,
-    count: usize,
+    count: Word,
     packed: bool,
     tuple: bool,
     slot: *const u8,
 ) -> Id {
+    let count = crate::usize_of(count);
     // SAFETY: generated code supplies its active context.
     let ctx = unsafe { &mut *ctx };
     if ctx.heap.execution.pending.is_some() {
@@ -2005,9 +2007,10 @@ pub(super) unsafe extern "C" fn imre_dyn_build_sequence(
 pub(super) unsafe extern "C" fn imre_dyn_build_set(
     ctx: *mut Context,
     data: *const Id,
-    count: usize,
-    mark: usize,
+    count: Word,
+    mark: Word,
 ) -> Id {
+    let (count, mark) = (crate::usize_of(count), crate::usize_of(mark));
     // SAFETY: the caller keeps this frame and its handle array live across hash/equality callbacks.
     let ctx = unsafe { &mut *ctx };
     if ctx.heap.execution.pending.is_some() {
@@ -2067,9 +2070,10 @@ pub(super) unsafe extern "C" fn imre_dyn_display_item(
     ctx: *mut Context,
     list: Id,
     item: Id,
-    mark: usize,
+    mark: Word,
     extend: bool,
 ) -> Id {
+    let mark = crate::usize_of(mark);
     let op = if extend { c"extend" } else { c"append" };
     // SAFETY: this is the ordinary checked operation on the same rooted operands.
     let result = unsafe { imre_dyn_op_at(ctx, op.as_ptr(), list, item, NONE, std::ptr::null()) };
@@ -2085,7 +2089,8 @@ pub(super) unsafe extern "C" fn imre_dyn_display_item(
 /// # Safety
 /// The context and mark must belong to the active registered frame.
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn imre_dyn_unwind_display(ctx: *mut Context, mark: usize) {
+pub(super) unsafe extern "C" fn imre_dyn_unwind_display(ctx: *mut Context, mark: Word) {
+    let mark = crate::usize_of(mark);
     // SAFETY: the generated error edge is in the frame which established the mark.
     unsafe { &mut *ctx }.unwind_operands(mark);
 }
@@ -2132,7 +2137,7 @@ pub(super) unsafe extern "C" fn imre_dyn_own_float(
 /// # Safety
 /// Generated code keeps the object rooted until its last use of the borrowed word.
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn imre_dyn_exact_int_word(ctx: *const Context, object: Id) -> usize {
+pub(super) unsafe extern "C" fn imre_dyn_exact_int_word(ctx: *const Context, object: Id) -> Word {
     // SAFETY: the caller supplies its active context and a live handle.
     match unsafe { &*ctx }.heap.get(object) {
         Value::Int(integer) => integer.0,
@@ -2222,7 +2227,7 @@ pub(super) unsafe extern "C" fn imre_dyn_masked_remainder(
 pub(super) unsafe extern "C" fn imre_dyn_get_int_item(
     ctx: *mut Context,
     receiver: Id,
-    word: usize,
+    word: Word,
     fallback: Id,
     span: *const [u32; 4],
 ) -> Id {
@@ -2254,7 +2259,7 @@ pub(super) unsafe extern "C" fn imre_dyn_get_int_item(
 /// # Safety
 /// The caller transfers a live integer reference and owns the context for this call.
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn imre_dyn_take_int(ctx: *mut Context, word: usize) -> Id {
+pub(super) unsafe extern "C" fn imre_dyn_take_int(ctx: *mut Context, word: Word) -> Id {
     // SAFETY: the caller owns the context and transfers the reference to the heap.
     let ctx = unsafe { &mut *ctx };
     ctx.heap.owned_integer(crate::Int(word))
@@ -2265,8 +2270,9 @@ pub(super) unsafe extern "C" fn imre_dyn_lit(
     ctx: *mut Context,
     kind: i32,
     data: *const u8,
-    len: usize,
+    len: Word,
 ) -> Id {
+    let len = crate::usize_of(len);
     // SAFETY: the emitter supplies a valid context and a constant of exactly len bytes.
     let (ctx, data) = unsafe { (&mut *ctx, slice::from_raw_parts(data, len)) };
     ctx.linked_constant(|ctx| load_linked_literal(ctx, kind, data))
@@ -2278,7 +2284,7 @@ pub(super) unsafe extern "C" fn imre_boxed_guarded_lit(
     ctx: *mut Context,
     kind: i32,
     data: *const u8,
-    len: usize,
+    len: Word,
 ) -> Id {
     // SAFETY: compiled code holds the context and supplies exactly len literal bytes.
     unsafe {
@@ -2392,8 +2398,9 @@ pub(super) unsafe extern "C" fn imre_dyn_lookup(
     ctx: *mut Context,
     scope: Id,
     name: *const u8,
-    len: usize,
+    len: Word,
 ) -> Id {
+    let len = crate::usize_of(len);
     // SAFETY: the emitter supplies a live context and a constant of exactly len bytes.
     let (ctx, name) = unsafe { (&mut *ctx, slice::from_raw_parts(name, len)) };
     if ctx.heap.execution.pending.is_some() {
@@ -2412,8 +2419,9 @@ pub(super) unsafe extern "C" fn imre_dyn_lookup_local(
     ctx: *mut Context,
     scope: Id,
     name: *const u8,
-    len: usize,
+    len: Word,
 ) -> Id {
+    let len = crate::usize_of(len);
     // SAFETY: the emitter links a Rust str identifier of exactly len bytes.
     let (ctx, key) = unsafe {
         (
@@ -2429,7 +2437,7 @@ pub(super) unsafe extern "C" fn imre_dyn_lookup_local(
         return finish(ctx, Ok(value));
     }
     // SAFETY: the ordinary lookup accepts the same scope and identifier.
-    unsafe { imre_dyn_lookup(ctx, scope, name, len) }
+    unsafe { imre_dyn_lookup(ctx, scope, name, len as Word) }
 }
 
 impl Context {
@@ -2468,10 +2476,11 @@ unsafe extern "C" fn imre_dyn_replacement_lookup(
     ctx: *mut Context,
     scope: Id,
     name: *const u8,
-    len: usize,
+    len: Word,
     local: bool,
     proof: *mut Id,
 ) -> Id {
+    let len = crate::usize_of(len);
     // SAFETY: all pointers follow this compiler-only ABI, and identifiers are UTF-8.
     let (ctx, name, proof) = unsafe {
         (
@@ -2508,9 +2517,10 @@ unsafe extern "C" fn imre_dyn_replacement_guard_item_store(
     ctx: *const Context,
     scope: Id,
     name: *const u8,
-    len: usize,
+    len: Word,
     proof: *mut Id,
 ) {
+    let len = crate::usize_of(len);
     // SAFETY: all pointers follow this compiler-only ABI, and identifiers are UTF-8.
     let (ctx, name, proof) = unsafe {
         (
@@ -2537,9 +2547,10 @@ pub(super) unsafe extern "C" fn imre_dyn_assign_target(
     ctx: *mut Context,
     scope: Id,
     name: *const u8,
-    len: usize,
+    len: Word,
     value: Id,
 ) -> Id {
+    let len = crate::usize_of(len);
     // SAFETY: the compiled frame supplies its active context and the linked identifier bytes.
     let (ctx, name) = unsafe { (&mut *ctx, slice::from_raw_parts(name, len)) };
     if ctx.heap.execution.pending.is_some() {
@@ -2561,11 +2572,12 @@ unsafe extern "C" fn imre_dyn_replacement_assign_target(
     ctx: *mut Context,
     scope: Id,
     name: *const u8,
-    len: usize,
+    len: Word,
     value: Id,
     proof: *mut Id,
     next: *mut Id,
 ) -> Id {
+    let len = crate::usize_of(len);
     // SAFETY: the compiler owns the context and writable words and links a UTF-8 name.
     let (ctx, name, proof, next) = unsafe {
         (
@@ -2609,11 +2621,12 @@ unsafe extern "C" fn imre_dyn_replacement_guard_result_store(
     ctx: *const Context,
     scope: Id,
     name: *const u8,
-    len: usize,
+    len: Word,
     value: Id,
     proof: *mut Id,
     next: *mut Id,
 ) {
+    let len = crate::usize_of(len);
     // SAFETY: these pointers follow the compiler-only source-store ABI.
     let (ctx, name, proof, next) = unsafe {
         (
@@ -2662,10 +2675,10 @@ pub(super) unsafe extern "C" fn imre_dyn_clear_handler_target(
     ctx: *mut Context,
     scope: Id,
     name: *const u8,
-    len: usize,
-    mark: usize,
+    len: Word,
+    mark: Word,
     live: *const Id,
-    count: usize,
+    count: Word,
 ) -> Id {
     // SAFETY: the compiled activation owns the context, linked name and live handle array.
     unsafe {
@@ -2686,8 +2699,9 @@ pub(super) unsafe extern "C" fn imre_dyn_bind_from(
     module: Id,
     member: Id,
     binding: *const u8,
-    len: usize,
+    len: Word,
 ) {
+    let len = crate::usize_of(len);
     // SAFETY: the checked frame owns the context and the linked UTF-8 binding.
     let (ctx, binding) = unsafe {
         (
@@ -2719,7 +2733,7 @@ pub(super) unsafe extern "C" fn imre_dyn_import_literal(
     ctx: *mut Context,
     scope: Id,
     spelling: *const u8,
-    len: usize,
+    len: Word,
     fromlist: Id,
     level: u32,
 ) -> Id {
@@ -2778,7 +2792,7 @@ pub(super) unsafe extern "C" fn imre_boxed_named_op(
     op: *const c_char,
     receiver: Id,
     name: *const u8,
-    len: usize,
+    len: Word,
     value: Id,
 ) -> Id {
     // A checked operand can have failed before the emitter reaches the name.
@@ -2810,8 +2824,9 @@ pub(super) unsafe extern "C" fn imre_dyn_mutate_attribute_at(
     value: Id,
     delete: bool,
     position: *const [u32; 4],
-    mark: usize,
+    mark: Word,
 ) {
+    let mark = crate::usize_of(mark);
     // SAFETY: generated code supplies the live context.
     let ctx = unsafe { &mut *ctx };
     if ctx.heap.execution.pending.is_some() {
@@ -2919,10 +2934,11 @@ pub(super) unsafe extern "C" fn imre_dyn_match_class(
     ctx: *mut Context,
     subject: Id,
     class: Id,
-    positional: usize,
+    positional: Word,
     keywords: *const Id,
-    count: usize,
+    count: Word,
 ) -> Id {
+    let (count, positional) = (crate::usize_of(count), crate::usize_of(positional));
     // SAFETY: generated code owns an active context.
     let ctx = unsafe { &mut *ctx };
     if ctx.heap.execution.pending.is_some() {
@@ -2988,10 +3004,11 @@ pub(super) unsafe extern "C" fn imre_dyn_scoped_call_at(
     callable: Id,
     args: Id,
     kwargs: Id,
-    mark: usize,
+    mark: Word,
     span: *const [u32; 4],
     scope: Id,
 ) -> Id {
+    let mark = crate::usize_of(mark);
     // SAFETY: the generated caller owns the context and supplies a null or static position.
     unsafe {
         scoped_call(
@@ -3076,9 +3093,10 @@ pub(super) unsafe extern "C" fn imre_dyn_contains_literal_tuple(
     ctx: *mut Context,
     item: Id,
     values: *const Id,
-    count: usize,
+    count: Word,
     negate: u32,
 ) -> Id {
+    let count = crate::usize_of(count);
     // SAFETY: the caller owns this context and retains the array through rich comparisons.
     let (ctx, values) = unsafe { (&mut *ctx, live_handles(values, count)) };
     if ctx.heap.execution.pending.is_some() {
@@ -3101,17 +3119,25 @@ pub(super) unsafe extern "C" fn imre_dyn_positional_method_at(
     ctx: *mut Context,
     callable: Id,
     values: *const Id,
-    count: usize,
-    mark: usize,
+    count: Word,
+    mark: Word,
     span: *const [u32; 4],
     scope: Id,
 ) -> Id {
     // SAFETY: the compiler writes and retains every operand through the call.
-    let values = unsafe { live_handles(values, count) };
+    let values = unsafe { live_handles(values, crate::usize_of(count)) };
     let args = values.strip_prefix(&[NONE]).unwrap_or(values);
     // SAFETY: the subslice belongs to the same live array and the remaining ABI is identical.
     unsafe {
-        imre_dyn_positional_call_at(ctx, callable, args.as_ptr(), args.len(), mark, span, scope)
+        imre_dyn_positional_call_at(
+            ctx,
+            callable,
+            args.as_ptr(),
+            args.len() as Word,
+            mark,
+            span,
+            scope,
+        )
     }
 }
 
@@ -3127,10 +3153,11 @@ pub(super) unsafe extern "C" fn imre_dyn_partition_field_at(
     operands: *const [Id; 2],
     index: u32,
     get_span: *const [u32; 4],
-    mark: usize,
+    mark: Word,
     span: *const [u32; 4],
     scope: Id,
 ) -> Id {
+    let mark = crate::usize_of(mark);
     // SAFETY: the generated call supplies a receiver slot and exactly one argument.
     let (ctx, [receiver, separator]) = unsafe { (&mut *context, *operands) };
     if let Value::Native(symbol) = ctx.heap.get(callable)
@@ -3169,7 +3196,15 @@ pub(super) unsafe extern "C" fn imre_dyn_partition_field_at(
     }
     // SAFETY: the receiver slot, argument and call position follow the prepared method ABI.
     let result = unsafe {
-        imre_dyn_positional_method_at(context, callable, operands.cast(), 2, mark, span, scope)
+        imre_dyn_positional_method_at(
+            context,
+            callable,
+            operands.cast(),
+            2,
+            mark as Word,
+            span,
+            scope,
+        )
     };
     // SAFETY: the call has returned, so its borrow of this context has ended.
     let ctx = unsafe { &mut *context };
@@ -3192,11 +3227,12 @@ pub(super) unsafe extern "C" fn imre_dyn_positional_call_at(
     ctx: *mut Context,
     callable: Id,
     values: *const Id,
-    count: usize,
-    mark: usize,
+    count: Word,
+    mark: Word,
     span: *const [u32; 4],
     scope: Id,
 ) -> Id {
+    let (count, mark) = (crate::usize_of(count), crate::usize_of(mark));
     // SAFETY: both pointers follow the generated call ABI.
     unsafe {
         scoped_call(
@@ -3224,8 +3260,8 @@ unsafe extern "C" fn imre_dyn_replacement_initial_call_at(
     ctx: *mut Context,
     callable: Id,
     values: *const Id,
-    count: usize,
-    mark: usize,
+    count: Word,
+    mark: Word,
     span: *const [u32; 4],
     scope: Id,
     eligible: *mut bool,
@@ -3257,13 +3293,14 @@ unsafe extern "C" fn imre_dyn_replacement_positional_call_at(
     ctx: *mut Context,
     callable: Id,
     values: *const Id,
-    count: usize,
-    mark: usize,
+    count: Word,
+    mark: Word,
     span: *const [u32; 4],
     scope: Id,
     proof: *mut Id,
     next: *mut Id,
 ) -> Id {
+    let (count, mark) = (crate::usize_of(count), crate::usize_of(mark));
     // SAFETY: the two proof words are independent compiler-owned storage.
     unsafe { next.write(NONE) };
     // Classification reads only immutable native function/code metadata. On a
@@ -3283,7 +3320,15 @@ unsafe extern "C" fn imre_dyn_replacement_positional_call_at(
         // pending-error landing, or signal dispatch can expose the prior binding.
         unsafe {
             proof.write(NONE);
-            return imre_dyn_positional_call_at(ctx, callable, values, count, mark, span, scope);
+            return imre_dyn_positional_call_at(
+                ctx,
+                callable,
+                values,
+                count as Word,
+                mark as Word,
+                span,
+                scope,
+            );
         }
     };
     let direct = std::cell::Cell::new(false);
@@ -3371,13 +3416,18 @@ pub(super) unsafe extern "C" fn imre_dyn_keyword_call_at(
     ctx: *mut Context,
     callable: Id,
     values: *const Id,
-    positional: usize,
+    positional: Word,
     mut names: *const c_char,
-    keywords: usize,
-    mark: usize,
+    keywords: Word,
+    mark: Word,
     span: *const [u32; 4],
     scope: Id,
 ) -> Id {
+    let (mark, positional, keywords) = (
+        crate::usize_of(mark),
+        crate::usize_of(positional),
+        crate::usize_of(keywords),
+    );
     // SAFETY: the compiler supplies its context, optional static position and initialized handles.
     unsafe {
         scoped_call(
@@ -4055,14 +4105,15 @@ pub(super) unsafe extern "C" fn imre_dyn_failed(ctx: *const Context) -> bool {
 
 /// Record the caller's temporary root boundary before an expression runs.
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn imre_dyn_truth_mark(ctx: *const Context) -> usize {
+pub(super) unsafe extern "C" fn imre_dyn_truth_mark(ctx: *const Context) -> Word {
     // SAFETY: the generated caller owns this context for the entire expression.
-    unsafe { (&*ctx).heap.temporary_mark() }
+    unsafe { (&*ctx).heap.temporary_mark() as Word }
 }
 
 /// Drop the finished iteration's temporary handles before asking for the next item.
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn imre_dyn_comprehension_step(ctx: *mut Context, mark: usize) {
+pub(super) unsafe extern "C" fn imre_dyn_comprehension_step(ctx: *mut Context, mark: Word) {
+    let mark = crate::usize_of(mark);
     // SAFETY: the generated caller owns the context and recorded this mark in its active frame.
     unsafe { (&mut *ctx).comprehension_step(mark) }
 }
@@ -4076,14 +4127,16 @@ pub(super) unsafe extern "C" fn imre_dyn_discard_expression(ctx: *mut Context, v
 
 /// Release a consumed truth operand on the branch that no longer needs it.
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn imre_dyn_discard_truth(ctx: *mut Context, mark: usize) {
+pub(super) unsafe extern "C" fn imre_dyn_discard_truth(ctx: *mut Context, mark: Word) {
+    let mark = crate::usize_of(mark);
     // SAFETY: the mark comes from the same active Python frame.
     unsafe { (&mut *ctx).discard_truth(mark) }
 }
 
 /// Unwind a partially evaluated operand stack from the top, keeping the exception live.
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn imre_dyn_unwind_operands(ctx: *mut Context, mark: usize) {
+pub(super) unsafe extern "C" fn imre_dyn_unwind_operands(ctx: *mut Context, mark: Word) {
+    let mark = crate::usize_of(mark);
     // SAFETY: the generated caller owns this context and marked the same activation.
     unsafe { (&mut *ctx).unwind_operands(mark) }
 }
@@ -4117,10 +4170,11 @@ pub(super) unsafe extern "C" fn imre_dyn_interpolation(
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn imre_dyn_format_parts(
     ctx: *mut Context,
-    mark: usize,
+    mark: Word,
     values: *const Id,
-    count: usize,
+    count: Word,
 ) -> Id {
+    let (count, mark) = (crate::usize_of(count), crate::usize_of(mark));
     // SAFETY: the caller owns the context and roots the parts through the join.
     let (ctx, values) = unsafe { (&mut *ctx, live_handles(values, count)) };
     // Successful joins add only exact text roots. Release those with the last source
@@ -4146,10 +4200,11 @@ pub(super) unsafe extern "C" fn imre_dyn_format_parts(
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn imre_dyn_replace_temporaries(
     ctx: *mut Context,
-    mark: usize,
+    mark: Word,
     values: *const Id,
-    count: usize,
+    count: Word,
 ) {
+    let (count, mark) = (crate::usize_of(count), crate::usize_of(mark));
     // SAFETY: the generated caller retains the context and the complete native root array.
     let (ctx, values) = unsafe { (&mut *ctx, live_handles(values, count)) };
     ctx.heap.insert_temporaries(mark, values);
@@ -4160,30 +4215,32 @@ pub(super) unsafe extern "C" fn imre_dyn_replace_temporaries(
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn imre_dyn_keep_operands(
     ctx: *mut Context,
-    mark: usize,
+    mark: Word,
     first: Id,
     second: Id,
-) -> usize {
+) -> Word {
+    let mark = crate::usize_of(mark);
     // SAFETY: these live handles and the mark belong to the current generated frame.
     let ctx = unsafe { &mut *ctx };
     if second == NONE && ctx.heap.keeps_single_operand(mark, first) {
-        return mark + 1;
+        return (mark + 1) as Word;
     }
     ctx.discard_temporaries(
         mark,
         std::iter::once(first).chain((second != NONE).then_some(second)),
     );
-    mark + 1
+    (mark + 1) as Word
 }
 
 /// Publish the named expression's result before the caller evaluates its next operand.
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn imre_dyn_named_assignment(
     ctx: *mut Context,
-    mark: usize,
+    mark: Word,
     value: Id,
     replaced: Id,
 ) {
+    let mark = crate::usize_of(mark);
     // SAFETY: the mark and result belong to the current generated expression.
     let ctx = unsafe { &mut *ctx };
     if replaced == TRUE && ctx.heap.named_assignment(mark, value) {
@@ -4210,9 +4267,10 @@ unsafe fn live_handles<'a>(live: *const Id, len: usize) -> &'a [Id] {
 pub(super) unsafe extern "C" fn imre_dyn_unwind_frame(
     ctx: *mut Context,
     live: *const Id,
-    len: usize,
-    retained: usize,
+    len: Word,
+    retained: Word,
 ) {
+    let (len, retained) = (crate::usize_of(len), crate::usize_of(retained));
     // SAFETY: the caller owns the context and provides len initialized handles.
     let (ctx, live) = unsafe { (&mut *ctx, live_handles(live, len)) };
     debug_assert!(retained <= len && ctx.heap.execution.pending.is_none());
@@ -4224,10 +4282,11 @@ pub(super) unsafe extern "C" fn imre_dyn_unwind_frame(
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn imre_dyn_unwind_slots(
     ctx: *mut Context,
-    mark: usize,
+    mark: Word,
     retiring: *const Id,
-    len: usize,
+    len: Word,
 ) {
+    let (len, mark) = (crate::usize_of(len), crate::usize_of(mark));
     // SAFETY: generated code passes initialized root words and its own operand mark.
     let (ctx, retiring) = unsafe { (&mut *ctx, live_handles(retiring, len)) };
     if ctx.heap.observes_released_roots() {
@@ -4240,11 +4299,12 @@ pub(super) unsafe extern "C" fn imre_dyn_unwind_slots(
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn imre_dyn_assignment_target_at(
     ctx: *mut Context,
-    mark: usize,
+    mark: Word,
     live: *const Id,
-    len: usize,
+    len: Word,
     replaced: Id,
 ) {
+    let (len, mark) = (crate::usize_of(len), crate::usize_of(mark));
     // SAFETY: the caller owns the context and its live handle array.
     let (ctx, live) = unsafe { (&mut *ctx, live_handles(live, len)) };
     if ctx.heap.assignment_target(mark, live, replaced == TRUE)
@@ -4261,9 +4321,9 @@ pub(super) unsafe extern "C" fn imre_dyn_assignment_target_at(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn imre_dyn_replacement_assignment_target_at(
     ctx: *mut Context,
-    mark: usize,
+    mark: Word,
     live: *const Id,
-    len: usize,
+    len: Word,
     replaced: Id,
     proof: *mut Id,
     next: *mut Id,
@@ -4292,13 +4352,14 @@ unsafe extern "C" fn imre_dyn_replacement_commit(
     ctx: *mut Context,
     scope: Id,
     name: *const u8,
-    len: usize,
+    len: Word,
     value: Id,
     live: *const Id,
-    count: usize,
+    count: Word,
     proof: *mut Id,
     next: *mut Id,
 ) {
+    let (count, len) = (crate::usize_of(count), crate::usize_of(len));
     // SAFETY: the generated caller owns the context, linked name and root/proof words.
     let (ctx, name, live, proof, next) = unsafe {
         (
@@ -4405,7 +4466,7 @@ pub(super) unsafe extern "C" fn imre_dyn_statement_at(
 unsafe extern "C" fn imre_dyn_frame_statement(
     ctx: *mut Context,
     live: *const Id,
-    len: usize,
+    len: Word,
     line: u32,
     caught: Id,
 ) {
@@ -4417,11 +4478,12 @@ unsafe extern "C" fn imre_dyn_frame_statement(
 pub(super) unsafe extern "C" fn imre_dyn_statement_with_exception(
     ctx: *mut Context,
     live: *const Id,
-    len: usize,
+    len: Word,
     file: *const c_char,
     line: u32,
     caught: Id,
 ) {
+    let len = crate::usize_of(len);
     // SAFETY: the emitter supplies its current frame's explicitly live temporaries.
     let (ctx, live) = unsafe { (&mut *ctx, live_handles(live, len)) };
     // SAFETY: file is null for the active code or points to a static native filename.
@@ -4441,12 +4503,13 @@ unsafe extern "C" fn imre_dyn_replacement_statement(
     ctx: *mut Context,
     scope: Id,
     live: *const Id,
-    len: usize,
+    len: Word,
     file: *const c_char,
     line: u32,
     caught: Id,
     proof: *mut Id,
 ) {
+    let len = crate::usize_of(len);
     // SAFETY: generated code owns the active context, roots and proof word.
     let (ctx, live) = unsafe { (&mut *ctx, live_handles(live, len)) };
     // SAFETY: the independent compiler-local proof word is writable throughout the checkpoint.
@@ -5117,7 +5180,7 @@ mod tests {
                 &ctx,
                 scope,
                 name.as_ptr(),
-                name.len(),
+                name.len() as Word,
                 new,
                 &mut proof,
                 &mut next,
@@ -5126,7 +5189,7 @@ mod tests {
                 &mut ctx,
                 scope,
                 name.as_ptr(),
-                name.len(),
+                name.len() as Word,
                 new,
                 &mut proof,
                 &mut next,
@@ -5145,7 +5208,7 @@ mod tests {
                 &mut ctx,
                 scope,
                 name.as_ptr(),
-                name.len(),
+                name.len() as Word,
                 new,
                 std::ptr::null(),
                 0,
@@ -5170,7 +5233,7 @@ mod tests {
                 &mut ctx,
                 scope,
                 name.as_ptr(),
-                name.len(),
+                name.len() as Word,
                 third,
                 std::ptr::null(),
                 0,
@@ -5198,7 +5261,7 @@ mod tests {
                 &ctx,
                 scope,
                 name.as_ptr(),
-                name.len(),
+                name.len() as Word,
                 new,
                 &mut proof,
                 &mut next,
@@ -5207,7 +5270,7 @@ mod tests {
                 &mut ctx,
                 scope,
                 name.as_ptr(),
-                name.len(),
+                name.len() as Word,
                 new,
                 &mut proof,
                 &mut next,
@@ -5226,7 +5289,7 @@ mod tests {
                 &mut ctx,
                 scope,
                 name.as_ptr(),
-                name.len(),
+                name.len() as Word,
                 new,
                 std::ptr::null(),
                 0,
@@ -5264,7 +5327,7 @@ mod tests {
                 &ctx,
                 scope,
                 name.as_ptr(),
-                name.len(),
+                name.len() as Word,
                 new,
                 &mut proof,
                 &mut next,
@@ -5290,7 +5353,7 @@ mod tests {
                 callable,
                 &data,
                 1,
-                mark,
+                mark as Word,
                 std::ptr::null(),
                 scope,
                 &mut proof,
@@ -5334,7 +5397,7 @@ mod tests {
                 callable,
                 &argument,
                 1,
-                mark,
+                mark as Word,
                 std::ptr::null(),
                 scope,
                 &mut eligible,
@@ -5360,7 +5423,7 @@ mod tests {
                 callable,
                 &argument,
                 1,
-                mark,
+                mark as Word,
                 std::ptr::null(),
                 scope,
                 &mut proof,
@@ -5381,7 +5444,7 @@ mod tests {
                 callable,
                 &argument,
                 1,
-                mark,
+                mark as Word,
                 std::ptr::null(),
                 scope,
                 &mut proof,

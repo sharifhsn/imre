@@ -2,11 +2,11 @@
 //! list identity and allow PyList_GetItem to borrow the actual stored integer.
 
 use super::{ModuleDef, Py, extensions_error};
+use crate::Word;
 use crate::objects::records::{imre_record_release, imre_record_retain};
 use crate::{
     Bytes, Int, Kind, List, imre_int_release, imre_int_retain, imre_list_release, imre_list_retain,
 };
-use num_bigint::BigInt;
 use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -16,23 +16,21 @@ const BYTES: usize = 2;
 const LIST: usize = 4;
 const BIG_INT: usize = 6;
 const MASK: usize = 7;
-const _: () = assert!(
-    align_of::<BigInt>() >= 8
-        && align_of::<List>() >= 8
-        && align_of::<Bytes>() >= 8
-        && align_of::<Boxed>() >= 8
-);
+// Integers, lists and bytes are shared allocations (8-aligned on every
+// target); boxed values force the same alignment for their Rc payload.
+const _: () = assert!(crate::shared::ALIGN >= 8 && align_of::<Boxed>() >= 8);
 
+#[repr(align(8))]
 pub(super) enum Boxed {
     Module(*const ModuleDef),
     Tuple(SmallVec<[Owned; 2]>),
-    IntCallback(*const usize),
+    IntCallback(*const Word),
 }
 
 thread_local! {
     // Aliases to an existing callable must compare equal as PyObject pointers
     // while C owns it. Weak interning never prolongs the receiver's lifetime.
-    static CALLBACKS: RefCell<HashMap<usize, Weak<Boxed>>> = RefCell::default();
+    static CALLBACKS: RefCell<HashMap<Word, Weak<Boxed>>> = RefCell::default();
     static EMPTY_TUPLE: Cell<Option<Rc<Boxed>>> = const { Cell::new(None) };
 }
 
@@ -67,7 +65,7 @@ impl Drop for Boxed {
     fn drop(&mut self) {
         match self {
             Self::IntCallback(record) => {
-                let _ = CALLBACKS.try_with(|cache| cache.borrow_mut().remove(&(*record as usize)));
+                let _ = CALLBACKS.try_with(|cache| cache.borrow_mut().remove(&(*record as Word)));
                 // SAFETY: this handle owns one callable record reference.
                 unsafe { imre_record_release(*record) };
             }
@@ -117,20 +115,20 @@ impl Owned {
     }
 
     /// The compiler supplies a live word of the indicated exact native type.
-    pub(super) unsafe fn from_native(kind: u8, word: usize) -> Option<Self> {
+    pub(super) unsafe fn from_native(kind: u8, word: Word) -> Option<Self> {
         let value = match kind {
             0 => Py::NONE,
             1 => Py::integer(word),
-            2 => Py::bits(word | BYTES),
-            3 => Py::bits(word | LIST),
+            2 => Py((word as *mut std::ffi::c_void).map_addr(|address| address | BYTES)),
+            3 => Py((word as *mut std::ffi::c_void).map_addr(|address| address | LIST)),
             4 => {
                 let object = CALLBACKS.with_borrow_mut(|cache| {
                     if let Some(existing) = cache.get(&word).and_then(Weak::upgrade) {
                         return existing;
                     }
                     // SAFETY: the exact callable word points to a rooted native record.
-                    unsafe { imre_record_retain(word as *const usize) };
-                    let object = Rc::new(Boxed::IntCallback(word as *const usize));
+                    unsafe { imre_record_retain(word as *const Word) };
+                    let object = Rc::new(Boxed::IntCallback(word as *const Word));
                     cache.insert(word, Rc::downgrade(&object));
                     object
                 });
@@ -150,7 +148,7 @@ impl Owned {
     }
 
     /// Returns an independently owned value in the calling module's native ABI.
-    pub(super) fn native(&self, kind: u32) -> Option<usize> {
+    pub(super) fn native(&self, kind: u32) -> Option<Word> {
         let value = self.0;
         // SAFETY: self roots this particular handle throughout inspection/acquisition.
         unsafe {
@@ -162,15 +160,15 @@ impl Owned {
                 }
                 2 if let Some(bytes) = value.bytes() => {
                     crate::retain_bytes(bytes);
-                    Some(bytes as usize)
+                    Some(bytes as Word)
                 }
                 3 if let Some(list) = value.list() => {
                     imre_list_retain(list);
-                    Some(list as usize)
+                    Some(list as Word)
                 }
                 4 if let Some(Boxed::IntCallback(record)) = value.boxed() => {
                     imre_record_retain(*record);
-                    Some(*record as usize)
+                    Some(*record as Word)
                 }
                 _ => extensions_error(
                     Kind::TypeError,
@@ -205,16 +203,21 @@ impl Py {
         Self(std::ptr::with_exposed_provenance_mut(word))
     }
 
-    pub(super) fn integer(word: usize) -> Self {
-        Self::bits(if word & 1 == 1 { word } else { word | BIG_INT })
+    pub(super) fn integer(word: Word) -> Self {
+        let word = if word & 1 == 1 {
+            word
+        } else {
+            word | BIG_INT as Word
+        };
+        Self::bits(crate::usize_of(word))
     }
 
-    pub(super) fn int_word(self) -> Option<usize> {
+    pub(super) fn int_word(self) -> Option<Word> {
         let word = self.0.addr();
         if word & 1 == 1 {
-            Some(word)
+            Some(word as Word)
         } else if word & MASK == BIG_INT {
-            Some(word & !MASK)
+            Some((word & !MASK) as Word)
         } else {
             None
         }

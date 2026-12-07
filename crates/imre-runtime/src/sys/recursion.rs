@@ -1,4 +1,5 @@
 //! The interpreter's recursion limit is shared; each native thread owns its active frame depth.
+use crate::Word;
 use crate::{Error, Int, Kind, Str, StrOwner};
 use num_traits::ToPrimitive;
 use std::cell::{Cell, RefCell};
@@ -75,7 +76,7 @@ pub extern "C" fn imre_named_frame_leave() {
 /// # Safety
 /// The caller keeps the tagged Python index alive through the conversion.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_sys_getframemodulename(raw: usize) -> usize {
+pub unsafe extern "C" fn imre_sys_getframemodulename(raw: Word) -> Word {
     // SAFETY: the caller roots the index until the query returns.
     let value = unsafe { Int::borrow(raw) };
     let Some(depth) = c_int(&value) else {
@@ -90,7 +91,7 @@ pub unsafe extern "C" fn imre_sys_getframemodulename(raw: usize) -> usize {
             .iter()
             .rev()
             .nth(depth.max(0) as usize)
-            .map_or(0, |name| StrOwner::into_raw(name.clone()) as usize)
+            .map_or(0, |name| StrOwner::into_raw(name.clone()) as Word)
     })
 }
 
@@ -128,7 +129,7 @@ pub(crate) fn set_recursion_limit(limit: i32, depth: usize) -> Result<(), Error>
 
 /// Return the limit observed by the running interpreter.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_sys_getrecursionlimit() -> usize {
+pub extern "C" fn imre_sys_getrecursionlimit() -> Word {
     Int::from_usize(recursion_limit() as usize).into_raw()
 }
 
@@ -137,7 +138,7 @@ pub extern "C" fn imre_sys_getrecursionlimit() -> usize {
 /// # Safety
 /// The caller keeps its tagged Python integer alive for this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_sys_setrecursionlimit(raw: usize) {
+pub unsafe extern "C" fn imre_sys_setrecursionlimit(raw: Word) {
     // SAFETY: the caller roots the integer for the duration of this conversion.
     let value = unsafe { Int::borrow(raw) };
     match c_int(&value) {

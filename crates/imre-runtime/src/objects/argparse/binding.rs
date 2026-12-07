@@ -1,5 +1,6 @@
 //! Bound actions retain their converted values until the namespace takes ownership.
 
+use crate::Word;
 mod range_labels;
 
 use crate::StrOwner;
@@ -129,19 +130,19 @@ impl<'a> Scalar<'a> {
         ))
     }
 
-    fn word(self, kind: Kind, optional: bool) -> Result<usize, Error> {
+    fn word(self, kind: Kind, optional: bool) -> Result<Word, Error> {
         Ok(match self {
             Self::Int(value) if kind == Kind::Str => super::super::unions::integer(value),
             Self::Int(value) => value.into_raw(),
             Self::Float(value) if optional => floats::imre_float_box(value),
-            Self::Float(value) => value.to_bits() as usize,
+            Self::Float(value) => value.to_bits() as Word,
             Self::Text(value) => {
                 let text = owned_text(value)?;
                 if kind == Kind::Path {
                     // SAFETY: the source remains live until Path takes an owner or normalizes it.
-                    unsafe { imre_path_new(StrOwner::as_ptr(&text)) as usize }
+                    unsafe { imre_path_new(StrOwner::as_ptr(&text)) as Word }
                 } else {
-                    StrOwner::into_raw(text) as usize
+                    StrOwner::into_raw(text) as Word
                 }
             }
         })
@@ -262,11 +263,11 @@ impl OptionSpec {
         Ok(Bound::Scalar(value))
     }
 
-    pub(super) fn word(&self, value: Bound<'_>) -> Result<usize, Error> {
+    pub(super) fn word(&self, value: Bound<'_>) -> Result<Word, Error> {
         Ok(match value {
             Bound::Absent => 0,
-            Bound::Enum(member) => (member << 3) | 5,
-            Bound::Bool(value) => usize::from(value) + usize::from(self.optional),
+            Bound::Enum(member) => ((member as Word) << 3) | 5,
+            Bound::Bool(value) => Word::from(value) + Word::from(self.optional),
             Bound::Scalar(value) => value.word(self.kind, self.optional)?,
             Bound::List(values) if self.kind == Kind::Int => {
                 let mut ints = Vec::new();
@@ -277,7 +278,7 @@ impl OptionSpec {
                     _ => unreachable!(),
                 }));
                 let list = crate::try_new_list(ints).map_err(|_| Error::allocation())?;
-                crate::ListOwner::into_raw(list) as usize
+                crate::ListOwner::into_raw(list) as Word
             }
             Bound::List(values) => {
                 let mut words = Words::new(match self.kind {
@@ -293,7 +294,7 @@ impl OptionSpec {
                 for value in values {
                     words.values.push(value.word(self.kind, false)?);
                 }
-                let word = crate::ObjectOwner::into_raw(words.into_object()) as usize;
+                let word = crate::ObjectOwner::into_raw(words.into_object()) as Word;
                 // The closed str | list[str] union reserves tag 2 for the list.
                 if self.list_default { word | 2 } else { word }
             }

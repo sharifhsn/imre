@@ -1,6 +1,7 @@
 //! A canonical live string for each interned spelling in the native interpreter.
 use crate::Str;
 use crate::StrOwner;
+use crate::Word;
 use hashbrown::HashTable;
 use std::cell::RefCell;
 use std::hash::{BuildHasher, RandomState};
@@ -121,7 +122,8 @@ pub unsafe extern "C" fn imre_sys_is_interned(value: *const Str) -> u32 {
 /// # Safety
 /// The compiler supplies a readable UTF-8 literal with program lifetime.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_interned_literal(data: *const u8, len: usize) -> *const Str {
+pub unsafe extern "C" fn imre_str_interned_literal(data: *const u8, len: Word) -> *const Str {
+    let len = crate::usize_of(len);
     // SAFETY: the literal's backing bytes remain live as long as the program.
     StrOwner::into_raw(canonical(unsafe { crate::text(data, len) }))
 }

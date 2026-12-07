@@ -1,6 +1,7 @@
 //! The two dictionaries are independent: renaming a number preserves its old
 //! name as an alias, and reassigning a name preserves the other number's label.
 use crate::StrOwner;
+use crate::Word;
 
 use super::super::exceptions::string_repr;
 use super::super::mappings::{imre_dict_new, imre_dict_set, lookup};
@@ -33,7 +34,7 @@ impl Levels {
         ] {
             let name = StrOwner::new(Str::from(name));
             let number = Int::small(number).unwrap();
-            let key = StrOwner::as_ptr(&name) as usize;
+            let key = StrOwner::as_ptr(&name) as Word;
             // SAFETY: each input remains rooted while the typed dictionary acquires it.
             unsafe {
                 imre_dict_set(crate::ObjectOwner::as_ptr(&levels.names), key, number.0);
@@ -50,7 +51,7 @@ impl Levels {
         unsafe {
             lookup(
                 crate::ObjectOwner::as_ptr(&self.names),
-                std::ptr::from_ref(name) as usize,
+                std::ptr::from_ref(name) as Word,
             )
         }
         .map(|value| Int(value.into_word()))
@@ -88,18 +89,18 @@ pub(super) fn level_name(level: &Int) -> StrOwner {
 /// # Safety
 /// Both exact arguments are borrowed; each dictionary acquires the entries it stores.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_add_level(level: usize, name: *const Str) {
+pub unsafe extern "C" fn imre_log_add_level(level: Word, name: *const Str) {
     LEVELS.with(|levels| {
         // SAFETY: the caller roots the integer and string across both dictionary writes.
         unsafe {
             imre_dict_set(
                 crate::ObjectOwner::as_ptr(&levels.numbers),
                 level,
-                name as usize,
+                name as Word,
             );
             imre_dict_set(
                 crate::ObjectOwner::as_ptr(&levels.names),
-                name as usize,
+                name as Word,
                 level,
             );
         }
@@ -109,7 +110,7 @@ pub unsafe extern "C" fn imre_log_add_level(level: usize, name: *const Str) {
 /// # Safety
 /// The integer is rooted. Returns an independently owned exact string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_level_name(level: usize) -> *const Str {
+pub unsafe extern "C" fn imre_log_level_name(level: Word) -> *const Str {
     // SAFETY: the caller owns this exact tagged integer.
     let level = unsafe { Int::borrow(level) };
     StrOwner::into_raw(level_name(&level))
@@ -118,11 +119,11 @@ pub unsafe extern "C" fn imre_log_level_name(level: usize) -> *const Str {
 /// # Safety
 /// The exact string is rooted. Returns an owned int or str in the union ABI.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_level_for_name(name: *const Str) -> usize {
+pub unsafe extern "C" fn imre_log_level_for_name(name: *const Str) -> Word {
     // SAFETY: the caller retains the string until lookup completes.
     let name = unsafe { &*name };
     number_for(name).map_or_else(
-        || StrOwner::into_raw(StrOwner::new(Str::from(format!("Level {name}")))) as usize,
+        || StrOwner::into_raw(StrOwner::new(Str::from(format!("Level {name}")))) as Word,
         super::super::unions::integer,
     )
 }
@@ -145,7 +146,7 @@ pub extern "C" fn imre_log_names_copy() -> *const Object {
         unsafe {
             levels.names.0.with(|storage| {
                 for (name, level) in storage.dictionary().string_entries() {
-                    imre_dict_set(copy, std::ptr::from_ref(name) as usize, level);
+                    imre_dict_set(copy, std::ptr::from_ref(name) as Word, level);
                 }
             });
         }

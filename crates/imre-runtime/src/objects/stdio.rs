@@ -1,6 +1,7 @@
 //! The sys.stdout binding and the original stream have independent lifetimes.
 use super::{Error, Kind, Object, files};
 use crate::ObjectOwner;
+use crate::Word;
 use std::cell::{OnceCell, RefCell};
 
 #[derive(Clone, Default)]
@@ -71,7 +72,7 @@ pub extern "C" fn imre_sys_stdout() -> *const Object {
 /// A nonzero optional word points to a rooted Object, and name is a rooted string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_text_optional_receiver(
-    word: usize,
+    word: Word,
     name: *const super::Str,
 ) -> *const Object {
     if word != 0 {
@@ -91,7 +92,7 @@ pub unsafe extern "C" fn imre_text_optional_receiver(
 /// # Safety
 /// A non-null word points to a rooted native text stream; zero denotes None.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_sys_stdout_set(word: usize) {
+pub unsafe extern "C" fn imre_sys_stdout_set(word: Word) {
     let value = if word == 0 {
         Binding::None
     } else {
@@ -275,7 +276,8 @@ fn write_piece(
 /// # Safety
 /// Both arrays cover `count` elements. Each word is rooted and matches the non-nullable kind at its index.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_print_scalars(kinds: *const u8, words: *const usize, count: usize) {
+pub unsafe extern "C" fn imre_print_scalars(kinds: *const u8, words: *const Word, count: Word) {
+    let count = crate::usize_of(count);
     let stream = match binding() {
         Binding::Original => original(false),
         Binding::File(stream) => stream,

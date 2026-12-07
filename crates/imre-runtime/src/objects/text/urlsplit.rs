@@ -2,6 +2,7 @@
 use super::super::bytes;
 use super::super::exceptions::{Error, Kind, Result, finish, string_repr};
 use super::url_data as data;
+use crate::Word;
 use crate::{Bytes, BytesOwner, Int, Str};
 use std::{
     borrow::Cow,
@@ -23,13 +24,13 @@ unsafe fn decoded<'a>(word: *const c_void, is_bytes: bool) -> Result<&'a str> {
     Ok(unsafe { std::str::from_utf8_unchecked(raw) })
 }
 
-fn owned(value: &str, is_bytes: bool) -> Result<usize> {
+fn owned(value: &str, is_bytes: bool) -> Result<Word> {
     if is_bytes {
-        Ok(BytesOwner::into_raw(bytes::owned_input(value.as_bytes())?) as usize)
+        Ok(BytesOwner::into_raw(bytes::owned_input(value.as_bytes())?) as Word)
     } else {
         Ok(
             crate::checked_owned_str(Str::try_new(value).map_err(|_| Error::memory_error())?)?
-                as usize,
+                as Word,
         )
     }
 }
@@ -210,7 +211,7 @@ pub unsafe extern "C" fn imre_url_split(
     scheme: *const c_void,
     scheme_bytes: i32,
     fragments: i32,
-    out: *mut usize,
+    out: *mut Word,
 ) {
     let (is_bytes, scheme_bytes) = (is_bytes != 0, scheme_bytes != 0);
     finish(
@@ -352,7 +353,7 @@ pub unsafe extern "C" fn imre_url_property(
     netloc: *const c_void,
     is_bytes: i32,
     property: u32,
-) -> usize {
+) -> Word {
     // SAFETY: The compiler projects the rooted netloc field with its known layout.
     let netloc = unsafe {
         if is_bytes != 0 {
@@ -366,7 +367,7 @@ pub unsafe extern "C" fn imre_url_property(
             None => Ok(0),
             Some(NetlocValue::Port(n)) => Ok(Int::from(i64::from(n)).into_raw()),
             Some(NetlocValue::Text(v)) if is_bytes != 0 => {
-                Ok(BytesOwner::into_raw(bytes::owned_input(&v)?) as usize)
+                Ok(BytesOwner::into_raw(bytes::owned_input(&v)?) as Word)
             }
             Some(NetlocValue::Text(v)) => owned(std::str::from_utf8(&v).unwrap(), false),
         }),
@@ -379,11 +380,11 @@ pub unsafe extern "C" fn imre_url_property(
 /// fresh output record owns initialized fields on both normal and exception exits.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_url_transcode(
-    input: *const usize,
+    input: *const Word,
     encode: i32,
     encoding: *const Str,
     errors: *const Str,
-    out: *mut usize,
+    out: *mut Word,
 ) {
     use super::super::codecs::{Codec, encoded_bytes};
     // SAFETY: Both bound keyword or positional arguments have exact string types.
@@ -404,12 +405,12 @@ pub unsafe extern "C" fn imre_url_transcode(
                         // SAFETY: The input result keeps this string alive if the codec needs an error owner.
                         Ok(unsafe { crate::StrOwner::acquire_word(word) })
                     })?;
-                    encoded_bytes(data)? as usize
+                    encoded_bytes(data)? as Word
                 } else {
                     // SAFETY: decode is emitted only for the five byte fields of SplitResultBytes.
                     let data = unsafe { &*(word as *const Bytes) };
                     let text = codec.decode(data, Some(errors))?;
-                    crate::checked_owned_str(text.into())? as usize
+                    crate::checked_owned_str(text.into())? as Word
                 };
                 // SAFETY: The five-slot output receives a new owned word exactly once per iteration.
                 unsafe { out.add(i).write(converted) };

@@ -1,6 +1,7 @@
 //! Prepare one row per distinct key of two to four sealed list-factory
 //! dictionaries. The input dictionaries root every existing list throughout
 //! this nonreentrant operation. Each result record owns its key and lists.
+use crate::Word;
 
 use super::*;
 use crate::StrOwner;
@@ -11,7 +12,7 @@ struct Row<const N: usize> {
     key: StrOwner,
     // Zero means absent in the initial table. Existing list handles cannot be
     // invalidated by a sealed default insertion, even when input maps alias.
-    values: [usize; N],
+    values: [Word; N],
 }
 
 /// Returns null with a pending MemoryError if a row buffer or record cannot be allocated.
@@ -25,14 +26,14 @@ struct Row<const N: usize> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_sorted_record_rows(
     sources: *const *const Object,
-    count: usize,
+    count: Word,
     descriptor: *const RecordDescriptor,
     columns: *const u8,
 ) -> *const Object {
     // SAFETY: the compiler supplies the count and both static descriptor arrays.
     unsafe {
         let descriptor = &*descriptor;
-        let fields = std::slice::from_raw_parts(columns, descriptor.length);
+        let fields = std::slice::from_raw_parts(columns, descriptor.len());
         let result = match count {
             2 => gather(&*sources.cast::<[_; 2]>(), descriptor, fields),
             3 => gather(&*sources.cast::<[_; 3]>(), descriptor, fields),
@@ -105,7 +106,7 @@ unsafe fn gather<const N: usize>(
             let record = std::ptr::NonNull::new(allocate_record(descriptor))?.as_ptr();
             // The record starts with zeroed fields, so the result can drop
             // a partially initialized row if a default insertion fails.
-            result.values.push(record as usize);
+            result.values.push(record as Word);
             for (field, &column) in fields.iter().enumerate() {
                 let word = if column == 0 {
                     row.key.clone().into_word()

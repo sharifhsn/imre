@@ -1,5 +1,6 @@
 //! Materialize each input once. Only indices and the current output row grow
 //! with the requested tuple length; future result tuples are never retained.
+use crate::Word;
 
 use super::*;
 
@@ -103,11 +104,12 @@ fn index_vec(size: usize, values: impl Iterator<Item = usize>) -> Result<Vec<usi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_combinatorial(
     op: u32,
-    count: usize,
+    count: Word,
     modes: *const u8,
-    words: *const usize,
-    parameter: usize,
+    words: *const Word,
+    parameter: Word,
 ) -> *const Object {
+    let count = crate::usize_of(count);
     // SAFETY: both slices cover the same rooted arguments throughout this call.
     let sources = unsafe {
         std::slice::from_raw_parts(modes, count)

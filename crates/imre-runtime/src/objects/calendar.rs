@@ -1,6 +1,7 @@
 //! Immutable Python calendar values. Civil dates keep their fields or local microseconds.
 //! Fixed zones own their offset, including the canonical UTC singleton.
 use super::*;
+use crate::Word;
 pub(super) mod boxed;
 mod civil;
 pub(crate) mod iso;
@@ -289,7 +290,7 @@ fn validate_delta(value: &BigInt) -> Result<i128, Error> {
 
 // The C constructor accumulates integer units exactly, carries the integral portion of
 // each floating unit and rounds their combined fractional microseconds once, ties to even.
-fn make_delta(mask: u32, words: [usize; 7]) -> Result<crate::ObjectOwner, Error> {
+fn make_delta(mask: u32, words: [Word; 7]) -> Result<crate::ObjectOwner, Error> {
     let mut total = BigInt::from(0);
     let mut fraction = 0.0;
     for i in [2, 3, 1, 4, 5, 0, 6] {
@@ -410,7 +411,7 @@ fn write_named_repr(
 /// # Safety
 /// Each nonzero word denotes a rooted calendar object; zero denotes Python None.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_calendar_equal_optional(a: usize, b: usize) -> bool {
+pub unsafe extern "C" fn imre_calendar_equal_optional(a: Word, b: Word) -> bool {
     if a == b {
         return true;
     }
@@ -548,7 +549,7 @@ fn ymd(ord: i128) -> (i32, i32, i32) {
     }
     (low, month, day)
 }
-pub(super) fn c_component(word: usize) -> Result<i32, Error> {
+pub(super) fn c_component(word: Word) -> Result<i32, Error> {
     // SAFETY: the frontend accepts/roots only exact tagged integers and bools converted to int.
     let value = unsafe { Int::borrow(word) };
     let v = value
@@ -601,7 +602,7 @@ fn checked_ordinal(y: i32, m: i32, d: i32) -> Result<i128, Error> {
 }
 
 fn new_date(
-    words: [usize; 8],
+    words: [Word; 8],
     zone: Option<crate::ObjectOwner>,
 ) -> Result<crate::ObjectOwner, Error> {
     let [y, m, d, h, mn, s, u, fold] = words.map(c_component);
@@ -638,11 +639,7 @@ fn time_micros([h, mn, s, u, fold]: [i32; 5]) -> Result<i64, Error> {
 /// # Safety
 /// All three date components are rooted Python integers in their tagged ABI.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_calendar_date(
-    year: usize,
-    month: usize,
-    day: usize,
-) -> *const Object {
+pub unsafe extern "C" fn imre_calendar_date(year: Word, month: Word, day: Word) -> *const Object {
     rc_result((|| {
         let ord = checked_ordinal(c_component(year)?, c_component(month)?, c_component(day)?)?;
         try_owner(Value::DateOnly(Civil::from_ordinal(ord)))
@@ -666,7 +663,7 @@ pub unsafe extern "C" fn imre_calendar_is_datetime(value: *const Object) -> bool
 pub unsafe extern "C" fn imre_calendar_combine(
     value: *const Object,
     time: *const Object,
-    zone: usize,
+    zone: Word,
 ) -> *const Object {
     // SAFETY: the typed caller roots both operands and any nonzero fixed timezone.
     let (day, time, zone) = unsafe {
@@ -755,7 +752,7 @@ fn time_text(local: Civil, zone: &Option<crate::ObjectOwner>) -> String {
 /// `p` must point to a live native object.
 unsafe fn retain(p: *const Object) -> crate::ObjectOwner {
     // SAFETY: preserve the caller's strong reference when materializing the new owner.
-    unsafe { crate::ObjectOwner::acquire_word(p as usize) }
+    unsafe { crate::ObjectOwner::acquire_word(p as Word) }
 }
 
 fn rc_result(result: Result<crate::ObjectOwner, Error>) -> *const Object {
@@ -767,20 +764,20 @@ fn rc_result(result: Result<crate::ObjectOwner, Error>) -> *const Object {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_calendar_delta(
     mask: u32,
-    d: usize,
-    s: usize,
-    u: usize,
-    ms: usize,
-    m: usize,
-    h: usize,
-    w: usize,
+    d: Word,
+    s: Word,
+    u: Word,
+    ms: Word,
+    m: Word,
+    h: Word,
+    w: Word,
 ) -> *const Object {
     rc_result(make_delta(mask, [d, s, u, ms, m, h, w]))
 }
 /// # Safety
 /// The incoming delta and optional string are rooted for the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_calendar_zone(d: *const Object, name: usize) -> *const Object {
+pub unsafe extern "C" fn imre_calendar_zone(d: *const Object, name: Word) -> *const Object {
     // SAFETY: the caller roots the delta and any present name until the new zone owns both.
     let (d, name) = unsafe {
         (
@@ -798,15 +795,15 @@ pub extern "C" fn imre_calendar_utc() -> *const Object {
 /// Integer arguments and any nonzero optional zone remain rooted until the constructor returns.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_calendar_datetime(
-    y: usize,
-    m: usize,
-    d: usize,
-    h: usize,
-    mi: usize,
-    s: usize,
-    u: usize,
-    z: usize,
-    f: usize,
+    y: Word,
+    m: Word,
+    d: Word,
+    h: Word,
+    mi: Word,
+    s: Word,
+    u: Word,
+    z: Word,
+    f: Word,
 ) -> *const Object {
     // SAFETY: a present zone remains rooted until the new datetime owns it.
     let zone = (z != 0).then(|| unsafe { retain(z as *const Object) });
@@ -874,7 +871,7 @@ pub unsafe extern "C" fn imre_calendar_negate(d: *const Object) -> *const Object
 /// # Safety
 /// The receiver is a rooted datetime or timedelta; the field index is statically validated.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_calendar_field(o: *const Object, index: usize) -> usize {
+pub unsafe extern "C" fn imre_calendar_field(o: *const Object, index: Word) -> Word {
     // SAFETY: the receiver is rooted and the compiler supplies a tagged integer field index.
     let (o, index) = unsafe { (object(o), Int::borrow(index)) };
     let i = index.as_small().unwrap() as usize;
@@ -896,29 +893,29 @@ pub unsafe extern "C" fn imre_calendar_field(o: *const Object, index: usize) -> 
 /// # Safety
 /// The receiver is a rooted datetime; the optional owned zone is zero only for naive values.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_calendar_tzinfo(dt: *const Object) -> usize {
+pub unsafe extern "C" fn imre_calendar_tzinfo(dt: *const Object) -> Word {
     // SAFETY: the caller roots the datetime while its optional zone is cloned.
     with(unsafe { object(dt) }, |v| match v {
         Value::Date { zone, .. } => zone
             .as_ref()
-            .map_or(0, |z| crate::ObjectOwner::into_raw(z.clone()) as usize),
+            .map_or(0, |z| crate::ObjectOwner::into_raw(z.clone()) as Word),
         _ => unreachable!(),
     })
 }
 /// # Safety
 /// The rooted receiver is a timezone or datetime. A naive datetime has no UTC offset.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_calendar_offset(o: *const Object) -> usize {
-    fn ret(z: &Object) -> usize {
+pub unsafe extern "C" fn imre_calendar_offset(o: *const Object) -> Word {
+    fn ret(z: &Object) -> Word {
         with(z, |v| match v {
-            Value::Zone { offset, .. } => crate::ObjectOwner::into_raw(offset.clone()) as usize,
+            Value::Zone { offset, .. } => crate::ObjectOwner::into_raw(offset.clone()) as Word,
             _ => unreachable!(),
         })
     }
     // SAFETY: the caller roots the receiver, which owns its fixed offset when present.
     with(unsafe { object(o) }, |v| match v {
         Value::Date { zone, .. } => zone.as_ref().map_or(0, |z| ret(z)),
-        Value::Zone { offset, .. } => crate::ObjectOwner::into_raw(offset.clone()) as usize,
+        Value::Zone { offset, .. } => crate::ObjectOwner::into_raw(offset.clone()) as Word,
         _ => unreachable!(),
     })
 }

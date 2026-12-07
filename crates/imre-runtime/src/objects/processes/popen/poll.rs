@@ -1,5 +1,6 @@
 //! Per-instance replacements for Popen.poll live on the Python owner thread.
 use super::*;
+use crate::Word;
 use crate::objects::exceptions::imre_error_pending;
 use crate::objects::words::NULLABLE;
 
@@ -19,7 +20,7 @@ struct Callable<T> {
 impl Override {
     /// Invoke outside both the Popen storage borrow and the child mutex: user
     /// code can change returncode, delete this override, or raise an exception.
-    pub(super) fn invoke(&self) -> usize {
+    pub(super) fn invoke(&self) -> Word {
         // SAFETY: the compiler checked the zero-argument signature on assignment.
         // None functions return i8; int and optional int functions return an owned
         // integer word. The retained callable roots its context throughout the call.
@@ -29,7 +30,7 @@ impl Override {
                 (callback.call)(callback.context);
                 0
             } else {
-                let callback = &*(self.callable.word as *const Callable<usize>);
+                let callback = &*(self.callable.word as *const Callable<Word>);
                 (callback.call)(callback.context)
             }
         }
@@ -46,7 +47,7 @@ pub unsafe extern "C" fn imre_popen_set_poll(
     returns_none: bool,
 ) {
     // SAFETY: acquire the callable before replacing its previous owner.
-    let callable = unsafe { WordKind::new(6).acquire(callable as usize) };
+    let callable = unsafe { WordKind::new(6).acquire(callable as Word) };
     let replacement = Override {
         callable,
         returns_none,
@@ -74,7 +75,7 @@ pub unsafe extern "C" fn imre_popen_del_poll(handle: *const Object) {
 /// The owner thread roots this Popen and signal throughout the callback. A
 /// false result selects the ordinary synchronized poll-and-signal operation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_popen_signal_override(handle: *const Object, signal: usize) -> bool {
+pub unsafe extern "C" fn imre_popen_signal_override(handle: *const Object, signal: Word) -> bool {
     // SAFETY: no reference into Popen escapes the storage borrow.
     let Some(callback) = (unsafe { with_process(handle, |p| p.poll_override.clone()) }) else {
         return false;

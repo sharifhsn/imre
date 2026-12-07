@@ -5,6 +5,7 @@ use super::{
     exceptions::{Error, Kind},
     mappings, object, records,
 };
+use crate::Word;
 use crate::{
     Int, Str,
     source_arguments::{self, Shape},
@@ -14,12 +15,12 @@ use smallvec::SmallVec;
 /// # Safety
 /// Fields from `start` to the end of the rooted tuple must be initialized,
 /// nonnull native strings. The tuple and strings must outlive the returned slice.
-unsafe fn tuple_names<'a>(tuple: *const usize, start: usize) -> &'a [&'a Str] {
+unsafe fn tuple_names<'a>(tuple: *const Word, start: usize) -> &'a [&'a Str] {
     // SAFETY: each field in this suffix stores one pointer to its owned Str.
     unsafe {
         std::slice::from_raw_parts(
             tuple.add(start).cast(),
-            records::descriptor(tuple).length - start,
+            records::descriptor(tuple).len() - start,
         )
     }
 }
@@ -36,13 +37,13 @@ pub unsafe extern "C" fn imre_bind_source_keywords(
     slots: *const Object,
     rest: *const Object,
     qualified: *const Str,
-    signature: *const usize,
-    explicit: *const usize,
-    positional: usize,
+    signature: *const Word,
+    explicit: *const Word,
+    positional: Word,
 ) {
     // SAFETY: tuple fields, strings and tagged small counts follow the checked call ABI.
     let bind = || unsafe {
-        let item = |t, i| tuple_item(t as usize, i).1;
+        let item = |t, i| tuple_item(t as Word, i).1;
         let number = |i| Int::borrow(item(signature, i)).as_small().unwrap() as usize;
         let positional_only = number(0);
         let positional_count = number(1);
@@ -66,7 +67,7 @@ pub unsafe extern "C" fn imre_bind_source_keywords(
         object(source).0.with(|storage| {
             let dict = storage.dictionary();
             let mut keys = SmallVec::<[&str; 8]>::new();
-            keys.try_reserve(records::descriptor(explicit).length)
+            keys.try_reserve(records::descriptor(explicit).len())
                 .map_err(|_| Error::memory_error())?;
             keys.extend(tuple_names(explicit, 0).iter().map(|key| key.as_str()));
             let prefix = keys.len();
@@ -104,7 +105,7 @@ pub unsafe extern "C" fn imre_bind_source_keywords(
                 if let Some(slot) = slot {
                     mappings::dict_set(slots, Int::from_usize(slot).into_raw(), value)?;
                 } else {
-                    mappings::dict_set(rest, std::ptr::from_ref(key) as usize, value)?;
+                    mappings::dict_set(rest, std::ptr::from_ref(key) as Word, value)?;
                 }
             }
             Ok(())

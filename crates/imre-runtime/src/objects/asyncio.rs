@@ -1,5 +1,6 @@
 //! Cooperative tasks run generated code on its owning thread. Native subprocess
 //! workers wake that thread when captured output is ready.
+use crate::Word;
 
 mod event_loop;
 pub(super) use event_loop::EventLoop;
@@ -8,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::mem;
 use std::rc::Weak;
 
-use corosensei::{Coroutine, CoroutineResult, Yielder};
+use crate::fiber::{Coroutine, CoroutineResult, Yielder};
 
 use super::exceptions::{replace_pending, swap_active, take_pending, wrap_stop_iteration};
 use super::records::imre_record_retain;
@@ -17,7 +18,7 @@ use super::*;
 
 type Ready = Rc<dyn Fn() -> bool>;
 type Fiber = Coroutine<Option<Cancellation>, Ready, Outcome>;
-type Callback = unsafe extern "C" fn(*const usize) -> usize;
+type Callback = unsafe extern "C" fn(*const Word) -> Word;
 type Outcome = std::result::Result<OwnedWord, crate::ObjectOwner>;
 
 #[derive(Clone, Copy)]
@@ -38,7 +39,7 @@ impl Call {
     fn run(self) -> Outcome {
         // SAFETY: the compiler paired this thunk with its exact argument record;
         // the frame roots its borrowed parameters through the whole native call.
-        let word = unsafe { (self.callback)(self.frame.word as *const usize) };
+        let word = unsafe { (self.callback)(self.frame.word as *const Word) };
         match take_pending() {
             Some(error) => Err(wrap_stop_iteration(error, "coroutine raised StopIteration")),
             // SAFETY: successful generated calls transfer an exact owned result.
@@ -194,7 +195,7 @@ impl Task {
         true
     }
 
-    fn result(&self) -> usize {
+    fn result(&self) -> Word {
         match self.outcome.borrow().as_ref() {
             Some(Ok(result)) => {
                 // SAFETY: the completed task keeps this exact return value rooted.
@@ -285,7 +286,7 @@ fn drive(loop_: &Rc<EventLoop>, root: Option<&Rc<Task>>, shutdown: bool) {
     }
 }
 
-fn await_task(task: &Rc<Task>) -> usize {
+fn await_task(task: &Rc<Task>) -> Word {
     if !task.scheduled.get() {
         // Directly awaiting a cold coroutine first enters its body on this
         // task, before queued peers run, just as Python's immediate await does.
@@ -353,13 +354,13 @@ fn resource(storage: Storage) -> *const Object {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_async_coroutine(
     callback: Callback,
-    frame: *const usize,
+    frame: *const Word,
     kind: u32,
 ) -> *const Object {
     // SAFETY: the caller roots the frame. Its owned reference drops with Call.
     unsafe { imre_record_retain(frame) };
     // SAFETY: kind 6 owns the fixed record retained directly above.
-    let frame = unsafe { OwnedWord::from_owned(frame as usize, WordKind::new(6)) };
+    let frame = unsafe { OwnedWord::from_owned(frame as Word, WordKind::new(6)) };
     let call = Call {
         callback,
         frame,
@@ -378,11 +379,7 @@ pub unsafe extern "C" fn imre_async_coroutine(
 /// The borrowed object roots one coroutine or scheduled task, with the
 /// statically known result representation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_async_await(
-    handle: *const Object,
-    run: bool,
-    is_task: bool,
-) -> usize {
+pub unsafe extern "C" fn imre_async_await(handle: *const Object, run: bool, is_task: bool) -> Word {
     // SAFETY: the generated program supplies this exact rooted handle.
     let task = task_of(unsafe { object(handle) });
     if !is_task && task.scheduled.get() {
@@ -557,7 +554,7 @@ pub unsafe extern "C" fn imre_async_abort_group(group: *const Object, error: *co
             };
             group
                 .error
-                .replace(Some(crate::ObjectOwner::acquire_word(error as usize)));
+                .replace(Some(crate::ObjectOwner::acquire_word(error as Word)));
         })
     };
 }
@@ -565,7 +562,7 @@ pub unsafe extern "C" fn imre_async_abort_group(group: *const Object, error: *co
 /// # Safety
 /// The typed task is rooted. Its immutable result can be read multiple times.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_async_result(handle: *const Object) -> usize {
+pub unsafe extern "C" fn imre_async_result(handle: *const Object) -> Word {
     // SAFETY: group.create_task produces this exact task type.
     task_of(unsafe { object(handle) }).result()
 }
@@ -588,7 +585,7 @@ impl Semaphore {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_async_semaphore(permits: usize) -> *const Object {
+pub extern "C" fn imre_async_semaphore(permits: Word) -> *const Object {
     // SAFETY: the compiler passes a rooted canonical integer for this call.
     let permits = unsafe { Int::borrow(permits) };
     let count = if let Some(n) = permits.as_small() {
@@ -747,8 +744,8 @@ pub unsafe extern "C" fn imre_async_gather(
         let word = match outcome.as_ref().expect("all gather inputs completed") {
             Ok(value) if tagged && value.word != 0 => value.word | 4,
             Ok(value) => value.word,
-            Err(error) if kind & 0xff == 9 => crate::ObjectOwner::as_ptr(error) as usize | 3,
-            Err(error) => crate::ObjectOwner::as_ptr(error) as usize,
+            Err(error) if kind & 0xff == 9 => crate::ObjectOwner::as_ptr(error) as Word | 3,
+            Err(error) => crate::ObjectOwner::as_ptr(error) as Word,
         };
         // SAFETY: the outcome roots its word and the exact list acquires a
         // reference for the returned sequence before that owner is released.
@@ -796,7 +793,7 @@ mod tests {
             assert_eq!(
                 imre_seq_append(
                     crate::ObjectOwner::as_ptr(&output),
-                    crate::StrOwner::as_ptr(&text) as usize,
+                    crate::StrOwner::as_ptr(&text) as Word,
                     3
                 ),
                 1,
@@ -815,7 +812,7 @@ mod tests {
         unsafe {
             let output = crate::imre_list_new();
             assert_eq!(
-                crate::imre_list_append(output, Shared::as_ptr(&integer) as usize),
+                crate::imre_list_append(output, Shared::as_ptr(&integer) as Word),
                 1,
             );
             assert_eq!(Shared::strong_count(&integer), 2);

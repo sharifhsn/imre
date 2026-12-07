@@ -1,4 +1,5 @@
 //! Writes typed storage directly, without constructing a dynamic JSON tree.
+use crate::Word;
 
 use crate::StrOwner;
 use num_traits::ToPrimitive;
@@ -109,7 +110,7 @@ fn length(size: usize) -> Result<(), Error> {
 /// Read both separators once. Taking string references here keeps a caller's
 /// list alive only long enough to snapshot its entries.
 unsafe fn separators(
-    word: usize,
+    word: Word,
     schema: &Schema,
 ) -> Result<Option<Separators<'_, StrOwner>>, Error> {
     fn typename(kind: u32) -> &'static str {
@@ -137,14 +138,14 @@ unsafe fn separators(
                 {
                     return std::str::from_utf8_unchecked(std::slice::from_raw_parts(
                         info.name,
-                        info.name_len,
+                        crate::usize_of(info.name_len),
                     ));
                 }
             }
         }
         typename(schema.kind)
     }
-    fn part(word: usize, kind: u32) -> Separator<'static, crate::StrOwner> {
+    fn part(word: Word, kind: u32) -> Separator<'static, crate::StrOwner> {
         if kind == STRING {
             // SAFETY: the descriptor identifies a string rooted by the container.
             Ok(unsafe { StrOwner::acquire_word(word) })
@@ -155,7 +156,7 @@ unsafe fn separators(
             })
         }
     }
-    fn field(word: usize, schema: &Schema) -> Separator<'_, crate::StrOwner> {
+    fn field(word: Word, schema: &Schema) -> Separator<'_, crate::StrOwner> {
         if schema.kind == OPTIONAL {
             if word == 0 {
                 return Err(InvalidSeparator {
@@ -216,8 +217,7 @@ unsafe fn separators(
                 let member = |i: usize| {
                     let ty = fields[i].schema();
                     field(
-                        ty.storage()
-                            .read_record_field((word as *const usize).add(i)),
+                        ty.storage().read_record_field((word as *const Word).add(i)),
                         ty,
                     )
                 };
@@ -236,7 +236,7 @@ unsafe fn separators(
                     // The rows stay rooted while we classify the two separators.
                     let child = schema.child();
                     debug_assert_eq!(child.kind, RECORD);
-                    let item = |i| field(rows.row(i).as_ptr() as usize, child);
+                    let item = |i| field(rows.row(i).as_ptr() as Word, child);
                     return pair(item(0), item(1));
                 }
                 let words = &s.sequence()?.values;
@@ -461,7 +461,7 @@ impl Encoder<'_> {
     /// The iterator borrows initialized words of `schema` for the whole call.
     unsafe fn array<'a>(
         &mut self,
-        values: impl IntoIterator<Item = (usize, &'a Schema)>,
+        values: impl IntoIterator<Item = (Word, &'a Schema)>,
         depth: usize,
     ) -> Result<(), Error> {
         self.begin('[', depth)?;
@@ -480,7 +480,7 @@ impl Encoder<'_> {
     /// The map roots every value word with the supplied element schema.
     unsafe fn dictionary<K>(
         &mut self,
-        entries: impl Iterator<Item = (K, usize)>,
+        entries: impl Iterator<Item = (K, Word)>,
         schema: &Schema,
         depth: usize,
         cmp: impl Fn(&K, &K) -> Ordering,
@@ -586,7 +586,7 @@ impl Encoder<'_> {
     /// # Safety
     /// `word` and every descendant are rooted with the exact immutable schema.
     /// The checked type graph is acyclic and no callback or mutation can occur.
-    unsafe fn value(&mut self, word: usize, schema: &Schema, depth: usize) -> Result<(), Error> {
+    unsafe fn value(&mut self, word: Word, schema: &Schema, depth: usize) -> Result<(), Error> {
         // Python's iterencode yields a list's opening delimiter or separator
         // before entering a container or the default handler. Primitive chunks
         // include the primitive itself, so a failing float writes no separator.
@@ -611,7 +611,7 @@ impl Encoder<'_> {
                     let child = schema.child();
                     let word = match child.word_kind {
                         1 => word - 1,
-                        7 => (*(word as *const f64)).to_bits() as usize,
+                        7 => (*(word as *const f64)).to_bits() as Word,
                         _ => word,
                     };
                     self.value(word, child, depth)?;
@@ -628,7 +628,7 @@ impl Encoder<'_> {
                             let child = schema.child();
                             debug_assert_eq!(child.kind, RECORD);
                             return self.array(
-                                (0..rows.len()).map(|i| (rows.row(i).as_ptr() as usize, child)),
+                                (0..rows.len()).map(|i| (rows.row(i).as_ptr() as Word, child)),
                                 depth,
                             );
                         }
@@ -662,7 +662,7 @@ impl Encoder<'_> {
                             (
                                 child
                                     .storage()
-                                    .read_record_field((word as *const usize).add(index)),
+                                    .read_record_field((word as *const Word).add(index)),
                                 child,
                             )
                         }),
@@ -678,7 +678,7 @@ impl Encoder<'_> {
                             let info = &*(*schema.record).semantics;
                             std::str::from_utf8_unchecked(std::slice::from_raw_parts(
                                 info.name,
-                                info.name_len,
+                                crate::usize_of(info.name_len),
                             ))
                         }
                     };
@@ -696,7 +696,7 @@ impl Encoder<'_> {
                         let child = field.schema();
                         let word = child
                             .storage()
-                            .read_record_field((word as *const usize).add(index));
+                            .read_record_field((word as *const Word).add(index));
                         self.value(word, child, depth + 1)?;
                     }
                     self.end('}', schema.field_count != 0, depth)?;
@@ -737,7 +737,7 @@ impl Encoder<'_> {
 ///
 /// # Safety
 /// The caller roots the value described by the schema for this lookup.
-unsafe fn root_string(word: usize, schema: &Schema) -> Option<StrOwner> {
+unsafe fn root_string(word: Word, schema: &Schema) -> Option<StrOwner> {
     // SAFETY: the concrete schema identifies the rooted string, optional, or document.
     unsafe {
         match schema.kind {
@@ -763,9 +763,9 @@ unsafe fn root_string(word: usize, schema: &Schema) -> Option<StrOwner> {
 /// # Safety
 /// The rooted value and optional indentation use the supplied static layouts.
 unsafe fn encode(
-    word: usize,
+    word: Word,
     schema: *const Schema,
-    indent: usize,
+    indent: Word,
     indent_text: bool,
     ensure_ascii: u32,
     options: Option<StandardOptions<'_>>,
@@ -856,9 +856,9 @@ unsafe fn encode(
 /// The caller roots a value with the exact schema and an optional integer indent.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_json_encode(
-    word: usize,
+    word: Word,
     schema: *const Schema,
-    indent: usize,
+    indent: Word,
     ensure_ascii: u32,
 ) -> *const Str {
     // SAFETY: the compiler supplies the exact rooted schema and indentation.
@@ -889,7 +889,7 @@ pub extern "C" fn imre_json_encoder_new(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_json_encoder_encode(
     encoder: *const Object,
-    word: usize,
+    word: Word,
     schema: *const Schema,
 ) -> *const Str {
     // SAFETY: the encoder, input, and immutable layout remain live throughout encoding.
@@ -928,14 +928,14 @@ pub unsafe extern "C" fn imre_json_encoder_encode(
 /// The caller roots the value graph, schema, and tagged optional indent.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_json_dumps(
-    word: usize,
+    word: Word,
     schema: *const Schema,
-    indent: usize,
+    indent: Word,
     indent_text: u32,
     ensure_ascii: u32,
     allow_nan: u32,
     sort_keys: u32,
-    sep: usize,
+    sep: Word,
     sep_schema: *const Schema,
 ) -> *const Str {
     // SAFETY: the compiler supplies the exact rooted schema and indentation.
@@ -966,14 +966,14 @@ pub unsafe extern "C" fn imre_json_dumps(
 /// All encoding inputs and the exact native text stream remain live until return.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_json_dump(
-    word: usize,
+    word: Word,
     schema: *const Schema,
-    indent: usize,
+    indent: Word,
     indent_text: u32,
     ensure_ascii: u32,
     allow_nan: u32,
     sort_keys: u32,
-    sep: usize,
+    sep: Word,
     sep_schema: *const Schema,
     stream: *const Object,
 ) -> u32 {

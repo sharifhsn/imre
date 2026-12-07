@@ -10,7 +10,7 @@ const POSITIVE: u32 = 4;
 const NEGATIVE: u32 = 5;
 
 /// Both borrowed words are rooted integers. Return an independent count.
-unsafe fn combine(a: usize, b: usize, op: u32) -> Int {
+unsafe fn combine(a: Word, b: Word, op: u32) -> Int {
     // SAFETY: exact integer operations cannot call back into the source mappings.
     unsafe {
         match op {

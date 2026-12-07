@@ -6,6 +6,7 @@ use super::mappings::{
 use super::words::{OwnedWord, WordKind};
 use super::{Int, Object, Storage, StorageCell, Str, object, values};
 use crate::StrOwner;
+use crate::Word;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int};
@@ -48,7 +49,7 @@ pub(super) enum Member {
     Spec,
     Class,
     Namespace(Rc<Registry>),
-    Bound(&'static str, usize),
+    Bound(&'static str, Word),
 }
 
 fn into_object(storage: Storage) -> crate::ObjectOwner {
@@ -91,7 +92,7 @@ fn build() -> Option<crate::ObjectOwner> {
         unsafe {
             imre_set_add(
                 crate::ObjectOwner::as_ptr(&keys),
-                StrOwner::as_ptr(text) as usize,
+                StrOwner::as_ptr(text) as Word,
             )
         };
         imre_error_pending() == 0
@@ -122,7 +123,7 @@ fn build() -> Option<crate::ObjectOwner> {
             imre_dict_set(
                 crate::ObjectOwner::as_ptr(&errorcode),
                 code.0,
-                StrOwner::as_ptr(&text) as usize,
+                StrOwner::as_ptr(&text) as Word,
             );
         }
         if imre_error_pending() != 0 {
@@ -193,7 +194,7 @@ impl Registry {
         unsafe {
             imre_set_add(
                 crate::ObjectOwner::as_ptr(&self.keys),
-                StrOwner::as_ptr(&text) as usize,
+                StrOwner::as_ptr(&text) as Word,
             )
         };
         self.ordered.borrow_mut().push(name);
@@ -222,7 +223,7 @@ impl Registry {
                 Member::Scalar(unsafe { WordKind::new(0).acquire(0) })
             }
             _ if !mapping && bound(name).is_some() => {
-                Member::Bound(bound(name).unwrap(), Rc::as_ptr(self) as usize)
+                Member::Bound(bound(name).unwrap(), Rc::as_ptr(self) as Word)
             }
             "__loader__" => Member::Loader,
             "__spec__" => Member::Spec,
@@ -271,7 +272,7 @@ pub unsafe extern "C" fn imre_errno_errorcode(owner: *const Object) -> *const Ob
 /// # Safety
 /// Root the target module and UTF-8 symbol name, and check pending state on failure.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_errno_number(owner: *const Object, name: *const Str) -> usize {
+pub unsafe extern "C" fn imre_errno_number(owner: *const Object, name: *const Str) -> Word {
     // SAFETY: the compiler supplies an owned string through this lookup.
     let name = unsafe { &*name };
     with_registry(owner, |r| {
@@ -352,10 +353,10 @@ pub unsafe extern "C" fn imre_errno_lookup_default(
 }
 
 impl Member {
-    pub(super) fn scalar(&self) -> Option<(u32, usize)> {
+    pub(super) fn scalar(&self) -> Option<(u32, Word)> {
         Some(match self {
             Self::Number(n) => (2, Int::small(i64::from(*n)).unwrap().0),
-            Self::Text(s) => (3, StrOwner::as_ptr(s) as usize),
+            Self::Text(s) => (3, StrOwner::as_ptr(s) as Word),
             Self::Scalar(s) => (s.kind.raw(), s.word),
             _ => return None,
         })
@@ -383,8 +384,8 @@ impl Member {
             // SAFETY: both dictionary members remain rooted through value comparison.
             (Member::Dictionary(a), Member::Dictionary(b)) => unsafe {
                 values::equal(
-                    crate::ObjectOwner::as_ptr(a) as usize,
-                    crate::ObjectOwner::as_ptr(b) as usize,
+                    crate::ObjectOwner::as_ptr(a) as Word,
+                    crate::ObjectOwner::as_ptr(b) as Word,
                     WordKind::new(5),
                 )
             },
@@ -412,7 +413,7 @@ impl Member {
         }
     }
 
-    pub(super) fn length(&self) -> usize {
+    pub(super) fn length(&self) -> Word {
         match self {
             // SAFETY: the member owns this exact dictionary.
             Self::Dictionary(d) => unsafe {
@@ -451,8 +452,8 @@ impl Member {
     }
 }
 
-fn scalar_equal((left_kind, left): (u32, usize), (right_kind, right): (u32, usize)) -> bool {
-    let normalize = |kind, word: usize| {
+fn scalar_equal((left_kind, left): (u32, Word), (right_kind, right): (u32, Word)) -> bool {
+    let normalize = |kind, word: Word| {
         if kind == 1 {
             (2, Int::small(word as i64).unwrap().0)
         } else {
@@ -516,7 +517,7 @@ impl Member {
             Member::Number(n) => StrOwner::into_raw(StrOwner::new(Str::from(n.to_string()))),
             // SAFETY: the actual dictionary remains rooted by the live attribute.
             Member::Dictionary(d) => unsafe {
-                values::imre_value_repr(crate::ObjectOwner::as_ptr(d) as usize, 5)
+                values::imre_value_repr(crate::ObjectOwner::as_ptr(d) as Word, 5)
             },
             Member::Loader => StrOwner::into_raw(StrOwner::new(Str::from(LOADER))),
             Member::Spec => StrOwner::into_raw(StrOwner::new(Str::from(SPEC))),
@@ -602,14 +603,14 @@ pub unsafe extern "C" fn imre_errno_member_contains(
 pub unsafe extern "C" fn imre_errno_member_equal(
     left: *const Object,
     kind: u32,
-    word: usize,
+    word: Word,
 ) -> u32 {
     let a = with_member(left, Clone::clone);
     let eq = if kind == 16 {
         with_member(word as *const Object, |b| a.equal_member(b))
     } else if kind == 5 {
         // SAFETY: the compiler supplies a live dict[int,str], and the member owns its dictionary.
-        matches!(&a, Member::Dictionary(d) if unsafe { values::equal(crate::ObjectOwner::as_ptr(d) as usize,word,WordKind::new(5)) })
+        matches!(&a, Member::Dictionary(d) if unsafe { values::equal(crate::ObjectOwner::as_ptr(d) as Word,word,WordKind::new(5)) })
     } else {
         a.scalar().is_some_and(|a| scalar_equal(a, (kind, word)))
     };

@@ -47,7 +47,7 @@ fn replacement(table: &Mapping, ch: char) -> Result<Piece<&str>> {
     match kind.base() {
         1 => {
             // Unwrapping a tagged union returns a bare bool even in a nullable table.
-            let false_word = usize::from(kind.raw() & NULLABLE != 0);
+            let false_word = crate::Word::from(kind.raw() & NULLABLE != 0);
             Ok(Piece::Character(if word == false_word {
                 '\0'
             } else {

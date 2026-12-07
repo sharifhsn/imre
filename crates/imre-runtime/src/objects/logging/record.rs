@@ -1,5 +1,6 @@
 //! A log record owns one native Python value per attribute, including user-supplied extras.
 use super::fields::Fields;
+use crate::Word;
 use crate::{ObjectOwner, StrOwner};
 use std::cell::Cell;
 use std::fmt::Write as _;
@@ -20,19 +21,19 @@ pub(in crate::objects) struct Record {
     pub(super) fields: Fields,
 }
 
-fn owned(word: usize, kind: u32) -> OwnedWord {
+fn owned(word: Word, kind: u32) -> OwnedWord {
     // SAFETY: callers transfer one owner or an immediate scalar of the given kind.
     unsafe { OwnedWord::from_owned(word, WordKind::new(kind)) }
 }
 
 pub(super) fn string(s: &str) -> OwnedWord {
-    owned(StrOwner::into_raw(StrOwner::new(Str::from(s))) as usize, 3)
+    owned(StrOwner::into_raw(StrOwner::new(Str::from(s))) as Word, 3)
 }
 fn integer(n: usize) -> OwnedWord {
     owned(Int::from_usize(n).into_raw(), 2)
 }
 pub(super) fn float(n: f64) -> OwnedWord {
-    owned(n.to_bits() as usize, 7)
+    owned(n.to_bits() as Word, 7)
 }
 
 fn exact_text(v: &OwnedWord) -> Option<&str> {
@@ -65,7 +66,7 @@ pub(super) fn display(v: &OwnedWord) -> Result<String> {
 
 pub(super) fn owned_string(s: String) -> Result<OwnedWord> {
     StrOwner::try_new(Str::from(s))
-        .map(|text| owned(StrOwner::into_raw(text) as usize, 3))
+        .map(|text| owned(StrOwner::into_raw(text) as Word, 3))
         .map_err(|_| Error::allocation())
 }
 
@@ -74,18 +75,18 @@ pub(super) fn tuple_len(v: &OwnedWord) -> Option<usize> {
         return None;
     }
     // SAFETY: all kind-six owners have immutable record descriptors.
-    let d = unsafe { records::descriptor(v.word as *const usize) };
+    let d = unsafe { records::descriptor(v.word as *const Word) };
     // SAFETY: semantics are static; kind one denotes an exact tuple.
     unsafe { d.semantics.as_ref() }
         .filter(|s| s.kind == 1)
-        .map(|_| d.length)
+        .map(|_| d.len())
 }
 
 pub(super) fn tuple_item(v: &OwnedWord, index: usize) -> OwnedWord {
     assert!(tuple_len(v).is_some_and(|len| index < len));
     // SAFETY: the live tuple supplies a descriptor and valid slot at this index.
     unsafe {
-        let data = v.word as *const usize;
+        let data = v.word as *const Word;
         let k = WordKind::new(*records::descriptor(data).kinds.add(index));
         k.acquire(k.read_record_field(data.add(index)))
     }
@@ -301,7 +302,7 @@ impl Record {
                 // SAFETY: level owns this Int until lookup finishes.
                 let number = unsafe { Int::borrow(level.word) };
                 owned(
-                    StrOwner::into_raw(super::levels::level_name(&number)) as usize,
+                    StrOwner::into_raw(super::levels::level_name(&number)) as Word,
                     3,
                 )
             }
@@ -565,7 +566,7 @@ pub(crate) fn percent_float_field(
 ) -> Result<String> {
     let args = stars
         .map(|n| owned(n.into_raw(), 2))
-        .chain(std::iter::once(owned(number.to_bits() as usize, 7)));
+        .chain(std::iter::once(owned(number.to_bits() as Word, 7)));
     percent_numeric_field(field, args)
 }
 
@@ -621,7 +622,7 @@ fn next_argument(args: &mut impl Iterator<Item = OwnedWord>) -> Result<OwnedWord
 fn star_integer(args: &mut impl Iterator<Item = OwnedWord>) -> Result<Int> {
     let value = next_argument(args)?;
     match value.kind.raw() {
-        1 => Ok(Int::from_usize(value.word)),
+        1 => Ok(Int::from_usize(crate::usize_of(value.word))),
         2 => Ok(Int(value.into_word())),
         _ => Err(Error::new(Kind::TypeError, "* wants int")),
     }
@@ -950,23 +951,23 @@ fn percent_value_in<'a>(
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn imre_logrecord_new(
-    name: usize,
+    name: Word,
     nk: u32,
-    level: usize,
+    level: Word,
     lk: u32,
-    path: usize,
+    path: Word,
     pk: u32,
-    line: usize,
+    line: Word,
     ik: u32,
-    msg: usize,
+    msg: Word,
     mk: u32,
-    args: usize,
+    args: Word,
     ak: u32,
-    exc: usize,
+    exc: Word,
     ek: u32,
-    func: usize,
+    func: Word,
     fk: u32,
-    stack: usize,
+    stack: Word,
     sk: u32,
 ) -> *const Object {
     let fields = [
@@ -1009,7 +1010,7 @@ pub(super) unsafe fn with_record<T>(record: *const Object, read: impl FnOnce(&Re
 pub unsafe extern "C" fn imre_logrecord_put(
     record: *const Object,
     key: *const Str,
-    word: usize,
+    word: Word,
     kind: u32,
 ) {
     // SAFETY: acquire before mutation; release the displaced owner outside the storage borrow.
@@ -1119,7 +1120,7 @@ pub unsafe extern "C" fn imre_logrecord_field_view(
         ),
         None if !default.is_null() => {
             // SAFETY: default is a rooted view; transfer one new owner of the same value.
-            ObjectOwner::into_raw(unsafe { ObjectOwner::acquire_word(default as usize) })
+            ObjectOwner::into_raw(unsafe { ObjectOwner::acquire_word(default as Word) })
         }
         None => finish(Err(Fields::missing(key.as_str())), std::ptr::null()),
     }
@@ -1130,7 +1131,7 @@ pub unsafe extern "C" fn imre_logrecord_field_view(
 /// # Safety
 /// The caller holds the record and a string-key dictionary, or zero for None.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_logrecord_extra(record: *const Object, mapping: usize) {
+pub unsafe extern "C" fn imre_logrecord_extra(record: *const Object, mapping: Word) {
     if mapping == 0 {
         return;
     }
@@ -1164,7 +1165,7 @@ pub unsafe extern "C" fn imre_logrecord_extra(record: *const Object, mapping: us
     );
 }
 
-fn read(value: &OwnedWord, want: u32) -> Result<usize> {
+fn read(value: &OwnedWord, want: u32) -> Result<Word> {
     let kind = value.kind.raw();
     if want == kind {
         return Ok(value.clone().into_word());
@@ -1176,7 +1177,7 @@ fn read(value: &OwnedWord, want: u32) -> Result<usize> {
         if want & !NULLABLE == kind {
             return Ok(match kind {
                 1 => value.word + 1,
-                7 => Rc::into_raw(Rc::new(f64::from_bits(value.word as u64))) as usize,
+                7 => Rc::into_raw(Rc::new(f64::from_bits(value.word as u64))) as Word,
                 _ => value.clone().into_word(),
             });
         }
@@ -1185,7 +1186,7 @@ fn read(value: &OwnedWord, want: u32) -> Result<usize> {
         return Ok(match want {
             1 => value.word - 1,
             // SAFETY: a present nullable float is one rooted Rc<f64>.
-            7 => unsafe { (*(value.word as *const f64)).to_bits() as usize },
+            7 => unsafe { (*(value.word as *const f64)).to_bits() as Word },
             _ => value.clone().into_word(),
         });
     }
@@ -1202,7 +1203,7 @@ pub unsafe extern "C" fn imre_logrecord_read(
     record: *const Object,
     key: *const Str,
     kind: u32,
-) -> usize {
+) -> Word {
     // SAFETY: reading and acquiring a field neither calls user code nor mutates the receiver.
     let result = unsafe {
         with_record(record, |r| {
@@ -1251,13 +1252,13 @@ pub unsafe extern "C" fn imre_logrecord_repr(record: *const Object) -> *const St
 
 /// Reads the current module flag selected by a compiler-emitted mask.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_logrecord_flag(mask: usize) -> bool {
+pub extern "C" fn imre_logrecord_flag(mask: Word) -> bool {
     FLAGS.get() & (Int(mask).as_small().unwrap() as u8) != 0
 }
 
 /// Changes a flag for subsequently created records; prior records keep their metadata.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_logrecord_set_flag(mask: usize, value: bool) {
+pub extern "C" fn imre_logrecord_set_flag(mask: Word, value: bool) {
     let mask = Int(mask).as_small().unwrap() as u8;
     FLAGS.set(if value {
         FLAGS.get() | mask
@@ -1269,7 +1270,7 @@ pub extern "C" fn imre_logrecord_set_flag(mask: usize, value: bool) {
 /// # Safety
 /// The format and exact integer remain rooted; a successful return transfers an owned string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_percent_int(fmt: *const Str, integer: usize) -> *const Str {
+pub unsafe extern "C" fn imre_str_percent_int(fmt: *const Str, integer: Word) -> *const Str {
     // SAFETY: the caller roots both precise input representations for the whole operation.
     unsafe { percent(&*fmt, WordKind::new(2).acquire(integer)) }
 }
@@ -1281,7 +1282,7 @@ pub unsafe extern "C" fn imre_str_percent_int(fmt: *const Str, integer: usize) -
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_percent_text(fmt: *const Str, text: *const Str) -> *const Str {
     // SAFETY: the caller roots the format and the exact string allocation.
-    unsafe { percent(&*fmt, WordKind::new(3).acquire(text as usize)) }
+    unsafe { percent(&*fmt, WordKind::new(3).acquire(text as Word)) }
 }
 
 /// # Safety
@@ -1310,7 +1311,7 @@ pub unsafe extern "C" fn imre_str_percent_pack(fmt: &Str, pack: &Object) -> *con
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_percent_dict(fmt: &Str, dict: *const Object) -> *const Str {
     // SAFETY: kind five retains the rooted dictionary through named lookups.
-    unsafe { percent(fmt, WordKind::new(5).acquire(dict as usize)) }
+    unsafe { percent(fmt, WordKind::new(5).acquire(dict as Word)) }
 }
 
 /// Format the positional items of an exact tuple with the log-record formatter.
@@ -1319,12 +1320,9 @@ pub unsafe extern "C" fn imre_str_percent_dict(fmt: &Str, dict: *const Object) -
 /// Both arguments are rooted through the call. The tuple has an immutable native
 /// descriptor; a successful result transfers an owned string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_percent_tuple(
-    fmt: *const Str,
-    tuple: *const usize,
-) -> *const Str {
+pub unsafe extern "C" fn imre_str_percent_tuple(fmt: *const Str, tuple: *const Word) -> *const Str {
     // SAFETY: kind six retains the tuple and its descriptor-typed fields until formatting ends.
-    unsafe { percent(&*fmt, WordKind::new(6).acquire(tuple as usize)) }
+    unsafe { percent(&*fmt, WordKind::new(6).acquire(tuple as Word)) }
 }
 
 fn percent(fmt: &Str, value: OwnedWord) -> *const Str {

@@ -1,6 +1,7 @@
 //! Closed unions use three alignment bits of their exact heap payload.
 //! Zero is reserved for absent optionals and partially initialized storage.
 //! Words one and two represent the bool singletons; other nonzero words carry a member tag.
+use crate::Word;
 
 use super::words::WordKind;
 use super::{Bytes, Int, Object, Str, object};
@@ -8,15 +9,12 @@ use crate::shared::Shared;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
-const _: () = assert!(
-    align_of::<Str>() >= 8
-        && align_of::<Bytes>() >= 8
-        && align_of::<Object>() >= 8
-        && align_of::<usize>() >= 8
-);
+// Every member address is a shared allocation, whose alignment is `ALIGN`, not
+// the narrower alignment of the value type on 32-bit targets.
+const _: () = assert!(crate::shared::ALIGN >= 8 && align_of::<Word>() >= 8);
 
 /// Recovers the original address and the runtime descriptor for its owner.
-pub(super) fn member(value: usize) -> (usize, WordKind) {
+pub(super) fn member(value: Word) -> (Word, WordKind) {
     // No live allocation has a null address. These otherwise unused tagged
     // words encode Python's two bool singletons, just like nullable bool.
     if matches!(value, 1 | 2) {
@@ -39,7 +37,7 @@ pub(super) fn member(value: usize) -> (usize, WordKind) {
 /// # Safety
 /// The caller transfers raw f64 bits or a nullable float owner, as indicated.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_union_from_float(word: usize, optional: bool) -> usize {
+pub unsafe extern "C" fn imre_union_from_float(word: Word, optional: bool) -> Word {
     let bits = if optional {
         if word == 0 {
             return 0;
@@ -48,19 +46,19 @@ pub unsafe extern "C" fn imre_union_from_float(word: usize, optional: bool) -> u
         unsafe {
             let value = crate::floats::imre_float_unbox(word);
             crate::floats::imre_float_box_release(word);
-            value.to_bits() as usize
+            value.to_bits() as Word
         }
     } else {
         word
     };
     // SAFETY: kind 7 takes the unboxed float bits; the result owns the box.
-    unsafe { (super::boxed_values::imre_box_value(7, bits) as usize) | 2 }
+    unsafe { (super::boxed_values::imre_box_value(7, bits) as Word) | 2 }
 }
 
 /// # Safety
 /// The caller transfers a narrowed float member, or zero for an optional result.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_union_into_float(word: usize, optional: bool) -> usize {
+pub unsafe extern "C" fn imre_union_into_float(word: Word, optional: bool) -> Word {
     if word == 0 {
         return 0;
     }
@@ -82,9 +80,9 @@ pub unsafe extern "C" fn imre_union_into_float(word: usize, optional: bool) -> u
 
 /// An immediate integer already uses its low bit. Give it aligned storage
 /// inside the union; an existing large integer transfers its allocation.
-pub(super) fn integer(value: Int) -> usize {
+pub(super) fn integer(value: Int) -> Word {
     let word = match value.as_small() {
-        Some(small) => Shared::into_raw(crate::wide_owner(BigInt::from(small))) as usize,
+        Some(small) => Shared::into_raw(crate::wide_owner(BigInt::from(small))) as Word,
         None => value.into_raw(),
     };
     word | 7
@@ -93,7 +91,7 @@ pub(super) fn integer(value: Int) -> usize {
 /// # Safety
 /// Takes ownership of an exact integer word, or zero for an absent optional.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_union_from_int(word: usize) -> usize {
+pub unsafe extern "C" fn imre_union_from_int(word: Word) -> Word {
     if word == 0 { 0 } else { integer(Int(word)) }
 }
 
@@ -101,7 +99,7 @@ pub unsafe extern "C" fn imre_union_from_int(word: usize) -> usize {
 /// Takes ownership of a present bool or integer member; restores the canonical
 /// immediate representation before it is used as an integer or dictionary key.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_union_into_int(word: usize) -> usize {
+pub unsafe extern "C" fn imre_union_into_int(word: Word) -> Word {
     if matches!(word, 1 | 2) {
         return Int::small(i64::from(word == 2)).unwrap().into_raw();
     }
@@ -119,7 +117,7 @@ pub unsafe extern "C" fn imre_union_into_int(word: usize) -> usize {
 /// # Safety
 /// The caller transfers an owning int-list view with union tag 2.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_union_into_int_list(value: usize) -> usize {
+pub unsafe extern "C" fn imre_union_into_int_list(value: Word) -> Word {
     debug_assert_eq!(value & 7, 2);
     // SAFETY: the union owns this view, which roots the list until acquisition.
     unsafe {
@@ -133,7 +131,7 @@ pub unsafe extern "C" fn imre_union_into_int_list(value: usize) -> usize {
 /// # Safety
 /// `value` is zero or a rooted, correctly tagged text union member.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_union_retain(value: usize) {
+pub unsafe extern "C" fn imre_union_retain(value: Word) {
     let (word, kind) = member(value);
     // SAFETY: removing the tag restores the exact rooted allocation's address.
     unsafe { kind.retain(word) }
@@ -142,7 +140,7 @@ pub unsafe extern "C" fn imre_union_retain(value: usize) {
 /// # Safety
 /// Transfers one owner with the same encoding as `imre_union_retain`, or zero.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_union_release(value: usize) {
+pub unsafe extern "C" fn imre_union_release(value: Word) {
     let (word, kind) = member(value);
     // SAFETY: the caller transfers the owner selected by the immutable tag.
     unsafe { kind.release(word) }
@@ -151,7 +149,7 @@ pub unsafe extern "C" fn imre_union_release(value: usize) {
 /// # Safety
 /// Borrows the exact rooted union member. Zero is false.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_union_truthy(value: usize) -> u32 {
+pub unsafe extern "C" fn imre_union_truthy(value: Word) -> u32 {
     if value <= 2 {
         return u32::from(value == 2);
     }
@@ -178,7 +176,7 @@ pub unsafe extern "C" fn imre_union_truthy(value: usize) -> u32 {
 /// # Safety
 /// The caller roots a tagged str list (2) or a tuple of strs (4).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_string_iterable_len(value: usize) -> usize {
+pub unsafe extern "C" fn imre_string_iterable_len(value: Word) -> Word {
     let (word, _) = member(value);
     if value & 7 == 2 {
         // SAFETY: the original list is rooted throughout this length read.
@@ -186,7 +184,7 @@ pub unsafe extern "C" fn imre_string_iterable_len(value: usize) -> usize {
     }
     debug_assert_eq!(value & 7, 4);
     // SAFETY: the tuple owns a live descriptor with its fixed, bounded arity.
-    (unsafe { super::records::descriptor(word as *const usize).length } << 1) | 1
+    (unsafe { super::records::descriptor(word as *const Word).length } << 1) | 1
 }
 
 /// Returns the original list for live iteration, or copies immutable tuple field references.
@@ -195,17 +193,17 @@ pub unsafe extern "C" fn imre_string_iterable_len(value: usize) -> usize {
 /// # Safety
 /// The caller roots an exact list of strings (tag 2) or a tuple containing only strings (tag 4).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_string_iterable_list(value: usize) -> *const Object {
+pub unsafe extern "C" fn imre_string_iterable_list(value: Word) -> *const Object {
     let (word, _) = member(value);
     if value & 7 == 2 {
         // SAFETY: the tagged value roots this live sequence handle.
         return crate::ObjectOwner::into_raw(unsafe { crate::ObjectOwner::acquire_word(word) });
     }
     debug_assert_eq!(value & 7, 4);
-    let fields = word as *const usize;
+    let fields = word as *const Word;
     // SAFETY: the descriptor describes the rooted tuple payload and all its initialized str fields.
     let entries =
-        unsafe { std::slice::from_raw_parts(fields, super::records::descriptor(fields).length) };
+        unsafe { std::slice::from_raw_parts(fields, super::records::descriptor(fields).len()) };
     let mut words = super::Words::new(3);
     if words.values.try_reserve_exact(entries.len()).is_err() {
         return super::finish(Err(super::Error::allocation()), std::ptr::null());
@@ -226,8 +224,8 @@ mod tests {
     fn tagged_members_keep_exact_owners_and_truth_values() {
         let text = StrOwner::new(Str::from("text"));
         let bytes = crate::BytesOwner::new(Bytes::new());
-        let text_word = StrOwner::as_ptr(&text) as usize;
-        let bytes_word = crate::BytesOwner::as_ptr(&bytes) as usize | 1;
+        let text_word = StrOwner::as_ptr(&text) as Word;
+        let bytes_word = crate::BytesOwner::as_ptr(&bytes) as Word | 1;
         // SAFETY: both locals root their exact tagged payloads throughout.
         unsafe {
             assert_eq!(imre_union_truthy(text_word), 1);

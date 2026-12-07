@@ -1,5 +1,6 @@
 //! Counter.most_common keeps at most the requested number of entries. Keys
 //! never participate in comparisons, and equal counts retain insertion order.
+use crate::Word;
 
 use super::*;
 use crate::objects::Words;
@@ -45,7 +46,7 @@ impl Eq for Entry {}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_counter_most_common(
     counter: *const Object,
-    limit: usize,
+    limit: Word,
     descriptor: *const RecordDescriptor,
 ) -> *const Object {
     // SAFETY: the receiver stays rooted while the native table supplies borrowed
@@ -100,7 +101,7 @@ pub unsafe extern "C" fn imre_counter_most_common(
                     tuple.write(key);
                 }
                 tuple.add(1).write(entry.count.into_word());
-                result.values.push(tuple as usize);
+                result.values.push(tuple as Word);
             }
             Some(crate::ObjectOwner::into_raw(result.into_object()))
         })

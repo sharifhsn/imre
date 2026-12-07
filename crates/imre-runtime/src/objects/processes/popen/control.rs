@@ -1,6 +1,7 @@
 //! Child status is shared independently of the thread that owns the Python
 //! object, its pipe wrappers, and its argument list.
 use super::*;
+use crate::Word;
 use num_bigint::BigInt;
 use std::sync::Mutex;
 
@@ -35,7 +36,7 @@ impl ReturnCode {
             .map_or_else(|| Self::Large(value.big().into_owned()), Self::Small)
     }
 
-    pub(super) fn into_word(self) -> usize {
+    pub(super) fn into_word(self) -> Word {
         match self {
             Self::NoChild => exit_word(0),
             Self::DeadState => Int::from_usize(isize::MAX as usize).into_raw(),

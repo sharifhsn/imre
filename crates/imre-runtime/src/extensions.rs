@@ -1,5 +1,6 @@
 //! Native modules rebuilt against Imre's Python.h. C retains opaque handles;
 //! shared lists keep the same Imre allocation and checked calls may reenter.
+use crate::Word;
 
 mod api;
 mod handles;
@@ -252,10 +253,10 @@ unsafe extern "C" fn imre_extension_call(
     init: Init,
     name: *const c_char,
     kinds: *const u8,
-    words: *const usize,
-    argc: usize,
+    words: *const Word,
+    argc: Word,
     returns: u32,
-) -> usize {
+) -> Word {
     // SAFETY: compiler passes a linked PyInit and NUL-terminated method name.
     let Some(module) = (unsafe { module(init) }) else {
         return 0;
@@ -264,6 +265,7 @@ unsafe extern "C" fn imre_extension_call(
     let Some(method) = (unsafe { find_method(&module, CStr::from_ptr(name)) }) else {
         return 0;
     };
+    let argc = crate::usize_of(argc);
     let mut args = SmallVec::with_capacity(argc);
     for index in 0..argc {
         // SAFETY: parallel arrays contain exactly argc entries, with borrowed

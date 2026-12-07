@@ -1,4 +1,5 @@
 use super::{Context, Id, NONE, finish, load_linked_literal};
+use crate::Word;
 use crate::dynamic::value::ConstantSlot;
 
 /// Borrow a linked constant, or return the None handle for a cache miss.
@@ -24,7 +25,7 @@ pub(super) unsafe extern "C" fn imre_dyn_linked_string(
     slot: *const u8,
     kind: i32,
     data: *const u8,
-    len: usize,
+    len: Word,
 ) -> Id {
     // SAFETY: the caller passes the active frame's context.
     let ctx = unsafe { &mut *ctx };
@@ -37,7 +38,7 @@ pub(super) unsafe extern "C" fn imre_dyn_linked_string(
         return value;
     }
     // SAFETY: the emitter places the exact length of immutable data in this code unit.
-    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    let bytes = unsafe { std::slice::from_raw_parts(data, crate::usize_of(len)) };
     let value = ctx.linked_constant(|ctx| load_linked_literal(ctx, kind, bytes));
     if ctx.heap.execution.pending.is_some() {
         return NONE;

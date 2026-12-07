@@ -2,17 +2,18 @@
 use super::{Object, Storage, StorageCell, object};
 use crate::objects::exceptions::{Error, finish};
 use crate::{Int, ObjectOwner, index, list_subscript_index};
+use crate::{Word, usize_of};
 // The last cell doubles as a row length while fewer than four cells are live.
 // Real cells have one of their low two bits set. A larger multiple of four
 // refers to an overflow row, so the common case uses exactly four words.
-type Row = [usize; 4];
+type Row = [Word; 4];
 
 #[inline]
-fn inline_len(last: usize) -> Option<usize> {
+fn inline_len(last: Word) -> Option<usize> {
     if last & 3 != 0 {
         Some(4)
     } else if last < 16 {
-        Some(last >> 2)
+        Some(usize_of(last >> 2))
     } else {
         None
     }
@@ -21,18 +22,18 @@ fn inline_len(last: usize) -> Option<usize> {
 #[derive(Default)]
 pub(super) struct Table {
     rows: Vec<Row>,
-    overflow: Vec<Vec<usize>>,
+    overflow: Vec<Vec<Word>>,
     // Two signed 32-bit tagged words fit in one cell. An even cell indexes
     // the full-width owning pair, including arbitrary-precision integers.
     wide: Vec<[Int; 2]>,
 }
 
 impl Table {
-    fn values(&self, row: usize) -> &[usize] {
+    fn values(&self, row: usize) -> &[Word] {
         let row = &self.rows[row];
         match inline_len(row[3]) {
             Some(len) => &row[..len],
-            None => &self.overflow[(row[3] >> 2) - 4],
+            None => &self.overflow[usize_of((row[3] >> 2) - 4)],
         }
     }
 
@@ -44,12 +45,12 @@ impl Table {
     ) -> crate::objects::exceptions::Result<()> {
         let (x, y) = (left.0, right.0);
         let compact =
-            x & y & 1 != 0 && x as i32 as isize as usize == x && y as i32 as isize as usize == y;
+            x & y & 1 != 0 && x as i32 as i64 as Word == x && y as i32 as i64 as Word == y;
         let cell = if compact {
-            (x as u32 as usize) | ((y as u32 as usize) << 32)
+            (x as u32 as Word) | ((y as u32 as Word) << 32)
         } else {
             self.wide.try_reserve(1).map_err(|_| Error::allocation())?;
-            (self.wide.len() << 2) | 2
+            ((self.wide.len() as Word) << 2) | 2
         };
         let row = &mut self.rows[row];
         match inline_len(row[3]) {
@@ -61,15 +62,15 @@ impl Table {
                     .map_err(|_| Error::allocation())?;
                 cells.extend_from_slice(row);
                 cells.push(cell);
-                row[3] = (self.overflow.len() + 4) << 2;
+                row[3] = ((self.overflow.len() + 4) as Word) << 2;
                 self.overflow.push(cells);
             }
             Some(len) => {
-                row[3] = (len + 1) << 2;
+                row[3] = ((len + 1) as Word) << 2;
                 row[len] = cell;
             }
             None => {
-                let cells = &mut self.overflow[(row[3] >> 2) - 4];
+                let cells = &mut self.overflow[usize_of((row[3] >> 2) - 4)];
                 cells.try_reserve(1).map_err(|_| Error::allocation())?;
                 cells.push(cell);
             }
@@ -132,13 +133,13 @@ pub unsafe extern "C" fn imre_pair_table_add_row(table: *const Object) -> u32 {
 /// # Safety
 /// The caller roots an append-only pair table with no observable row identities.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_pair_table_try_add_rows(table: *const Object, stop: usize) -> bool {
+pub unsafe extern "C" fn imre_pair_table_try_add_rows(table: *const Object, stop: Word) -> bool {
     // One speculative reservation is bounded; large or nonpositive Python
     // ranges keep the ordinary loop and its original allocation behavior.
     if stop & 1 == 0 || !(1..=1_048_576).contains(&(stop >> 1)) {
         return false;
     }
-    let count = stop >> 1;
+    let count = usize_of(stop >> 1);
     // SAFETY: the checked loop performs no other operations or callbacks.
     unsafe {
         object(table).0.with_mut(|s| {
@@ -155,7 +156,7 @@ pub unsafe extern "C" fn imre_pair_table_try_add_rows(table: *const Object, stop
 /// # Safety
 /// The table is rooted, as is the arbitrary-precision Python index.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_pair_table_index(table: *const Object, at: usize) -> usize {
+pub unsafe extern "C" fn imre_pair_table_index(table: *const Object, at: Word) -> Word {
     // SAFETY: borrow the immutable integer and the current table length only.
     let result = unsafe {
         object(table).0.with(|s| {
@@ -175,15 +176,15 @@ pub unsafe extern "C" fn imre_pair_table_index(table: *const Object, at: usize) 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_pair_table_push(
     table: *const Object,
-    row: usize,
-    x: usize,
-    y: usize,
+    row: Word,
+    x: Word,
+    y: Word,
 ) -> u32 {
     // SAFETY: inputs are rooted, and cloning a native int cannot reenter.
     let result = unsafe {
         object(table).0.with_mut(|s| {
             s.pair_table_mut()
-                .push(row >> 1, &Int::borrow(x), &Int::borrow(y))?;
+                .push(usize_of(row >> 1), &Int::borrow(x), &Int::borrow(y))?;
             Ok(1)
         })
     };
@@ -193,7 +194,7 @@ pub unsafe extern "C" fn imre_pair_table_push(
 /// # Safety
 /// The table is rooted during the read.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_pair_table_len(table: *const Object) -> usize {
+pub unsafe extern "C" fn imre_pair_table_len(table: *const Object) -> Word {
     // SAFETY: no reference escapes this read.
     unsafe {
         object(table)
@@ -205,12 +206,12 @@ pub unsafe extern "C" fn imre_pair_table_len(table: *const Object) -> usize {
 /// # Safety
 /// The normalized row index belongs to this rooted, append-only table.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_pair_table_row_len(table: *const Object, row: usize) -> usize {
+pub unsafe extern "C" fn imre_pair_table_row_len(table: *const Object, row: Word) -> Word {
     // SAFETY: rows can grow or move, so acquire the current row on each call.
     unsafe {
         object(table)
             .0
-            .with(|s| Int::from_usize(s.pair_table().values(row >> 1).len()).into_raw())
+            .with(|s| Int::from_usize(s.pair_table().values(usize_of(row >> 1)).len()).into_raw())
     }
 }
 
@@ -220,20 +221,20 @@ pub unsafe extern "C" fn imre_pair_table_row_len(table: *const Object, row: usiz
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_pair_table_field(
     table: *const Object,
-    row: usize,
-    at: usize,
+    row: Word,
+    at: Word,
     field: u32,
-) -> usize {
+) -> Word {
     // SAFETY: only an independently owned integer escapes this read.
     let result = unsafe {
         object(table).0.with(|s| {
-            let values = s.pair_table().values(row >> 1);
+            let values = s.pair_table().values(usize_of(row >> 1));
             let i = index(list_subscript_index(&Int::borrow(at))?, values.len())?;
             let cell = values[i];
             if cell & 1 != 0 {
-                Ok((cell >> (32 * field)) as i32 as isize as usize)
+                Ok((cell >> (32 * field)) as i32 as i64 as Word)
             } else {
-                Ok(s.pair_table().wide[cell >> 2][field as usize]
+                Ok(s.pair_table().wide[usize_of(cell >> 2)][field as usize]
                     .clone()
                     .into_raw())
             }
@@ -244,8 +245,8 @@ pub unsafe extern "C" fn imre_pair_table_field(
 
 #[repr(C)]
 pub struct View {
-    data: *const usize,
-    tagged_len: usize,
+    data: *const Word,
+    tagged_len: Word,
 }
 
 /// # Safety
@@ -254,9 +255,9 @@ pub struct View {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_pair_table_view(
     table: *const Object,
-    at: usize,
+    at: Word,
     view: *mut View,
-) -> usize {
+) -> Word {
     // SAFETY: the table will stay unchanged throughout use of the view. Publish
     // both fields only after validating the index, preserving the old binding on error.
     let result = unsafe {

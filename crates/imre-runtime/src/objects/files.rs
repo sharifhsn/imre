@@ -1,12 +1,13 @@
 //! Sealed UTF-8 text and byte streams. Explicit operations report language errors;
 //! final ownership cleanup only closes resources and never changes error state.
+use crate::Word;
 
 use crate::StrOwner;
+use crate::os_unix::fs::MetadataExt;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::MetadataExt;
 
 use super::exceptions::{Error, Kind, Result, finish};
 use super::{
@@ -655,7 +656,7 @@ pub unsafe extern "C" fn imre_text_open(
     encoding: *const Str,
 ) -> *const Object {
     // SAFETY: the caller retains both native strings through construction.
-    let (path, encoding) = unsafe { (StrOwner::acquire_word(path as usize), encoding.as_ref()) };
+    let (path, encoding) = unsafe { (StrOwner::acquire_word(path as Word), encoding.as_ref()) };
     let state = open_state_with_encoding(
         &path,
         mode,
@@ -707,7 +708,7 @@ pub unsafe extern "C" fn imre_text_metadata(file: *const Object, errors: u32) ->
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_binary_open(path: *const Str, mode: u32) -> *const Object {
     // SAFETY: the caller keeps this string owner live throughout the call.
-    let path = unsafe { StrOwner::acquire_word(path as usize) };
+    let path = unsafe { StrOwner::acquire_word(path as Word) };
     finish(open(&path, mode, true, false), std::ptr::null())
 }
 
@@ -734,7 +735,7 @@ pub unsafe extern "C" fn imre_gzip_open(path: *const Str, binary: u32) -> *const
         fail("SystemError", "invalid gzip mode");
     }
     // SAFETY: the caller keeps this string owner live throughout the call.
-    let path = unsafe { StrOwner::acquire_word(path as usize) };
+    let path = unsafe { StrOwner::acquire_word(path as Word) };
     finish(open(&path, 0, binary == 1, true), std::ptr::null())
 }
 
@@ -1013,14 +1014,14 @@ pub(crate) fn read_path_bytes_interruptible(path: &str) -> Result<Option<Bytes>>
     close_file(file).map_err(errno_error).and(result)
 }
 
-pub(super) fn write_path_bytes(path: &str, bytes: &[u8]) -> Result<usize> {
+pub(super) fn write_path_bytes(path: &str, bytes: &[u8]) -> Result<Word> {
     with_path_file(path, 1, true, |state| state.write_bytes(bytes))?;
     Ok(Int::from_usize(bytes.len()).into_raw())
 }
 
 /// Completes buffered output and closes the descriptor before returning the
 /// character count, so a final flush error remains a catchable language error.
-pub(super) fn write_path_text(path: &str, text: &str) -> Result<usize> {
+pub(super) fn write_path_text(path: &str, text: &str) -> Result<Word> {
     with_path_file(path, 1, false, |state| state.write(text))?;
     Ok(Int::from_usize(text.chars().count()).into_raw())
 }
@@ -1048,7 +1049,7 @@ pub unsafe extern "C" fn imre_binary_read(value: *const Object) -> *const Bytes 
 /// # Safety
 /// Root an exact BinaryIO and the canonical size integer with clear pending state.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_binary_read_size(value: *const Object, size: usize) -> *const Bytes {
+pub unsafe extern "C" fn imre_binary_read_size(value: *const Object, size: Word) -> *const Bytes {
     // SAFETY: both inputs remain rooted throughout the nonreentrant read.
     let result = unsafe {
         let size = Int::borrow(size);
@@ -1085,7 +1086,7 @@ pub unsafe extern "C" fn imre_binary_readline(value: *const Object) -> *const By
 /// # Safety
 /// Root an exact BinaryIO object and immutable bytes; pending state must be clear.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_binary_write(value: *const Object, bytes: *const Bytes) -> usize {
+pub unsafe extern "C" fn imre_binary_write(value: *const Object, bytes: *const Bytes) -> Word {
     // SAFETY: both inputs remain rooted and file I/O cannot reenter language code.
     let result = unsafe {
         let bytes = &*bytes;
@@ -1159,7 +1160,7 @@ union LinePayload {
 /// string handle and store its stable byte pointer in the first payload word.
 #[repr(C)]
 pub struct InlineLine {
-    len: usize,
+    len: Word,
     payload: LinePayload,
 }
 
@@ -1197,7 +1198,10 @@ pub unsafe extern "C" fn imre_text_readline_inline(
         };
         // SAFETY: the destination is the compiler's aligned value slot.
         unsafe {
-            out.write(InlineLine { len, payload });
+            out.write(InlineLine {
+                len: len as Word,
+                payload,
+            });
         }
         owner
     }
@@ -1216,7 +1220,7 @@ pub unsafe extern "C" fn imre_text_readline_inline(
             let input = file.input()?;
             if let Some((len, window)) = input.short_line() {
                 out.write(InlineLine {
-                    len,
+                    len: len as Word,
                     payload: LinePayload { bytes: *window },
                 });
                 return Ok(std::ptr::null());
@@ -1233,7 +1237,7 @@ pub unsafe extern "C" fn imre_text_readline_inline(
 /// Both handles must be rooted with matching types and pending state clear.
 /// Raw zero signals failure; a successful empty write returns tagged zero (1).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_text_write(value: *const Object, source: *const Str) -> usize {
+pub unsafe extern "C" fn imre_text_write(value: *const Object, source: *const Str) -> Word {
     // SAFETY: the caller roots this immutable string throughout the write and count.
     let text = unsafe { &*source };
     // SAFETY: text is immutable, both handles are rooted, and no storage escapes.
@@ -1241,7 +1245,7 @@ pub unsafe extern "C" fn imre_text_write(value: *const Object, source: *const St
         object(value).0.with_mut(|storage| {
             storage
                 .file_mut()
-                .write_with(text, || Ok(StrOwner::acquire_word(source as usize)))
+                .write_with(text, || Ok(StrOwner::acquire_word(source as Word)))
         })
     };
     finish(
@@ -1263,7 +1267,7 @@ pub unsafe extern "C" fn imre_text_write_discard(value: *const Object, text: *co
         object(value).0.with_mut(|storage| {
             storage
                 .file_mut()
-                .write_with(&*text, || Ok(StrOwner::acquire_word(text as usize)))
+                .write_with(&*text, || Ok(StrOwner::acquire_word(text as Word)))
         })
     };
     finish(result.map(|()| 1), 0)
@@ -1281,8 +1285,9 @@ pub unsafe extern "C" fn imre_text_write_discard(value: *const Object, text: *co
 pub unsafe extern "C" fn imre_text_write_parts(
     value: *const Object,
     parts: *const StringPart,
-    count: usize,
+    count: Word,
 ) -> u32 {
+    let count = crate::usize_of(count);
     if count != 0 {
         // SAFETY: the rooted arguments supply immutable UTF-8 fragments disjoint
         // from the private file buffer. The fast path cannot allocate, flush, or reenter.
@@ -1343,7 +1348,7 @@ pub unsafe extern "C" fn imre_file_is_raw(value: *const Object) -> u32 {
 /// # Safety
 /// The file stays rooted throughout this descriptor query.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_file_fileno(value: *const Object) -> usize {
+pub unsafe extern "C" fn imre_file_fileno(value: *const Object) -> Word {
     // SAFETY: only a copied integer escapes the exact file storage.
     let fd = unsafe { object(value).0.with(|s| s.file().fileno()) };
     finish(fd.map(|fd| Int::from_usize(fd as usize).into_raw()), 0)
@@ -1421,7 +1426,7 @@ mod tests {
         let input = StrOwner::new(Str::new("α"));
         let observer = StrOwner::downgrade(&input);
         let kinds = [1_u8, 3, 0];
-        let words = [1, StrOwner::as_ptr(&input) as usize, 0];
+        let words = [1, StrOwner::as_ptr(&input) as Word, 0];
         // SAFETY: the path and encoding stay live through open; the arguments stay rooted through print.
         unsafe {
             let path = super::super::paths::imre_path_new(StrOwner::as_ptr(&name));
@@ -1430,13 +1435,13 @@ mod tests {
             let file = super::path_text::imre_path_open_text_output(
                 crate::ObjectOwner::as_ptr(&path),
                 &Str::new("w"),
-                &encoding as *const Str as usize,
+                &encoding as *const Str as Word,
                 0,
                 0,
             );
             assert!(!file.is_null());
             let file = crate::ObjectOwner::from_raw(file);
-            imre_sys_stdout_set(crate::ObjectOwner::as_ptr(&file) as usize);
+            imre_sys_stdout_set(crate::ObjectOwner::as_ptr(&file) as Word);
             imre_print_scalars(kinds.as_ptr(), words.as_ptr(), words.len());
             imre_sys_stdout_clear();
         }
@@ -1467,8 +1472,8 @@ mod tests {
 
     #[test]
     fn unlink_uses_a_directory_descriptor_and_removes_only_the_named_link() {
+        use crate::os_unix::ffi::OsStrExt;
         use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
         let directory = Directory::new();
         let handle = File::open(&directory.0).unwrap();
         let target = directory.0.join("preserved");
@@ -1476,7 +1481,7 @@ mod tests {
         let fd = Int::small(i64::from(handle.as_raw_fd())).unwrap();
         for name in ["é-link".as_bytes().to_vec(), b"raw-\xff-link".to_vec()] {
             let link = directory.0.join(OsStr::from_bytes(&name));
-            let setup = std::os::unix::fs::symlink(&target, &link);
+            let setup = crate::os_unix::fs::symlink(&target, &link);
             // APFS rejects non-UTF-8 directory entries with EILSEQ at creation.
             // Compare unlink's error with the same filesystem rather than
             // assuming that looking up such an entry also returns EILSEQ.
@@ -1815,7 +1820,7 @@ mod tests {
             );
             assert!(imre_text_read(crate::ObjectOwner::as_ptr(&file)).is_null());
             take_error(Kind::UnsupportedOperation);
-            imre_seq_append(values, crate::ObjectOwner::as_ptr(&file) as usize, 5);
+            imre_seq_append(values, crate::ObjectOwner::as_ptr(&file) as Word, 5);
             drop(file);
             assert!(weak.upgrade().is_some());
             imre_object_release(values);
@@ -1993,11 +1998,11 @@ mod tests {
 
     #[test]
     fn append_open_positions_existing_files_and_accepts_pipes() {
+        use crate::os_unix::ffi::OsStrExt;
+        use crate::os_unix::fs::OpenOptionsExt;
         use std::ffi::CString;
         use std::fs::OpenOptions;
         use std::io::Read;
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::OpenOptionsExt;
 
         let directory = Directory::new();
         let path = directory.0.join("existing");

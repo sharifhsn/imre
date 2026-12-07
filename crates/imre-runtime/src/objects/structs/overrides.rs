@@ -4,6 +4,7 @@ mod spaced_writes;
 mod word_writes;
 
 use super::{Error, Result};
+use crate::Word;
 use std::collections::HashMap;
 
 const BLOCK: usize = u64::BITS as usize;
@@ -11,7 +12,7 @@ const BLOCK: usize = u64::BITS as usize;
 #[derive(Default)]
 struct Block {
     mask: u64,
-    words: Vec<usize>,
+    words: Vec<Word>,
 }
 
 impl Block {
@@ -151,7 +152,7 @@ fn should_pack(changed: usize, len: usize, occupied: impl FnOnce() -> usize) -> 
 
 impl Sparse {
     /// Build a bitmap only when it fits and all exceptions have the same payload.
-    fn to_binary(&self, at: usize, len: usize, row: &[usize]) -> Option<Binary> {
+    fn to_binary(&self, at: usize, len: usize, row: &[Word]) -> Option<Binary> {
         let words = len.div_ceil(BLOCK);
         let descriptor_words = self
             .pages
@@ -195,7 +196,7 @@ impl Sparse {
         (page.mask & bit != 0).then(|| &page.blocks[page.rank(bit)])
     }
 
-    pub(super) fn get(&self, at: usize, width: usize) -> Option<&[usize]> {
+    pub(super) fn get(&self, at: usize, width: usize) -> Option<&[Word]> {
         let (key, bit) = position(at);
         let block = self.block(key)?;
         if block.mask & bit == 0 {
@@ -206,7 +207,7 @@ impl Sparse {
     }
 
     /// Reserve before changing either membership mask or the logical row count.
-    pub(super) fn put(&mut self, at: usize, row: &[usize]) -> Result<()> {
+    pub(super) fn put(&mut self, at: usize, row: &[Word]) -> Result<()> {
         let (key, bit) = position(at);
         let (region, occupied) = position(key);
         let slot = self.pages.find(region);
@@ -292,7 +293,7 @@ impl Sparse {
         }
     }
 
-    pub(super) fn iter(&self, width: usize) -> impl Iterator<Item = (usize, &[usize])> {
+    pub(super) fn iter(&self, width: usize) -> impl Iterator<Item = (usize, &[Word])> {
         self.pages
             .keys
             .iter()
@@ -314,10 +315,10 @@ impl Sparse {
 
     /// Describe a run without testing its bitmap on every visit. Adjacent edits
     /// occupy adjacent scalar rows; every untouched slot shares the default.
-    pub(super) fn span(&self, at: usize, len: usize, default: &[usize]) -> super::ReadSpan {
+    pub(super) fn span(&self, at: usize, len: usize, default: &[Word]) -> super::ReadSpan {
         let uniform = |count| super::ReadSpan {
-            start: at,
-            len: count,
+            start: at as Word,
+            len: count as Word,
             index_mask: 0,
             data: default.as_ptr(),
         };
@@ -347,9 +348,9 @@ impl Sparse {
                 // Equal neighboring payloads can share the first row of this borrowed span.
                 let repeated = count > 1 && words[..words.len() - width] == words[width..];
                 return super::ReadSpan {
-                    start: at,
-                    len: count,
-                    index_mask: if repeated { 0 } else { usize::MAX },
+                    start: at as Word,
+                    len: count as Word,
+                    index_mask: if repeated { 0 } else { Word::MAX },
                     data: words.as_ptr(),
                 };
             }
@@ -372,7 +373,7 @@ impl Sparse {
 /// A low-cardinality list needs one scalar payload per distinct row. A set bit
 /// selects the alternate payload, regardless of the row's width.
 pub(super) struct Binary {
-    pub(super) row: Vec<usize>,
+    pub(super) row: Vec<Word>,
     pub(super) bits: Vec<u64>,
     changed: usize,
 }
@@ -383,7 +384,7 @@ const MAX_BATCH_GROWTH: usize = (1 << 20) / size_of::<u64>();
 
 impl Binary {
     /// Reserve both dictionary storage and tags before replacing any live rows.
-    fn empty(row: &[usize], words: usize) -> Option<Self> {
+    fn empty(row: &[Word], words: usize) -> Option<Self> {
         let mut bits = Vec::new();
         let mut value = Vec::new();
         if bits.try_reserve_exact(words).is_err() || value.try_reserve_exact(row.len()).is_err() {
@@ -630,7 +631,7 @@ impl Binary {
         }
     }
 
-    fn iter(&self) -> impl Iterator<Item = (usize, &[usize])> {
+    fn iter(&self) -> impl Iterator<Item = (usize, &[Word])> {
         self.bits
             .iter()
             .enumerate()
@@ -647,7 +648,7 @@ impl Binary {
             })
     }
 
-    fn span(&self, at: usize, len: usize, default: &[usize]) -> super::ReadSpan {
+    fn span(&self, at: usize, len: usize, default: &[Word]) -> super::ReadSpan {
         let offset = at % BLOCK;
         let bits = self.bits.get(at / BLOCK).copied().unwrap_or(0) >> offset;
         let (row, count) = if bits & 1 == 0 {
@@ -656,8 +657,8 @@ impl Binary {
             (self.row.as_slice(), bits.trailing_ones())
         };
         super::ReadSpan {
-            start: at,
-            len: (count as usize).min(BLOCK - offset).min(len - at),
+            start: at as Word,
+            len: (count as usize).min(BLOCK - offset).min(len - at) as Word,
             index_mask: 0,
             data: row.as_ptr(),
         }
@@ -683,7 +684,7 @@ impl Overrides {
         }
     }
 
-    pub(super) fn get(&self, at: usize, width: usize) -> Option<&[usize]> {
+    pub(super) fn get(&self, at: usize, width: usize) -> Option<&[Word]> {
         match self {
             Self::Sparse(edits) if edits.len == 0 || at < edits.first || at > edits.last => None,
             Self::Sparse(edits) => edits.get(at, width),
@@ -696,8 +697,8 @@ impl Overrides {
         &mut self,
         at: usize,
         len: usize,
-        row: &[usize],
-        default: &[usize],
+        row: &[Word],
+        default: &[Word],
     ) -> bool {
         let sparse = match self {
             Self::Binary(binary) => {
@@ -735,8 +736,8 @@ impl Overrides {
     pub(super) fn for_modular_writes(
         &mut self,
         at: usize,
-        row: &[usize],
-        base: &[usize],
+        row: &[Word],
+        base: &[Word],
         n: usize,
         step: usize,
         count: usize,
@@ -788,7 +789,7 @@ impl Overrides {
         }
     }
 
-    pub(super) fn put(&mut self, at: usize, row: &[usize]) -> Result<()> {
+    pub(super) fn put(&mut self, at: usize, row: &[Word]) -> Result<()> {
         match self {
             Self::Sparse(edits) => edits.put(at, row),
             Self::Binary(binary) => {
@@ -820,7 +821,7 @@ impl Overrides {
         }
     }
 
-    pub(super) fn iter(&self, width: usize) -> impl Iterator<Item = (usize, &[usize])> {
+    pub(super) fn iter(&self, width: usize) -> impl Iterator<Item = (usize, &[Word])> {
         let (sparse, binary) = match self {
             Self::Sparse(s) => (Some(s), None),
             Self::Binary(b) => (None, Some(b)),
@@ -831,7 +832,7 @@ impl Overrides {
             .chain(binary.into_iter().flat_map(Binary::iter))
     }
 
-    pub(super) fn span(&self, at: usize, len: usize, default: &[usize]) -> super::ReadSpan {
+    pub(super) fn span(&self, at: usize, len: usize, default: &[Word]) -> super::ReadSpan {
         match self {
             Self::Sparse(s) => s.span(at, len, default),
             Self::Binary(b) => b.span(at, len, default),
@@ -846,25 +847,27 @@ mod page_tests {
 
     /// Cross-check the entire span partition, including arbitrarily long gaps,
     /// without allocating or visiting one element per logical default row.
-    fn check(rows: &Sparse, expected: &BTreeMap<usize, [usize; 2]>, len: usize) {
+    fn check(rows: &Sparse, expected: &BTreeMap<usize, [Word; 2]>, len: usize) {
         let default = [0, 0];
         let mut at = 0;
         while at < len {
             let span = rows.span(at, len, &default);
-            assert_eq!(span.start, at);
-            assert!((1..=len - at).contains(&span.len));
-            let end = at + span.len;
+            let span_len = crate::usize_of(span.len);
+            assert_eq!(crate::usize_of(span.start), at);
+            assert!((1..=len - at).contains(&span_len));
+            let end = at + span_len;
             if span.data == default.as_ptr() {
                 assert_eq!(span.index_mask, 0);
                 assert!(expected.range(at..end).next().is_none());
             } else {
-                assert!(span.index_mask == 0 || span.index_mask == usize::MAX);
+                assert!(span.index_mask == 0 || span.index_mask == Word::MAX);
                 for i in at..end {
                     // SAFETY: the span borrows one edited payload or a contiguous
                     // run of edits. Each row has two initialized words.
                     let payload = unsafe {
                         std::slice::from_raw_parts(
-                            span.data.add(((i - at) & span.index_mask) * 2),
+                            (span.data as *const Word)
+                                .add(((i - at) & crate::usize_of(span.index_mask)) * 2),
                             2,
                         )
                     };
@@ -885,8 +888,8 @@ mod page_tests {
 
     #[test]
     fn modular_promotion_uses_distinct_payload_bytes() {
-        let row = [1usize; 4];
-        let base = [0usize; 4];
+        let row = [1 as Word; 4];
+        let base = [0 as Word; 4];
         let words = 256;
         let required = (words * size_of::<u64>()).div_ceil(std::mem::size_of_val(&row));
         let n = words * BLOCK;
@@ -919,7 +922,7 @@ mod page_tests {
         assert_eq!((run.len, run.index_mask), (4, 0));
         assert!(sparse.put(62, &[1, 3]).is_ok());
         let run = sparse.span(60, 128, &default);
-        assert_eq!((run.len, run.index_mask), (4, usize::MAX));
+        assert_eq!((run.len, run.index_mask), (4, Word::MAX));
     }
 
     #[test]
@@ -1056,7 +1059,7 @@ mod page_tests {
         let mut expected = BTreeMap::new();
         let far = usize::MAX - 8191;
         for at in [far, 8191, 0, 4097, 63, 65, 4096, 64, 4095, far + 63] {
-            let row = [at, !at];
+            let row = [at as Word, !at as Word];
             assert!(sparse.put(at, &row).is_ok());
             expected.insert(at, row);
         }
@@ -1075,7 +1078,7 @@ mod page_tests {
         let pages = Pages::ORDERED_LIMIT + 1;
         for i in (0..pages).rev() {
             let at = i * BLOCK * BLOCK + i % BLOCK;
-            let row = [i, !i];
+            let row = [i as Word, !i as Word];
             assert!(sparse.put(at, &row).is_ok());
             expected.insert(at, row);
         }

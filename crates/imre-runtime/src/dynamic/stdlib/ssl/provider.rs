@@ -1,4 +1,5 @@
 //! Blocking TLS connections using the optional system OpenSSL 3 library.
+use crate::Word;
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -232,8 +233,8 @@ functions! {
     X509_verify_cert_error_string(c_long) -> *const c_char;
     SSL_get_shutdown(Handle) -> c_int;
     SSL_pending(Handle) -> c_int;
-    SSL_read_ex(Handle, Handle, usize, *mut usize) -> c_int;
-    SSL_write_ex(Handle, *const c_void, usize, *mut usize) -> c_int;
+    SSL_read_ex(Handle, Handle, usize, *mut Word) -> c_int;
+    SSL_write_ex(Handle, *const c_void, usize, *mut Word) -> c_int;
     SSL_get_current_cipher(Handle) -> Handle;
     SSL_get_version(Handle) -> *const c_char;
     SSL_is_server(Handle) -> c_int;
@@ -944,8 +945,8 @@ impl Context {
 
     /// Decode a PEM DH parameter block and install it on this live context.
     pub(super) fn load_dh_params(&mut self, path: &CStr) -> Result<(), Failure> {
+        use crate::os_unix::ffi::OsStrExt;
         use std::os::fd::{AsRawFd, IntoRawFd};
-        use std::os::unix::ffi::OsStrExt;
 
         let api = self.api;
         let (Some(read_params), Some(free_params)) = (api.PEM_read_DHparams, api.DH_free) else {

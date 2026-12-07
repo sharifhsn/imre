@@ -1,5 +1,6 @@
 //! Civil field replacement and conversion to an explicit fixed-offset timezone.
 use super::*;
+use crate::Word;
 use crate::objects::logging::timed;
 
 /// # Safety
@@ -8,15 +9,15 @@ use crate::objects::logging::timed;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_calendar_replace(
     dt: *const Object,
-    y: usize,
-    m: usize,
-    d: usize,
-    h: usize,
-    mi: usize,
-    s: usize,
-    u: usize,
-    zone: usize,
-    fold: usize,
+    y: Word,
+    m: Word,
+    d: Word,
+    h: Word,
+    mi: Word,
+    s: Word,
+    u: Word,
+    zone: Word,
+    fold: Word,
     timezone_supplied: bool,
 ) -> *const Object {
     // SAFETY: the compiler roots the original datetime throughout field replacement.

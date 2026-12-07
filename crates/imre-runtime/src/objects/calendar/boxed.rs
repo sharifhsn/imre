@@ -1,5 +1,6 @@
 //! The runtime import backend owns the same immutable calendar values as typed code.
 use super::*;
+use crate::Word;
 use crate::objects::logging::timed;
 
 #[derive(Clone)]
@@ -125,7 +126,7 @@ impl Calendar {
             CalendarNumber::Int(n) => n.0,
             CalendarNumber::Float(n) => {
                 mask |= 1 << i;
-                n.to_bits() as usize
+                n.to_bits() as Word
             }
         });
         make_delta(mask, words).map(Self)
@@ -605,7 +606,7 @@ impl Calendar {
 /// # Safety
 /// A nonzero word holds a rooted fixed timezone for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_calendar_now(z: usize) -> *const Object {
+pub unsafe extern "C" fn imre_calendar_now(z: Word) -> *const Object {
     // SAFETY: a present zone stays rooted until the calendar owns it.
     let zone = (z != 0).then(|| Calendar(unsafe { retain(z as *const Object) }));
     rc_result(Calendar::now(zone.as_ref()).map(|datetime| datetime.0))

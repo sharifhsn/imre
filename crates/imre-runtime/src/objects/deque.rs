@@ -1,5 +1,6 @@
 //! A bounded or unbounded ring of owned words. Removing an element transfers
 //! its owner out of the storage borrow before destruction can run.
+use crate::Word;
 
 use std::collections::VecDeque;
 
@@ -247,7 +248,7 @@ impl Storage {
 }
 
 /// Decode the bound before changing an existing deque. Zero represents None.
-unsafe fn maxlen(limit: usize) -> Result<Option<usize>, Error> {
+unsafe fn maxlen(limit: Word) -> Result<Option<usize>, Error> {
     if limit == 0 {
         return Ok(None);
     }
@@ -271,7 +272,7 @@ unsafe fn maxlen(limit: usize) -> Result<Option<usize>, Error> {
 /// # Safety
 /// A nonzero limit is a rooted tagged Python integer. Zero represents None.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_deque_new(kind: u32, limit: usize) -> *const Object {
+pub unsafe extern "C" fn imre_deque_new(kind: u32, limit: Word) -> *const Object {
     // SAFETY: the caller supplies the rooted optional integer.
     let maxlen = match unsafe { maxlen(limit) } {
         Ok(bound) => bound,
@@ -288,7 +289,7 @@ pub unsafe extern "C" fn imre_deque_new(kind: u32, limit: usize) -> *const Objec
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_deque_append(
     value: *const Object,
-    word: usize,
+    word: Word,
     left: u32,
     extending: u32,
 ) {
@@ -337,7 +338,7 @@ pub unsafe extern "C" fn imre_deque_extend_source(
         if target == source {
             imre_deque_copy(source)
         } else {
-            crate::ObjectOwner::into_raw(crate::ObjectOwner::acquire_word(source as usize))
+            crate::ObjectOwner::into_raw(crate::ObjectOwner::acquire_word(source as Word))
         }
     }
 }
@@ -345,7 +346,7 @@ pub unsafe extern "C" fn imre_deque_extend_source(
 /// # Safety
 /// The deque is rooted. A successful call transfers one exact-kind element.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_deque_pop(value: *const Object, left: u32) -> usize {
+pub unsafe extern "C" fn imre_deque_pop(value: *const Object, left: u32) -> Word {
     // SAFETY: only the detached owner escapes mutation.
     let item = unsafe {
         object(value)
@@ -360,7 +361,7 @@ pub unsafe extern "C" fn imre_deque_pop(value: *const Object, left: u32) -> usiz
 /// # Safety
 /// The caller roots the tagged integer throughout the conversion.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_deque_check_method_index(at: usize) {
+pub unsafe extern "C" fn imre_deque_check_method_index(at: Word) {
     // SAFETY: the caller roots the tagged index.
     let at = unsafe { Int::borrow(at) };
     if crate::signed_index(&at).is_none() {
@@ -371,7 +372,7 @@ pub unsafe extern "C" fn imre_deque_check_method_index(at: usize) {
 /// # Safety
 /// The caller roots the deque and tagged index while the selected element is retained.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_deque_get(value: *const Object, at: usize) -> usize {
+pub unsafe extern "C" fn imre_deque_get(value: *const Object, at: Word) -> Word {
     // SAFETY: the caller roots the deque and the tagged index while an element owner is cloned.
     let result = unsafe {
         let at = Int::borrow(at);
@@ -386,7 +387,7 @@ pub unsafe extern "C" fn imre_deque_get(value: *const Object, at: usize) -> usiz
 /// # Safety
 /// The caller roots the deque, integer index and element of the deque's exact kind.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_deque_set(value: *const Object, at: usize, word: usize) {
+pub unsafe extern "C" fn imre_deque_set(value: *const Object, at: Word, word: Word) {
     // SAFETY: acquire the new owner before releasing the displaced one outside the borrow.
     let result: Result<OwnedWord, Error> = unsafe {
         let at = Int::borrow(at);
@@ -405,7 +406,7 @@ pub unsafe extern "C" fn imre_deque_set(value: *const Object, at: usize, word: u
 /// # Safety
 /// The caller roots the deque and the tagged integer index throughout removal.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_deque_delete(value: *const Object, at: usize) {
+pub unsafe extern "C" fn imre_deque_delete(value: *const Object, at: Word) {
     // SAFETY: only the detached owner escapes the storage borrow.
     let result = unsafe {
         let at = Int::borrow(at);
@@ -421,7 +422,7 @@ pub unsafe extern "C" fn imre_deque_delete(value: *const Object, at: usize) {
 /// # Safety
 /// The caller roots a deque and a matching scalar needle throughout the comparison.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_deque_contains(value: *const Object, word: usize) -> u32 {
+pub unsafe extern "C" fn imre_deque_contains(value: *const Object, word: Word) -> u32 {
     // SAFETY: the checker admits only scalar integer, string, or boolean equality,
     // which cannot reenter while the caller's deque and needle are rooted.
     u32::from(unsafe {
@@ -442,10 +443,10 @@ pub unsafe extern "C" fn imre_deque_contains(value: *const Object, word: usize) 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_deque_index(
     value: *const Object,
-    word: usize,
-    start: usize,
-    stop: usize,
-) -> usize {
+    word: Word,
+    start: Word,
+    stop: Word,
+) -> Word {
     // SAFETY: the checker admits only non-reentrant scalar equality. Zero denotes
     // an omitted bound, and every other bound is a canonical integer.
     let found = unsafe {
@@ -478,7 +479,7 @@ pub unsafe extern "C" fn imre_deque_clear(value: *const Object) {
 /// # Safety
 /// The caller roots the deque and the optional tagged integer through this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_deque_reset(value: *const Object, limit: usize) {
+pub unsafe extern "C" fn imre_deque_reset(value: *const Object, limit: Word) {
     // SAFETY: validate the caller's rooted bound before touching the receiver.
     let bound = match unsafe { maxlen(limit) } {
         Ok(bound) => bound,
@@ -498,7 +499,7 @@ pub unsafe extern "C" fn imre_deque_reset(value: *const Object, limit: usize) {
 /// # Safety
 /// The caller roots the deque and tagged rotation count for the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_deque_rotate(value: *const Object, count: usize) {
+pub unsafe extern "C" fn imre_deque_rotate(value: *const Object, count: Word) {
     // SAFETY: rearranging the ring moves its existing owners without calling Python.
     let result = unsafe {
         let count = Int::borrow(count);
@@ -528,7 +529,7 @@ pub unsafe extern "C" fn imre_deque_reverse(value: *const Object) {
 /// # Safety
 /// The caller roots this deque while its length is read.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_deque_len(value: *const Object) -> usize {
+pub unsafe extern "C" fn imre_deque_len(value: *const Object) -> Word {
     // SAFETY: only the copied length escapes.
     Int::from_usize(unsafe { object(value).0.with(|storage| storage.deque().items.len()) })
         .into_raw()
@@ -537,7 +538,7 @@ pub unsafe extern "C" fn imre_deque_len(value: *const Object) -> usize {
 /// # Safety
 /// The caller roots this deque. The result is an owned optional integer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_deque_maxlen(value: *const Object) -> usize {
+pub unsafe extern "C" fn imre_deque_maxlen(value: *const Object) -> Word {
     // SAFETY: only the copied bound escapes.
     unsafe { object(value).0.with(|storage| storage.deque().maxlen) }
         .map_or(0, |n| Int::from_usize(n).into_raw())
@@ -571,7 +572,7 @@ impl DequeIterator {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_deque_iter(value: *const Object, reverse: u32) -> *const Object {
     // SAFETY: the caller roots the exact deque throughout acquisition.
-    let owner = unsafe { crate::ObjectOwner::acquire_word(value as usize) };
+    let owner = unsafe { crate::ObjectOwner::acquire_word(value as Word) };
     // SAFETY: neither scalar snapshot can refer back into storage.
     let (state, remaining) = unsafe { owner.0.with(|s| (s.deque().state, s.deque().items.len())) };
     let iterator = DequeIterator {

@@ -1,4 +1,5 @@
 //! Checked Unicode sequence access and shallow slices of concrete list storage.
+use crate::Word;
 
 use crate::StrOwner;
 use num_traits::{Signed, ToPrimitive};
@@ -13,14 +14,14 @@ use super::{Int, List, Object, Storage, StorageCell, Str, fail, object};
 ///
 /// # Safety
 /// Zero denotes an omitted/None component; every other word is a rooted Int.
-unsafe fn slice_component(word: usize) -> Option<isize> {
+unsafe fn slice_component(word: Word) -> Option<isize> {
     if word == 0 {
         return None;
     }
     // SAFETY: nonzero components borrow canonical integer handles.
     let value = unsafe { Int::borrow(word) };
     Some(if let Some(value) = value.as_small() {
-        value as isize
+        isize::try_from(value).unwrap_or(if value < 0 { isize::MIN } else { isize::MAX })
     } else {
         let value = value.big();
         value.to_isize().unwrap_or_else(|| {
@@ -70,12 +71,7 @@ impl SliceIndices {
     /// # Safety
     /// Components are omitted/None words or rooted canonical Int handles. The
     /// sequence length fits isize, as all runtime-owned allocations require.
-    pub(super) unsafe fn new(
-        length: usize,
-        start: usize,
-        stop: usize,
-        step: usize,
-    ) -> Result<Self> {
+    pub(super) unsafe fn new(length: usize, start: Word, stop: Word, step: Word) -> Result<Self> {
         debug_assert!(length <= isize::MAX as usize);
         // SAFETY: all components remain rooted for this normalization.
         let step = unsafe { slice_component(step) }.unwrap_or(1);
@@ -87,7 +83,7 @@ impl SliceIndices {
     }
 
     /// Normalizes rooted optional integer bounds with a known nonzero step.
-    unsafe fn with_step(length: usize, start: usize, stop: usize, step: isize) -> Self {
+    unsafe fn with_step(length: usize, start: Word, stop: Word, step: isize) -> Self {
         // SAFETY: both optional integer bounds remain rooted throughout normalization.
         let (first, last) = unsafe { (slice_component(start), slice_component(stop)) };
         Self::from_bounds(length, first, last, step)
@@ -139,7 +135,7 @@ impl ExactSizeIterator for SliceIndices {}
 /// # Safety
 /// `value` and the exact canonical integer index remain rooted for this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_get(value: *const Str, at: usize) -> *const Str {
+pub unsafe extern "C" fn imre_str_get(value: *const Str, at: Word) -> *const Str {
     // SAFETY: the caller roots the integer throughout conversion.
     let at = unsafe { Int::borrow(at) };
     // SAFETY: the string is immutable and rooted throughout the read.
@@ -192,9 +188,9 @@ fn copy_string_slice(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_slice(
     value: *const Str,
-    start: usize,
-    stop: usize,
-    step: usize,
+    start: Word,
+    stop: Word,
+    step: Word,
 ) -> *const Str {
     // SAFETY: the immutable input remains rooted through all scans.
     let text = unsafe { &*value };
@@ -206,7 +202,7 @@ pub unsafe extern "C" fn imre_str_slice(
     };
     if !slice.reverse && slice.stride == 1 && slice.len() == length {
         // SAFETY: a full slice may share immutable storage; acquire its new owner.
-        return StrOwner::into_raw(unsafe { crate::StrOwner::acquire_word(value as usize) });
+        return StrOwner::into_raw(unsafe { crate::StrOwner::acquire_word(value as Word) });
     }
     let result = if !slice.reverse && slice.stride == 1 {
         // A contiguous slice needs one copy, without decoding and appending
@@ -274,14 +270,14 @@ fn forward_region(text: &str, start: usize, stop: usize) -> &str {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_slice_equal(
     left: *const Str,
-    left_start: usize,
-    left_stop: usize,
+    left_start: Word,
+    left_stop: Word,
     right: *const Str,
-    right_start: usize,
-    right_stop: usize,
+    right_start: Word,
+    right_stop: Word,
 ) -> u32 {
     /// Omitting both bounds borrows the whole string without counting code points.
-    unsafe fn region(text: &str, start: usize, stop: usize) -> &str {
+    unsafe fn region(text: &str, start: Word, stop: Word) -> &str {
         if start == 0 && stop == 0 {
             return text;
         }
@@ -311,9 +307,9 @@ pub unsafe extern "C" fn imre_str_slice_equal(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_slice(
     value: *const List,
-    start: usize,
-    stop: usize,
-    step: usize,
+    start: Word,
+    stop: Word,
+    step: Word,
 ) -> *const List {
     // SAFETY: cloning selected Int owners cannot reenter. Only a new owned
     // vector escapes the source storage borrow; pending is installed afterward.
@@ -344,10 +340,10 @@ pub unsafe extern "C" fn imre_list_slice(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_slice_sum(
     value: *const List,
-    start: usize,
-    stop: usize,
-    step: usize,
-) -> usize {
+    start: Word,
+    stop: Word,
+    step: Word,
+) -> Word {
     // SAFETY: normalization and exact integer addition cannot reenter the
     // rooted list. Only an independently owned subtotal escapes its borrow.
     let subtotal = unsafe {
@@ -409,9 +405,9 @@ fn sum_integer_slice(values: &[Int], slice: SliceIndices) -> Int {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_seq_slice(
     value: *const Object,
-    start: usize,
-    stop: usize,
-    step: usize,
+    start: Word,
+    stop: Word,
+    step: Word,
 ) -> *const Object {
     // SAFETY: exact-kind acquisition cannot reenter and only independent owners
     // leave storage. A normalization failure is raised after the borrow ends.
@@ -488,7 +484,7 @@ impl StringIterator {
     }
 
     pub(super) fn next(&mut self) -> Option<(OwnedWord, Option<OwnedWord>)> {
-        let word = StrOwner::into_raw(self.next_string()?) as usize;
+        let word = StrOwner::into_raw(self.next_string()?) as Word;
         // SAFETY: the string transfers one owner of the exact string kind.
         let value = unsafe { OwnedWord::from_owned(word, WordKind::new(3)) };
         Some((value, None))
@@ -500,11 +496,11 @@ impl StringIterator {
 /// # Safety
 /// The caller roots an exact native string cursor and adopts every nonzero result.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_iter_next_owned(cursor: *const Object) -> usize {
+pub unsafe extern "C" fn imre_str_iter_next_owned(cursor: *const Object) -> Word {
     // SAFETY: the caller roots this exact cursor throughout its nonreentrant pull.
     unsafe {
         string_iter_next(cursor, |iter| {
-            Some(StrOwner::into_raw(iter.next_string()?) as usize)
+            Some(StrOwner::into_raw(iter.next_string()?) as Word)
         })
     }
 }
@@ -514,7 +510,7 @@ pub unsafe extern "C" fn imre_str_iter_next_owned(cursor: *const Object) -> usiz
 /// # Safety
 /// The caller roots an exact native string cursor throughout this nonreentrant pull.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_iter_next_codepoint(cursor: *const Object) -> usize {
+pub unsafe extern "C" fn imre_str_iter_next_codepoint(cursor: *const Object) -> Word {
     // SAFETY: the caller roots this exact cursor. Even NUL has a nonzero tagged word.
     unsafe {
         string_iter_next(cursor, |iter| {
@@ -566,7 +562,7 @@ pub unsafe extern "C" fn imre_str_iter_bounds(
 /// The pointers bound one live UTF-8 allocation. The writable position points
 /// to the start of a non-ASCII scalar strictly before the end.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_utf8_next_non_ascii(next: *mut *const u8, end: *const u8) -> usize {
+pub unsafe extern "C" fn imre_utf8_next_non_ascii(next: *mut *const u8, end: *const u8) -> Word {
     // SAFETY: the current position is a scalar boundary in the rooted string.
     unsafe {
         let start = *next;
@@ -582,8 +578,8 @@ pub unsafe extern "C" fn imre_utf8_next_non_ascii(next: *mut *const u8, end: *co
 
 unsafe fn string_iter_next(
     cursor: *const Object,
-    pull: impl FnOnce(&mut StringIterator) -> Option<usize>,
-) -> usize {
+    pull: impl FnOnce(&mut StringIterator) -> Option<Word>,
+) -> Word {
     // SAFETY: the caller roots the cursor; neither pull can reenter its storage.
     unsafe {
         object(cursor).0.with_mut(|storage| {
@@ -603,7 +599,7 @@ unsafe fn string_iter_next(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_iter(value: *const Str) -> *const Object {
     // SAFETY: the rooted source acquires an independent owner for the cursor.
-    let owner = unsafe { crate::StrOwner::acquire_word(value as usize) };
+    let owner = unsafe { crate::StrOwner::acquire_word(value as Word) };
     crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
         Storage::StringIterator(StringIterator {
             owner,
@@ -620,7 +616,7 @@ pub unsafe extern "C" fn imre_str_iter(value: *const Str) -> *const Object {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_reverse_iter(value: *const Str) -> *const Object {
     // SAFETY: the rooted source acquires an independent owner for this cursor.
-    let owner: StrOwner = unsafe { crate::StrOwner::acquire_word(value as usize) };
+    let owner: StrOwner = unsafe { crate::StrOwner::acquire_word(value as Word) };
     let position = owner.len();
     crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
         Storage::StringIterator(StringIterator {
@@ -737,7 +733,7 @@ mod tests {
         }
     }
 
-    fn integer(value: i64) -> usize {
+    fn integer(value: i64) -> Word {
         Int::small(value).unwrap().into_raw()
     }
 
@@ -1092,7 +1088,7 @@ mod tests {
             let source = crate::ListOwner::from_raw(imre_list_new());
             imre_list_append(
                 crate::ListOwner::as_ptr(&source),
-                Shared::as_ptr(&big) as usize,
+                Shared::as_ptr(&big) as Word,
             );
             imre_list_append(crate::ListOwner::as_ptr(&source), integer(7));
             let slice = crate::ListOwner::from_raw(imre_list_slice(
@@ -1140,7 +1136,7 @@ mod tests {
             let source = crate::ObjectOwner::from_raw(imre_seq_new(4));
             imre_seq_append(
                 crate::ObjectOwner::as_ptr(&source),
-                crate::ListOwner::as_ptr(&child) as usize,
+                crate::ListOwner::as_ptr(&child) as Word,
                 4,
             );
             let slice = crate::ObjectOwner::from_raw(imre_seq_slice(

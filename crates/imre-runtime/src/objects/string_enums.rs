@@ -1,4 +1,5 @@
 //! Borrowed compiler-emitted member metadata for recursive value representations.
+use crate::{Word, usize_of};
 
 use crate::StrOwner;
 use std::cell::Cell;
@@ -9,12 +10,12 @@ use super::{Str, exceptions::string_repr};
 // Class name, member name and member value each point to a pooled string root.
 type Member = [*const *const Str; 3];
 thread_local! { static PLAIN: Cell<*const u8> = const { Cell::new(ptr::null()) }; }
-thread_local! { static MEMBERS: Cell<(*const Member, usize)> = const { Cell::new((ptr::null(), 0)) }; }
+thread_local! { static MEMBERS: Cell<(*const Member, Word)> = const { Cell::new((ptr::null(), 0)) }; }
 
 // Optional parallel rows share the canonical tags and lifetime of MEMBERS.
 #[repr(C)]
 pub struct HttpMember {
-    code: usize,
+    code: Word,
     phrase: *const *const Str,
     description: *const *const Str,
 }
@@ -31,14 +32,14 @@ pub unsafe extern "C" fn imre_http_enum_table(rows: *const HttpMember) {
 }
 
 // None is an ordinary enum; Some(0) is HTTPMethod; HTTPStatus stores its tagged int.
-fn http_code(tag: usize) -> Option<usize> {
+fn http_code(tag: Word) -> Option<Word> {
     let rows = HTTP.get();
     if rows.is_null() {
         return None;
     }
     assert!((1..=MEMBERS.get().1).contains(&tag));
     // SAFETY: the registered parallel table has the same index range as MEMBERS.
-    let row = unsafe { &*rows.add(tag - 1) };
+    let row = unsafe { &*rows.add(usize_of(tag - 1)) };
     (!row.description.is_null()).then_some(row.code)
 }
 
@@ -50,7 +51,7 @@ fn http_code(tag: usize) -> Option<usize> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_enum_display_table(
     members: *const Member,
-    length: usize,
+    length: Word,
     plain: *const u8,
 ) {
     MEMBERS.set((members, length));
@@ -58,11 +59,11 @@ pub unsafe extern "C" fn imre_enum_display_table(
 }
 
 /// Format a retained member without losing its nominal identity or representation.
-pub(super) fn write_display(out: &mut impl std::fmt::Write, tag: usize) -> std::fmt::Result {
+pub(super) fn write_display(out: &mut impl std::fmt::Write, tag: Word) -> std::fmt::Result {
     with_member(tag, |[class, name, value]| {
         let plain = PLAIN.get();
         // SAFETY: with_member checked this tag against the registered table length.
-        if unsafe { *plain.add(tag - 1) } != 0 {
+        if unsafe { *plain.add(usize_of(tag - 1)) } != 0 {
             write!(out, "{class}.{name}")
         } else {
             out.write_str(value.as_str())
@@ -70,26 +71,26 @@ pub(super) fn write_display(out: &mut impl std::fmt::Write, tag: usize) -> std::
     })
 }
 
-pub(super) fn class_name(tag: usize) -> String {
+pub(super) fn class_name(tag: Word) -> String {
     with_member(tag, |[class, _, _]| class.to_string())
 }
 
 /// A StrEnum has string indexing and length; an ordinary Enum has neither.
-pub(super) fn string_value(tag: usize) -> Option<crate::StrOwner> {
+pub(super) fn string_value(tag: Word) -> Option<crate::StrOwner> {
     with_member(tag, |[_, _, value]| {
         let plain = PLAIN.get();
         // SAFETY: with_member proved this index and roots the registered enum value.
-        (http_code(tag).unwrap_or(0) == 0 && unsafe { *plain.add(tag - 1) } == 0)
-            .then(|| unsafe { crate::StrOwner::acquire_word(std::ptr::from_ref(value) as usize) })
+        (http_code(tag).unwrap_or(0) == 0 && unsafe { *plain.add(usize_of(tag - 1)) } == 0)
+            .then(|| unsafe { crate::StrOwner::acquire_word(std::ptr::from_ref(value) as Word) })
     })
 }
 
-fn with_member<R>(tag: usize, f: impl FnOnce([&Str; 3]) -> R) -> R {
+fn with_member<R>(tag: Word, f: impl FnOnce([&Str; 3]) -> R) -> R {
     let (members, length) = MEMBERS.get();
     assert!((1..=length).contains(&tag), "invalid string enum tag");
     // SAFETY: the registered table and its three initialized string roots remain
     // alive through this nonreentrant call. The one-based index was checked above.
-    f(unsafe { (*members.add(tag - 1)).map(|root| &**root) })
+    f(unsafe { (*members.add(usize_of(tag - 1))).map(|root| &**root) })
 }
 
 /// Selects the canonical member of an ordinary string-valued Enum by value.
@@ -97,7 +98,7 @@ fn with_member<R>(tag: usize, f: impl FnOnce([&Str; 3]) -> R) -> R {
 /// # Safety
 /// The caller roots the text and supplies a nonempty range in the installed member table.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_enum_lookup(text: *const Str, first: usize, count: usize) -> usize {
+pub unsafe extern "C" fn imre_enum_lookup(text: *const Str, first: Word, count: Word) -> Word {
     // SAFETY: the caller roots the immutable lookup value.
     let text = unsafe { &*text };
     for tag in first..first + count {
@@ -118,7 +119,7 @@ pub unsafe extern "C" fn imre_enum_lookup(text: *const Str, first: usize, count:
 /// Return a class's canonical tag for a Python integer, or zero for a missing dictionary key.
 /// Status codes are immediate Python integers, so a heap integer cannot compare equal.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_enum_find_int(word: usize, first: usize, count: usize) -> usize {
+pub extern "C" fn imre_enum_find_int(word: Word, first: Word, count: Word) -> Word {
     (first..first + count)
         .find(|&tag| http_code(tag) == Some(word))
         .unwrap_or(0)
@@ -129,7 +130,7 @@ pub extern "C" fn imre_enum_find_int(word: usize, first: usize, count: usize) ->
 /// # Safety
 /// The caller roots the canonical integer and supplies the class's member range.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_enum_lookup_int(word: usize, first: usize, count: usize) -> usize {
+pub unsafe extern "C" fn imre_enum_lookup_int(word: Word, first: Word, count: Word) -> Word {
     let tag = imre_enum_find_int(word, first, count);
     if tag != 0 {
         return tag;
@@ -148,19 +149,19 @@ pub unsafe extern "C" fn imre_enum_lookup_int(word: usize, first: usize, count: 
 
 /// Formats an ordinary Enum using its canonical member name.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_enum_string(tag: usize) -> *const Str {
+pub extern "C" fn imre_enum_string(tag: Word) -> *const Str {
     with_member(tag, |[class, name, _]| {
         StrOwner::into_raw(StrOwner::new(Str::new(format!("{class}.{name}"))))
     })
 }
 
-pub(super) fn compare(left: usize, right: usize) -> std::cmp::Ordering {
+pub(super) fn compare(left: Word, right: Word) -> std::cmp::Ordering {
     with_member(left, |a| with_member(right, |b| a[2].cmp(b[2])))
 }
 
 pub(super) fn write_repr(
     output: &mut super::values::ReprWriter<'_>,
-    tag: usize,
+    tag: Word,
 ) -> std::fmt::Result {
     use std::fmt::Write as _;
     with_member(tag, |[class, name, value]| {

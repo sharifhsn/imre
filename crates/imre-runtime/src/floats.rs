@@ -2,6 +2,7 @@
 //! Ordinary float values are unboxed; only present `float | None` values own an
 //! `Rc<f64>`. A nullable pointer preserves every bit pattern without reserving a
 //! NaN payload or conflating signed zero with absence.
+use crate::Word;
 
 mod fromhex;
 pub(crate) use fromhex::parse_hex;
@@ -20,14 +21,14 @@ use crate::objects::exceptions::string_repr;
 
 /// Returns a nullable-word owner. Bare float storage never calls this helper.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_float_box(value: f64) -> usize {
-    Rc::into_raw(Rc::new(value)) as usize
+pub extern "C" fn imre_float_box(value: f64) -> Word {
+    Rc::into_raw(Rc::new(value)) as Word
 }
 
 /// # Safety
 /// `value` is a rooted, present optional-float word.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_float_unbox(value: usize) -> f64 {
+pub unsafe extern "C" fn imre_float_unbox(value: Word) -> f64 {
     // SAFETY: the caller supplies a live allocation of the exact payload type.
     unsafe { *(value as *const f64) }
 }
@@ -35,7 +36,7 @@ pub unsafe extern "C" fn imre_float_unbox(value: usize) -> f64 {
 /// # Safety
 /// `value` is a rooted optional-float word, or zero for None.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_float_box_retain(value: usize) {
+pub unsafe extern "C" fn imre_float_box_retain(value: Word) {
     if value != 0 {
         // SAFETY: the caller roots a present optional-float allocation.
         unsafe { Rc::increment_strong_count(value as *const f64) };
@@ -45,7 +46,7 @@ pub unsafe extern "C" fn imre_float_box_retain(value: usize) {
 /// # Safety
 /// Transfers one optional-float reference, or accepts zero for None.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_float_box_release(value: usize) {
+pub unsafe extern "C" fn imre_float_box_release(value: Word) {
     if value != 0 {
         // SAFETY: the caller transfers the reference being released.
         unsafe { Rc::decrement_strong_count(value as *const f64) };
@@ -67,7 +68,7 @@ pub(crate) use imre_ast::numbers::float_repr as render;
 /// # Safety
 /// `value` is a rooted canonical Int handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_float(value: usize) -> f64 {
+pub unsafe extern "C" fn imre_int_float(value: Word) -> f64 {
     // SAFETY: this helper borrows the caller's rooted Int.
     let value = unsafe { Int::borrow(value) };
     crate::finish(int_to_float(&value), 0.0)
@@ -286,7 +287,7 @@ pub extern "C" fn imre_float_log10(value: f64) -> f64 {
 /// # Safety
 /// `value` is a rooted canonical Int handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_log10(value: usize) -> f64 {
+pub unsafe extern "C" fn imre_int_log10(value: Word) -> f64 {
     // SAFETY: the caller keeps the integer rooted during the call.
     let value = unsafe { Int::borrow(value) };
     finish(int_logarithm(&value, f64::log10), 0.0)
@@ -370,7 +371,7 @@ pub extern "C" fn imre_float_cos(value: f64) -> f64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_float_int(value: f64) -> usize {
+pub extern "C" fn imre_float_int(value: f64) -> Word {
     finish(float_to_integer(value).map(|n| Int::new(n).into_raw()), 1)
 }
 
@@ -614,7 +615,7 @@ pub(crate) fn compare(integer: &Int, float: f64) -> i32 {
 /// # Safety
 /// `integer` is a rooted canonical Int handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_float_compare(integer: usize, float: f64) -> i32 {
+pub unsafe extern "C" fn imre_int_float_compare(integer: Word, float: f64) -> i32 {
     // SAFETY: the caller roots the canonical Int for this nonreentrant operation.
     let integer = unsafe { Int::borrow(integer) };
     compare(&integer, float)
@@ -707,7 +708,7 @@ pub(super) fn ratio(left: &Int, right: &Int) -> Result<f64> {
 /// # Safety
 /// Both arguments are rooted canonical Int handles.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_true_divide(left: usize, right: usize) -> f64 {
+pub unsafe extern "C" fn imre_int_true_divide(left: Word, right: Word) -> f64 {
     // SAFETY: both handles remain rooted throughout this operation.
     let (left, right) = unsafe { (Int::borrow(left), Int::borrow(right)) };
     finish(ratio(&left, &right), 0.0)
@@ -843,7 +844,7 @@ mod tests {
         ] {
             let value = Rc::new(f64::from_bits(bits));
             let weak = Rc::downgrade(&value);
-            let word = Rc::into_raw(value) as usize;
+            let word = Rc::into_raw(value) as Word;
             // SAFETY: these exact rooted handles transfer one reference per release.
             unsafe {
                 imre_float_box_retain(word);

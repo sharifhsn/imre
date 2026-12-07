@@ -1,5 +1,6 @@
 //! A timeout suspends pipe multiplexing, not the child. Retain the input cursor,
 //! raw output chunks, and observed EOF across calls, including in text mode.
+use crate::Word;
 
 use super::*;
 
@@ -46,8 +47,8 @@ unsafe fn input_bytes<'a>(input: *const (), text: bool) -> &'a [u8] {
 pub unsafe extern "C" fn imre_run_config(
     config: *const LaunchConfig,
     deadline_kind: u32,
-    deadline: usize,
-    input: usize,
+    deadline: Word,
+    input: Word,
     validation: u32,
     errors: u32,
     check: bool,
@@ -360,9 +361,9 @@ pub unsafe extern "C" fn imre_popen_communicate(
     input: *const (),
     text: bool,
     deadline_kind: u32,
-    deadline: usize,
+    deadline: Word,
     descriptor: *const RecordDescriptor,
-) -> *mut usize {
+) -> *mut Word {
     // SAFETY: all storage types follow the call site's sealed Popen signature.
     unsafe {
         let timeout = Deadline::from_word(deadline_kind, deadline);

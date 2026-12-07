@@ -1,4 +1,5 @@
 //! Process text streams and their native encoding and buffering.
+use crate::Word;
 pub(crate) const MAXSIZE: usize = isize::MAX as usize;
 pub(crate) const STDLIB_MODULE_NAMES: &str = include_str!("../native/stdlib-module-names.txt");
 
@@ -347,7 +348,7 @@ pub(super) fn write_escaped_stdout(text: &str) -> super::Result<()> {
 
 /// Return the largest signed index for the executable target.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_sys_maxsize() -> usize {
+pub extern "C" fn imre_sys_maxsize() -> Word {
     Int::from_usize(MAXSIZE).into_raw()
 }
 
@@ -427,7 +428,7 @@ pub extern "C" fn imre_os_name() -> *const Str {
 /// # Safety
 /// The caller roots the UTF-8 string throughout the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_sys_stream_write(stderr: u32, source: *const Str) -> usize {
+pub unsafe extern "C" fn imre_sys_stream_write(stderr: u32, source: *const Str) -> Word {
     // SAFETY: the caller roots the string until the stream write finishes.
     let text = unsafe { &*source };
     let result = if stderr != 0 {
@@ -435,7 +436,7 @@ pub unsafe extern "C" fn imre_sys_stream_write(stderr: u32, source: *const Str) 
     } else {
         write_stdout_with(text, false, || {
             // SAFETY: the caller roots this exact string throughout the write.
-            Ok(unsafe { StrOwner::acquire_word(source as usize) })
+            Ok(unsafe { StrOwner::acquire_word(source as Word) })
         })
     };
     match result {

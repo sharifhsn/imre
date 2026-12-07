@@ -1,6 +1,7 @@
 //! Generated record operations recurse through the existing concrete word kinds.
 //! Structural traversal uses explicit cursors. Exception repr may call Python;
 //! it roots outstanding cursors before releasing control to the callback.
+use crate::Word;
 
 use crate::StrOwner;
 use std::cmp::Ordering;
@@ -24,7 +25,7 @@ const MODULE_SPEC: u32 = 2;
 /// # Safety
 /// Both pointers root initialized tuples of the same exact ordered type.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_tuple_compare(left: *const usize, right: *const usize) -> i32 {
+pub unsafe extern "C" fn imre_tuple_compare(left: *const Word, right: *const Word) -> i32 {
     // SAFETY: the caller proves the identical static ordered tuple shape.
     unsafe { tuple_order(left, right) }.map_or_else(
         || super::exceptions::Error::allocation().returning(0),
@@ -34,7 +35,7 @@ pub unsafe extern "C" fn imre_tuple_compare(left: *const usize, right: *const us
 
 /// # Safety
 /// Both rooted tuples share a descriptor containing only ordered scalar/tuple fields.
-pub(super) unsafe fn tuple_order(left: *const usize, right: *const usize) -> Option<Ordering> {
+pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Option<Ordering> {
     if left == right {
         return Some(Ordering::Equal);
     }
@@ -44,7 +45,8 @@ pub(super) unsafe fn tuple_order(left: *const usize, right: *const usize) -> Opt
         let (left_tuple, right_tuple, position) = current;
         // SAFETY: the exact tuple type supplies this live immutable descriptor.
         let layout = unsafe { descriptor(left_tuple) };
-        for index in position..layout.length {
+        let length = layout.len();
+        for index in position..length {
             // SAFETY: both roots own corresponding tuples with the same layout.
             let order = unsafe {
                 let kind = WordKind::new(*layout.kinds.add(index));
@@ -54,17 +56,17 @@ pub(super) unsafe fn tuple_order(left: *const usize, right: *const usize) -> Opt
                     0 => Ordering::Equal,
                     1 => left.cmp(&right),
                     10 => super::string_enums::compare(left, right),
-                    2 if left & right & 1 != 0 => (left as isize).cmp(&(right as isize)),
+                    2 if left & right & 1 != 0 => (left as i64).cmp(&(right as i64)),
                     2 => crate::imre_int_compare(left, right).cmp(&0),
                     3 => (&*(left as *const Str)).cmp(&*(right as *const Str)),
                     6 if left == right => Ordering::Equal,
                     6 => {
                         // Resume the siblings only if this child compares equal.
-                        if index + 1 < layout.length {
+                        if index + 1 < length {
                             pending.try_reserve(1).ok()?;
                             pending.push((left_tuple, right_tuple, index + 1));
                         }
-                        current = (left as *const usize, right as *const usize, 0);
+                        current = (left as *const Word, right as *const Word, 0);
                         continue 'tuples;
                     }
                     8 => (&*(left as *const Bytes)).cmp(&*(right as *const Bytes)),
@@ -90,23 +92,23 @@ pub(super) unsafe fn tuple_order(left: *const usize, right: *const usize) -> Opt
 /// Both arguments are rooted, fully initialized records with immutable live
 /// descriptors. No mutation or user callback may overlap this operation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_record_equal(left: *const usize, right: *const usize) -> u32 {
+pub unsafe extern "C" fn imre_record_equal(left: *const Word, right: *const Word) -> u32 {
     // SAFETY: the ABI promises both checked record roots for the entire traversal.
-    u32::from(unsafe { equal(left as usize, right as usize, WordKind::new(6)) })
+    u32::from(unsafe { equal(left as Word, right as Word, WordKind::new(6)) })
 }
 
 pub(super) enum Comparison {
     Error(Error),
     Done(bool),
     Child {
-        left: usize,
-        right: usize,
+        left: Word,
+        right: Word,
         kind: WordKind,
         resume: Option<usize>,
     },
 }
 
-unsafe fn record_field(left: *const usize, right: *const usize, position: usize) -> Comparison {
+unsafe fn record_field(left: *const Word, right: *const Word, position: usize) -> Comparison {
     if left == right {
         return Comparison::Done(true);
     }
@@ -135,7 +137,8 @@ unsafe fn record_field(left: *const usize, right: *const usize, position: usize)
     if semantics.kind != TUPLE && semantics.flags & GENERATED_EQ == 0 {
         return Comparison::Done(false);
     }
-    for index in position..left_layout.length {
+    let length = left_layout.len();
+    for index in position..length {
         // SAFETY: the descriptor covers every initialized payload word. Tuples
         // compare all fields; classes have one immutable flag per declared field.
         unsafe {
@@ -166,7 +169,7 @@ unsafe fn record_field(left: *const usize, right: *const usize, position: usize)
                 left: left_word,
                 right: right_word,
                 kind,
-                resume: (index + 1 < left_layout.length).then_some(index + 1),
+                resume: (index + 1 < length).then_some(index + 1),
             };
         }
     }
@@ -176,7 +179,7 @@ unsafe fn record_field(left: *const usize, right: *const usize, position: usize)
 /// Canonical integers never box a value in the small-integer range. Mixed
 /// representations are therefore unequal, and equality needs no temporary
 /// BigInt conversion or call through the cold ordering-comparison path.
-unsafe fn integer_equal(left: usize, right: usize) -> bool {
+unsafe fn integer_equal(left: Word, right: Word) -> bool {
     if left & 1 != right & 1 {
         return false;
     }
@@ -195,14 +198,14 @@ unsafe fn integer_equal(left: usize, right: usize) -> bool {
 /// # Safety
 /// Each word is rooted and uses `kind`. All descendant ownership graphs are
 /// acyclic and remain immutable throughout this nonreentrant traversal.
-pub(super) unsafe fn equal(left: usize, right: usize, kind: WordKind) -> bool {
+pub(super) unsafe fn equal(left: Word, right: Word, kind: WordKind) -> bool {
     // SAFETY: both words remain rooted under the shared descriptor.
     unsafe { try_equal(left, right, kind) }.unwrap_or_else(|error| error.returning(false))
 }
 
 /// # Safety
 /// The words must remain rooted and match the same concrete or nullable kind.
-pub(super) unsafe fn try_equal(left: usize, right: usize, kind: WordKind) -> Result<bool, Error> {
+pub(super) unsafe fn try_equal(left: Word, right: Word, kind: WordKind) -> Result<bool, Error> {
     let mut pending = Vec::new();
     let mut current = (left, right, kind, 0);
     loop {
@@ -216,7 +219,7 @@ pub(super) unsafe fn try_equal(left: usize, right: usize, kind: WordKind) -> Res
             unsafe {
                 match raw & !NULLABLE {
                     5 => object_element(left as *const Object, right as *const Object, position),
-                    6 => record_field(left as *const usize, right as *const usize, position),
+                    6 => record_field(left as *const Word, right as *const Word, position),
                     13 => {
                         let (a, left) = super::annotations::member(left);
                         let (b, right) = super::annotations::member(right);
@@ -241,7 +244,7 @@ pub(super) unsafe fn try_equal(left: usize, right: usize, kind: WordKind) -> Res
                                 _ => None,
                             };
                             Comparison::Done(numbers.is_some_and(|(flag, integer)| {
-                                Int::borrow(integer).big().to_usize() == Some(flag)
+                                Int::borrow(integer).big().to_u64() == Some(flag as u64)
                             }))
                         } else {
                             Comparison::Child {
@@ -281,7 +284,7 @@ pub(super) unsafe fn try_equal(left: usize, right: usize, kind: WordKind) -> Res
 
 /// # Safety
 /// The words are present, rooted values of this concrete scalar or integer-list kind.
-unsafe fn scalar_equal(left: usize, right: usize, kind: WordKind) -> bool {
+unsafe fn scalar_equal(left: Word, right: Word, kind: WordKind) -> bool {
     let raw = kind.raw();
     if raw & NULLABLE != 0 && (left == 0 || right == 0) {
         return left == right;
@@ -324,7 +327,7 @@ unsafe fn scalar_equal(left: usize, right: usize, kind: WordKind) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_sequence_equal(left: *const Object, right: *const Object) -> u32 {
     // SAFETY: the compiler verified both sequence layouts before calling.
-    u32::from(unsafe { equal(left as usize, right as usize, WordKind::new(5)) })
+    u32::from(unsafe { equal(left as Word, right as Word, WordKind::new(5)) })
 }
 
 unsafe fn object_element(left: *const Object, right: *const Object, position: usize) -> Comparison {
@@ -469,7 +472,7 @@ impl ReprTarget for ReprWriter<'_> {
 /// # Safety
 /// The caller roots the initialized value with its exact storage kind throughout the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_value_repr(word: usize, kind: u32) -> *const Str {
+pub unsafe extern "C" fn imre_value_repr(word: Word, kind: u32) -> *const Str {
     // SAFETY: the checked caller supplies the rooted value and its representation.
     unsafe { super::boxed_values::checked_text(WordKind::new(kind), word, true) }
 }
@@ -478,7 +481,7 @@ pub unsafe extern "C" fn imre_value_repr(word: usize, kind: u32) -> *const Str {
 /// The caller roots the value. The walker roots pending cursors before calling Python.
 pub(super) unsafe fn try_write_repr(
     output: &mut ReprWriter<'_>,
-    word: usize,
+    word: Word,
     kind: WordKind,
 ) -> std::fmt::Result {
     // SAFETY: the caller supplies a rooted value with its concrete kind.
@@ -489,7 +492,7 @@ pub(super) unsafe fn try_write_repr(
 /// The caller roots the input throughout formatting.
 pub(super) unsafe fn try_write_unchecked_repr(
     output: &mut ReprWriter<'_>,
-    word: usize,
+    word: Word,
     kind: WordKind,
 ) -> std::fmt::Result {
     // SAFETY: the caller roots the value under its concrete kind.
@@ -502,7 +505,7 @@ pub(super) unsafe fn try_write_unchecked_repr(
 /// The caller roots the word and releases all mutable storage borrows before entry.
 pub(super) unsafe fn try_write_argument_repr(
     output: &mut ReprWriter<'_>,
-    word: usize,
+    word: Word,
     kind: WordKind,
 ) -> std::fmt::Result {
     // SAFETY: the caller keeps the value alive across its repr callback.
@@ -511,7 +514,7 @@ pub(super) unsafe fn try_write_argument_repr(
 
 type ReprStack = smallvec::SmallVec<[ReprTask; 4]>;
 thread_local! {
-    static ACTIVE_CONTAINERS: std::cell::RefCell<smallvec::SmallVec<[(usize, u32); 8]>> =
+    static ACTIVE_CONTAINERS: std::cell::RefCell<smallvec::SmallVec<[(Word, u32); 8]>> =
         std::cell::RefCell::default();
 }
 
@@ -525,7 +528,7 @@ impl ReprGuard {
     /// The cursor owns a reference across nested repr callbacks. Dropping the
     /// pending cursor also removes the recursion marker on any formatting error.
     unsafe fn enter(
-        word: usize,
+        word: Word,
         kind: WordKind,
         pending: &mut ReprStack,
     ) -> Result<bool, std::fmt::Error> {
@@ -561,7 +564,7 @@ impl Drop for ReprGuard {
 
 unsafe fn write_repr_with(
     output: &mut ReprWriter<'_>,
-    word: usize,
+    word: Word,
     kind: WordKind,
     mut check_digits: bool,
     argument: bool,
@@ -585,7 +588,7 @@ unsafe fn write_repr_with(
                 ReprTask::Word(word, kind) => match kind.raw() & !NULLABLE {
                     5 if word != 0 => Some(ReprTask::Object(word as *const Object, 0)),
                     6 if word != 0 => {
-                        let payload = word as *const usize;
+                        let payload = word as *const Word;
                         if argument && let Some(method) = descriptor(payload).repr_method() {
                             Some(ReprTask::Display(kind.acquire(word), Some(method)))
                         } else {
@@ -641,7 +644,7 @@ unsafe fn write_repr_with(
                             Ok(None)
                         }
                         Storage::Exception(_) => Ok(Some(ReprTask::Display(
-                            WordKind::new(5).acquire(owner as usize),
+                            WordKind::new(5).acquire(owner as Word),
                             None,
                         ))),
                         Storage::SourceModule { name, filename } => {
@@ -939,16 +942,16 @@ enum ReprTask {
     DequeMembers(super::deque::Deque, usize),
     Context(super::contextvars::ReprView),
     ContextEnd(super::contextvars::ReprEnd, bool),
-    Word(usize, WordKind),
+    Word(Word, WordKind),
     Object(*const Object, usize),
     Display(OwnedWord, Option<super::records::TextMethod>),
-    Record(*const usize, usize, usize),
+    Record(*const Word, usize, usize),
     KeySeparator,
 }
 
 impl ReprTask {
     /// On first entry, container repr guards outlive all their child cursors.
-    unsafe fn recursive_container(&self) -> Option<(usize, WordKind, &'static str)> {
+    unsafe fn recursive_container(&self) -> Option<(Word, WordKind, &'static str)> {
         match *self {
             Self::Object(owner, 0) => {
                 // SAFETY: the task roots this exact object for the storage inspection.
@@ -965,7 +968,7 @@ impl ReprTask {
                         _ => None,
                     })
                 }?;
-                Some((owner as usize, WordKind::new(5), marker))
+                Some((owner as Word, WordKind::new(5), marker))
             }
             Self::Record(payload, 0, _) => {
                 // SAFETY: the record task carries the compiler's exact rooted descriptor.
@@ -977,19 +980,19 @@ impl ReprTask {
                 } else {
                     return None;
                 };
-                Some((payload as usize, WordKind::new(6), marker))
+                Some((payload as Word, WordKind::new(6), marker))
             }
             _ => None,
         }
     }
 
-    fn root(&self) -> Option<(usize, WordKind)> {
+    fn root(&self) -> Option<(Word, WordKind)> {
         match *self {
             Self::ContextEnd(_, _) | Self::WrapList(..) => None,
-            Self::Context(ref view) => view.owner().map(|owner| (owner as usize, WordKind::new(5))),
+            Self::Context(ref view) => view.owner().map(|owner| (owner as Word, WordKind::new(5))),
             Self::Word(word, kind) => Some((word, kind)),
-            Self::Object(owner, _) => Some((owner as usize, WordKind::new(5))),
-            Self::Record(record, _, _) => Some((record as usize, WordKind::new(6))),
+            Self::Object(owner, _) => Some((owner as Word, WordKind::new(5))),
+            Self::Record(record, _, _) => Some((record as Word, WordKind::new(6))),
             Self::Display(..) | Self::Leave(_) | Self::KeySeparator | Self::DequeMembers(..) => {
                 None
             }
@@ -999,8 +1002,8 @@ impl ReprTask {
 
 pub(super) struct ReprEntry {
     pub next: usize,
-    pub key: (usize, WordKind),
-    pub value: Option<(usize, WordKind)>,
+    pub key: (Word, WordKind),
+    pub value: Option<(Word, WordKind)>,
 }
 
 fn format_entry(
@@ -1024,7 +1027,7 @@ fn format_entry(
 
 /// # Safety
 /// The caller roots the exact integer during formatting.
-pub(super) unsafe fn write_int_repr(output: &mut impl Write, word: usize) -> std::fmt::Result {
+pub(super) unsafe fn write_int_repr(output: &mut impl Write, word: Word) -> std::fmt::Result {
     // SAFETY: the caller roots the integer for this borrow.
     let value = unsafe { Int::borrow(word) };
     write_integer(output, &value, true)
@@ -1051,7 +1054,7 @@ fn write_integer(output: &mut impl Write, value: &Int, check_digits: bool) -> st
 /// The rooted word has its declared scalar, integer-list, or nullable representation.
 unsafe fn write_scalar(
     output: &mut ReprWriter<'_>,
-    word: usize,
+    word: Word,
     kind: WordKind,
     check_digits: bool,
 ) -> std::fmt::Result {
@@ -1108,7 +1111,8 @@ unsafe fn write_scalar(
 }
 
 /// The compiler emits these bytes from already validated source identifiers.
-unsafe fn text<'a>(pointer: *const u8, length: usize) -> &'a str {
+unsafe fn text<'a>(pointer: *const u8, length: Word) -> &'a str {
+    let length = crate::usize_of(length);
     // SAFETY: metadata owns this immutable, valid UTF-8 slice for the process.
     unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(pointer, length)) }
 }
@@ -1118,7 +1122,7 @@ unsafe fn text<'a>(pointer: *const u8, length: usize) -> &'a str {
 /// # Safety
 /// The payload must remain rooted and have public source-class metadata.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_record_default_repr(payload: *const usize) -> *const Str {
+pub unsafe extern "C" fn imre_record_default_repr(payload: *const Word) -> *const Str {
     // SAFETY: source instances have an immutable concrete layout and qualified name.
     let semantics = unsafe { descriptor(payload).semantics.as_ref() }
         .unwrap_or_else(|| fail("SystemError", "internal records have no representation"));
@@ -1141,7 +1145,7 @@ pub unsafe extern "C" fn imre_record_default_repr(payload: *const usize) -> *con
 pub unsafe extern "C" fn imre_object_base_repr(
     receiver: *const std::ffi::c_void,
     name: *const u8,
-    length: usize,
+    length: Word,
 ) -> *const Str {
     // SAFETY: the compiler or record descriptor supplies this immutable class name.
     let name = unsafe { text(name, length) };
@@ -1155,7 +1159,7 @@ pub unsafe extern "C" fn imre_object_base_repr(
 
 unsafe fn fields_repr(
     output: &mut ReprWriter<'_>,
-    payload: *const usize,
+    payload: *const Word,
     layout: &super::records::RecordDescriptor,
     position: usize,
     mut written: usize,
@@ -1183,7 +1187,7 @@ unsafe fn fields_repr(
             }
             output.write_char('(')?;
         }
-        for index in position..layout.length {
+        for index in position..layout.len() {
             let field = if plain_tuple {
                 None
             } else {
@@ -1271,7 +1275,7 @@ mod tests {
                 root.write(one);
                 for _ in 0..20_000 {
                     let parent = imre_record_new(&pair_layout);
-                    parent.cast::<*mut usize>().write(*root);
+                    parent.cast::<*mut Word>().write(*root);
                     parent.add(1).write(one);
                     *root = parent;
                 }
@@ -1299,7 +1303,7 @@ mod tests {
             for chain in [&mut left, &mut right] {
                 for _ in 0..20_000 {
                     let parent = imre_seq_new(5);
-                    imre_seq_append(parent, *chain.last().unwrap() as usize, 5);
+                    imre_seq_append(parent, *chain.last().unwrap() as _, 5);
                     chain.push(parent);
                 }
             }
@@ -1347,7 +1351,7 @@ mod tests {
             right.cast::<f64>().write(f64::NAN);
             assert_eq!(imre_record_equal(left, left), 1);
             assert_eq!(imre_record_equal(left, right), 0);
-            let rendered = StrOwner::from_raw(imre_value_repr(left as usize, 6));
+            let rendered = StrOwner::from_raw(imre_value_repr(left as Word, 6));
             assert_eq!(rendered.as_str(), "Reading(value=nan)");
             left.cast::<f64>().write(-0.0);
             right.cast::<f64>().write(0.0);
@@ -1366,13 +1370,13 @@ mod tests {
         unsafe {
             for _ in 0..20_000 {
                 let parent = imre_seq_new(5);
-                imre_seq_append(parent, *chain.last().unwrap() as usize, 5);
+                imre_seq_append(parent, *chain.last().unwrap() as Word, 5);
                 chain.push(parent);
             }
             let mut output = String::new();
             try_write_repr(
                 &mut ReprWriter(&mut output),
-                *chain.last().unwrap() as usize,
+                *chain.last().unwrap() as Word,
                 WordKind::new(5),
             )
             .unwrap();

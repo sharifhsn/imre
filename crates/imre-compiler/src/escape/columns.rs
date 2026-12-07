@@ -10,7 +10,8 @@
 //! Accepted occurrences of a member `s` (anything else rejects the family):
 //! - `s = []` (an empty list display), `s = t`, `move s <- t`, and
 //!   `s = scope{ ...; => t }` with `t` in the family;
-//! - `len(s)`;
+//! - `len(s)`, and `bool(s)` when some field is not an int;
+//! - `s[i][j]` (a field read of a list read; reads column `j` directly);
 //! - `s.append((e_0, ..., e_k))` as a statement, with a tuple display argument;
 //! - `t = s[i]` (`ListGet` or `SequenceGetInBounds`) where `i` is a local or an
 //!   integer literal, so it can be re-read without side effects;
@@ -82,6 +83,8 @@ struct Analysis<'a> {
     member: &'a [bool],
     parent: &'a mut Vec<usize>,
     reject: Vec<usize>,
+    /// Members whose truth value is read.
+    truth: Vec<usize>,
 }
 
 impl Analysis<'_> {
@@ -105,6 +108,19 @@ impl Analysis<'_> {
             }
             ExprKind::Builtin(Builtin::Len, args)
                 if args.len() == 1 && local(&args[0]).is_some_and(|s| self.member[s]) => {}
+            ExprKind::Builtin(Builtin::Bool, args)
+                if args.len() == 1 && local(&args[0]).is_some_and(|s| self.member[s]) =>
+            {
+                self.truth.push(local(&args[0]).unwrap());
+            }
+            ExprKind::Field(receiver, _)
+                if let ExprKind::Builtin(builtin, args) = &receiver.kind
+                    && is_get(builtin)
+                    && args.len() == 2
+                    && local(&args[0]).is_some_and(|s| self.member[s]) =>
+            {
+                self.expression(&args[1]);
+            }
             _ => children(expression, |child| self.expression(child)),
         }
     }
@@ -302,9 +318,10 @@ fn function(
         member: &member,
         parent: &mut parent,
         reject: Vec::new(),
+        truth: Vec::new(),
     };
     analysis.block(&function.body);
-    let Analysis { reject, .. } = analysis;
+    let Analysis { reject, truth, .. } = analysis;
     let mut families: HashMap<usize, Family> = HashMap::new();
     for slot in (0..n).filter(|&s| member[s]) {
         let root = find(&mut parent, slot);
@@ -318,6 +335,12 @@ fn function(
     for slot in reject {
         let root = find(&mut parent, slot);
         families.get_mut(&root).unwrap().ok = false;
+    }
+    // Truth tests read a generic (non-int) column; see `truth_column`.
+    for slot in truth {
+        let root = find(&mut parent, slot);
+        let family = families.get_mut(&root).unwrap();
+        family.ok &= family.fields.iter().any(|&field| field != Type::Int);
     }
     // Reads must feed scalarizable tuple locals of the same layout.
     {
@@ -508,6 +531,14 @@ fn rewrite_block(
     *body = output;
 }
 
+/// Truth tests take a generic list operand: the first non-int column.
+fn truth_column(cols: &[usize], elements_of: &HashMap<usize, Type>) -> usize {
+    *cols
+        .iter()
+        .find(|c| elements_of[c] != Type::Int)
+        .expect("checked: family has a non-int field")
+}
+
 /// The in-bounds read contract covers generic lists only; an int column
 /// (`ListInt`) uses the checked read, which cannot fail at an index that was
 /// already in bounds for column 0 (all columns have equal length).
@@ -535,6 +566,34 @@ fn rewrite_expression(
         {
             let c = columns[local(&args[0]).unwrap()].as_ref().unwrap()[0];
             args[0] = Expr::local(c, locals[c]);
+        }
+        ExprKind::Builtin(Builtin::Bool, args)
+            if args.len() == 1 && local(&args[0]).is_some_and(|s| columns[s].is_some()) =>
+        {
+            let cols = columns[local(&args[0]).unwrap()].as_ref().unwrap();
+            let c = truth_column(cols, elements_of);
+            args[0] = Expr::local(c, locals[c]);
+        }
+        // `s[i][j]` reads column j directly; `i` is evaluated once, as before,
+        // and the read fails exactly when the original read would (equal lengths).
+        ExprKind::Field(receiver, field)
+            if let ExprKind::Builtin(builtin, args) = &receiver.kind
+                && is_get(builtin)
+                && args.len() == 2
+                && local(&args[0]).is_some_and(|s| columns[s].is_some()) =>
+        {
+            let c = columns[local(&args[0]).unwrap()].as_ref().unwrap()[*field];
+            let ExprKind::Builtin(builtin, args) = std::mem::replace(&mut receiver.kind, ExprKind::None)
+            else {
+                unreachable!()
+            };
+            let [_, mut index] = <[Expr; 2]>::try_from(args).ok().unwrap();
+            rewrite_expression(&mut index, locals, columns, elements_of);
+            let column_ty = locals[c];
+            expression.kind = ExprKind::Builtin(
+                column_get(&builtin, column_ty),
+                vec![Expr::local(c, column_ty), index],
+            );
         }
         _ => children_mut(expression, |child| {
             rewrite_expression(child, locals, columns, elements_of)

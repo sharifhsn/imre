@@ -3115,17 +3115,50 @@ impl SourceModule {
     /// Whether reading `name` in module code runs no code of this module. Such code could
     /// read a name that a later statement binds, which Python would report as unbound.
     fn closed_binding(&self, id: ModuleId, name: &str, depth: usize) -> bool {
+        self.closed_binding_in(id, name, depth, &std::cell::RefCell::new(Vec::new()))
+    }
+
+    /// `visiting` holds the definitions being checked. A definition that reaches itself
+    /// again (a method naming its class) adds no name beyond those already checked.
+    fn closed_binding_in(
+        &self,
+        id: ModuleId,
+        name: &str,
+        depth: usize,
+        visiting: &std::cell::RefCell<Vec<String>>,
+    ) -> bool {
         match self.bindings.get(name) {
             Some(Binding::Definition(first)) if first.module == id
-                && let ast::Stmt::FunctionDef(function) = &self.parsed.syntax().body[first.statement] =>
+                && matches!(
+                    &self.parsed.syntax().body[first.statement],
+                    ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)
+                ) =>
             {
-                // A plain function runs only its body, which must itself read only
-                // names that are already bound.
-                depth != 0
-                    && function.name.as_str() == name
-                    && !function.is_async
-                    && function.decorator_list.is_empty()
-                    && closed_function(function, |name| self.closed_binding(id, name, depth - 1))
+                if visiting.borrow().iter().any(|seen| seen == name) {
+                    return true;
+                }
+                if depth == 0 {
+                    return false;
+                }
+                visiting.borrow_mut().push(name.to_owned());
+                let bound = |name: &str| self.closed_binding_in(id, name, depth - 1, visiting);
+                let closed = match &self.parsed.syntax().body[first.statement] {
+                    // A plain function runs only its body, which must itself read only
+                    // names that are already bound.
+                    ast::Stmt::FunctionDef(function) => {
+                        function.name.as_str() == name
+                            && !function.is_async
+                            && function.decorator_list.is_empty()
+                            && closed_function(function, bound)
+                    }
+                    // Calling a class runs its methods; its body already ran.
+                    ast::Stmt::ClassDef(class) => {
+                        class.name.as_str() == name && closed_class(class, &bound)
+                    }
+                    _ => false,
+                };
+                visiting.borrow_mut().pop();
+                closed
             }
             Some(Binding::Value(first) | Binding::Definition(first)) if first.module == id => {
                 let statement = &self.parsed.syntax().body[first.statement];
@@ -3134,7 +3167,9 @@ impl SourceModule {
                     && value_name(statement) == Some(name)
                     && module_value(statement).is_some_and(|value| {
                         literal_export(value)
-                            || closed_value(value, |name| self.closed_binding(id, name, depth - 1))
+                            || closed_value(value, |name| {
+                                self.closed_binding_in(id, name, depth - 1, visiting)
+                            })
                     })
             }
             Some(
@@ -3150,6 +3185,128 @@ impl SourceModule {
                 false,
             ),
         }
+    }
+
+    /// Whether a module statement that runs before a later import reads only names
+    /// already bound: earlier module bindings, builtins, and `earlier`, the names the
+    /// preceding statements of the same segment bind. It records the names it binds.
+    /// A `try` or `if` qualifies when each of its parts does.
+    fn closed_statement(
+        &self,
+        id: ModuleId,
+        statement: &ast::Stmt,
+        earlier: &mut HashSet<String>,
+    ) -> bool {
+        let closed = {
+            let bound = |name: &str| {
+                earlier.contains(name) || self.closed_binding(id, name, CLOSED_DEPTH)
+            };
+            match statement {
+                ast::Stmt::Pass(_) => true,
+                ast::Stmt::Expr(expression) => closed_value(&expression.value, bound),
+                ast::Stmt::Assign(assign) => {
+                    assign.targets.iter().all(ast::Expr::is_name_expr)
+                        && self.rebound_target(id, statement).is_none()
+                        && closed_value(&assign.value, bound)
+                }
+                ast::Stmt::AnnAssign(assign) => {
+                    assign.target.is_name_expr()
+                        && self.rebound_target(id, statement).is_none()
+                        && closed_value(&assign.annotation, &bound)
+                        && assign.value.as_deref().is_some_and(|value| closed_value(value, &bound))
+                }
+                ast::Stmt::If(guard) => {
+                    closed_value(&guard.test, &bound)
+                        && guard.elif_else_clauses.iter().all(|clause| {
+                            clause.test.as_ref().is_none_or(|test| closed_value(test, &bound))
+                        })
+                }
+                ast::Stmt::Try(guard) => {
+                    !guard.is_star
+                        && guard.handlers.iter().all(|handler| {
+                            let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                            handler.type_.as_deref().is_none_or(|kind| closed_value(kind, &bound))
+                        })
+                }
+                _ => false,
+            }
+        };
+        if !closed {
+            return false;
+        }
+        let suite = |body: &[ast::Stmt], names: &mut HashSet<String>| {
+            body.iter().all(|statement| self.closed_statement(id, statement, names))
+        };
+        match statement {
+            ast::Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    if let ast::Expr::Name(name) = target {
+                        earlier.insert(name.id.to_string());
+                    }
+                }
+            }
+            ast::Stmt::AnnAssign(assign) => {
+                if let ast::Expr::Name(name) = &*assign.target {
+                    earlier.insert(name.id.to_string());
+                }
+            }
+            // Each clause sees the names bound before the statement. Afterwards only the
+            // names every path binds are bound.
+            ast::Stmt::If(guard) => {
+                let mut bound_here: Option<HashSet<String>> = None;
+                for body in std::iter::once(&guard.body)
+                    .chain(guard.elif_else_clauses.iter().map(|clause| &clause.body))
+                {
+                    let mut names = earlier.clone();
+                    if !suite(body, &mut names) {
+                        return false;
+                    }
+                    bound_here = Some(match bound_here {
+                        Some(previous) => &previous & &names,
+                        None => names,
+                    });
+                }
+                let exhaustive = guard
+                    .elif_else_clauses
+                    .last()
+                    .is_some_and(|clause| clause.test.is_none());
+                if exhaustive && let Some(names) = bound_here {
+                    *earlier = names;
+                }
+            }
+            ast::Stmt::Try(guard) => {
+                // A handler can start after any statement of the body, so it sees
+                // only the names bound before the `try`.
+                let mut body = earlier.clone();
+                if !suite(&guard.body, &mut body) || !suite(&guard.orelse, &mut body) {
+                    return false;
+                }
+                let mut bound_here = body;
+                for handler in &guard.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    let mut names = earlier.clone();
+                    if let Some(name) = &handler.name {
+                        names.insert(name.to_string());
+                    }
+                    if !suite(&handler.body, &mut names) {
+                        return false;
+                    }
+                    // `except ... as name` unbinds the name when the handler ends.
+                    if let Some(name) = &handler.name {
+                        names.remove(name.as_str());
+                    }
+                    bound_here = &bound_here & &names;
+                }
+                let mut finally = earlier.clone();
+                if !suite(&guard.finalbody, &mut finally) {
+                    return false;
+                }
+                bound_here.extend(finally);
+                *earlier = bound_here;
+            }
+            _ => {}
+        }
+        true
     }
 
     pub(crate) fn rebound_target(
@@ -5814,29 +5971,43 @@ impl<'a> Loader<'a> {
                                     && module_value(stmt).is_some_and(literal_export))
                         });
                         let nested_source = module.name.contains('.') && !module.bundled;
-                        // A value that reads only earlier module bindings and builtins cannot
-                        // observe a name the import binds. Running it first is its source order.
-                        let closed = |stmt: &ast::Stmt| {
-                            value_name(stmt).is_some()
-                                && module.rebound_target(id, stmt).is_none()
-                                && module_value(stmt).is_some_and(|value| {
-                                    literal_export(value)
-                                        || closed_value(value, |name| {
-                                            module.closed_binding(id, name, CLOSED_DEPTH)
-                                        })
-                                })
+                        // The segment's statements in source order.
+                        let mut segment_statements: Vec<usize> = module
+                            .executable
+                            .iter()
+                            .rev()
+                            .take_while(|&&at| at >= segment)
+                            .copied()
+                            .collect();
+                        segment_statements.reverse();
+                        // A statement that reads only earlier module bindings, builtins and
+                        // names the segment bound before it cannot observe a name the import
+                        // binds, and runs no code that could. Running it first is its source
+                        // order; the import then runs the dependency's body at its own place.
+                        let all_closed = |accepted: &dyn Fn(&ast::Stmt) -> bool| {
+                            let mut earlier = HashSet::new();
+                            segment_statements.iter().all(|&at| {
+                                let stmt = &parsed.syntax().body[at];
+                                if accepted(stmt) {
+                                    if let Some(name) = value_name(stmt) {
+                                        earlier.insert(name.to_owned());
+                                    }
+                                    return true;
+                                }
+                                crate::NATIVE_ONLY
+                                    && self.partial_source(id)
+                                    && module.closed_statement(id, stmt, &mut earlier)
+                            })
                         };
                         // A closed program reads package values through their initialized
                         // storage, so the preceding segment publishes them before the child runs.
-                        let closed_package = crate::NATIVE_ONLY
-                            && module.is_package
-                            && self.partial_source(id)
-                            && prefix.clone().all(closed);
+                        let closed_package =
+                            crate::NATIVE_ONLY && module.is_package && all_closed(&|_| false);
                         let ordered = (!module.is_package
                             || nested_source && module.is_program_source()
                             || closed_package)
                             && module.archive.is_none()
-                            && prefix.clone().all(|stmt| {
+                            && all_closed(&|stmt| {
                                 module_name_guard(stmt)
                                     || value_name(stmt).is_some()
                                         && module_value(stmt).is_some_and(|value| {
@@ -5844,7 +6015,6 @@ impl<'a> Loader<'a> {
                                                 || literal_export(value)
                                                     && module.rebound_target(id, stmt).is_none()
                                         })
-                                    || crate::NATIVE_ONLY && self.partial_source(id) && closed(stmt)
                                     || self.partial_source(id) && matches!(stmt, ast::Stmt::Expr(_))
                             });
                         // The entry's preceding statements run as module initialization
@@ -5867,28 +6037,11 @@ impl<'a> Loader<'a> {
                                 segment_statements.dedup();
                                 let mut earlier = HashSet::new();
                                 segment_statements.iter().all(|&at| {
-                                    let stmt = &parsed.syntax().body[at];
-                                    let bound = |name: &str| {
-                                        earlier.contains(name)
-                                            || module.closed_binding(id, name, CLOSED_DEPTH)
-                                    };
-                                    let accepted = match stmt {
-                                        ast::Stmt::Expr(expression) => {
-                                            closed_value(&expression.value, bound)
-                                        }
-                                        _ => {
-                                            closed(stmt)
-                                                || value_name(stmt).is_some()
-                                                    && module.rebound_target(id, stmt).is_none()
-                                                    && module_value(stmt).is_some_and(|value| {
-                                                        closed_value(value, bound)
-                                                    })
-                                        }
-                                    };
-                                    if let Some(name) = value_name(stmt) {
-                                        earlier.insert(name);
-                                    }
-                                    accepted
+                                    module.closed_statement(
+                                        id,
+                                        &parsed.syntax().body[at],
+                                        &mut earlier,
+                                    )
                                 })
                             };
                         if is_entry && !entry_ordered || !is_entry && !simple && !ordered {
@@ -8216,11 +8369,75 @@ const CLOSED_DEPTH: usize = 16;
 fn closed_function(function: &ast::StmtFunctionDef, bound: impl Fn(&str) -> bool) -> bool {
     use ast::visitor::{Visitor, walk_expr, walk_stmt};
 
+    /// One scope's local names and the names it reads from enclosing scopes.
     #[derive(Default)]
     struct Names {
         locals: HashSet<String>,
         loads: Vec<String>,
         nested: bool,
+    }
+    impl Names {
+        /// A comprehension or lambda scope: its own names are local to it, and the
+        /// others resolve in this scope.
+        fn child(&mut self, locals: HashSet<String>, visit: impl FnOnce(&mut Names)) {
+            let mut child = Names {
+                locals,
+                ..Names::default()
+            };
+            visit(&mut child);
+            self.nested |= child.nested;
+            let Names { locals, loads, .. } = child;
+            self.loads
+                .extend(loads.into_iter().filter(|name| !locals.contains(name)));
+        }
+    }
+    fn targets(expression: &ast::Expr, out: &mut HashSet<String>) {
+        match expression {
+            ast::Expr::Name(name) => {
+                out.insert(name.id.to_string());
+            }
+            ast::Expr::Tuple(tuple) => tuple.elts.iter().for_each(|e| targets(e, out)),
+            ast::Expr::List(list) => list.elts.iter().for_each(|e| targets(e, out)),
+            ast::Expr::Starred(starred) => targets(&starred.value, out),
+            _ => {}
+        }
+    }
+    fn comprehension<'a>(
+        names: &mut Names,
+        generators: &'a [ast::Comprehension],
+        elements: &[&'a ast::Expr],
+    ) {
+        let Some((first, rest)) = generators.split_first() else {
+            names.nested = true;
+            return;
+        };
+        if first.is_async || rest.iter().any(|generator| generator.is_async) {
+            names.nested = true;
+            return;
+        }
+        // The first iterable is evaluated in the enclosing scope.
+        names.visit_expr(&first.iter);
+        let mut locals = HashSet::new();
+        for generator in generators {
+            targets(&generator.target, &mut locals);
+        }
+        names.child(locals, |child| {
+            for generator in generators {
+                // Targets that are not plain names store into an enclosing object.
+                if !matches!(&generator.target, ast::Expr::Name(_) | ast::Expr::Tuple(_)) {
+                    child.nested = true;
+                }
+                for condition in &generator.ifs {
+                    child.visit_expr(condition);
+                }
+            }
+            for generator in rest {
+                child.visit_expr(&generator.iter);
+            }
+            for element in elements {
+                child.visit_expr(element);
+            }
+        });
     }
     impl<'a> Visitor<'a> for Names {
         fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
@@ -8255,12 +8472,28 @@ fn closed_function(function: &ast::StmtFunctionDef, bound: impl Fn(&str) -> bool
                 ast::Expr::Name(name) => {
                     self.locals.insert(name.id.to_string());
                 }
-                ast::Expr::Lambda(_)
-                | ast::Expr::ListComp(_)
-                | ast::Expr::SetComp(_)
-                | ast::Expr::DictComp(_)
-                | ast::Expr::Generator(_)
-                | ast::Expr::Named(_)
+                ast::Expr::ListComp(list) => comprehension(self, &list.generators, &[&list.elt]),
+                ast::Expr::SetComp(set) => comprehension(self, &set.generators, &[&set.elt]),
+                ast::Expr::Generator(generator) => {
+                    comprehension(self, &generator.generators, &[&generator.elt]);
+                }
+                ast::Expr::DictComp(dict) => match dict.key.as_deref() {
+                    Some(key) => comprehension(self, &dict.generators, &[key, &dict.value]),
+                    None => self.nested = true,
+                },
+                ast::Expr::Lambda(lambda) => {
+                    let mut locals = HashSet::new();
+                    if let Some(parameters) = &lambda.parameters {
+                        for parameter in parameters.iter() {
+                            if let Some(default) = parameter.default() {
+                                self.visit_expr(default);
+                            }
+                            locals.insert(parameter.name().to_string());
+                        }
+                    }
+                    self.child(locals, |child| child.visit_expr(&lambda.body));
+                }
+                ast::Expr::Named(_)
                 | ast::Expr::Await(_)
                 | ast::Expr::Yield(_)
                 | ast::Expr::YieldFrom(_) => self.nested = true,
@@ -8277,6 +8510,117 @@ fn closed_function(function: &ast::StmtFunctionDef, bound: impl Fn(&str) -> bool
         && names.loads.iter().all(|name| {
             names.locals.contains(name) || bound(name)
         })
+}
+
+/// Whether calling a class of this module, or using its instances, runs only code that
+/// reads names already bound. Every method must be closed, since the runtime and the
+/// standard library can call any of them; the class body's own expressions must be
+/// closed in the class scope, since they name the objects its attributes hold.
+fn closed_class(class: &ast::StmtClassDef, bound: &dyn Fn(&str) -> bool) -> bool {
+    if !class.decorator_list.is_empty() || class.type_params.is_some() {
+        return false;
+    }
+    if let Some(arguments) = &class.arguments
+        && !arguments
+            .args
+            .iter()
+            .chain(arguments.keywords.iter().map(|keyword| &keyword.value))
+            .all(|value| closed_value(value, bound))
+    {
+        return false;
+    }
+    closed_class_suite(&class.body, bound, &mut HashSet::new())
+}
+
+fn closed_class_suite(
+    body: &[ast::Stmt],
+    bound: &dyn Fn(&str) -> bool,
+    locals: &mut HashSet<String>,
+) -> bool {
+    for statement in body {
+        let closed = {
+            let here = |name: &str| locals.contains(name) || bound(name);
+            match statement {
+                ast::Stmt::Pass(_) => true,
+                ast::Stmt::Expr(expression) => closed_value(&expression.value, here),
+                ast::Stmt::Assign(assign) => {
+                    assign.targets.iter().all(ast::Expr::is_name_expr)
+                        && closed_value(&assign.value, here)
+                }
+                ast::Stmt::AnnAssign(assign) => {
+                    assign.target.is_name_expr()
+                        && closed_value(&assign.annotation, here)
+                        && assign
+                            .value
+                            .as_deref()
+                            .is_none_or(|value| closed_value(value, here))
+                }
+                ast::Stmt::FunctionDef(function) => {
+                    !function.is_async
+                        && function.type_params.is_none()
+                        && function
+                            .decorator_list
+                            .iter()
+                            .all(|decorator| closed_value(&decorator.expression, here))
+                        && function.parameters.iter().all(|parameter| {
+                            parameter.default().is_none_or(|value| closed_value(value, here))
+                                && parameter
+                                    .annotation()
+                                    .is_none_or(|value| closed_value(value, here))
+                        })
+                        && function
+                            .returns
+                            .as_deref()
+                            .is_none_or(|value| closed_value(value, here))
+                        // A method body reads module names, not the class scope.
+                        && closed_function(function, bound)
+                }
+                // Every clause is checked; a name any clause binds is a class name.
+                ast::Stmt::If(guard) => {
+                    closed_value(&guard.test, here)
+                        && guard.elif_else_clauses.iter().all(|clause| {
+                            clause.test.as_ref().is_none_or(|test| closed_value(test, here))
+                        })
+                }
+                _ => false,
+            }
+        };
+        if !closed {
+            return false;
+        }
+        match statement {
+            ast::Stmt::If(guard) => {
+                let mut bound_here = HashSet::new();
+                for body in std::iter::once(&guard.body)
+                    .chain(guard.elif_else_clauses.iter().map(|clause| &clause.body))
+                {
+                    let mut inner = locals.clone();
+                    if !closed_class_suite(body, bound, &mut inner) {
+                        return false;
+                    }
+                    bound_here.extend(inner);
+                }
+                locals.extend(bound_here);
+            }
+            ast::Stmt::FunctionDef(function) => {
+                locals.insert(function.name.to_string());
+            }
+            ast::Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    if let ast::Expr::Name(name) = target {
+                        locals.insert(name.id.to_string());
+                    }
+                }
+            }
+            ast::Stmt::AnnAssign(assign) if assign.value.is_some() => {
+                if let ast::Expr::Name(name) = &*assign.target {
+                    locals.insert(name.id.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 /// An expression whose free names all satisfy `bound`, which also decides builtins.

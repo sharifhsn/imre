@@ -308,3 +308,19 @@ fn a_flag_a_function_can_rewrite_keeps_its_branch() {
     let error = checks(root.path()).unwrap_err();
     assert!(error.contains("compat.py:10:5"), "{error}");
 }
+
+#[test]
+fn a_flag_decides_only_a_guard_that_chooses_between_imports() {
+    // urllib3/connection.py: `if not ssl:` swaps a class, so it stays a run-time test
+    // even though the folded handler bound `ssl = None`.
+    let root = project(&[
+        (
+            "compat.py",
+            "try:\n    import imre_review_not_installed as fast\nexcept ImportError:\n    fast = None\n\n\nclass Real:\n    pass\n\n\nclass Dummy:\n    pass\n\n\nif not fast:\n    Real = Dummy\n\nChosen = Real\n",
+        ),
+        ("main.py", "import compat\n\nprint(compat.Chosen is compat.Dummy)\n"),
+    ]);
+    if let Err(error) = checks(root.path()) {
+        assert!(!error.contains("cannot be rebound"), "{error}");
+    }
+}

@@ -364,6 +364,9 @@ struct StaticNames {
     constants: std::cell::RefCell<HashMap<String, bool>>,
     /// Names a `global` or `del` statement anywhere in the module can rebind or unbind.
     unstable: HashSet<String>,
+    /// Whether the test being decided may read `constants`: only an `if` that chooses
+    /// between imports does, so a flag never turns a run-time rebinding into a static one.
+    constant_tests: std::cell::Cell<bool>,
 }
 
 impl StaticNames {
@@ -675,7 +678,8 @@ impl StaticNames {
     fn truth(&self, expression: &ast::Expr) -> Option<bool> {
         match expression {
             ast::Expr::Name(name)
-                if let Some(&value) = self.constants.borrow().get(name.id.as_str()) =>
+                if self.constant_tests.get()
+                    && let Some(&value) = self.constants.borrow().get(name.id.as_str()) =>
             {
                 Some(value)
             }
@@ -1189,6 +1193,12 @@ impl Loader<'_> {
                     let mut chosen = None;
                     let tests = std::iter::once(Some(&*guard.test))
                         .chain(guard.elif_else_clauses.iter().map(|c| c.test.as_ref()));
+                    let imports = std::iter::once(&guard.body)
+                        .chain(guard.elif_else_clauses.iter().map(|c| &c.body))
+                        .flatten()
+                        .any(|s| matches!(s, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_)));
+                    names.constant_tests.set(imports);
+                    let mut undecided = false;
                     for (index, test) in tests.enumerate() {
                         match test.map_or(Some(true), |test| names.truth(test)) {
                             Some(true) => {
@@ -1196,8 +1206,15 @@ impl Loader<'_> {
                                 break;
                             }
                             Some(false) => {}
-                            None => break 'guard,
+                            None => {
+                                undecided = true;
+                                break;
+                            }
                         }
+                    }
+                    names.constant_tests.set(false);
+                    if undecided {
+                        break 'guard;
                     }
                     decisions.insert(statement.range(), Decision::Branch(chosen));
                     if let Some(index) = chosen {

@@ -221,3 +221,47 @@ def get() -> dict[str, int]:
         assert!(!error.contains("expected None"), "{error}");
     }
 }
+
+#[test]
+fn declarations_initialized_by_a_chained_assignment_keep_their_annotations() {
+    // The shape of setuptools-scm `_version.py` files (urllib3, dateutil).
+    let root = project(&[
+        (
+            "ver.py",
+            r#"from __future__ import annotations
+
+version: str
+__version__: str
+__version_tuple__: tuple[int | str, ...]
+version_tuple: tuple[int | str, ...]
+commit_id: str | None
+__commit_id__: str | None
+
+__version__ = version = '2.8.0'
+__version_tuple__ = version_tuple = (2, 8, 0)
+
+__commit_id__ = commit_id = None
+"#,
+        ),
+        (
+            "main.py",
+            "import ver\n\nprint(ver.__version__, ver.version, ver.__version_tuple__, ver.commit_id)\n",
+        ),
+    ]);
+    native_output(root.path(), "2.8.0 2.8.0 (2, 8, 0) None\n");
+}
+
+#[test]
+fn a_chained_declaration_that_is_written_again_keeps_its_annotation() {
+    let root = project(&[
+        (
+            "lab.py",
+            "label: str | None\n\nlabel = other = None\n\n\ndef set_label(text: str) -> None:\n    global label\n    label = text\n\n\ndef get() -> str:\n    value = label\n    if value is None:\n        return \"\"\n    return value\n",
+        ),
+        (
+            "main.py",
+            "import lab\n\nlab.set_label(\"x\")\nprint(lab.get(), lab.other is None)\n",
+        ),
+    ]);
+    native_output(root.path(), "x True\n");
+}

@@ -30,6 +30,9 @@ pub(crate) enum Decision {
     Partial(usize),
     /// The first initializer of a dropped declaration, which keeps its annotation.
     Annotated(TextRange),
+    /// A dropped declaration whose first initializer is the chained assignment at
+    /// this range. That target's half of the split carries the annotation.
+    DeclaredIn(TextRange),
 }
 
 pub(crate) type Decisions = HashMap<TextRange, Decision>;
@@ -120,7 +123,9 @@ impl ModuleSyntax {
                     None => ranges.push(handler.range()),
                 }
             }
-            (_, Some(Decision::Declaration | Decision::Alias)) => ranges.push(statement.range()),
+            (_, Some(Decision::Declaration | Decision::DeclaredIn(_) | Decision::Alias)) => {
+                ranges.push(statement.range());
+            }
             _ => {}
         };
         let mut stack: Vec<&ast::Stmt> = self.parsed.syntax().body.iter().collect();
@@ -167,12 +172,38 @@ impl ModuleSyntax {
                     if decisions.get(&statement.range()) == Some(&Decision::Chained) =>
                 {
                     for target in &assign.targets {
-                        body.push(ast::Stmt::Assign(ast::StmtAssign {
-                            node_index: assign.node_index.clone(),
-                            range: TextRange::new(target.start(), assign.end()),
-                            targets: vec![target.clone()],
-                            value: assign.value.clone(),
-                        }));
+                        let range = TextRange::new(target.start(), assign.end());
+                        // The declaration this half initializes first, if any.
+                        let declared = decisions.iter().find_map(|(&at, decision)| {
+                            let Decision::DeclaredIn(chain) = decision else {
+                                return None;
+                            };
+                            let Some(ast::Stmt::AnnAssign(declaration)) =
+                                find_statement(&original.body, at)
+                            else {
+                                return None;
+                            };
+                            (*chain == assign.range
+                                && declaration.target.as_name_expr().map(|n| &n.id)
+                                    == target.as_name_expr().map(|n| &n.id))
+                            .then_some(declaration)
+                        });
+                        body.push(match declared {
+                            Some(declaration) => ast::Stmt::AnnAssign(ast::StmtAnnAssign {
+                                node_index: assign.node_index.clone(),
+                                range,
+                                target: Box::new(target.clone()),
+                                annotation: declaration.annotation.clone(),
+                                value: Some(assign.value.clone()),
+                                simple: declaration.simple,
+                            }),
+                            None => ast::Stmt::Assign(ast::StmtAssign {
+                                node_index: assign.node_index.clone(),
+                                range,
+                                targets: vec![target.clone()],
+                                value: assign.value.clone(),
+                            }),
+                        });
                     }
                 }
                 ast::Stmt::Assign(assign)
@@ -268,7 +299,7 @@ pub(crate) fn expand<'a>(
 ) {
     let selected: &[ast::Stmt] = match (statement, decisions.get(&statement.range())) {
         (_, None) => return out(statement),
-        (_, Some(Decision::Declaration | Decision::Alias)) => return,
+        (_, Some(Decision::Declaration | Decision::DeclaredIn(_) | Decision::Alias)) => return,
         (ast::Stmt::If(guard), Some(Decision::Branch(clause))) => match clause {
             None => &[],
             Some(0) => &guard.body,
@@ -992,7 +1023,7 @@ impl Loader<'_> {
         for statement in body {
             expand(statement, &decisions, &mut |statement| flat.push(statement));
         }
-        for (index, statement) in flat.iter().enumerate() {
+        for statement in &flat {
             // Literals are immutable values, so binding each target to its own equal
             // literal is the same as binding all of them to one.
             if let ast::Stmt::Assign(assign) = statement
@@ -1001,8 +1032,9 @@ impl Loader<'_> {
                 && immutable_literal(&assign.value)
             {
                 decisions.insert(statement.range(), Decision::Chained);
-                continue;
             }
+        }
+        for (index, statement) in flat.iter().enumerate() {
             // An annotation-only declaration is initialized by a later module statement.
             // The first initializer carries its annotation.
             let ast::Stmt::AnnAssign(declaration) = statement else {
@@ -1024,6 +1056,40 @@ impl Loader<'_> {
                 Some(later @ ast::Stmt::Assign(assign)) if assign.targets.len() == 1 => {
                     decisions.insert(statement.range(), Decision::Declaration);
                     decisions.insert(later.range(), Decision::Annotated(statement.range()));
+                }
+                // A literal that nothing writes again has the declared type's values
+                // only, so its own type is the contract. Otherwise its half of the
+                // chain carries the annotation that later stores are checked against.
+                Some(later)
+                    if decisions.get(&later.range()) == Some(&Decision::Chained) =>
+                {
+                    let binds = |other: &ast::Stmt| {
+                        let mut out = Vec::new();
+                        bound_names(other, &mut out);
+                        out.contains(&name.id.as_str())
+                    };
+                    // Compound statements and star imports are not scanned for
+                    // bindings, so they count as possible writes.
+                    let rewritten = flat.iter().filter(|other| binds(other)).count() > 1
+                        || declares_global(body, name.id.as_str())
+                        || flat.iter().any(|other| {
+                            matches!(
+                                other,
+                                ast::Stmt::If(_)
+                                    | ast::Stmt::For(_)
+                                    | ast::Stmt::While(_)
+                                    | ast::Stmt::With(_)
+                                    | ast::Stmt::Try(_)
+                                    | ast::Stmt::Match(_)
+                            ) || matches!(other, ast::Stmt::ImportFrom(import)
+                                if import.names.iter().any(|alias| alias.name.as_str() == "*"))
+                        });
+                    let decision = if rewritten {
+                        Decision::DeclaredIn(later.range())
+                    } else {
+                        Decision::Declaration
+                    };
+                    decisions.insert(statement.range(), decision);
                 }
                 _ => {}
             }
@@ -1696,6 +1762,23 @@ fn guard_tests<'a>(body: &'a [ast::Stmt], tests: &mut Vec<&'a ast::Expr>) {
 
 /// Whether a standard-library stub binds `name` for this program's version and platform.
 /// Typeshed omits some private runtime names, so only a binding found answers for them.
+/// Whether a function or class body in this module declares `global name`.
+fn declares_global(body: &[ast::Stmt], name: &str) -> bool {
+    use ast::statement_visitor::{StatementVisitor, walk_stmt};
+    struct Globals<'n>(&'n str, bool);
+    impl<'a> StatementVisitor<'a> for Globals<'_> {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            if let ast::Stmt::Global(global) = stmt {
+                self.1 |= global.names.iter().any(|global| global.as_str() == self.0);
+            }
+            walk_stmt(self, stmt);
+        }
+    }
+    let mut globals = Globals(name, false);
+    globals.visit_body(body);
+    globals.1
+}
+
 fn stub_binds(body: &[ast::Stmt], name: &str) -> Option<bool> {
     // A stub re-exports an import only as `X as X` or through `__all__`.
     let exported = {

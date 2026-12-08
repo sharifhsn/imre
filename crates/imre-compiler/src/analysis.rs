@@ -1289,6 +1289,16 @@ fn deferred_global(
 }
 
 impl Session {
+    /// The ty file of a compiled module, for `class_facts`.
+    pub(crate) fn class_file(&self, module: usize) -> Option<File> {
+        self.files.get(module).copied()
+    }
+
+    /// ty's view of any file of this program, for `class_facts`.
+    pub(crate) fn class_model(&self, file: File) -> SemanticModel<'_> {
+        SemanticModel::new(&self.db, self.db.program_file(file))
+    }
+
     /// A parser option can use the module's binding when its own source scope leaves the name free.
     pub(crate) fn reads_module_binding(&self, module: usize, expression: &Expr) -> bool {
         let Some(name) = expression.as_name_expr() else {

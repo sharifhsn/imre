@@ -812,6 +812,11 @@ fn lower_graph(
     namedtuples::collect(graph, &types)?;
     let can_bind = graph.command_startup.is_some();
     let mut declarations = Classes::collect_layouts(graph, can_bind.then_some(&mut *layout_error))?;
+    if std::env::var_os("IMRE_CLASS_FACTS").is_some_and(|value| value == "check") {
+        for difference in crate::class_facts::differences(graph, &declarations) {
+            eprintln!("class-facts: {difference}");
+        }
+    }
     let (mut classes, mut initializer_defaults) = ClassInfo::new(graph, &types, &mut declarations)?;
     dataclass_values::validate(&classes, graph, &types)?;
     let mut signatures = HashMap::new();
@@ -6749,9 +6754,7 @@ impl<'a> Checker<'a> {
     fn tuple_table_types(&self, dict: &ast::ExprDict) -> Option<(Type, Type)> {
         let scalar = |expression: &ast::Expr| match expression {
             ast::Expr::StringLiteral(_) => Some(Type::Str),
-            ast::Expr::NumberLiteral(n)
-                if matches!(&n.value, ast::Number::Int(value) if value.as_i64().is_some()) =>
-            {
+            ast::Expr::NumberLiteral(n) if matches!(&n.value, ast::Number::Int(value) if value.as_i64().is_some()) => {
                 Some(Type::Int)
             }
             _ => None,

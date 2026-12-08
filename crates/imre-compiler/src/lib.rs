@@ -2,6 +2,7 @@ mod analysis;
 mod borrows;
 mod callables;
 mod character_locals;
+mod class_facts;
 mod classes;
 mod contracts;
 mod digit_sums;

@@ -1937,7 +1937,10 @@ pub(crate) fn constant_declaration<'a>(
     let postponed = resolved.is_none()
         && imre_ast::future_annotations(&graph.modules[module].parsed.syntax().body);
     let written = |expected: &str| {
-        postponed && marker.as_name_expr().is_some_and(|name| name.id == expected)
+        postponed
+            && marker
+                .as_name_expr()
+                .is_some_and(|name| name.id == expected)
     };
     let class_variable =
         resolved == Some(Binding::Intrinsic(Intrinsic::ClassVar)) || written("ClassVar");

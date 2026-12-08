@@ -430,11 +430,8 @@ impl Checker<'_> {
                 Some(ClassValue::Runtime { owner, ordinal: at })
                     if *owner == definition
                         && *at == ordinal
-                        && let Some((_, literal)) = crate::classes::constant_declaration(
-                            self.graph,
-                            self.module,
-                            stmt,
-                        ) =>
+                        && let Some((_, literal)) =
+                            crate::classes::constant_declaration(self.graph, self.module, stmt) =>
                 {
                     self.expr(literal)?
                 }

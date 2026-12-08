@@ -129,13 +129,14 @@ fn module_rules_build_natively_and_match_cpython() {
 }
 
 #[test]
-fn an_entry_import_after_a_call_into_the_entry_is_refused() {
+fn an_entry_import_after_a_call_that_reads_it_is_refused() {
     let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     write_project(root.path());
-    // The local function could read a name that the later import binds.
+    // The local function reads a name that only the later import binds. CPython raises
+    // NameError here; a function that reads only earlier names may run before imports.
     std::fs::write(
         root.path().join("main.py"),
-        "def first() -> int:\n    return 1\n\n\nLIMIT = first()\nimport noisy\nprint(LIMIT, noisy.VALUE)\n",
+        "def first() -> int:\n    return noisy.VALUE\n\n\nLIMIT = first()\nimport noisy\nprint(LIMIT, noisy.VALUE)\n",
     )
     .unwrap();
     let error = imre_compiler::check_file(&root.path().join("main.py"), None).unwrap_err();

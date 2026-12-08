@@ -3030,6 +3030,17 @@ impl SourceModule {
     /// read a name that a later statement binds, which Python would report as unbound.
     fn closed_binding(&self, id: ModuleId, name: &str, depth: usize) -> bool {
         match self.bindings.get(name) {
+            Some(Binding::Definition(first)) if first.module == id
+                && let ast::Stmt::FunctionDef(function) = &self.parsed.syntax().body[first.statement] =>
+            {
+                // A plain function runs only its body, which must itself read only
+                // names that are already bound.
+                depth != 0
+                    && function.name.as_str() == name
+                    && !function.is_async
+                    && function.decorator_list.is_empty()
+                    && closed_function(function, |name| self.closed_binding(id, name, depth - 1))
+            }
             Some(Binding::Value(first) | Binding::Definition(first)) if first.module == id => {
                 let statement = &self.parsed.syntax().body[first.statement];
                 depth != 0
@@ -5787,8 +5798,22 @@ impl<'a> Loader<'a> {
                                 .insert(index, statement.range());
                         }
                         if is_entry {
+                            // The moved values become module globals, as entry globals are.
+                            let moved = std::mem::take(&mut self.modules[id].executable);
+                            for &at in &moved {
+                                let statement = &parsed.syntax().body[at];
+                                if let Some(name) = value_name(statement)
+                                    && !self.modules[id].bindings.contains_key(name)
+                                {
+                                    let binding = Binding::Value(DefinitionId {
+                                        module: id,
+                                        statement: at,
+                                    });
+                                    self.bind(id, name, binding, statement)?;
+                                }
+                            }
                             let module = &mut self.modules[id];
-                            module.entry_globals.append(&mut module.executable);
+                            module.entry_globals.extend(moved);
                             module.entry_globals.sort_unstable();
                         }
                         self.ordered_imports |= !simple;
@@ -8069,6 +8094,74 @@ fn module_name_guard(statement: &ast::Stmt) -> bool {
 }
 
 const CLOSED_DEPTH: usize = 16;
+
+/// A function whose global reads all satisfy `bound`. It has no nested scope, so every
+/// name it stores, or receives as a parameter, is local to it.
+fn closed_function(function: &ast::StmtFunctionDef, bound: impl Fn(&str) -> bool) -> bool {
+    use ast::visitor::{Visitor, walk_expr, walk_stmt};
+
+    #[derive(Default)]
+    struct Names {
+        locals: HashSet<String>,
+        loads: Vec<String>,
+        nested: bool,
+    }
+    impl<'a> Visitor<'a> for Names {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            match stmt {
+                // A nested scope, an import or a global write can bind module names.
+                ast::Stmt::FunctionDef(_)
+                | ast::Stmt::ClassDef(_)
+                | ast::Stmt::Nonlocal(_)
+                | ast::Stmt::Global(_)
+                | ast::Stmt::Import(_)
+                | ast::Stmt::ImportFrom(_) => {
+                    self.nested = true;
+                    return;
+                }
+                ast::Stmt::Try(guard) => {
+                    for ast::ExceptHandler::ExceptHandler(handler) in &guard.handlers {
+                        if let Some(name) = &handler.name {
+                            self.locals.insert(name.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            walk_stmt(self, stmt);
+        }
+
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            match expr {
+                ast::Expr::Name(name) if name.ctx == ast::ExprContext::Load => {
+                    self.loads.push(name.id.to_string());
+                }
+                ast::Expr::Name(name) => {
+                    self.locals.insert(name.id.to_string());
+                }
+                ast::Expr::Lambda(_)
+                | ast::Expr::ListComp(_)
+                | ast::Expr::SetComp(_)
+                | ast::Expr::DictComp(_)
+                | ast::Expr::Generator(_)
+                | ast::Expr::Named(_)
+                | ast::Expr::Await(_)
+                | ast::Expr::Yield(_)
+                | ast::Expr::YieldFrom(_) => self.nested = true,
+                _ => walk_expr(self, expr),
+            }
+        }
+    }
+    let mut names = Names::default();
+    for parameter in function.parameters.iter() {
+        names.locals.insert(parameter.name().to_string());
+    }
+    names.visit_body(&function.body);
+    !names.nested
+        && names.loads.iter().all(|name| {
+            names.locals.contains(name) || bound(name)
+        })
+}
 
 /// An expression whose free names all satisfy `bound`, which also decides builtins.
 /// It has no nested scope or assignment expression that could bind a name itself.

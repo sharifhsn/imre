@@ -33,8 +33,13 @@ pub(super) struct Socket {
     // Readers made by makefile() keep the descriptor open across close().
     io_refs: u32,
     close_deferred: bool,
-    // The TLS state of a socket wrapped by a compiled program's SSLContext.
+    // The TLS state of a socket made by a compiled program's SSLContext.wrap_socket.
     session: Option<Box<crate::dynamic::native_tls::NativeSession>>,
+    // True for the object wrap_socket returned, for the rest of its life.
+    tls_object: bool,
+    // The session is lent to a running TLS operation. Until it returns, other
+    // operations on this socket fail instead of taking the cleartext path.
+    tls_busy: bool,
 }
 
 impl Socket {
@@ -120,6 +125,9 @@ pub(crate) fn close_fd(fd: RawFd) -> io::Result<()> {
 
 impl Drop for Socket {
     fn drop(&mut self) {
+        // Free the TLS state while its descriptor is still open. The session
+        // only borrows this socket, so dropping it releases no reference.
+        drop(self.session.take());
         if self.close_on_drop {
             let _ = self.close_fd();
         }
@@ -235,11 +243,34 @@ impl TlsRegistration {
     }
 }
 
-#[derive(Clone)]
 pub(crate) struct TlsEndpoint {
-    socket: crate::ObjectOwner,
+    socket: std::mem::ManuallyDrop<crate::ObjectOwner>,
+    // False once the endpoint is stored inside the socket it names: an owned
+    // reference there would be a cycle that keeps the descriptor open forever.
+    owns_socket: bool,
     registration: Weak<TlsRegistration>,
     pending_client: bool,
+}
+
+impl Clone for TlsEndpoint {
+    /// A copy always owns its socket, including the copy of a borrowing endpoint.
+    fn clone(&self) -> Self {
+        Self {
+            socket: std::mem::ManuallyDrop::new(crate::ObjectOwner::clone(&self.socket)),
+            owns_socket: true,
+            registration: self.registration.clone(),
+            pending_client: self.pending_client,
+        }
+    }
+}
+
+impl Drop for TlsEndpoint {
+    fn drop(&mut self) {
+        if self.owns_socket {
+            // SAFETY: an owning endpoint holds one reference, released exactly once here.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.socket) };
+        }
+    }
 }
 
 impl TlsEndpoint {
@@ -252,10 +283,24 @@ impl TlsEndpoint {
             Ok::<_, io::Error>(Rc::downgrade(reg))
         })?;
         Ok(Self {
-            socket,
+            socket: std::mem::ManuallyDrop::new(socket),
+            owns_socket: true,
             registration,
             pending_client,
         })
+    }
+
+    /// Give up this endpoint's reference to its socket and keep only a borrow.
+    ///
+    /// # Safety
+    /// From this call until the endpoint is dropped, something else must keep
+    /// the socket alive: the endpoint is stored inside that socket, or it is
+    /// used by a caller that holds the socket.
+    pub(crate) unsafe fn borrow_socket(&mut self) {
+        if std::mem::take(&mut self.owns_socket) {
+            // SAFETY: the owned reference is released once; the caller keeps the socket alive.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.socket) };
+        }
     }
 
     /// Report the peer state of a client wrapped before TCP connect.
@@ -678,6 +723,8 @@ pub(crate) fn uninitialized() -> Result<crate::ObjectOwner> {
         io_refs: 0,
         close_deferred: false,
         session: None,
+        tls_object: false,
+        tls_busy: false,
     }
     .into_owner()
 }
@@ -2596,6 +2643,13 @@ pub(crate) fn with_send_fd<T>(
 
 /// Duplicate the descriptor and copy the socket's timeout onto the new owner.
 pub(crate) fn dup(s: &Object) -> Result<crate::ObjectOwner> {
+    // A copy would be a cleartext handle on a TLS connection.
+    if state(s, |s| s.tls_object) {
+        return Err(Error::new(
+            Kind::NotImplementedError,
+            "Can't dup() SSLSocket instances",
+        ));
+    }
     let (raw, family, kind, proto) = state(s, |s| (s.transport_fd(), s.family, s.kind, s.proto));
     let timeout = get_timeout(s);
     let copy = duplicate_fd(raw).map_err(errno_error)?.into_raw_fd();

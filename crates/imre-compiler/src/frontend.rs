@@ -9347,9 +9347,10 @@ impl<'a> Checker<'a> {
                 "socket.timeout" | "_socket.timeout",
             ))) => exception_kind("TimeoutError"),
             Some(Binding::Intrinsic(Intrinsic::GaiError)) => Some(68),
-            // The native TLS provider reports every failure as an OSError.
-            Some(Binding::Intrinsic(Intrinsic::Native("ssl.SSLError"))) => {
-                exception_kind("OSError")
+            Some(Binding::Intrinsic(Intrinsic::Native(key)))
+                if crate::netstd::exception_kind(key).is_some() =>
+            {
+                crate::netstd::exception_kind(key)
             }
             Some(Binding::Intrinsic(Intrinsic::HError)) => Some(72),
             Some(Binding::Intrinsic(Intrinsic::BinasciiError)) => Some(69),
@@ -15164,7 +15165,10 @@ impl<'a> Checker<'a> {
                 return self.binascii_unhexlify(call, name);
             }
             Some(Binding::Intrinsic(Intrinsic::Adler32)) => return self.adler32(call),
-            Some(Binding::Intrinsic(Intrinsic::Native(key))) => {
+            // An exception class is constructed below, like every other category.
+            Some(Binding::Intrinsic(Intrinsic::Native(key)))
+                if crate::netstd::exception_kind(key).is_none() =>
+            {
                 return match key {
                     "urllib.parse.urlparse" => self.url_parse(call),
                     "urllib.parse.urlunparse" => self.url_unparse(call),

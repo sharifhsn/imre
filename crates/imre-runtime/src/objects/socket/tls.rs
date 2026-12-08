@@ -1,8 +1,12 @@
 //! TLS for compiled sockets.
 //!
-//! The session lives in the socket it wraps, so `wrap_socket` returns the same
-//! socket object: its timeout, descriptor and makefile() bookkeeping carry over.
-//! The session owns a reference to that socket, which close() releases.
+//! `wrap_socket` returns a new socket object that takes the connection from the
+//! socket it was given, which is left detached as CPython leaves it. The new
+//! object holds the TLS session for its whole life, so no operation on it can
+//! reach the connection in cleartext while the session exists: a failed
+//! handshake closes the connection and a failed unwrap() keeps the session.
+//! The session borrows its socket instead of owning a reference, so a wrapped
+//! socket that is dropped without close() still closes its descriptor.
 
 use super::netstd::retain;
 use super::*;
@@ -24,13 +28,41 @@ fn with_context<T>(context: &Object, access: impl FnOnce(&mut NativeContext) -> 
 
 /// Run a TLS operation with the session moved out of the socket: the provider
 /// reads the socket's timeout and descriptor registration while it works.
+///
+/// None means the socket has no TLS state and the caller continues in cleartext.
+/// While the session is out, another operation on the socket is an error, never
+/// a cleartext fallback.
 fn with_session<T>(
     s: &Object,
     access: impl FnOnce(&mut NativeSession) -> Result<T>,
 ) -> Option<Result<T>> {
-    let mut session = state(s, |s| s.session.take())?;
+    let taken = state(s, |s| match s.session.take() {
+        Some(session) => {
+            s.tls_busy = true;
+            Ok(Some(session))
+        }
+        None if s.tls_busy => Err(Error::new(
+            Kind::SslError,
+            "another operation is using the TLS session of this socket",
+        )),
+        None => Ok(None),
+    });
+    let mut session = match taken {
+        Ok(Some(session)) => session,
+        Ok(None) => return None,
+        Err(error) => return Some(Err(error)),
+    };
     let result = access(&mut session);
-    state(s, |s| s.session = Some(session));
+    // A close() or shutdown() that ran meanwhile ended the TLS state: it stays ended.
+    let ended = state(s, |s| {
+        if std::mem::take(&mut s.tls_busy) {
+            s.session = Some(session);
+            None
+        } else {
+            Some(session)
+        }
+    });
+    drop(ended);
     Some(result)
 }
 
@@ -48,7 +80,7 @@ fn no_flags(flags: i32, method: &str) -> Result<()> {
 pub(super) fn recv(s: &Object, size: usize, flags: i32) -> Option<Result<Vec<u8>>> {
     with_session(s, |session| {
         no_flags(flags, "recv")?;
-        session.recv(size)
+        session.recv(size, super::super::stdlib::check_interrupt)
     })
 }
 
@@ -62,17 +94,47 @@ pub(super) fn send(s: &Object, bytes: &[u8], flags: i32) -> Option<Result<usize>
 pub(super) fn sendall(s: &Object, bytes: &[u8], flags: i32) -> Option<Result<()>> {
     with_session(s, |session| {
         no_flags(flags, "sendall")?;
-        session.sendall(bytes)
+        session.sendall(bytes, super::super::stdlib::check_interrupt)
     })
 }
 
 /// Drop the TLS state without a closing handshake, as close() and shutdown() do.
 pub(super) fn discard(s: &Object) {
-    drop(state(s, |s| s.session.take()));
+    drop(state(s, |s| {
+        s.tls_busy = false;
+        s.session.take()
+    }));
 }
 
 fn session_required() -> Error {
-    Error::new(Kind::ValueError, "the socket is not wrapped by an SSLContext")
+    Error::new(Kind::ValueError, "No SSL wrapper around this socket")
+}
+
+/// Move the connection of `s` into a new socket object and leave `s` detached,
+/// as SSLSocket's constructor does with the socket it is given.
+fn take_connection(s: &Object) -> Result<crate::ObjectOwner> {
+    let wrapped = uninitialized()?;
+    let (family, kind, proto, raw, registration, timeout_ns) = state(s, |s| {
+        (
+            s.family,
+            s.kind,
+            s.proto,
+            std::mem::replace(&mut s.fd, -1),
+            s.tls.take(),
+            s.timeout_ns,
+        )
+    });
+    state(&wrapped, |wrapped| {
+        wrapped.family = family;
+        wrapped.kind = kind;
+        wrapped.proto = proto;
+        wrapped.fd = raw;
+        wrapped.installation = 1;
+        wrapped.tls = registration;
+        wrapped.timeout_ns = timeout_ns;
+        wrapped.tls_object = true;
+    });
+    Ok(wrapped)
 }
 
 fn int_arg(word: usize, what: &str) -> Result<i64> {
@@ -228,7 +290,10 @@ pub extern "C" fn imre_net_tls_set_alpn(context: &Object, protocols: &Object) {
 
 /// SSLContext.wrap_socket(sock, server_hostname=...) for a connected client socket.
 ///
-/// `named` is false when no server name was given. The result is the same socket.
+/// `named` is false when no server name was given. The result is a new socket
+/// object that owns the connection; `s` is detached. When the session cannot be
+/// set up or the handshake fails, the connection is closed before the error is
+/// raised, so nothing can be sent on it in cleartext afterwards.
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_net_tls_wrap(
     context: &Object,
@@ -238,20 +303,37 @@ pub extern "C" fn imre_net_tls_wrap(
     handshake: bool,
 ) -> *const Object {
     let result = (|| {
-        if state(s, |s| s.session.is_some()) {
+        if state(s, |s| s.session.is_some() || s.tls_busy) {
             return Err(Error::new(
-                Kind::ValueError,
-                "the socket is already wrapped by an SSLContext",
+                Kind::NotImplementedError,
+                "the socket already has a TLS session",
             ));
         }
         if fd(s) < 0 {
             return Err(errno_error(io::Error::from_raw_os_error(libc::EBADF)));
         }
+        with_context(context, |context| context.check_wrap(s, named))?;
+        let wrapped = take_connection(s)?;
         let session = with_context(context, |context| {
-            context.wrap(retain(s), named.then(|| host.as_str()), handshake)
-        })?;
-        state(s, |s| s.session = Some(Box::new(session)));
-        Ok(retain(s))
+            context.wrap(
+                crate::ObjectOwner::clone(&wrapped),
+                named.then(|| host.as_str()),
+                handshake,
+            )
+        });
+        match session {
+            Ok(mut session) => {
+                // SAFETY: from here the session lives in the socket it names, and leaves
+                // it only for an operation whose caller holds that socket.
+                unsafe { session.lend_to_socket() };
+                state(&wrapped, |wrapped| wrapped.session = Some(Box::new(session)));
+                Ok(wrapped)
+            }
+            Err(error) => {
+                let _ = state(&wrapped, |wrapped| wrapped.close_fd());
+                Err(error)
+            }
+        }
     })();
     finish(result.map(crate::ObjectOwner::into_raw), ptr::null())
 }
@@ -263,6 +345,21 @@ pub extern "C" fn imre_net_tls_do_handshake(s: &Object) {
         with_session(s, |session| session.handshake()).unwrap_or_else(|| Err(session_required())),
         (),
     );
+}
+
+/// True when SSLSocket.version() has a protocol to report: False before the
+/// handshake completes and after the TLS state ended.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_tls_has_version(s: &Object) -> bool {
+    let result = match with_session(s, |session| session.version()) {
+        Some(version) => version.map(|version| version.is_some()),
+        None if state(s, |s| s.tls_object) => Ok(false),
+        None => Err(Error::new(
+            Kind::AttributeError,
+            "'socket' object has no attribute 'version'",
+        )),
+    };
+    finish(result, false)
 }
 
 /// SSLSocket.version() after the handshake, e.g. "TLSv1.3".
@@ -294,12 +391,16 @@ pub extern "C" fn imre_net_tls_alpn(s: &Object) -> *const Str {
     finish(result, ptr::null())
 }
 
-/// SSLSocket.unwrap(): exchange close_notify and continue in cleartext on the same socket.
+/// SSLSocket.unwrap(): exchange close_notify and continue in cleartext on the
+/// same socket, which is the result. When the exchange fails the session stays,
+/// so later sends still go through TLS and fail there.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_net_tls_unwrap(s: &Object) {
-    let result = match state(s, |s| s.session.take()) {
-        Some(mut session) => session.shutdown(),
-        None => Err(session_required()),
-    };
-    finish(result, ());
+pub extern "C" fn imre_net_tls_unwrap(s: &Object) -> *const Object {
+    let result = with_session(s, |session| session.shutdown())
+        .unwrap_or_else(|| Err(session_required()))
+        .map(|()| {
+            discard(s);
+            retain(s)
+        });
+    finish(result.map(crate::ObjectOwner::into_raw), ptr::null())
 }

@@ -9,42 +9,76 @@ use super::provider::{self, Failure, bio::BioFailure};
 use crate::objects::errno_error;
 use crate::objects::exceptions::{Error, Kind, Result};
 
+/// One SSL_read returns at most one record's plaintext (2^14 bytes), so a
+/// larger buffer is never filled.
+const MAX_PLAINTEXT_READ: usize = 16 * 1024;
+
 /// An `ssl.SSLContext` of a compiled program.
 pub(crate) struct NativeContext(provider::Context);
 
 /// The TLS state of a compiled program's wrapped socket.
 pub(crate) struct NativeSession(provider::Session);
 
+/// The ssl exception classes follow CPython: ssl.SSLError for a protocol or
+/// configuration failure, its subclasses for the conditions callers test for,
+/// and the ordinary OSError subclasses for failures of the connection itself.
 fn failure(error: Failure) -> Error {
-    let message = match error {
-        Failure::UnsupportedProtocol(code) => {
-            return Error::new(
-                Kind::ValueError,
-                format!("invalid or unsupported protocol version {code}"),
-            );
+    match error {
+        Failure::UnsupportedProtocol(code) => Error::new(
+            Kind::ValueError,
+            format!("invalid or unsupported protocol version {code}"),
+        ),
+        Failure::Io(error) => errno_error(error),
+        Failure::Verify { message, .. } => Error::new(
+            Kind::SslCertVerificationError,
+            format!("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: {message}"),
+        ),
+        Failure::Trust { message, .. } | Failure::Other(message) => {
+            Error::new(Kind::SslError, message)
         }
-        Failure::Io(error) => return errno_error(error),
-        Failure::Trust { message, .. }
-        | Failure::Verify { message, .. }
-        | Failure::Other(message) => message,
-    };
-    Error::new(Kind::OSError, message)
+    }
 }
 
 fn io_failure(error: BioFailure) -> Error {
-    let message = match error {
+    let (kind, message) = match error {
         BioFailure::Tls(error) => return failure(error),
-        BioFailure::ClientHello(_) => "unhandled TLS ClientHello",
-        BioFailure::WantRead => "The operation did not complete (read)",
-        BioFailure::WantWrite => "The operation did not complete (write)",
-        BioFailure::ZeroReturn => "TLS/SSL connection has been closed (EOF)",
-        BioFailure::Eof => "EOF occurred in violation of protocol",
-        BioFailure::UnexpectedEof => "EOF occurred in violation of protocol",
-        BioFailure::ProtocolIsShutdown => "The connection is shut down",
-        BioFailure::ShutdownInInit => "The shutdown was requested during the handshake",
-        BioFailure::ProtocolError { message, .. } => return Error::new(Kind::OSError, message),
+        BioFailure::ClientHello(_) => {
+            return Error::new(Kind::RuntimeError, "unhandled TLS ClientHello");
+        }
+        BioFailure::WantRead => (
+            Kind::SslWantReadError,
+            "The operation did not complete (read)",
+        ),
+        BioFailure::WantWrite => (
+            Kind::SslWantWriteError,
+            "The operation did not complete (write)",
+        ),
+        BioFailure::ZeroReturn => (
+            Kind::SslZeroReturnError,
+            "TLS/SSL connection has been closed (EOF)",
+        ),
+        BioFailure::Eof => (Kind::SslEofError, "EOF occurred in violation of protocol"),
+        BioFailure::UnexpectedEof => (
+            Kind::SslEofError,
+            "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol",
+        ),
+        BioFailure::ProtocolIsShutdown => (
+            Kind::SslError,
+            "[SSL: PROTOCOL_IS_SHUTDOWN] protocol is shutdown",
+        ),
+        BioFailure::ShutdownInInit => (
+            Kind::SslError,
+            "[SSL: SHUTDOWN_WHILE_IN_INIT] shutdown while in init",
+        ),
+        BioFailure::ProtocolError { reason, message } => {
+            let message = match reason {
+                Some(reason) => format!("[SSL: {reason}] {message}"),
+                None => format!("[SSL] {message}"),
+            };
+            return Error::new(Kind::SslError, message);
+        }
     };
-    Error::new(Kind::OSError, message)
+    Error::new(kind, message)
 }
 
 fn c_text(text: &str) -> Result<CString> {
@@ -141,20 +175,26 @@ impl NativeContext {
         self.0.set_ciphers(&ciphers).map_err(failure)
     }
 
+    /// The checks wrap_socket makes before it takes the connection from its socket.
+    pub(crate) fn check_wrap(&self, socket: &crate::objects::Object, named: bool) -> Result<()> {
+        if self.0.check_hostname && !named {
+            return Err(Error::new(
+                Kind::ValueError,
+                "check_hostname requires server_hostname",
+            ));
+        }
+        crate::objects::socket::check_tls_mode(socket)
+    }
+
     /// Attach a client TLS session to a connected socket and complete the handshake.
+    ///
+    /// The session holds a reference to the socket until `lend_to_socket`.
     pub(crate) fn wrap(
         &self,
         socket: crate::ObjectOwner,
         host: Option<&str>,
         handshake: bool,
     ) -> Result<NativeSession> {
-        if self.0.check_hostname && host.is_none() {
-            return Err(Error::new(
-                Kind::ValueError,
-                "check_hostname requires server_hostname",
-            ));
-        }
-        crate::objects::socket::check_tls_mode(&socket)?;
         let mut session = NativeSession(
             provider::Session::wrap(&self.0, socket, host, false).map_err(io_failure)?,
         );
@@ -166,6 +206,16 @@ impl NativeContext {
 }
 
 impl NativeSession {
+    /// Release the session's reference to its socket before the socket stores it.
+    ///
+    /// # Safety
+    /// From this call on, the session must be dropped no later than its socket:
+    /// it lives in that socket, or in an operation whose caller holds the socket.
+    pub(crate) unsafe fn lend_to_socket(&mut self) {
+        // SAFETY: the caller's contract is the endpoint's.
+        unsafe { self.0.endpoint.borrow_socket() };
+    }
+
     pub(crate) fn handshake(&mut self) -> Result<()> {
         self.0.handshake().map_err(io_failure)
     }
@@ -177,21 +227,48 @@ impl NativeSession {
         self.0.send(bytes).map_err(io_failure)
     }
 
-    pub(crate) fn sendall(&mut self, bytes: &[u8]) -> Result<()> {
-        self.0.sendall(bytes).map_err(io_failure)
+    /// Send everything, one TLS record at a time, with a pending-signal check
+    /// between records.
+    pub(crate) fn sendall(
+        &mut self,
+        bytes: &[u8],
+        mut check_signals: impl FnMut() -> Result<()>,
+    ) -> Result<()> {
+        for record in bytes.chunks(16 * 1024) {
+            self.0.sendall(record).map_err(io_failure)?;
+            check_signals()?;
+        }
+        Ok(())
     }
 
     /// Up to `size` decrypted bytes: empty at the peer's close, as a ragged EOF is.
-    pub(crate) fn recv(&mut self, size: usize) -> Result<Vec<u8>> {
+    ///
+    /// A signal that interrupts the wait runs `check_signals`; unless that
+    /// raises, the read continues against the original deadline (PEP 475).
+    pub(crate) fn recv(
+        &mut self,
+        size: usize,
+        mut check_signals: impl FnMut() -> Result<()>,
+    ) -> Result<Vec<u8>> {
         let mut data = Vec::new();
+        let size = size.min(MAX_PLAINTEXT_READ);
         data.try_reserve_exact(size)
             .map_err(|_| Error::memory_error())?;
         data.resize(size, 0);
         let until = crate::objects::socket::deadline(self.0.socket());
-        let count = match self.0.read(&mut data, until) {
-            Ok(count) => count,
-            Err(BioFailure::ZeroReturn | BioFailure::Eof | BioFailure::UnexpectedEof) => 0,
-            Err(error) => return Err(io_failure(error)),
+        let count = loop {
+            match self.0.read(&mut data, until) {
+                Ok(count) => break count,
+                Err(BioFailure::ZeroReturn | BioFailure::Eof | BioFailure::UnexpectedEof) => {
+                    break 0;
+                }
+                Err(BioFailure::Tls(Failure::Io(error)))
+                    if error.kind() == std::io::ErrorKind::Interrupted =>
+                {
+                    check_signals()?;
+                }
+                Err(error) => return Err(io_failure(error)),
+            }
         };
         data.truncate(count);
         Ok(data)

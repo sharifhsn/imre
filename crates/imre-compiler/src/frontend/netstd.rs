@@ -10,7 +10,13 @@ impl Checker<'_> {
         call: &ast::ExprCall,
         key: &'static str,
     ) -> Result<Expr, String> {
-        let function = native_fn(key);
+        let Some(function) = native_fn(key) else {
+            return Err(error(
+                self.source,
+                call,
+                &format!("{key} cannot be called in native code"),
+            ));
+        };
         let params = self.native_parameters(function.params, function.positional_only);
         let args = self.arguments_with(call, &params, None, |checker, index, node| {
             checker.native_operand(node, function.params[index].operand, key)
@@ -228,7 +234,22 @@ impl Checker<'_> {
                 return self.tls_wrap_socket(receiver, call);
             }
             (Receiver::Socket, "selected_alpn_protocol") => {
-                return self.tls_selected_alpn(receiver, call);
+                return self.tls_optional_text(
+                    receiver,
+                    call,
+                    "selected_alpn_protocol",
+                    "imre_net_tls_has_alpn",
+                    "imre_net_tls_alpn",
+                );
+            }
+            (Receiver::Socket, "version") => {
+                return self.tls_optional_text(
+                    receiver,
+                    call,
+                    "version",
+                    "imre_net_tls_has_version",
+                    "imre_net_tls_version",
+                );
             }
             _ => {}
         }
@@ -539,7 +560,8 @@ impl Checker<'_> {
     }
 
     /// SSLContext.wrap_socket(sock, server_hostname=None, do_handshake_on_connect=True)
-    /// for a connected client socket. The result is the same socket, now speaking TLS.
+    /// for a connected client socket. The result is a new socket that speaks TLS
+    /// and owns the connection; `sock` is left detached.
     fn tls_wrap_socket(&mut self, receiver: Expr, call: &ast::ExprCall) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         let known = call.arguments.keywords.iter().all(|keyword| {
@@ -621,17 +643,21 @@ impl Checker<'_> {
         }))
     }
 
-    /// SSLSocket.selected_alpn_protocol(): the negotiated protocol, or None.
-    pub(super) fn tls_selected_alpn(
+    /// SSLSocket.selected_alpn_protocol() and version(): a str, or None when the
+    /// runtime's `present` call says there is nothing to report.
+    fn tls_optional_text(
         &mut self,
         receiver: Expr,
         call: &ast::ExprCall,
+        name: &str,
+        present: &'static str,
+        value: &'static str,
     ) -> Result<Expr, String> {
         if !call.arguments.is_empty() {
             return Err(error(
                 self.source,
                 call,
-                "selected_alpn_protocol() takes no arguments",
+                &format!("{name}() takes no arguments"),
             ));
         }
         let mut scope = calls::ArgumentScope::default();
@@ -639,14 +665,11 @@ impl Checker<'_> {
         let optional = self.types.optional(Type::Str);
         let selected = Expr {
             ty: Type::Bool,
-            kind: ExprKind::Builtin(
-                Builtin::Native("imre_net_tls_has_alpn"),
-                vec![receiver.clone()],
-            ),
+            kind: ExprKind::Builtin(Builtin::Native(present), vec![receiver.clone()]),
         };
         let protocol = Expr {
             ty: Type::Str,
-            kind: ExprKind::Builtin(Builtin::Native("imre_net_tls_alpn"), vec![receiver]),
+            kind: ExprKind::Builtin(Builtin::Native(value), vec![receiver]),
         };
         Ok(scope.finish(Expr {
             ty: optional,

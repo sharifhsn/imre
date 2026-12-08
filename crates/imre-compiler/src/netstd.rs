@@ -245,11 +245,24 @@ pub(crate) static NATIVE_FNS: &[NativeFn] = &[
     },
 ];
 
-pub(crate) fn native_fn(key: &str) -> &'static NativeFn {
-    NATIVE_FNS
-        .iter()
-        .find(|function| function.key == key)
-        .unwrap_or_else(|| unreachable!("unregistered native function {key}"))
+pub(crate) fn native_fn(key: &str) -> Option<&'static NativeFn> {
+    NATIVE_FNS.iter().find(|function| function.key == key)
+}
+
+/// The exception class a module table names with a native key.
+pub(crate) fn exception_kind(key: &str) -> Option<u32> {
+    use imre_ast::exceptions::Kind;
+    let kind = match key {
+        "ssl.SSLError" => Kind::SslError,
+        "ssl.SSLCertVerificationError" => Kind::SslCertVerificationError,
+        "ssl.SSLZeroReturnError" => Kind::SslZeroReturnError,
+        "ssl.SSLWantReadError" => Kind::SslWantReadError,
+        "ssl.SSLWantWriteError" => Kind::SslWantWriteError,
+        "ssl.SSLSyscallError" => Kind::SslSyscallError,
+        "ssl.SSLEOFError" => Kind::SslEofError,
+        _ => return None,
+    };
+    Some(kind as u32)
 }
 
 /// The static type of a method receiver.
@@ -312,13 +325,6 @@ pub(crate) static NATIVE_METHODS: &[NativeMethod] = &[
     },
     NativeMethod {
         receiver: Receiver::Socket,
-        name: "version",
-        symbol: "imre_net_tls_version",
-        params: &[],
-        returns: Type::Str,
-    },
-    NativeMethod {
-        receiver: Receiver::Socket,
         name: "do_handshake",
         symbol: "imre_net_tls_do_handshake",
         params: &[],
@@ -329,7 +335,7 @@ pub(crate) static NATIVE_METHODS: &[NativeMethod] = &[
         name: "unwrap",
         symbol: "imre_net_tls_unwrap",
         params: &[],
-        returns: Type::None,
+        returns: Type::Socket,
     },
     context_method("load_default_certs", "imre_net_tls_load_default_certs", &[]),
     context_method(
@@ -520,6 +526,8 @@ declare ptr @imre_net_getaddrinfo(ptr, i64, i64, i64, i64, i64, ptr, ptr)
 declare ptr @imre_net_tls_wrap(ptr, ptr, ptr, i1 zeroext, i1 zeroext)
 declare zeroext i1 @imre_net_tls_has_alpn(ptr)
 declare ptr @imre_net_tls_alpn(ptr)
+declare zeroext i1 @imre_net_tls_has_version(ptr)
+declare ptr @imre_net_tls_version(ptr)
 ";
 
 fn declare(output: &mut String, returns: Type, symbol: &str, receiver: bool, params: &[Param]) {

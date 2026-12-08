@@ -210,24 +210,26 @@ impl<'a> Reader<'a> {
 
         let index = semantic_index(db, model.program_file());
         let scope = index.node_scope(NodeWithScopeRef::Class(class));
+        let mut functions = BTreeMap::new();
+        let mut class_variables = HashSet::new();
+        self.declarations(model, &class.body, &mut functions, &mut class_variables);
         // ty lists every `self.x` a method mentions, and its public surface does not
         // say which are written, so that one bit comes from the syntax.
-        let mut stored = Stored::default();
-        stored.visit_body(&class.body);
+        let owner = class.name.as_str();
+        let mut stored = HashSet::new();
+        instance_stores(owner, &class.body, &functions, &mut stored);
         let mut written = BTreeSet::new();
         for method in attribute_scopes(db, scope.to_scope_id(db, model.program_file())) {
             for member in index.place_table(method).members() {
-                if let Some(name) = member.as_instance_attribute()
-                    && stored.0.contains(name)
-                {
-                    written.insert(name.to_owned());
+                if let Some(name) = member.as_instance_attribute() {
+                    let name = mangled(name, owner);
+                    if stored.contains(&name) {
+                        written.insert(name);
+                    }
                 }
             }
         }
 
-        let mut functions = BTreeMap::new();
-        let mut class_variables = HashSet::new();
-        self.declarations(model, &class.body, &mut functions, &mut class_variables);
         let mut names = Vec::new();
         let mut abstract_names = HashSet::new();
         let mut seen = HashSet::new();
@@ -235,15 +237,16 @@ impl<'a> Reader<'a> {
             if !symbol.is_bound() && !symbol.is_declared() {
                 continue;
             }
-            let name = symbol.name().to_string();
+            let spelled = symbol.name().to_string();
+            let name = mangled(&spelled, owner);
             seen.insert(name.clone());
-            let (kind, instance) = if let Some((kind, abstract_method)) = functions.get(&name) {
+            let (kind, instance) = if let Some((kind, abstract_method)) = functions.get(&spelled) {
                 if *abstract_method {
                     abstract_names.insert(name.clone());
                 }
                 (*kind, false)
             } else {
-                let field = !class_variables.contains(&name)
+                let field = !class_variables.contains(&spelled)
                     && symbol.is_declared()
                     && (!symbol.is_bound() || kinds.dataclass);
                 if field {
@@ -370,6 +373,20 @@ impl<'a> Reader<'a> {
         let mut kinds = own.kinds;
         let mut members = BTreeMap::<String, Member>::new();
         let mut resolved = HashSet::new();
+        // A property anywhere in the lookup order receives `self.x = ...`, so
+        // such a store creates no instance attribute.
+        let mut properties = HashSet::new();
+        for class in order.as_deref().unwrap_or(std::slice::from_ref(key)) {
+            if !class.stub {
+                properties.extend(
+                    self.local(class)?
+                        .names
+                        .into_iter()
+                        .filter(|(_, kind, _)| *kind == Some(MemberKind::Property))
+                        .map(|(name, ..)| name),
+                );
+            }
+        }
         for class in order.as_deref().unwrap_or(std::slice::from_ref(key)) {
             if class.stub {
                 kinds.enumeration |= class.name == "Enum";
@@ -380,6 +397,9 @@ impl<'a> Reader<'a> {
             kinds.typed_dict |= local.kinds.typed_dict;
             kinds.dataclass |= local.kinds.dataclass;
             for (name, kind, instance) in local.names {
+                if kind == Some(MemberKind::InstanceAttribute) && properties.contains(&name) {
+                    continue;
+                }
                 if resolved.insert(name.clone()) && local.abstract_names.contains(&name) {
                     kinds.abstract_class = true;
                 }
@@ -401,16 +421,75 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Attribute names that some statement assigns or declares.
-#[derive(Default)]
-struct Stored(HashSet<String>);
+/// The attribute name Python stores for `name` written inside class `owner`.
+fn mangled(name: &str, owner: &str) -> String {
+    let owner = owner.trim_start_matches('_');
+    if name.starts_with("__") && !name.ends_with("__") && !owner.is_empty() {
+        format!("_{owner}{name}")
+    } else {
+        name.to_owned()
+    }
+}
 
-impl<'n> Visitor<'n> for Stored {
+/// Attributes that the class's instance methods assign or declare on their
+/// receiver. Writes through an alias or `setattr` are not seen.
+fn instance_stores(
+    owner: &str,
+    body: &[ast::Stmt],
+    functions: &BTreeMap<String, (Option<MemberKind>, bool)>,
+    found: &mut HashSet<String>,
+) {
+    for statement in body {
+        match statement {
+            ast::Stmt::FunctionDef(function) => {
+                let name = function.name.as_str();
+                let on_class = matches!(
+                    name,
+                    "__new__" | "__init_subclass__" | "__class_getitem__"
+                ) || matches!(
+                    functions.get(name),
+                    Some((Some(MemberKind::ClassMethod | MemberKind::StaticMethod), _))
+                );
+                let parameters = &function.parameters;
+                if !on_class
+                    && let Some(receiver) =
+                        parameters.posonlyargs.first().or(parameters.args.first())
+                {
+                    Stored {
+                        owner,
+                        receiver: receiver.name().as_str(),
+                        found,
+                    }
+                    .visit_body(&function.body);
+                }
+            }
+            ast::Stmt::If(branch) => {
+                instance_stores(owner, &branch.body, functions, found);
+                for clause in &branch.elif_else_clauses {
+                    instance_stores(owner, &clause.body, functions, found);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+struct Stored<'s> {
+    owner: &'s str,
+    receiver: &'s str,
+    found: &'s mut HashSet<String>,
+}
+
+impl<'n> Visitor<'n> for Stored<'_> {
     fn visit_expr(&mut self, expression: &'n ast::Expr) {
         if let Some(attribute) = expression.as_attribute_expr()
             && attribute.ctx.is_store()
+            && attribute
+                .value
+                .as_name_expr()
+                .is_some_and(|name| name.id.as_str() == self.receiver)
         {
-            self.0.insert(attribute.attr.to_string());
+            self.found.insert(mangled(&attribute.attr, self.owner));
         }
         walk_expr(self, expression);
     }
@@ -734,6 +813,25 @@ print(Square.unit().area(), Colour.RED.value, Point(1).shifted(), Both("b").shou
         let (count, differences) = report(&graph).expect("the fixture's layouts are accepted");
         assert!(count >= 7, "{count}");
         assert_eq!(differences, Vec::<String>::new());
+    }
+
+    #[test]
+    fn stores_that_create_no_instance_attribute_are_not_fields() {
+        macro_rules! fixture {
+            ($name:literal) => {
+                include_str!(concat!("../../../tests/fixtures/class_review/", $name))
+            };
+        }
+        for source in [
+            fixture!("f01_class_attr_stored_via_class.py"),
+            fixture!("f02_inherited_property_setter.py"),
+            fixture!("f03_classmethod_store.py"),
+            fixture!("f04_private_field.py"),
+        ] {
+            let graph = SourceGraph::single(source).unwrap();
+            let (_, differences) = report(&graph).expect("the layouts are accepted");
+            assert_eq!(differences, Vec::<String>::new(), "{source}");
+        }
     }
 
     /// Prints every disagreement across the repository's examples.

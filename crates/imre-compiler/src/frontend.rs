@@ -6673,6 +6673,9 @@ impl<'a> Checker<'a> {
             return self.expanded_dictionary(dict, expected);
         }
         let mut types = expected.or_else(|| {
+            if let Some(tables) = self.tuple_table_types(dict) {
+                return Some(tables);
+            }
             if documents::mixed_scalar_fields(dict) {
                 return Some((Type::Str, documents::SCALAR));
             }
@@ -6739,6 +6742,39 @@ impl<'a> Checker<'a> {
             ty: inferred.map_or_else(|| self.types.dict(key, value), |owner| owner.layout.get()),
             kind: ExprKind::Dict(entries),
         })
+    }
+
+    /// Literal tables such as `{"a": (1, 2), "b": (3,)}` hold `tuple[int, ...]` values:
+    /// displays of different lengths have no common fixed layout.
+    fn tuple_table_types(&self, dict: &ast::ExprDict) -> Option<(Type, Type)> {
+        let scalar = |expression: &ast::Expr| match expression {
+            ast::Expr::StringLiteral(_) => Some(Type::Str),
+            ast::Expr::NumberLiteral(n)
+                if matches!(&n.value, ast::Number::Int(value) if value.as_i64().is_some()) =>
+            {
+                Some(Type::Int)
+            }
+            _ => None,
+        };
+        let (mut key, mut element, mut width, mut ragged) = (None, None, None, false);
+        for item in &dict.items {
+            let found = scalar(item.key.as_ref()?)?;
+            if *key.get_or_insert(found) != found {
+                return None;
+            }
+            let ast::Expr::Tuple(tuple) = &item.value else {
+                return None;
+            };
+            ragged |= *width.get_or_insert(tuple.elts.len()) != tuple.elts.len();
+            for value in &tuple.elts {
+                let found = scalar(value)?;
+                if *element.get_or_insert(found) != found {
+                    return None;
+                }
+            }
+        }
+        ragged.then_some(())?;
+        Some((key?, self.types.var_tuple(element?)))
     }
 
     /// Exact scalar elements keep hashing and equality free of user callbacks.

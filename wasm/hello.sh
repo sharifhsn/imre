@@ -28,10 +28,13 @@ esac
 "$CARGO" build --release -p imre-compiler
 "$CARGO" +"$WASI_TOOLCHAIN" build $profile_flag -p imre-runtime --target "$target"
 runtime=$CARGO_TARGET_DIR/$target/$profile/libimre_runtime.a
-# Shared memory cannot grow past its declared maximum, which defaults to the
-# initial size: give wasi-threads modules the full 4 GiB.
+# wasi-threads: every thread instantiates the module again, so the memory is
+# imported (one SharedMemory for all of them) rather than defined. Shared
+# memory cannot grow past its declared maximum, which defaults to the initial
+# size: give it the full 4 GiB.
 link_extra=()
-[ "$target" = wasm32-wasip1-threads ] && link_extra=(-C link-arg=-Wl,--max-memory=4294967296)
+[ "$target" = wasm32-wasip1-threads ] && link_extra=(-C link-arg=-Wl,--max-memory=4294967296
+  -C link-arg=-Wl,--import-memory -C link-arg=-Wl,--export-memory)
 
 # The compiler emits target-independent IR; the wasi-sdk clang compiles it
 # for wasm32 and links the runtime and wasi-libc into a core module (for
@@ -61,8 +64,10 @@ esac
 case $target in
 wasm32-wasip1) ;;
 wasm32-wasip1-threads)
-  # wasi-threads: shared memory plus thread-spawn; wasmtime runs it on p1 only.
-  run+=(-W threads=y,shared-memory=y)
+  # Wasmtime dropped wasi-threads after 46; imre-host (wasm/host) provides
+  # thread-spawn on wasmtime 48 and enables every feature both backends need.
+  [ -x "$IMRE_HOST" ] || wasm/host/build.sh
+  run=("$IMRE_HOST" --dir .)
   ;;
 *)
   # wasi-libc's wasm32-wasip2 build imports WASI 0.2 interfaces directly and

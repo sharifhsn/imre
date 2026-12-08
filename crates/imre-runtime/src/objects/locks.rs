@@ -42,7 +42,7 @@ pub(crate) struct PrimitiveLock {
 impl Default for PrimitiveLock {
     fn default() -> Self {
         Self {
-            creator_pid: std::process::id(),
+            creator_pid: crate::objects::os::process_id(),
             held: Mutex::new(false),
             available: Condvar::new(),
         }
@@ -52,7 +52,7 @@ impl Default for PrimitiveLock {
 impl PrimitiveLock {
     #[cfg(unix)]
     pub(crate) fn at_fork_reinit(lock: &mut Arc<Self>) {
-        if lock.creator_pid == std::process::id() {
+        if lock.creator_pid == crate::objects::os::process_id() {
             // Keep the state shared by existing native holders of this Python lock.
             *lock.held.lock().unwrap() = false;
         } else {

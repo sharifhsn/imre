@@ -363,7 +363,7 @@ impl Record {
             (
                 "process",
                 if flags & 2 != 0 {
-                    integer(std::process::id() as usize)
+                    integer(crate::objects::os::process_id() as usize)
                 } else {
                     owned(0, 0)
                 },

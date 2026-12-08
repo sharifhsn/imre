@@ -71,9 +71,18 @@ pub(crate) fn times() -> Result<[f64; 5]> {
     .map(|count| count as f64 / ticks as f64))
 }
 
+/// The process id. WASI has none and std panics there; report 42, the value
+/// wasi-libc's emulated getpid (and so CPython on WASI) returns.
+pub(crate) fn process_id() -> u32 {
+    #[cfg(target_os = "wasi")]
+    return 42;
+    #[cfg(not(target_os = "wasi"))]
+    std::process::id()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_os_getpid() -> Word {
-    Int::from_usize(std::process::id() as usize).into_raw()
+    Int::from_usize(process_id() as usize).into_raw()
 }
 
 /// The target's primary or alternate separator, shared by typed and boxed imports.

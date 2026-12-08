@@ -1,0 +1,17 @@
+[package]
+name = "imre-host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Wasmtime 48 embedder for Imre WASI programs: wasi-threads and the imre:host interfaces"
+
+# Standalone: wasmtime stays out of the compiler workspace's lockfile.
+[workspace]
+
+[dependencies]
+wasmtime = { version = "48", features = ["stack-switching", "call-hook"] }
+wasmtime-wasi = "48"
+wiggle = "48"
+
+[profile.release]
+debug = "line-tables-only"

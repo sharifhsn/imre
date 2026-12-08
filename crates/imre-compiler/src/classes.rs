@@ -1932,9 +1932,17 @@ pub(crate) fn constant_declaration<'a>(
         ast::Expr::Subscript(subscript) => (&*subscript.value, Some(&*subscript.slice)),
         marker => (marker, None),
     };
-    let marker = graph.resolve_type(module, marker);
-    let class_variable = marker == Some(Binding::Intrinsic(Intrinsic::ClassVar));
-    if !class_variable && marker != Some(Binding::Intrinsic(Intrinsic::Final)) {
+    let resolved = graph.resolve_type(module, marker);
+    // A postponed annotation never runs, so its marker may be imported for type checkers only.
+    let postponed = resolved.is_none()
+        && imre_ast::future_annotations(&graph.modules[module].parsed.syntax().body);
+    let written = |expected: &str| {
+        postponed && marker.as_name_expr().is_some_and(|name| name.id == expected)
+    };
+    let class_variable =
+        resolved == Some(Binding::Intrinsic(Intrinsic::ClassVar)) || written("ClassVar");
+    let constant = resolved == Some(Binding::Intrinsic(Intrinsic::Final)) || written("Final");
+    if !class_variable && !constant {
         return None;
     }
     match inner {

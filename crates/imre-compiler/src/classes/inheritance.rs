@@ -399,6 +399,33 @@ pub(crate) fn direct_base_init(
 }
 
 /// Infer scalar field storage without changing how the constructor evaluates its value.
+/// The written result of a plain function defined in the class's own module,
+/// where its annotation names keep their meaning.
+fn declared_result(graph: &SourceGraph, module: usize, value: &ast::Expr) -> Option<ast::Expr> {
+    let call = value.as_call_expr()?;
+    call.func.as_name_expr()?;
+    let Some(Binding::Definition(id)) = graph.resolve(module, &call.func) else {
+        return None;
+    };
+    if id.module != module {
+        return None;
+    }
+    let function = graph.modules[module]
+        .parsed
+        .syntax()
+        .body
+        .get(id.statement)?
+        .as_function_def_stmt()?;
+    if function.is_async
+        || !function.decorator_list.is_empty()
+        || function.type_params.is_some()
+        || imre_ast::code_flags::is_generator(&function.body)
+    {
+        return None;
+    }
+    function.returns.as_deref().cloned()
+}
+
 fn scalar_field_annotation(
     graph: &SourceGraph,
     module: usize,
@@ -406,6 +433,7 @@ fn scalar_field_annotation(
 ) -> Option<ast::Expr> {
     let name = match value {
         ast::Expr::BooleanLiteral(_) => "bool",
+        ast::Expr::NumberLiteral(number) if matches!(number.value, ast::Number::Int(_)) => "int",
         ast::Expr::StringLiteral(_) => "str",
         ast::Expr::Call(call)
             if let ast::Expr::Attribute(method) = &*call.func
@@ -528,6 +556,9 @@ pub(super) fn infer_fields(
                 annotation.cloned()
             }
             value if let Some(annotation) = scalar_field_annotation(graph, module, value) => {
+                Some(annotation)
+            }
+            value if let Some(annotation) = declared_result(graph, module, value) => {
                 Some(annotation)
             }
             ast::Expr::Call(call)

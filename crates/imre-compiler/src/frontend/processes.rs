@@ -182,6 +182,7 @@ pub(super) fn process_error_view(
                     | ProcessOperation::TaskResult
                     | ProcessOperation::Gather { .. }
                     | ProcessOperation::ContextEnter
+                    | ProcessOperation::GeneratorClose
                     | ProcessOperation::ContextExit
                     | ProcessOperation::ContextThrow,
                     _,

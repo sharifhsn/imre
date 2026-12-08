@@ -370,6 +370,7 @@ impl Builtin {
                 | ProcessOperation::RunLoop
                 | ProcessOperation::JoinGroup
                 | ProcessOperation::GeneratorNext
+                | ProcessOperation::GeneratorClose
                 | ProcessOperation::GeneratorYield
                 | ProcessOperation::Acquire
                 | ProcessOperation::PopenSetPoll { .. }

@@ -58,7 +58,9 @@ pub(crate) struct Inflate {
 }
 
 impl Inflate {
-    fn new(wbits: i32) -> Result<Self> {
+    /// `object` is true for zlib.decompressobj(), which rejects an invalid
+    /// window size as an option; zlib.decompress() reports it as a stream error.
+    fn new(wbits: i32, object: bool) -> Result<Self> {
         let mut raw = z_stream::default();
         match inflate::init(&mut raw, InflateConfig { window_bits: wbits }) {
             ReturnCode::Ok => Ok(Self { raw }),
@@ -66,7 +68,9 @@ impl Inflate {
                 Kind::MemoryError,
                 "Can't allocate memory for decompression object",
             )),
-            ReturnCode::StreamError => Err(Error::new(Kind::ValueError, "Invalid initialization option")),
+            ReturnCode::StreamError if object => {
+                Err(Error::new(Kind::ValueError, "Invalid initialization option"))
+            }
             status => Err(stream_error(&raw, status, "preparing to decompress data")),
         }
     }
@@ -156,11 +160,18 @@ pub(crate) struct Decompress {
     unconsumed_tail: Vec<u8>,
     unused_data: Vec<u8>,
     eof: bool,
+    // flush() reached the end of the stream and released it, as CPython's
+    // inflateEnd does: decompress() is a stream error from then on.
+    released: bool,
 }
 
 impl Decompress {
     /// CPython's save_unconsumed_input for the input left after one call.
-    fn save(&mut self, rest: &[u8], status: ReturnCode) -> Result<()> {
+    ///
+    /// `had_tail` says unconsumed_tail was not empty before the call. At the end
+    /// of the stream the leftover joins unused_data, and CPython also stores it
+    /// as the new unconsumed_tail when a tail was pending.
+    fn save(&mut self, rest: &[u8], status: ReturnCode, had_tail: bool) -> Result<()> {
         let reserve = |target: &mut Vec<u8>, extra: usize| {
             target
                 .try_reserve(extra)
@@ -169,25 +180,35 @@ impl Decompress {
         if status == ReturnCode::StreamEnd {
             reserve(&mut self.unused_data, rest.len())?;
             self.unused_data.extend_from_slice(rest);
-            self.unconsumed_tail.clear();
             self.eof = true;
-        } else {
-            let mut tail = Vec::new();
-            reserve(&mut tail, rest.len())?;
-            tail.extend_from_slice(rest);
-            self.unconsumed_tail = tail;
+            if !had_tail {
+                self.unconsumed_tail.clear();
+                return Ok(());
+            }
         }
+        let mut tail = Vec::new();
+        reserve(&mut tail, rest.len())?;
+        tail.extend_from_slice(rest);
+        self.unconsumed_tail = tail;
         Ok(())
     }
 
     fn decompress(&mut self, data: &[u8], limit: Option<usize>) -> Result<Vec<u8>> {
+        let had_tail = !self.unconsumed_tail.is_empty();
+        if self.released {
+            self.save(data, ReturnCode::StreamError, had_tail)?;
+            return Err(Error::new(
+                Kind::ZlibError,
+                "Error -2 while decompressing data: inconsistent stream state",
+            ));
+        }
         if self.eof {
             // A finished stream consumes nothing more: later input is unused data.
-            self.save(data, ReturnCode::StreamEnd)?;
+            self.save(data, ReturnCode::StreamEnd, had_tail)?;
             return Ok(Vec::new());
         }
         let (output, used, status) = self.stream.run(data, limit, InflateFlush::SyncFlush)?;
-        self.save(&data[used..], status)?;
+        self.save(&data[used..], status, had_tail)?;
         match status {
             ReturnCode::Ok | ReturnCode::BufError | ReturnCode::StreamEnd => Ok(output),
             status => Err(stream_error(&self.stream.raw, status, "decompressing data")),
@@ -195,12 +216,19 @@ impl Decompress {
     }
 
     fn flush(&mut self) -> Result<Vec<u8>> {
-        if self.eof {
+        if self.released {
             return Ok(Vec::new());
         }
         let tail = std::mem::take(&mut self.unconsumed_tail);
-        let (output, used, status) = self.stream.run(&tail, None, InflateFlush::Finish)?;
-        self.save(&tail[used..], status)?;
+        let had_tail = !tail.is_empty();
+        // A stream that already ended consumes nothing and ends again.
+        let (output, used, status) = if self.eof {
+            (Vec::new(), 0, ReturnCode::StreamEnd)
+        } else {
+            self.stream.run(&tail, None, InflateFlush::Finish)?
+        };
+        self.save(&tail[used..], status, had_tail)?;
+        self.released = status == ReturnCode::StreamEnd;
         Ok(output)
     }
 }
@@ -218,27 +246,37 @@ fn with_decompress<T>(object: &Object, access: impl FnOnce(&mut Decompress) -> T
     }
 }
 
+/// An argument CPython converts to a C int.
+fn c_int_argument(word: usize) -> Result<i32> {
+    integer(word, "argument")
+        .ok()
+        .and_then(|value| i32::try_from(value).ok())
+        .ok_or_else(|| {
+            Error::new(
+                Kind::OverflowError,
+                "Python int too large to convert to C int",
+            )
+        })
+}
+
 fn window_bits(wbits: usize) -> Result<i32> {
-    let wbits = integer(wbits, "wbits")?;
-    i32::try_from(wbits).map_err(|_| {
-        Error::new(
-            Kind::OverflowError,
-            "signed integer is greater than maximum",
-        )
-    })
+    c_int_argument(wbits)
 }
 
 /// zlib.decompressobj(wbits).
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_net_zlib_decompressobj(wbits: usize) -> *const Object {
-    let result = window_bits(wbits).and_then(Inflate::new).and_then(|stream| {
-        super::files::new_object(State::Decompress(Decompress {
-            stream,
-            unconsumed_tail: Vec::new(),
-            unused_data: Vec::new(),
-            eof: false,
-        }))
-    });
+    let result = window_bits(wbits)
+        .and_then(|wbits| Inflate::new(wbits, true))
+        .and_then(|stream| {
+            super::files::new_object(State::Decompress(Decompress {
+                stream,
+                unconsumed_tail: Vec::new(),
+                unused_data: Vec::new(),
+                eof: false,
+                released: false,
+            }))
+        });
     finish(result, ptr::null())
 }
 
@@ -313,7 +351,7 @@ pub extern "C" fn imre_net_zlib_decompress(
         if integer(bufsize, "bufsize")? < 0 {
             return Err(Error::new(Kind::ValueError, "bufsize must be non-negative"));
         }
-        let mut stream = Inflate::new(window_bits(wbits)?)?;
+        let mut stream = Inflate::new(window_bits(wbits)?, false)?;
         let (output, _, status) = stream.run(data, None, InflateFlush::Finish)?;
         match status {
             ReturnCode::StreamEnd => bytes(output),
@@ -332,8 +370,7 @@ pub extern "C" fn imre_net_zlib_decompress(
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_net_zlib_compress(data: &Bytes, level: usize, wbits: usize) -> *const Bytes {
     let result = (|| {
-        let level = i32::try_from(integer(level, "level")?)
-            .map_err(|_| Error::new(Kind::ZlibError, "Bad compression level"))?;
+        let level = c_int_argument(level)?;
         let config = DeflateConfig {
             level,
             window_bits: window_bits(wbits)?,

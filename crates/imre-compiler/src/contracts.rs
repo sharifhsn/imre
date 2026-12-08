@@ -237,7 +237,21 @@ impl Builtin {
                         | crate::ir::SocketOp::Fileno
                         | crate::ir::SocketOp::GetBlocking
                 ),
-                PreservesLists,
+                // Blocking socket calls release the interpreter lock, and another
+                // thread can then change any list.
+                if matches!(
+                    op,
+                    crate::ir::SocketOp::Recv
+                        | crate::ir::SocketOp::Send
+                        | crate::ir::SocketOp::SendAll
+                        | crate::ir::SocketOp::Accept
+                        | crate::ir::SocketOp::Connect
+                        | crate::ir::SocketOp::CreateConnection { .. }
+                ) {
+                    Unknown
+                } else {
+                    PreservesLists
+                },
             ),
             Self::Fnmatch(_) | Self::FnmatchFunction { .. } => Contract::new(true, PreservesLists),
             Self::Path(operation) => Contract::new(
@@ -319,12 +333,13 @@ impl Builtin {
                 Contract::new(false, PreservesLists)
             }
             Self::TimeExtras | Self::TimeExtra(_) => Contract::new(false, PreservesLists),
+            // Sleeping releases the interpreter lock to other threads.
+            Self::TimeSleep => Contract::new(true, Unknown),
             Self::Mktime
             | Self::MktimeOffset
             | Self::TimeComponent
             | Self::TimeSequenceLength
             | Self::ClockParts(_)
-            | Self::TimeSleep
             | Self::SignalPause
             | Self::PercentFormat
             | Self::WarningFilter { .. }
@@ -380,7 +395,22 @@ impl Builtin {
                 | ProcessOperation::Popen { .. }
                 | ProcessOperation::PopenCleanup
                 | ProcessOperation::Call { .. }
-                | ProcessOperation::AsyncSpawn { .. } => Contract::new(true, Unknown),
+                | ProcessOperation::AsyncSpawn { .. }
+                // Each of these can let another thread run and change any list.
+                | ProcessOperation::ThreadStart
+                | ProcessOperation::ThreadJoin
+                | ProcessOperation::LockAcquire => Contract::new(true, Unknown),
+                ProcessOperation::ThreadIsAlive
+                | ProcessOperation::ThreadName
+                | ProcessOperation::ThreadDaemon
+                | ProcessOperation::ThreadIdent { .. }
+                | ProcessOperation::ThreadCurrent
+                | ProcessOperation::ThreadGetIdent
+                | ProcessOperation::ThreadActiveCount
+                | ProcessOperation::LockLocked => Contract::new(false, PreservesLists),
+                ProcessOperation::ThreadNew { .. }
+                | ProcessOperation::LockNew { .. }
+                | ProcessOperation::LockRelease => Contract::new(true, PreservesLists),
                 ProcessOperation::GetPid => Contract::new(false, PreservesLists),
                 ProcessOperation::Executable
                 | ProcessOperation::PopenPid

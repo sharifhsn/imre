@@ -2747,7 +2747,7 @@ pub extern "C" fn imre_log_print_active_exception() {
 }
 
 /// Render the exception and its explicit causes without retaining any native frames.
-fn write_exception_chain(exception: crate::ObjectOwner) {
+pub(super) fn write_exception_chain(exception: crate::ObjectOwner) {
     let mut chain = Vec::new();
     let mut current = Some(exception.clone());
     while let Some(exception) = current {

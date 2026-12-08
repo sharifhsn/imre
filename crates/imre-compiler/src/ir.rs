@@ -173,6 +173,10 @@ pub(crate) enum Type {
     CodecInfo,
     /// A POSIX IPv4 stream socket with shared descriptor ownership.
     Socket,
+    /// A native threading.Thread handle; its target and arguments are captured at creation.
+    Thread,
+    /// threading.Lock or threading.RLock.
+    ThreadLock,
     CodecWriterClass,
     CodecWriter,
     TextOutput,
@@ -474,6 +478,8 @@ impl std::fmt::Display for Type {
             Self::CodecInfo => "codecs.CodecInfo",
             Self::Poll => "select.poll",
             Self::Socket => "socket.socket",
+            Self::Thread => "threading.Thread",
+            Self::ThreadLock => "threading.Lock",
             Self::CodecWriterClass => "type[codecs.StreamWriter]",
             Self::CodecWriter => "codecs.StreamWriter",
             Self::TextOutput => "writable text stream",
@@ -3006,6 +3012,7 @@ impl Builtin {
             Self::Process(
                 ProcessOperation::Coroutine { .. }
                     | ProcessOperation::IndirectCoroutine { .. }
+                    | ProcessOperation::ThreadNew { .. }
                     | ProcessOperation::ContextNew { .. },
                 _
             )
@@ -3698,6 +3705,31 @@ pub(crate) enum ProcessOperation {
         signature: Type,
         result: Type,
     },
+    /// threading.Thread: a frame of (target, args...) plus optional name and
+    /// target-name strings and a daemon flag. The target runs on start().
+    ThreadNew {
+        signature: Type,
+        result: Type,
+        named: bool,
+        target_named: bool,
+    },
+    ThreadStart,
+    ThreadJoin,
+    ThreadIsAlive,
+    ThreadName,
+    ThreadDaemon,
+    ThreadIdent {
+        native: bool,
+    },
+    ThreadCurrent,
+    ThreadGetIdent,
+    ThreadActiveCount,
+    LockNew {
+        reentrant: bool,
+    },
+    LockAcquire,
+    LockRelease,
+    LockLocked,
     Await,
     RunLoop,
     NewLoop,

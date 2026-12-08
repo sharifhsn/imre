@@ -155,6 +155,7 @@ mod sign_parameters;
 pub(crate) use sign_parameters::only_compares_zero;
 mod single_dispatch;
 mod socket;
+mod threads;
 mod statements;
 use statements::StatementLowering;
 mod stdlib;
@@ -3791,6 +3792,8 @@ fn annotation_with_aliases(
         Some(Binding::Intrinsic(Intrinsic::JsonDecoderClass)) => return Ok(Type::JsonDecoder),
         Some(Binding::Intrinsic(Intrinsic::JsonEncoderClass)) => return Ok(Type::JsonEncoder),
         Some(Binding::Intrinsic(Intrinsic::Socket)) => return Ok(Type::Socket),
+        Some(Binding::Intrinsic(Intrinsic::ThreadClass)) => return Ok(Type::Thread),
+        Some(Binding::Intrinsic(Intrinsic::ThreadLockClass { .. })) => return Ok(Type::ThreadLock),
         Some(Binding::Intrinsic(Intrinsic::ZipFile)) => return Ok(Type::ZipFile),
         Some(Binding::Intrinsic(Intrinsic::ZipInfo)) => return Ok(Type::ZipInfo),
         Some(Binding::Intrinsic(Intrinsic::ContextVar)) => {
@@ -8756,6 +8759,7 @@ impl<'a> Checker<'a> {
         let archive = manager.ty == Type::ZipFile;
         let token = matches!(manager.ty, Type::ContextToken(_));
         let socket = manager.ty == Type::Socket;
+        let lock = manager.ty == Type::ThreadLock;
         let server = match manager.ty {
             Type::Class(class) if self.is_tcpserver(class) => Some(class),
             _ => None,
@@ -8781,6 +8785,7 @@ impl<'a> Checker<'a> {
             && !archive
             && !token
             && !socket
+            && !lock
             && server.is_none()
             && !popen
             && context_methods.is_none()
@@ -8850,6 +8855,21 @@ impl<'a> Checker<'a> {
                 ty: Type::None,
                 kind: ExprKind::Builtin(Builtin::TextEnter, vec![self.local(captured)]),
             }));
+        } else if lock {
+            statements.push(Statement::Expr(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(
+                    Builtin::process(ir::ProcessOperation::LockAcquire),
+                    vec![
+                        self.local(captured),
+                        Expr::boolean(true),
+                        Expr {
+                            ty: Type::Float,
+                            kind: ExprKind::Float(-1.0),
+                        },
+                    ],
+                ),
+            }));
         }
         let cleanup = if stored.is_some() {
             Builtin::Path(ir::PathOperation::ContextExit)
@@ -8861,6 +8881,8 @@ impl<'a> Checker<'a> {
             Builtin::ContextVar(ir::ContextOperation::ExitToken)
         } else if socket {
             Builtin::Socket(ir::SocketOp::Close)
+        } else if lock {
+            Builtin::process(ir::ProcessOperation::LockRelease)
         } else if archive {
             Builtin::ZipClose
         } else {
@@ -12115,6 +12137,8 @@ impl<'a> Checker<'a> {
                         | Type::PathInfo
                         | Type::Poll
                         | Type::Socket
+                        | Type::Thread
+                        | Type::ThreadLock
                         | Type::ProcessSelectorClass
                         | Type::Hash
                         | Type::JsonDecoder
@@ -12882,6 +12906,9 @@ impl<'a> Checker<'a> {
                 }
                 if matches!(receiver.ty, Type::ZipFile | Type::ZipInfo) {
                     return self.zip_attribute(receiver, attribute);
+                }
+                if receiver.ty == Type::Thread {
+                    return self.thread_attribute(receiver, attribute);
                 }
                 if let Type::ModuleSpec(id) = receiver.ty {
                     return self.module_spec_attribute(receiver, id, attribute);
@@ -14232,6 +14259,15 @@ impl<'a> Checker<'a> {
                 ));
             }
             Some(Binding::Intrinsic(Intrinsic::Socket)) => return self.socket_constructor(call),
+            Some(Binding::Intrinsic(Intrinsic::ThreadClass)) => return self.thread_constructor(call),
+            Some(Binding::Intrinsic(Intrinsic::ThreadLockClass { reentrant })) => {
+                return self.lock_constructor(call, reentrant);
+            }
+            Some(Binding::Intrinsic(
+                intrinsic @ (Intrinsic::ThreadCurrent
+                | Intrinsic::ThreadGetIdent
+                | Intrinsic::ThreadActiveCount),
+            )) => return self.thread_function(call, intrinsic),
             Some(Binding::Intrinsic(Intrinsic::SocketGetHostByName)) => {
                 return self.socket_gethostbyname(call);
             }
@@ -15614,6 +15650,9 @@ impl<'a> Checker<'a> {
             }
             if receiver.ty == Type::Socket {
                 return self.socket_method(receiver, attribute, call);
+            }
+            if matches!(receiver.ty, Type::Thread | Type::ThreadLock) {
+                return self.thread_method(receiver, attribute, call);
             }
             if receiver.ty == Type::CodecWriter {
                 return self.codec_writer_method(receiver, attribute, call);

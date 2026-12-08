@@ -31,7 +31,7 @@ impl Checker<'_> {
         )
     }
 
-    fn framed_call(&self, op: Op, returns: Type, fields: Vec<Expr>) -> Expr {
+    pub(super) fn framed_call(&self, op: Op, returns: Type, fields: Vec<Expr>) -> Expr {
         let ty = self
             .types
             .tuple(fields.iter().map(|field| field.ty).collect());

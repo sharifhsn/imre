@@ -135,6 +135,7 @@ mod string_enums;
 mod structs;
 mod sumprod;
 pub(crate) mod tempdirs;
+pub(crate) mod threads;
 mod text;
 pub(crate) use imre_ast::strings::{is_line_boundary, python_whitespace};
 pub(crate) use text::{StripChars, translate, zfill};
@@ -229,6 +230,9 @@ enum Storage {
     ContextToken(Rc<contextvars::Token>),
     TokenMissing,
     Socket(allocator_api2::boxed::Box<socket::Socket>),
+    Thread(Box<threads::Thread>),
+    ThreadLock(std::sync::Arc<locks::PrimitiveLock>),
+    ThreadRLock(Box<threads::ReentrantLock>),
     StrDescriptor(u32),
     Sequence(Words),
     JoinBuffer(allocator_api2::boxed::Box<join_buffer::JoinBuffer>),

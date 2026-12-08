@@ -204,6 +204,8 @@ impl Type {
             | Self::CodecInfo
             | Self::Poll
             | Self::Socket
+            | Self::Thread
+            | Self::ThreadLock
             | Self::CodecWriterClass
             | Self::CodecWriter
             | Self::TextOutput
@@ -406,6 +408,7 @@ fn emit_program(
     let mut uses_cache_paths = false;
     let mut uses_builtins_last = false;
     let mut changes_stdout = false;
+    let mut uses_threads = false;
     for function in module.functions.iter().chain([&module.entry]) {
         ir::walk_expressions(&function.body, &mut |expr| {
             let ExprKind::Builtin(builtin, args) = &expr.kind else {
@@ -442,6 +445,7 @@ fn emit_program(
                 | Builtin::BuiltinsLen
                 | Builtin::BuiltinsSetLen => uses_builtins_last = true,
                 Builtin::SysStdoutSet | Builtin::SysStdoutDelete => changes_stdout = true,
+                Builtin::Process(ir::ProcessOperation::ThreadStart, _) => uses_threads = true,
                 _ => {}
             }
         });
@@ -537,6 +541,7 @@ fn emit_program(
         uses_builtins_last,
         uses_cache_paths,
         changes_stdout,
+        uses_threads,
         has_extensions: !extension_modules.is_empty(),
     };
     emitter.prepare_enum_members();
@@ -835,6 +840,8 @@ struct Emitter<'a, 'units> {
     uses_builtins_last: bool,
     uses_cache_paths: bool,
     changes_stdout: bool,
+    /// Non-daemon threads are joined before module globals are released.
+    uses_threads: bool,
     has_extensions: bool,
 }
 
@@ -2554,6 +2561,9 @@ impl Emitter<'_, '_> {
             self.line(format!("call void @imre_report_unhandled(ptr {exit})"));
             self.jump(&cleanup);
             self.start(&cleanup);
+            if self.uses_threads {
+                self.line("call void @imre_threads_shutdown()");
+            }
             if self.has_extensions {
                 let clear = self.label();
                 let done = self.label();
@@ -3929,6 +3939,8 @@ impl Emitter<'_, '_> {
                 | Type::CodecInfo
                 | Type::Poll
                 | Type::Socket
+                | Type::Thread
+                | Type::ThreadLock
                 | Type::CodecWriterClass
                 | Type::CodecWriter
                 | Type::TextOutput
@@ -10257,6 +10269,21 @@ fn write_declarations(output: &mut String, uses_format_field: bool) {
 declare ptr @imre_run_config(ptr, i32, i64, i64, i32, i32, i1, ptr)
 declare ptr @imre_async_coroutine(ptr, ptr, i32)
 declare ptr @imre_context_new(ptr, ptr)
+declare ptr @imre_thread_new(ptr, ptr, i32, ptr, ptr, i1)
+declare void @imre_thread_start(ptr)
+declare void @imre_thread_join(ptr, double)
+declare i1 @imre_thread_is_alive(ptr)
+declare ptr @imre_thread_name(ptr)
+declare i1 @imre_thread_daemon(ptr)
+declare i64 @imre_thread_ident(ptr, i1)
+declare ptr @imre_thread_current()
+declare i64 @imre_thread_get_ident()
+declare i64 @imre_thread_active_count()
+declare void @imre_threads_shutdown()
+declare ptr @imre_lock_new(i1)
+declare i1 @imre_lock_acquire(ptr, i1, double)
+declare void @imre_lock_release(ptr)
+declare i1 @imre_lock_locked(ptr)
 declare void @imre_context_enter(ptr)
 declare void @imre_context_exit(ptr)
 declare void @imre_context_yield()

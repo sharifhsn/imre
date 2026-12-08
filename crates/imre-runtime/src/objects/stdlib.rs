@@ -972,7 +972,7 @@ pub extern "C" fn imre_typed_interrupt() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_time_sleep(seconds: f64) {
     let result = super::time::sleep_float_ns(seconds)
-        .and_then(|nanos| super::time::sleep_ns(nanos, check_interrupt));
+        .and_then(|nanos| super::threads::allow_threads(|| super::time::sleep_ns(nanos, check_interrupt)));
     if let Err(error) = result {
         error.raise();
     }

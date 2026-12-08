@@ -953,6 +953,13 @@ pub(crate) enum Intrinsic {
     SocketGetHostByName,
     SocketGetAddrInfo,
     SocketCreateConnection,
+    ThreadClass,
+    ThreadLockClass {
+        reentrant: bool,
+    },
+    ThreadCurrent,
+    ThreadGetIdent,
+    ThreadActiveCount,
     SocketControlSize {
         padded: bool,
     },
@@ -2050,8 +2057,11 @@ impl IntrinsicModule {
             (Self::Codecs | Self::CodecsNative, "utf_8_decode") => {
                 Intrinsic::ObjectRuntimeExport("codecs.utf_8_decode")
             }
-            (Self::Thread | Self::Threading, "get_ident") => {
-                Intrinsic::ObjectRuntimeExport("_thread.get_ident")
+            (Self::Thread | Self::Threading, "get_ident") => Intrinsic::ThreadGetIdent,
+            (Self::Threading, "Thread") => Intrinsic::ThreadClass,
+            (Self::Threading, "current_thread" | "currentThread") => Intrinsic::ThreadCurrent,
+            (Self::Threading, "active_count" | "activeCount") | (Self::Thread, "_count") => {
+                Intrinsic::ThreadActiveCount
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             (Self::Thread | Self::Threading, "get_native_id") => {
@@ -2064,15 +2074,16 @@ impl IntrinsicModule {
             (Self::Thread, "interrupt_main") => {
                 Intrinsic::ObjectRuntimeExport("_thread.interrupt_main")
             }
-            (Self::Threading, "Lock") | (Self::Thread, "LockType") => {
-                Intrinsic::ObjectRuntimeExport("_thread.lock")
+            (Self::Threading, "Lock") | (Self::Thread, "LockType" | "allocate_lock") => {
+                Intrinsic::ThreadLockClass { reentrant: false }
+            }
+            (Self::Threading, "RLock") | (Self::Thread, "RLock") => {
+                Intrinsic::ThreadLockClass { reentrant: true }
             }
             (Self::Threading, "local") | (Self::Thread, "_local") => {
                 Intrinsic::ObjectRuntimeExport("_thread._local")
             }
-            (Self::Thread | Self::Functools, "RLock") => {
-                Intrinsic::ObjectRuntimeExport("_thread.RLock")
-            }
+            (Self::Functools, "RLock") => Intrinsic::ObjectRuntimeExport("_thread.RLock"),
             (Self::WeakRef, "proxy") => Intrinsic::WeakProxy,
             (Self::WeakRef, "ProxyType") => Intrinsic::WeakProxyClass { callable: false },
             (Self::WeakRef, "CallableProxyType") => Intrinsic::WeakProxyClass { callable: true },

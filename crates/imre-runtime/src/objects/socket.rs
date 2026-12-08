@@ -486,7 +486,7 @@ pub(crate) fn poll_interruptible(
                 .min(i32::MAX as u128) as i32
         });
         // SAFETY: poll may write revents on this one live descriptor record.
-        if checked(unsafe { libc::poll(&raw mut pollfd, 1, timeout) })? != 0 {
+        if checked(super::threads::allow_threads(|| unsafe { libc::poll(&raw mut pollfd, 1, timeout) }))? != 0 {
             return Ok(());
         }
         if until.is_some_and(|end| end.remaining().is_zero()) {
@@ -1889,7 +1889,7 @@ impl ConnectStep<'_> {
             Self::Start(addr) => {
                 let (ptr, len) = addr.raw_parts();
                 // SAFETY: addr owns the complete socket address through the syscall.
-                checked(unsafe { libc::connect(raw, ptr, len) }).map(|_| ())
+                checked(super::threads::allow_threads(|| unsafe { libc::connect(raw, ptr, len) })).map(|_| ())
             }
             Self::Poll(until) => poll_interruptible(raw, libc::POLLOUT, until),
             Self::Result => connect_result(raw),
@@ -2122,11 +2122,11 @@ pub(crate) fn accept_once(raw: RawFd) -> io::Result<Accepted> {
         unsafe {
             #[cfg(target_os = "linux")]
             {
-                libc::accept4(raw, a, n, libc::SOCK_CLOEXEC)
+                super::threads::allow_threads(|| libc::accept4(raw, a, n, libc::SOCK_CLOEXEC))
             }
             #[cfg(not(target_os = "linux"))]
             {
-                libc::accept(raw, a, n)
+                super::threads::allow_threads(|| libc::accept(raw, a, n))
             }
         }
     })?;
@@ -2326,7 +2326,7 @@ pub(crate) unsafe fn receive_once(
     flags: i32,
 ) -> io::Result<usize> {
     // SAFETY: the caller describes the writable destination.
-    let n = unsafe { libc::recv(fd, buffer.cast(), len, flags) };
+    let n = super::threads::allow_threads(|| unsafe { libc::recv(fd, buffer.cast(), len, flags) });
     usize::try_from(n).map_err(|_| io::Error::last_os_error())
 }
 
@@ -2364,7 +2364,7 @@ pub(crate) fn send_until(
     let flags = flags | libc::MSG_NOSIGNAL;
     socket_call_interruptible(raw, libc::POLLOUT, until, || {
         // SAFETY: the slice stays initialized and immovable across retries.
-        let n = unsafe { libc::send(raw, bytes.as_ptr().cast(), bytes.len(), flags) };
+        let n = super::threads::allow_threads(|| unsafe { libc::send(raw, bytes.as_ptr().cast(), bytes.len(), flags) });
         usize::try_from(n).map_err(|_| io::Error::last_os_error())
     })
 }

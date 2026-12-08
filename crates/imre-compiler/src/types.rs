@@ -406,6 +406,8 @@ impl Types {
             | Type::CodecInfo
             | Type::Poll
             | Type::Socket
+            | Type::Thread
+            | Type::ThreadLock
             | Type::CodecWriterClass
             | Type::CodecWriter
             | Type::TextOutput
@@ -662,6 +664,8 @@ impl Types {
                 | Type::Bytes
                 | Type::Logger
                 | Type::Socket
+                | Type::Thread
+                | Type::ThreadLock
                 | Type::LogManager
                 | Type::Path
                 | Type::PurePath(_)
@@ -687,6 +691,8 @@ impl Types {
             | Type::PurePath(_)
             | Type::Logger
             | Type::Socket
+            | Type::Thread
+            | Type::ThreadLock
             | Type::LogManager
             | Type::None => true,
             Type::Union(_) => self.is_bool_or_int(ty),
@@ -996,6 +1002,8 @@ impl Types {
             | Type::CodecInfo
             | Type::Poll
             | Type::Socket
+            | Type::Thread
+            | Type::ThreadLock
             | Type::CodecWriterClass
             | Type::CodecWriter
             | Type::TextOutput
@@ -2015,6 +2023,8 @@ impl Types {
                 | Type::CsvReader
                 | Type::ZipFile
                 | Type::Socket
+                | Type::Thread
+                | Type::ThreadLock
                 | Type::Popen(..)
                 | Type::ActivePopen
                 | Type::AsyncProcess(_)

@@ -237,6 +237,121 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 })
             }
+            ProcessOperation::ThreadNew {
+                signature,
+                result,
+                named,
+                target_named,
+            } => {
+                let Type::Callable(id) = signature else {
+                    unreachable!()
+                };
+                self.async_invoke_frames
+                    .insert(id, (self.output.record_type(args[0].value.ty), result));
+                let kind = representation_kind(result, &self.module.types);
+                let thunk = self
+                    .output
+                    .used(self.output.entry, format!("async_invoke_{id}"));
+                let mut next = 1;
+                let mut optional = |present: bool| {
+                    if present {
+                        next += 1;
+                        args[next - 1].value.operand.clone()
+                    } else {
+                        "null".to_owned()
+                    }
+                };
+                let name = optional(named);
+                let target = optional(target_named);
+                let operand = self.checked_instruction(format!(
+                    "call ptr @imre_thread_new(ptr @{thunk}, ptr {}, i32 {kind}, ptr {name}, ptr {target}, i1 {})",
+                    args[0].value.operand, args[next].value.operand
+                ));
+                self.owned(Value {
+                    ty: returns,
+                    operand,
+                    small_integer: false,
+                })
+            }
+            ProcessOperation::ThreadStart
+            | ProcessOperation::ThreadJoin
+            | ProcessOperation::LockRelease => {
+                let name = match operation {
+                    ProcessOperation::ThreadStart => "imre_thread_start",
+                    ProcessOperation::ThreadJoin => "imre_thread_join",
+                    _ => "imre_lock_release",
+                };
+                let operands = args
+                    .iter()
+                    .map(|a| format!("{} {}", a.value.ty.llvm(), a.value.operand))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.checked_line(format!("call void @{name}({operands})"));
+                none()
+            }
+            ProcessOperation::ThreadIsAlive
+            | ProcessOperation::ThreadDaemon
+            | ProcessOperation::LockLocked
+            | ProcessOperation::LockAcquire => {
+                let name = match operation {
+                    ProcessOperation::ThreadIsAlive => "imre_thread_is_alive",
+                    ProcessOperation::ThreadDaemon => "imre_thread_daemon",
+                    ProcessOperation::LockLocked => "imre_lock_locked",
+                    _ => "imre_lock_acquire",
+                };
+                let operands = args
+                    .iter()
+                    .map(|a| format!("{} {}", a.value.ty.llvm(), a.value.operand))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let call = format!("call i1 @{name}({operands})");
+                let operand = if matches!(operation, ProcessOperation::LockAcquire) {
+                    self.checked_instruction(call)
+                } else {
+                    self.instruction(call)
+                };
+                Value {
+                    ty: Type::Bool,
+                    operand,
+                    small_integer: false,
+                }
+            }
+            ProcessOperation::ThreadName
+            | ProcessOperation::ThreadCurrent
+            | ProcessOperation::LockNew { .. } => {
+                let call = match operation {
+                    ProcessOperation::ThreadName => format!(
+                        "call ptr @imre_thread_name(ptr {})",
+                        args[0].value.operand
+                    ),
+                    ProcessOperation::ThreadCurrent => "call ptr @imre_thread_current()".to_owned(),
+                    ProcessOperation::LockNew { reentrant } => {
+                        format!("call ptr @imre_lock_new(i1 {})", u8::from(reentrant))
+                    }
+                    _ => unreachable!(),
+                };
+                let operand = self.instruction(call);
+                self.owned(Value {
+                    ty: returns,
+                    operand,
+                    small_integer: false,
+                })
+            }
+            ProcessOperation::ThreadIdent { .. }
+            | ProcessOperation::ThreadGetIdent
+            | ProcessOperation::ThreadActiveCount => {
+                let call = match operation {
+                    ProcessOperation::ThreadIdent { native } => format!(
+                        "call i64 @imre_thread_ident(ptr {}, i1 {})",
+                        args[0].value.operand,
+                        u8::from(native)
+                    ),
+                    ProcessOperation::ThreadGetIdent => "call i64 @imre_thread_get_ident()".to_owned(),
+                    _ => "call i64 @imre_thread_active_count()".to_owned(),
+                };
+                let word = self.instruction(call);
+                self.unpack_word(word, Type::Int)
+            }
             ProcessOperation::Await | ProcessOperation::RunLoop => {
                 let run = u8::from(matches!(operation, ProcessOperation::RunLoop));
                 let task = u8::from(matches!(args[0].value.ty, Type::Task(_)));

@@ -2106,6 +2106,7 @@ impl IntrinsicModule {
                 Intrinsic::UnicodeProperty(UnicodeProperty::Bidirectional)
             }
             (Self::UnicodeData, "combining") => Intrinsic::UnicodeCombining,
+            (Self::UnicodeData, "name") => Intrinsic::UnicodeProperty(UnicodeProperty::Name),
             (Self::UnicodeData, "category") => {
                 Intrinsic::UnicodeProperty(UnicodeProperty::Category)
             }
@@ -3109,6 +3110,46 @@ impl SourceModule {
             return None;
         };
         (first.module == id && self.value_name_at(first.statement) == Some(name)).then_some(first)
+    }
+
+    /// Whether reading `name` in module code runs no code of this module. Such code could
+    /// read a name that a later statement binds, which Python would report as unbound.
+    fn closed_binding(&self, id: ModuleId, name: &str, depth: usize) -> bool {
+        match self.bindings.get(name) {
+            Some(Binding::Definition(first)) if first.module == id
+                && let ast::Stmt::FunctionDef(function) = &self.parsed.syntax().body[first.statement] =>
+            {
+                // A plain function runs only its body, which must itself read only
+                // names that are already bound.
+                depth != 0
+                    && function.name.as_str() == name
+                    && !function.is_async
+                    && function.decorator_list.is_empty()
+                    && closed_function(function, |name| self.closed_binding(id, name, depth - 1))
+            }
+            Some(Binding::Value(first) | Binding::Definition(first)) if first.module == id => {
+                let statement = &self.parsed.syntax().body[first.statement];
+                depth != 0
+                    && !self.rebound_values.contains(&first.statement)
+                    && value_name(statement) == Some(name)
+                    && module_value(statement).is_some_and(|value| {
+                        literal_export(value)
+                            || closed_value(value, |name| self.closed_binding(id, name, depth - 1))
+                    })
+            }
+            Some(
+                Binding::ConditionalValue
+                | Binding::RuntimeClass
+                | Binding::RegisteredClass(_)
+                | Binding::RegisteredValue(_),
+            ) => false,
+            Some(_) => true,
+            None => ruff_python_stdlib::builtins::is_python_builtin(
+                name,
+                crate::version::LANGUAGE.minor,
+                false,
+            ),
+        }
     }
 
     pub(crate) fn rebound_target(
@@ -5178,6 +5219,11 @@ struct Loader<'a> {
     reachable_only: bool,
     initialization: Vec<(ModuleId, Range<usize>)>,
     pub(crate) errno_names: Vec<String>,
+    /// What folding has decided about each module name, so every guard in the
+    /// program sees the same answer.
+    module_facts: HashMap<String, Arc<folding::ModuleFacts>>,
+    /// `sys.platform` and `os.name` are this host's, so the fold may decide them.
+    host_target: bool,
 }
 
 impl<'a> Loader<'a> {
@@ -5259,6 +5305,10 @@ impl<'a> Loader<'a> {
             pending_reexports: Vec::new(),
             partial_value_imports: HashSet::new(),
             ordered_imports: false,
+            module_facts: HashMap::new(),
+            host_target: options
+                .and_then(|options| options.target_os)
+                .is_none_or(|os| os == std::env::consts::OS),
             import_failure: None,
             import_depth: 0,
             allow_imports: true,
@@ -5772,7 +5822,7 @@ impl<'a> Loader<'a> {
                                 && module_value(stmt).is_some_and(|value| {
                                     literal_export(value)
                                         || closed_value(value, |name| {
-                                            module.bindings.contains_key(name)
+                                            module.closed_binding(id, name, CLOSED_DEPTH)
                                         })
                                 })
                         };
@@ -5797,7 +5847,51 @@ impl<'a> Loader<'a> {
                                     || crate::NATIVE_ONLY && self.partial_source(id) && closed(stmt)
                                     || self.partial_source(id) && matches!(stmt, ast::Stmt::Expr(_))
                             });
-                        if is_entry || !simple && !ordered {
+                        // The entry's preceding statements run as module initialization
+                        // before the imported module, as in Python. They must not run code
+                        // of this module that could read a name the import binds.
+                        // Values of this segment are not module bindings yet; each statement
+                        // may read those bound by the segment's earlier statements.
+                        let entry_ordered = crate::NATIVE_ONLY
+                            && is_entry
+                            && module.archive.is_none()
+                            && {
+                                let mut segment_statements: Vec<usize> = module
+                                    .executable
+                                    .iter()
+                                    .chain(&module.entry_globals)
+                                    .copied()
+                                    .filter(|&at| at >= segment && at < index)
+                                    .collect();
+                                segment_statements.sort_unstable();
+                                segment_statements.dedup();
+                                let mut earlier = HashSet::new();
+                                segment_statements.iter().all(|&at| {
+                                    let stmt = &parsed.syntax().body[at];
+                                    let bound = |name: &str| {
+                                        earlier.contains(name)
+                                            || module.closed_binding(id, name, CLOSED_DEPTH)
+                                    };
+                                    let accepted = match stmt {
+                                        ast::Stmt::Expr(expression) => {
+                                            closed_value(&expression.value, bound)
+                                        }
+                                        _ => {
+                                            closed(stmt)
+                                                || value_name(stmt).is_some()
+                                                    && module.rebound_target(id, stmt).is_none()
+                                                    && module_value(stmt).is_some_and(|value| {
+                                                        closed_value(value, bound)
+                                                    })
+                                        }
+                                    };
+                                    if let Some(name) = value_name(stmt) {
+                                        earlier.insert(name);
+                                    }
+                                    accepted
+                                })
+                            };
+                        if is_entry && !entry_ordered || !is_entry && !simple && !ordered {
                             self.import_failure = if is_entry {
                                 Some(EntryImportFailure::AfterStatement)
                             } else if module.is_program_source()
@@ -5818,6 +5912,25 @@ impl<'a> Loader<'a> {
                             self.modules[id]
                                 .registered_imports
                                 .insert(index, statement.range());
+                        }
+                        if is_entry {
+                            // The moved values become module globals, as entry globals are.
+                            let moved = std::mem::take(&mut self.modules[id].executable);
+                            for &at in &moved {
+                                let statement = &parsed.syntax().body[at];
+                                if let Some(name) = value_name(statement)
+                                    && !self.modules[id].bindings.contains_key(name)
+                                {
+                                    let binding = Binding::Value(DefinitionId {
+                                        module: id,
+                                        statement: at,
+                                    });
+                                    self.bind(id, name, binding, statement)?;
+                                }
+                            }
+                            let module = &mut self.modules[id];
+                            module.entry_globals.extend(moved);
+                            module.entry_globals.sort_unstable();
                         }
                         self.ordered_imports |= !simple;
                         self.initialization.push((id, segment..index));
@@ -6051,7 +6164,7 @@ impl<'a> Loader<'a> {
         struct Writes<'a>(Vec<&'a ast::Stmt>);
         impl<'a> StatementVisitor<'a> for Writes<'a> {
             fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-                if value_name(stmt).is_some() {
+                if value_name(stmt).is_some() || augmented_name(stmt).is_some() {
                     self.0.push(stmt);
                 } else if !matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
                     walk_stmt(self, stmt);
@@ -6062,7 +6175,15 @@ impl<'a> Loader<'a> {
         writes.visit_stmt(statement);
         let module = &mut self.modules[id];
         for stmt in writes.0 {
-            if let Some(first) = module.local_value(id, stmt) {
+            let first = module.local_value(id, stmt).or_else(|| {
+                let name = augmented_name(stmt)?;
+                let Binding::Value(first) = *module.bindings.get(name)? else {
+                    return None;
+                };
+                (first.module == id && module.value_name_at(first.statement) == Some(name))
+                    .then_some(first)
+            });
+            if let Some(first) = first {
                 if self.partial_value_imports.contains(&first) {
                     return Err(module.error(stmt,
                         "rebinding a value already imported during cyclic initialization requires a runtime namespace"));
@@ -8088,7 +8209,77 @@ fn module_name_guard(statement: &ast::Stmt) -> bool {
     crate::frontend::exception_kind(exception.id.as_str()).is_some()
 }
 
-/// An expression whose free names are bound earlier in the module or are builtins.
+const CLOSED_DEPTH: usize = 16;
+
+/// A function whose global reads all satisfy `bound`. It has no nested scope, so every
+/// name it stores, or receives as a parameter, is local to it.
+fn closed_function(function: &ast::StmtFunctionDef, bound: impl Fn(&str) -> bool) -> bool {
+    use ast::visitor::{Visitor, walk_expr, walk_stmt};
+
+    #[derive(Default)]
+    struct Names {
+        locals: HashSet<String>,
+        loads: Vec<String>,
+        nested: bool,
+    }
+    impl<'a> Visitor<'a> for Names {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            match stmt {
+                // A nested scope, an import or a global write can bind module names.
+                ast::Stmt::FunctionDef(_)
+                | ast::Stmt::ClassDef(_)
+                | ast::Stmt::Nonlocal(_)
+                | ast::Stmt::Global(_)
+                | ast::Stmt::Import(_)
+                | ast::Stmt::ImportFrom(_) => {
+                    self.nested = true;
+                    return;
+                }
+                ast::Stmt::Try(guard) => {
+                    for ast::ExceptHandler::ExceptHandler(handler) in &guard.handlers {
+                        if let Some(name) = &handler.name {
+                            self.locals.insert(name.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            walk_stmt(self, stmt);
+        }
+
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            match expr {
+                ast::Expr::Name(name) if name.ctx == ast::ExprContext::Load => {
+                    self.loads.push(name.id.to_string());
+                }
+                ast::Expr::Name(name) => {
+                    self.locals.insert(name.id.to_string());
+                }
+                ast::Expr::Lambda(_)
+                | ast::Expr::ListComp(_)
+                | ast::Expr::SetComp(_)
+                | ast::Expr::DictComp(_)
+                | ast::Expr::Generator(_)
+                | ast::Expr::Named(_)
+                | ast::Expr::Await(_)
+                | ast::Expr::Yield(_)
+                | ast::Expr::YieldFrom(_) => self.nested = true,
+                _ => walk_expr(self, expr),
+            }
+        }
+    }
+    let mut names = Names::default();
+    for parameter in function.parameters.iter() {
+        names.locals.insert(parameter.name().to_string());
+    }
+    names.visit_body(&function.body);
+    !names.nested
+        && names.loads.iter().all(|name| {
+            names.locals.contains(name) || bound(name)
+        })
+}
+
+/// An expression whose free names all satisfy `bound`, which also decides builtins.
 /// It has no nested scope or assignment expression that could bind a name itself.
 fn closed_value(expression: &ast::Expr, bound: impl Fn(&str) -> bool) -> bool {
     use ast::visitor::{Visitor, walk_expr};
@@ -8101,13 +8292,7 @@ fn closed_value(expression: &ast::Expr, bound: impl Fn(&str) -> bool) -> bool {
             match expr {
                 ast::Expr::Name(name) => {
                     let id = name.id.as_str();
-                    self.closed &= name.ctx == ast::ExprContext::Load
-                        && ((self.bound)(id)
-                            || ruff_python_stdlib::builtins::is_python_builtin(
-                                id,
-                                crate::version::LANGUAGE.minor,
-                                false,
-                            ));
+                    self.closed &= name.ctx == ast::ExprContext::Load && (self.bound)(id);
                 }
                 ast::Expr::Lambda(_)
                 | ast::Expr::ListComp(_)
@@ -8200,6 +8385,14 @@ pub(crate) fn declaration_name(statement: &ast::Stmt) -> Option<&ast::Identifier
 /// A single named assignment can initialize or replace a module value.
 pub(crate) fn value_name(statement: &ast::Stmt) -> Option<&str> {
     Some(value_target(statement)?.as_name_expr()?.id.as_str())
+}
+
+/// The module value an augmented assignment `name <op>= value` updates.
+fn augmented_name(statement: &ast::Stmt) -> Option<&str> {
+    match statement {
+        ast::Stmt::AugAssign(update) => Some(update.target.as_name_expr()?.id.as_str()),
+        _ => None,
+    }
 }
 
 pub(crate) fn value_target(statement: &ast::Stmt) -> Option<&ast::Expr> {
@@ -8357,36 +8550,8 @@ except ImportError:
 
         let entry = directory.path().join("main.py");
         fs::write(&entry, "from settings import _label, parts, previous\n").unwrap();
-        if crate::NATIVE_ONLY {
-            // The closed program resolves .values, so the protected suite runs and its
-            // import rebinds the module value exactly as CPython would.
-            let error = SourceGraph::load(&entry, Some(directory.path()), &[])
-                .err()
-                .unwrap();
-            assert!(error.contains("__init__.py:7:25"), "{error}");
-            assert!(error.contains("static binding \"previous\" cannot be rebound"), "{error}");
-            // Without the rebinding, the selected suite binds plain module values.
-            let source = fs::read_to_string(package.join("__init__.py")).unwrap();
-            fs::write(
-                package.join("__init__.py"),
-                source.replace("    from .values import extra as previous\n", ""),
-            )
-            .unwrap();
-            let graph = SourceGraph::load(&entry, Some(directory.path()), &[]).unwrap();
-            let module = graph
-                .modules
-                .iter()
-                .find(|module| module.name == "settings")
-                .unwrap();
-            for name in ["_label", "parts"] {
-                assert!(
-                    matches!(module.export(name), Some(super::Binding::Value(_))),
-                    "{name}"
-                );
-            }
-            assert_eq!(module.export("missing"), None);
-            return;
-        }
+        // The protected import rebinds an earlier module value, so the guard keeps
+        // its run-time rebinding even in a closed program.
         let graph = SourceGraph::load(&entry, Some(directory.path()), &[]).unwrap();
         let module = graph
             .modules

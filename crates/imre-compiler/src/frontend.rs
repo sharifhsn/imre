@@ -8611,6 +8611,11 @@ impl<'a> Checker<'a> {
                             "in-place list operations are unsupported",
                         ));
                     }
+                    if let Some(first) = self.rebound_global(name, &assign.target) {
+                        // The operator produced a new value, so the update is a plain store
+                        // to the module cell, as for `name = name <op> value`.
+                        return Ok((vec![self.store_global(first, value, statement)?], true));
+                    }
                     let mut suite = Vec::with_capacity(1);
                     self.assign(&assign.target, value, Some(&mut suite))?;
                     return Ok((suite, true));

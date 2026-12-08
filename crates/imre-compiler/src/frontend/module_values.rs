@@ -530,6 +530,43 @@ impl Checker<'_> {
         Ok(Statement::assign_item(storage, Expr::integer(0), value))
     }
 
+    /// The mutable module value an assignment to `name` writes in this scope.
+    pub(super) fn rebound_global(
+        &self,
+        name: &ast::ExprName,
+        target: &ast::Expr,
+    ) -> Option<DefinitionId> {
+        let module = &self.graph.modules[self.module];
+        let Some(&Binding::Value(first)) = module.bindings.get(name.id.as_str()) else {
+            return None;
+        };
+        (first.module == self.module
+            && module.rebound_values.contains(&first.statement)
+            && module.value_name_at(first.statement) == Some(name.id.as_str())
+            && (self.module_scope || self.graph.session.explicitly_global(self.module, target)))
+        .then_some(first)
+    }
+
+    /// Store an already computed value into a mutable module value.
+    pub(super) fn store_global(
+        &mut self,
+        first: DefinitionId,
+        value: Expr,
+        statement: &ast::Stmt,
+    ) -> Result<Statement, String> {
+        let slot = self.globals.slot(first, 0).ok_or_else(|| {
+            error(
+                self.source,
+                statement,
+                "module value is not initialized on this path",
+            )
+        })?;
+        let storage = self.globals.slot_value(slot);
+        let ty = self.types.element(storage.ty).expect("module cell");
+        let value = self.coerce(value, ty, statement)?;
+        Ok(Statement::assign_item(storage, Expr::integer(0), value))
+    }
+
     fn module_assignment(&mut self, statement: &ast::Stmt) -> Result<Expr, String> {
         match statement {
             ast::Stmt::Expr(doc) if let ast::Expr::StringLiteral(text) = &*doc.value => {

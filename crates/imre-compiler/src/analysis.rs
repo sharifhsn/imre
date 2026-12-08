@@ -538,7 +538,8 @@ impl<'session> OperandTypes<'session> {
             .focus_range(&session.db)?;
         let module = session.files.iter().position(|&file| file == name.file())?;
         let parsed = session.parsed(name.file());
-        let body = parsed.suite();
+        // Imre's statement indices address the folded module body.
+        let body = session.module_suite(module, &parsed);
         let statement = body.partition_point(|stmt| stmt.end() <= name.range().start());
         let declared = match (ty, body.get(statement)?) {
             (Type::NominalInstance(_), Stmt::ClassDef(c)) => &c.name,
@@ -693,8 +694,8 @@ impl<'session> OperandTypes<'session> {
             .program(&session.db)
             .program_file(&session.db, session.files[callee.module]);
         let target = session.parsed_program_file(file);
-        let parameter = target
-            .suite()
+        let parameter = session
+            .module_suite(callee.module, &target)
             .get(callee.statement)
             .and_then(|stmt| stmt.as_function_def_stmt())
             .and_then(|def| def.parameters.iter_non_variadic_params().nth(index))
@@ -3403,6 +3404,15 @@ impl Session {
         Some(owner.module(&self.db).name(&self.db).as_str())
     }
 
+    /// The typeshed stub source ty resolves for a standard-library module imported by `module`.
+    pub(crate) fn stdlib_stub(&self, module: usize, name: &str) -> Option<String> {
+        let model = SemanticModel::new(&self.db, self.db.program_file(self.files[module]));
+        let file = model.resolve_module(Some(name), 0)?.file(&self.db)?;
+        file.path(&self.db)
+            .is_vendored_path()
+            .then(|| ruff_db::source::source_text(&self.db, file).as_str().to_owned())
+    }
+
     pub(crate) fn is_stdlib_module(&self, module: usize, expression: &Expr, name: &str) -> bool {
         self.hint_reads.set(self.hint_reads.get() + 1);
         self.module_name_at(module, expression) == Some(name)
@@ -3662,9 +3672,12 @@ impl Session {
         )?;
         let file = self.files[function_module];
         let parsed = self.parsed(file);
+        // The graph's index addresses its folded body; this session parses the source.
+        let site = graph.modules[owner.module].parsed.suite().get(owner.statement)?.range();
         let function = parsed
             .suite()
-            .get(owner.statement)?
+            .iter()
+            .find(|statement| statement.range() == site)?
             .as_function_def_stmt()?;
         if !matches!(
             self.annotation_class(function_module, function.returns.as_deref()?),

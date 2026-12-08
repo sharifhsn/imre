@@ -2322,6 +2322,9 @@ pub(crate) enum Builtin {
         classes: Vec<usize>,
         expected: String,
     },
+    /// Raises `AttributeError: 'T' object has no attribute <name>` for the class of
+    /// the universal word. The arm of a dynamic dispatch no class answers.
+    DynAttributeError(String),
     ObjectRecordProject(usize),
     ObjectStreamProject,
     ObjectTextProject,

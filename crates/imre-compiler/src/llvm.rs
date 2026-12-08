@@ -5801,6 +5801,21 @@ impl Emitter<'_, '_> {
                 let value = self.own_operand(args.into_iter().next().unwrap());
                 return self.dyn_cast(value, returns, classes, expected);
             }
+            Builtin::DynAttributeError(name) => {
+                self.dyn_runtime("imre_dyn_attribute_error");
+                let text = self.byte_array(name.as_bytes().to_vec());
+                self.checked_line(format!(
+                    "call void @imre_dyn_attribute_error(i64 {}, ptr @{text}, i64 {})",
+                    args[0].value.operand,
+                    name.len()
+                ));
+                // The runtime always transfers control to the exception handler.
+                Value {
+                    ty: returns,
+                    operand: returns.initial().to_owned(),
+                    small_integer: false,
+                }
+            }
             Builtin::AnnotationRef => self.call(
                 "imre_annotation_ref",
                 returns,

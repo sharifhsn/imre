@@ -150,6 +150,7 @@ pub(crate) use registered::{LocalBinding, RegisteredClass, RegisteredOperand, Re
 #[cfg(test)]
 pub(crate) use registered::{StatementSites, booleans::OwnedExpression};
 pub(crate) use required_sites::RequiredSite;
+mod selectors;
 mod sequences;
 mod shutil;
 mod sign_parameters;
@@ -16312,6 +16313,13 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(builtin, vec![receiver, value]),
                 });
             }
+            if let Some(word) = self.dyn_word(&receiver)
+                && !self.dyn_method_classes(attribute.attr.as_str()).is_empty()
+                && self.dynamic_fallback(call, selectors::VALUE_METHODS)
+            {
+                // No fixed operation took this receiver; its class answers at run time.
+                return self.dyn_method_call(word, call, attribute);
+            }
             if receiver.ty == Type::ObjectValue
                 && matches!(
                     attribute.attr.as_str(),
@@ -16388,11 +16396,7 @@ impl<'a> Checker<'a> {
                     }
                     _ => Kind::Ordinary,
                 };
-                return Err(self.classified_error(
-                    kind,
-                    call,
-                    "supported value methods are typed-list append/pop, dict.get, set.add/discard, and str.split()",
-                ));
+                return Err(self.classified_error(kind, call, selectors::VALUE_METHODS));
             };
             let append = if self.joined_lines.writes_buffer(call.range()) {
                 Builtin::JoinBufferAppend

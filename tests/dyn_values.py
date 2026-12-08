@@ -80,6 +80,44 @@ print(same([1], Derived()))
 """,
         "identity comparisons require supported stable object identities",
     ),
+    # A list of objects could not hold an instance of a class with a base.
+    "derived_instance_in_object_list": (
+        """class Base:
+    n: int
+
+    def __init__(self) -> None:
+        self.n = 1
+
+
+class Derived(Base):
+    pass
+
+
+values: list[object] = [Derived(), 1]
+print(len(values))
+""",
+        "operand requires a Python object",
+    ),
+    # A method of a value of unknown class had no fixed operation.
+    "dynamic_method_call": (
+        """class Dog:
+    def legs(self) -> int:
+        return 4
+
+
+class Bird:
+    def legs(self) -> int:
+        return 2
+
+
+def legs(value: object) -> int:
+    return value.legs()
+
+
+print(legs(Dog()), legs(Bird()))
+""",
+        "supported value methods are typed-list append/pop, dict.get, set.add/discard, and str.split()",
+    ),
     # An object parameter only took None as a default.
     "scalar_default_for_object": (
         """def absent(value: object = 5) -> bool:

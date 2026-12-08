@@ -1,13 +1,13 @@
 //! The admitted dynamic fallback: values whose class is not statically known travel
 //! as one universal word (`Type::Dyn`) and are operated on through per-selector
-//! dispatch stubs. Static resolution always comes first; every site that leaves the
-//! static path asks `admit_dynamic`, which under `--strict` returns the refusal the
-//! site produced before the fallback existed.
+//! dispatch. Static resolution always comes first; every site that leaves the static
+//! path asks `dynamic_fallback`, which under `--strict` answers no, so the site
+//! reports the refusal it produced before the fallback existed.
 
 use ruff_text_size::Ranged;
 
-use super::phase::{Kind, Result};
-use super::{Checker, error};
+use super::Checker;
+use super::phase::Result;
 use crate::ir::{Builtin, Expr, ExprKind, InstanceType, Type};
 use crate::modules::{DynamicSite, SourceGraph};
 
@@ -15,6 +15,10 @@ use crate::modules::{DynamicSite, SourceGraph};
 /// fallback, and still produces under `--strict`.
 pub(super) const STABLE_IDENTITY: &str =
     "identity comparisons require supported stable object identities";
+
+/// The refusal a class instance outside the boxed object view produced before the
+/// dynamic fallback, and still produces under `--strict`.
+pub(super) const OBJECT_OPERAND: &str = "operand requires a Python object";
 
 /// The storage of a slot annotated `Any` or `object`: the universal word. Under
 /// `--strict` it stays the boxed view, with the admission list that view always had.
@@ -44,21 +48,6 @@ impl Checker<'_> {
             reason: legacy,
         });
         true
-    }
-
-    /// Returns Ok(()) when a dynamic fallback may be used at `node`; under `--strict`
-    /// returns the diagnostic this site produced before stage 4.
-    pub(super) fn admit_dynamic(
-        &self,
-        node: &impl Ranged,
-        legacy: &'static str,
-        kind: Kind,
-    ) -> Result<(), String> {
-        if self.dynamic_fallback(node, legacy) {
-            Ok(())
-        } else {
-            Err(error(self.source, node, legacy).classify(kind))
-        }
     }
 
     /// The universal word behind an `object value` view of it.
@@ -252,6 +241,14 @@ impl Checker<'_> {
             && let Some(cast) = self.dyn_cast(word, expected)
         {
             return self.coerce_static(value, expected, node).or(Ok(cast));
+        }
+        if expected == Type::ObjectValue
+            && matches!(value.ty, Type::Class(_))
+            && !self.object_value_supported(value.ty)
+            && self.dynamic_fallback(node, OBJECT_OPERAND)
+        {
+            // The boxed view of a universal word carries an instance of any class.
+            return Ok(Self::dyn_object_view(Self::into_dyn(value)));
         }
         self.coerce_static(value, expected, node)
     }

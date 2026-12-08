@@ -3822,6 +3822,24 @@ impl SourceGraph {
     }
 
     /// Whether `--strict` restores the refusals that the dynamic fallback replaces.
+    /// Records a site compiled through the dynamic fallback with the refusal it
+    /// replaces. Callers ask `strict` first.
+    pub(crate) fn admit_dynamic_site(
+        &self,
+        module: ModuleId,
+        node: &impl Ranged,
+        reason: &'static str,
+    ) {
+        let source = &self.modules[module];
+        let prefix = &source.source[..usize::from(node.range().start())];
+        self.dynamic_sites.borrow_mut().insert(DynamicSite {
+            path: source.path.clone(),
+            line: prefix.bytes().filter(|&byte| byte == b'\n').count() + 1,
+            column: prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1,
+            reason,
+        });
+    }
+
     pub(crate) fn strict(&self) -> bool {
         self.strict
     }

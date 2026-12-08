@@ -253,6 +253,51 @@ print(read(Point(), "x"))
 """,
         "unknown function or unsupported builtin arguments",
     ),
+    # A field assigned a value with no exact type was not part of the class.
+    "field_from_an_untyped_expression": (
+        """class Reader:
+    def __init__(self, stream):
+        self.buffer = stream + "!"
+        self.pointer = 0
+
+
+print(Reader("ab").pointer)
+""",
+        'field "buffer" is not declared in the class',
+    ),
+    "field_from_a_mapping_pop": (
+        """from typing import Any
+
+
+class Failure:
+    def __init__(self, **kwargs: Any) -> None:
+        self.response = kwargs.pop("response", None)
+        self.count = 0
+
+
+print(Failure(response=5).count)
+""",
+        'field "response" is not declared in the class',
+    ),
+    "field_from_a_default_instance": (
+        """class Retry:
+    def __init__(self, total: int) -> None:
+        self.total = total
+
+
+DEFAULT = Retry(3)
+
+
+class Manager:
+    def __init__(self, retries: Retry | None = None) -> None:
+        self.retries = retries if retries is not None else DEFAULT
+        self.pools = 0
+
+
+print(Manager().pools)
+""",
+        'field "retries" is not declared in the class',
+    ),
     # An object parameter only took None as a default.
     "scalar_default_for_object": (
         """def absent(value: object = 5) -> bool:
@@ -306,6 +351,28 @@ def hold(value: object) -> object:
 
 
 print(bool(hold(Item(2))))
+""",
+        "operand requires a Python object",
+    ),
+    "truth_hook_in_an_untyped_field": (
+        """class Flag:
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def __bool__(self) -> bool:
+        return self.n > 0
+
+
+DEFAULT = Flag(0)
+
+
+class Holder:
+    def __init__(self, flag: Flag | None = None) -> None:
+        self.flag = flag if flag is not None else DEFAULT
+        self.uses = 0
+
+
+print(Holder().uses)
 """,
         "operand requires a Python object",
     ),

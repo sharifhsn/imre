@@ -53,6 +53,7 @@ mod deque;
 mod digit_sums;
 pub(crate) use deque::Ring as DequeRing;
 mod difflib;
+mod dyn_word;
 #[cfg(target_os = "linux")]
 pub(crate) mod epoll;
 mod errno;

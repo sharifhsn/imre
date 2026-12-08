@@ -5253,6 +5253,10 @@ fn dormant_returns(
                 return None;
             }
             let value = ret.value.as_deref();
+            // A special method may decline an operand its annotation already excludes.
+            if matches!(value, Some(Expr::Name(name)) if name.id.as_str() == "NotImplemented") {
+                return None;
+            }
             let operand = value.map_or(site, Ranged::range);
             let actual = match value {
                 Some(value) => value.inferred_type(&model)?,

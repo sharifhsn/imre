@@ -1412,6 +1412,11 @@ impl Checker<'_> {
         if attribute.attr.as_str() == "__repr__" {
             self.require_record_repr(class, attribute)?;
         }
+        if let Some(receiver) = &receiver
+            && let Some(value) = self.special_explicit_call(call, attribute, class, receiver)?
+        {
+            return Ok(value);
+        }
         if self.mock_implementation_method(class, attribute.attr.as_str()) {
             return Err(error(
                 self.source,
@@ -1441,6 +1446,7 @@ impl Checker<'_> {
             return Err(self.scoped_builtin_error("Decimal.__float__", call));
         }
         if attribute.attr.starts_with("__")
+            && !special_methods::admitted(attribute.attr.as_str())
             && !matches!(
                 attribute.attr.as_str(),
                 "__str__" | "__post_init__" | "__copy__" | "__fspath__" | "__enter__" | "__exit__"

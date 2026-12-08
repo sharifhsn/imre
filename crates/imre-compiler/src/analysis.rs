@@ -188,6 +188,8 @@ pub(crate) struct Session {
     pub(crate) root: PathBuf,
     extension_roots: Vec<PathBuf>,
     hint_reads: Cell<usize>,
+    /// Module bodies with closed-world guards folded, as Imre addresses their statements.
+    folded: Vec<Option<Arc<ruff_python_ast::ModModule>>>,
     /// Explicit checks can report conversions that executables perform at runtime.
     pub(crate) explicit_check: bool,
 }
@@ -2424,6 +2426,7 @@ impl Session {
             root: PathBuf::from(root),
             extension_roots: extension_roots.to_vec(),
             hint_reads: Cell::new(0),
+            folded: Vec::new(),
             explicit_check: false,
         })
     }
@@ -2752,6 +2755,26 @@ impl Session {
     }
 
     /// Refresh the semantic AST after a source rewrite that preserves byte offsets.
+    /// Record the folded body of a module whose statements Imre addresses by index.
+    pub(crate) fn set_folded(&mut self, module: usize, body: Option<Arc<ruff_python_ast::ModModule>>) {
+        if self.folded.len() <= module {
+            self.folded.resize(module + 1, None);
+        }
+        self.folded[module] = body;
+    }
+
+    /// The module-level statements Imre's statement indices address.
+    pub(crate) fn module_suite<'a>(
+        &'a self,
+        module: usize,
+        parsed: &'a ParsedModuleRef,
+    ) -> &'a [Stmt] {
+        match self.folded.get(module) {
+            Some(Some(folded)) => &folded.body,
+            _ => parsed.suite(),
+        }
+    }
+
     pub(crate) fn replace_source(
         &mut self,
         module: usize,
@@ -2918,7 +2941,8 @@ impl Session {
             return None;
         };
         let parsed = self.parsed(file);
-        if !std::ptr::eq(owner.node(&parsed), function) {
+        // A folded module's function is a clone of ty's node with the same range.
+        if owner.node(&parsed).range() != function.range() {
             return None;
         }
         for (_, definition, _) in index.use_def_map(scope).definitions_with_usage() {
@@ -3251,10 +3275,14 @@ impl Session {
         expression.as_name_expr()?;
         let def = self.reaching_binding(class.module, expression)?;
         let owner = def.scope(&self.db).node(&self.db).as_class()?.node(parsed);
-        if !std::ptr::eq(
-            owner,
-            parsed.suite().get(class.statement)?.as_class_def_stmt()?,
-        ) {
+        // A folded module addresses a clone of the class statement with the same range.
+        if owner.range()
+            != self
+                .module_suite(class.module, parsed)
+                .get(class.statement)?
+                .as_class_def_stmt()?
+                .range()
+        {
             return None;
         }
         let ty_python_core::definition::DefinitionKind::Assignment(assign) = def.kind(&self.db)
@@ -6485,8 +6513,10 @@ impl AnalysisCache {
             hints.update(&graph.session, &graph.inputs)?;
             // Imre stored statement indices while resolving the fresh source graph.
             // Lower the identical normalized sources using the ASTs owned by this ty database.
-            for (module, &file) in graph.modules.iter_mut().zip(&hints.session.files) {
-                module.parsed = hints.session.parsed(file);
+            for (id, module) in graph.modules.iter_mut().enumerate() {
+                let file = hints.session.files[id];
+                module.parsed.replace(hints.session.parsed(file));
+                hints.session.set_folded(id, module.parsed.folded_module());
             }
             graph.session = hints.session.clone();
             self.hints = Some(hints);

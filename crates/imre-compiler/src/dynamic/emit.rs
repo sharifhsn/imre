@@ -535,7 +535,7 @@ impl<'a> PreparedBody<'a> {
             } else {
                 let checked_scope = match origin {
                     ModuleOrigin::ExecLiteral { checked, .. } => Some(checked),
-                    _ => checked_source.map(|module| &*module.parsed),
+                    _ => checked_source.map(|module| &**module.parsed),
                 };
                 module_source::validate_syntax(
                     &path,

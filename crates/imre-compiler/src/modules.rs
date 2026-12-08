@@ -3957,6 +3957,11 @@ impl SourceGraph {
             diagnostics.sort_unstable_by_key(|note| note.sort_key());
             diagnostics.dedup();
             let module = &self.modules[id];
+            let dropped = module.parsed.dropped_ranges();
+            if !dropped.is_empty() {
+                skipped.get_or_insert_with(|| vec![Vec::new(); self.modules.len()])[id]
+                    .extend(dropped);
+            }
             if let Some(selected) = module.checked_declaration {
                 let suite = module.parsed.suite();
                 let ranges =
@@ -5924,6 +5929,8 @@ impl<'a> Loader<'a> {
             }
             let parsed = self.session.replace_source(id, source)?;
             self.modules[id].parsed.replace(parsed);
+            let folded = self.modules[id].parsed.folded_module();
+            self.session.set_folded(id, folded);
         }
         self.loading.remove(&id);
         self.initialization.push((id, segment..selected.end));
@@ -8202,6 +8209,36 @@ except ImportError:
 
         let entry = directory.path().join("main.py");
         fs::write(&entry, "from settings import _label, parts, previous\n").unwrap();
+        if crate::NATIVE_ONLY {
+            // The closed program resolves .values, so the protected suite runs and its
+            // import rebinds the module value exactly as CPython would.
+            let error = SourceGraph::load(&entry, Some(directory.path()), &[])
+                .err()
+                .unwrap();
+            assert!(error.contains("__init__.py:7:25"), "{error}");
+            assert!(error.contains("static binding \"previous\" cannot be rebound"), "{error}");
+            // Without the rebinding, the selected suite binds plain module values.
+            let source = fs::read_to_string(package.join("__init__.py")).unwrap();
+            fs::write(
+                package.join("__init__.py"),
+                source.replace("    from .values import extra as previous\n", ""),
+            )
+            .unwrap();
+            let graph = SourceGraph::load(&entry, Some(directory.path()), &[]).unwrap();
+            let module = graph
+                .modules
+                .iter()
+                .find(|module| module.name == "settings")
+                .unwrap();
+            for name in ["_label", "parts"] {
+                assert!(
+                    matches!(module.export(name), Some(super::Binding::Value(_))),
+                    "{name}"
+                );
+            }
+            assert_eq!(module.export("missing"), None);
+            return;
+        }
         let graph = SourceGraph::load(&entry, Some(directory.path()), &[]).unwrap();
         let module = graph
             .modules
@@ -8250,13 +8287,28 @@ else:
         let entry = root.join("main.py");
         fs::write(&entry, "from provider import selected, choice\n").unwrap();
         let graph = SourceGraph::load(&entry, Some(root), &[]).unwrap();
-        for name in ["selected", "choice"] {
+        // The closed program resolves primary, so the protected suite and its else
+        // clause run. A test of __name__ still has two exits.
+        let (conditional, missing): (&[&str], &[&str]) = if crate::NATIVE_ONLY {
+            let selected = graph.modules[graph.entry].export("selected");
+            assert!(
+                matches!(selected, Some(super::Binding::Module(id))
+                    if graph.modules[id].name == "primary"),
+                "{selected:?}"
+            );
+            fs::write(&entry, "from provider import success_only\n").unwrap();
+            SourceGraph::load(&entry, Some(root), &[]).unwrap();
+            (&["choice"], &["one_side"])
+        } else {
+            (&["selected", "choice"], &["success_only", "one_side"])
+        };
+        for &name in conditional {
             assert_eq!(
                 graph.modules[graph.entry].export(name),
                 Some(super::Binding::ConditionalValue)
             );
         }
-        for name in ["success_only", "one_side"] {
+        for &name in missing {
             fs::write(&entry, format!("from provider import {name}\n")).unwrap();
             let error = SourceGraph::load(&entry, Some(root), &[]).err().unwrap();
             assert!(

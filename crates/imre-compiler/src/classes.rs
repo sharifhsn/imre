@@ -1194,7 +1194,7 @@ fn collect_class<'syntax>(
                     ClassMethod {
                         name: method.name.clone(),
                         function: MethodSource::Parsed(
-                            module.parsed.clone(),
+                            (*module.parsed).clone(),
                             AstNodeRef::new(&module.parsed, method),
                         ),
                     }

@@ -21,6 +21,8 @@ pub(crate) enum Decision {
     Try(Option<usize>),
     /// An annotation-only declaration of a name a later module statement initializes.
     Declaration,
+    /// `a = b = literal` binds each name in turn to an equal immutable literal.
+    Chained,
 }
 
 pub(crate) type Decisions = HashMap<TextRange, Decision>;
@@ -62,13 +64,73 @@ impl ModuleSyntax {
         &self.syntax().body
     }
 
-    pub(crate) fn is_folded(&self) -> bool {
-        self.folded.is_some()
+    /// Source ranges of statements the folded guards never execute.
+    pub(crate) fn dropped_ranges(&self) -> Vec<TextRange> {
+        let Some((_, decisions)) = &self.folded else {
+            return Vec::new();
+        };
+        let suite = |body: &[ast::Stmt]| match (body.first(), body.last()) {
+            (Some(first), Some(last)) => Some(TextRange::new(first.start(), last.end())),
+            _ => None,
+        };
+        let mut ranges = Vec::new();
+        let mut visit = |statement: &ast::Stmt| match (statement, decisions.get(&statement.range())) {
+            (ast::Stmt::If(guard), Some(Decision::Branch(chosen))) => {
+                if *chosen != Some(0) {
+                    ranges.extend(suite(&guard.body));
+                }
+                for (index, clause) in guard.elif_else_clauses.iter().enumerate() {
+                    if *chosen != Some(index + 1) {
+                        ranges.push(clause.range());
+                    }
+                }
+            }
+            (ast::Stmt::Try(guard), Some(Decision::Try(failure))) => {
+                let ast::ExceptHandler::ExceptHandler(handler) = &guard.handlers[0];
+                match failure {
+                    Some(index) => {
+                        let mut protected = Vec::new();
+                        for statement in &guard.body {
+                            expand(statement, decisions, &mut |s| protected.push(s.range()));
+                        }
+                        ranges.extend_from_slice(&protected[*index..]);
+                        ranges.extend(suite(&guard.orelse));
+                    }
+                    None => ranges.push(handler.range()),
+                }
+            }
+            (_, Some(Decision::Declaration)) => ranges.push(statement.range()),
+            _ => {}
+        };
+        let mut stack: Vec<&ast::Stmt> = self.parsed.syntax().body.iter().collect();
+        while let Some(statement) = stack.pop() {
+            visit(statement);
+            match statement {
+                ast::Stmt::If(guard) => {
+                    stack.extend(&guard.body);
+                    for clause in &guard.elif_else_clauses {
+                        stack.extend(&clause.body);
+                    }
+                }
+                ast::Stmt::Try(guard) => {
+                    stack.extend(&guard.body);
+                    stack.extend(&guard.orelse);
+                    for ast::ExceptHandler::ExceptHandler(handler) in &guard.handlers {
+                        stack.extend(&handler.body);
+                    }
+                }
+                _ => {}
+            }
+        }
+        ranges
     }
 
-    /// The decision recorded for an original module-level statement.
-    pub(crate) fn decision(&self, range: TextRange) -> Option<Decision> {
-        self.folded.as_ref()?.1.get(&range).copied()
+    pub(crate) fn folded_module(&self) -> Option<Arc<ast::ModModule>> {
+        self.folded.as_ref().map(|(module, _)| module.clone())
+    }
+
+    pub(crate) fn is_folded(&self) -> bool {
+        self.folded.is_some()
     }
 
     pub(crate) fn fold(&mut self, decisions: Decisions) {
@@ -79,12 +141,26 @@ impl ModuleSyntax {
         let original = self.parsed.syntax();
         let mut body = Vec::with_capacity(original.body.len());
         for statement in &original.body {
-            expand(statement, &decisions, &mut |statement| body.push(statement.clone()));
+            expand(statement, &decisions, &mut |statement| match statement {
+                ast::Stmt::Assign(assign)
+                    if decisions.get(&statement.range()) == Some(&Decision::Chained) =>
+                {
+                    for target in &assign.targets {
+                        body.push(ast::Stmt::Assign(ast::StmtAssign {
+                            node_index: assign.node_index.clone(),
+                            range: TextRange::new(target.start(), assign.end()),
+                            targets: vec![target.clone()],
+                            value: assign.value.clone(),
+                        }));
+                    }
+                }
+                _ => body.push(statement.clone()),
+            });
         }
         let module = ast::ModModule {
             node_index: original.node_index.clone(),
             range: original.range,
-            body,
+            body: body.into(),
         };
         self.folded = Some((Arc::new(module), Arc::new(decisions)));
     }
@@ -355,10 +431,9 @@ impl StaticNames {
             }
             _ if self.type_checking(expression) => Some(false),
             ast::Expr::Compare(compare) => {
-                let ([op], [right]) = (compare.ops.as_ref(), compare.comparators.as_ref()) else {
+                let ([op], [left, right]) = (compare.ops.as_ref(), compare.operands.as_ref()) else {
                     return None;
                 };
-                let left = &*compare.left;
                 if let Some(version) = self.version(left) {
                     return version.compare(*op, &Constant::literal(right)?);
                 }
@@ -506,14 +581,16 @@ fn import_handler(guard: &ast::StmtTry) -> Option<&ast::ExceptHandlerExceptHandl
     let [ast::ExceptHandler::ExceptHandler(handler)] = guard.handlers.as_slice() else {
         return None;
     };
-    let caught = |expression: &ast::Expr| match expression {
-        ast::Expr::Name(name) => matches!(
-            name.id.as_str(),
-            "ImportError" | "ModuleNotFoundError" | "AttributeError"
-        )
-        .then_some(name.id.as_str()),
-        _ => None,
-    };
+    fn caught(expression: &ast::Expr) -> Option<&str> {
+        match expression {
+            ast::Expr::Name(name) => matches!(
+                name.id.as_str(),
+                "ImportError" | "ModuleNotFoundError" | "AttributeError"
+            )
+            .then_some(name.id.as_str()),
+            _ => None,
+        }
+    }
     let names = match handler.type_.as_deref()? {
         ast::Expr::Tuple(tuple) => tuple.elts.iter().map(caught).collect::<Option<Vec<_>>>()?,
         single => vec![caught(single)?],
@@ -584,6 +661,16 @@ impl Loader<'_> {
             expand(statement, &decisions, &mut |statement| flat.push(statement));
         }
         for (index, statement) in flat.iter().enumerate() {
+            // Literals are immutable values, so binding each target to its own equal
+            // literal is the same as binding all of them to one.
+            if let ast::Stmt::Assign(assign) = statement
+                && assign.targets.len() > 1
+                && assign.targets.iter().all(ast::Expr::is_name_expr)
+                && immutable_literal(&assign.value)
+            {
+                decisions.insert(statement.range(), Decision::Chained);
+                continue;
+            }
             let ast::Stmt::AnnAssign(declaration) = statement else {
                 continue;
             };
@@ -600,6 +687,8 @@ impl Loader<'_> {
         }
         if !decisions.is_empty() {
             self.modules[id].parsed.fold(decisions);
+            let folded = self.modules[id].parsed.folded_module();
+            self.session.set_folded(id, folded);
         }
     }
 
@@ -836,6 +925,19 @@ impl Loader<'_> {
     }
 }
 
+/// A literal whose value has no identity a program can mutate.
+fn immutable_literal(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::NoneLiteral(_)
+        | ast::Expr::BooleanLiteral(_)
+        | ast::Expr::NumberLiteral(_)
+        | ast::Expr::StringLiteral(_)
+        | ast::Expr::BytesLiteral(_) => true,
+        ast::Expr::Tuple(tuple) => tuple.elts.iter().all(immutable_literal),
+        _ => false,
+    }
+}
+
 /// A module statement that binds `name` to a value.
 fn initializes(statement: &ast::Stmt, name: &str) -> bool {
     let named = |target: &ast::Expr| target.as_name_expr().is_some_and(|n| n.id.as_str() == name);
@@ -949,5 +1051,14 @@ version = 'x'
             out,
             ["import sys", "A = 1", "import first", "B = 1", "B = None", "version = 'x'"]
         );
+    }
+
+    #[test]
+    fn only_immutable_literals_split_chained_assignments() {
+        let parse = |s: &str| ruff_python_parser::parse_expression(s).unwrap().into_expr();
+        assert!(immutable_literal(&parse("(2, 8, 'x', None)")));
+        assert!(!immutable_literal(&parse("[]")));
+        assert!(!immutable_literal(&parse("(1, [])")));
+        assert!(!immutable_literal(&parse("f()")));
     }
 }

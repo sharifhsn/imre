@@ -298,6 +298,18 @@ print(Manager().pools)
 """,
         'field "retries" is not declared in the class',
     ),
+    # A field annotation with no exact type refused the class.
+    "field_with_an_inexact_annotation": (
+        """class Session:
+    def __init__(self) -> None:
+        self.verify: bool | str = True
+        self.closed = False
+
+
+print(Session().closed)
+""",
+        "finite unions support str | bytes and nullable exact types",
+    ),
     # An object parameter only took None as a default.
     "scalar_default_for_object": (
         """def absent(value: object = 5) -> bool:

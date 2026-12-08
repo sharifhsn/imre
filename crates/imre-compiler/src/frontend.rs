@@ -406,13 +406,31 @@ impl<'a> ClassInfo<'a> {
                         .map(|ty| dyn_values::storage(graph, ty))
                         .or_else(|refusal| {
                             // A field may hold any value once the universal word exists.
-                            if !graph.strict()
-                                && graph.resolve_type(field.module, &field.annotation)
-                                    == Some(Binding::Intrinsic(Intrinsic::Any))
+                            if graph.strict() {
+                                return Err(refusal);
+                            }
+                            if graph.resolve_type(field.module, &field.annotation)
+                                == Some(Binding::Intrinsic(Intrinsic::Any))
                             {
-                                Ok(Type::Dyn)
-                            } else {
-                                Err(refusal)
+                                return Ok(Type::Dyn);
+                            }
+                            // An annotation with no exact type declares a field of a plain
+                            // class as the word. Each store checks that the word can
+                            // carry its value; generated dataclass and enum operations
+                            // keep their exact field types.
+                            match refusal.inexact_annotation() {
+                                Some(reason)
+                                    if class.dataclass.is_none()
+                                        && class.enum_members.is_none() =>
+                                {
+                                    graph.admit_dynamic_site(
+                                        field.module,
+                                        &field.annotation,
+                                        reason,
+                                    );
+                                    Ok(Type::Dyn)
+                                }
+                                _ => Err(refusal),
                             }
                         })
                         .and_then(|ty| {

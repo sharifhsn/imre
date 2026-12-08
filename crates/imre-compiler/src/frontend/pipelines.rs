@@ -1099,6 +1099,13 @@ impl<'s> Checker<'s> {
                     ));
                 }
                 let source = &call.arguments.args[0];
+                if matches!(source, ast::Expr::Name(_))
+                    && let Ok(value) = self.expr(source)
+                    && self.special_slot(value.ty, "__reversed__").is_some()
+                {
+                    let iterable = self.record_primitive(value, "__reversed__", &[], call)?;
+                    return self.iteration_value(iterable, false, call).map(Some);
+                }
                 let input = self.expansion_input(source, element)?;
                 let mut input = self.prepare_iteration(input, source, true)?;
                 input.evaluate.append(&mut input.acquire);
@@ -3128,6 +3135,9 @@ impl<'s> Checker<'s> {
         minimum: bool,
     ) -> Result<Expr, String> {
         let name = if minimum { "min" } else { "max" };
+        if let Some(value) = self.special_extremum(call, minimum)? {
+            return Ok(value);
+        }
         let order = if minimum {
             Compare::Less
         } else {

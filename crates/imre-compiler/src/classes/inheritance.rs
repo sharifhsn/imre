@@ -838,7 +838,7 @@ class Derived(Stream):
             let class = module.parsed.suite()[0].as_class_def_stmt().unwrap();
             let expected = module.diagnostic(
                 &class.body[position],
-                "unsupported special method on a fixed-layout class",
+                "unsupported special method \"__unknown__\" on a fixed-layout class",
             );
             assert_eq!(Classes::collect(&graph).err(), Some(expected));
         }

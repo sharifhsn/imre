@@ -680,8 +680,20 @@ fn collect_class<'syntax>(
         };
         skip_decorators.push(skip);
     }
+    // functools.total_ordering returns the class; its orderings are derived at each comparison.
+    let total_ordering = matches!(node.decorator_list.as_slice(), [decorator]
+        if graph.session.is_stdlib_function(
+            definition.module,
+            &decorator.expression,
+            "functools",
+            "total_ordering",
+        ));
     let dataclass =
-        if http.is_some() || !skip_decorators.is_empty() || node.decorator_list.is_empty() {
+        if http.is_some()
+            || !skip_decorators.is_empty()
+            || node.decorator_list.is_empty()
+            || total_ordering
+        {
             None
         } else if let Some(options) = dataclasses::options(graph, definition.module, node)? {
             Some(options)
@@ -1002,7 +1014,7 @@ fn collect_class<'syntax>(
                 } else {
                     abstract_methods.remove(name);
                 }
-                if name == "__hash__" {
+                if name == "__hash__" && dataclass.is_some_and(|d| d.frozen && d.eq) {
                     if hash.is_some() || !dataclass.is_some_and(|d| d.frozen && d.eq) {
                         return Err(module.diagnostic(
                             method,
@@ -1051,8 +1063,14 @@ fn collect_class<'syntax>(
                 let unary_protocol = async_iterator
                     || matches!(
                         name,
-                        "__str__" | "__repr__" | "__bool__" | "__index__" | "__iter__" | "__copy__"
+                        "__str__"
+                            | "__repr__"
+                            | "__bool__"
+                            | "__index__"
+                            | "__iter__"
+                            | "__copy__"
                     )
+                    || crate::frontend::special_methods::unary(name)
                     || (mapping && name == "__len__");
                 if name.starts_with("__")
                     && !matches!(
@@ -1064,9 +1082,12 @@ fn collect_class<'syntax>(
                     && !context_method(name)
                     && !(mapping && name == "__contains__")
                     && !(name == "__post_init__" && dataclass.is_some())
+                    && !crate::frontend::special_methods::admitted(name)
                 {
-                    return Err(module
-                        .diagnostic(method, "unsupported special method on a fixed-layout class"));
+                    return Err(module.diagnostic(
+                        method,
+                        &format!("unsupported special method \"{name}\" on a fixed-layout class"),
+                    ));
                 }
                 let kind = if abstract_method {
                     MethodKind::Instance
@@ -1299,6 +1320,33 @@ fn collect_class<'syntax>(
                 }
                 class_bindings.insert(name.id.to_string());
             }
+            // `__radd__ = __add__` gives one operator method a second protocol name.
+            ast::Stmt::Assign(assign)
+                if let [ast::Expr::Name(name)] = assign.targets.as_slice()
+                    && let ast::Expr::Name(source) = &*assign.value
+                    && crate::frontend::special_methods::template(name.id.as_str())
+                    && crate::frontend::special_methods::template(source.id.as_str())
+                    && let Some(index) = methods
+                        .iter()
+                        .position(|method| method.name.as_str() == source.id.as_str())
+                    && method_kinds[index] == MethodKind::Instance =>
+            {
+                if !names.insert(name.id.to_string()) {
+                    return Err(module.diagnostic(name, "duplicate class binding"));
+                }
+                methods.push(ClassMethod {
+                    name: ast::Identifier::new(name.id.as_str(), name.range),
+                    function: methods[index].function.clone(),
+                });
+                method_kinds.push(MethodKind::Instance);
+                class_bindings.insert(name.id.to_string());
+            }
+            // `__hash__ = None` only removes hashing, which a fixed class never inherits.
+            ast::Stmt::Assign(assign)
+                if matches!(assign.targets.as_slice(), [ast::Expr::Name(name)]
+                    if name.id.as_str() == "__hash__")
+                    && assign.value.is_none_literal_expr()
+                    && dataclass.is_none() => {}
             ast::Stmt::Assign(assign)
                 if let [ast::Expr::Name(name)] = assign.targets.as_slice()
                     && let Some(binding) = constants::value(

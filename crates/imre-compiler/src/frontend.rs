@@ -155,6 +155,7 @@ mod sign_parameters;
 pub(crate) use sign_parameters::only_compares_zero;
 mod single_dispatch;
 mod socket;
+pub(crate) mod special_methods;
 mod statements;
 use statements::StatementLowering;
 mod stdlib;
@@ -339,10 +340,16 @@ impl<'a> ClassInfo<'a> {
                 || class
                     .methods
                     .iter()
-                    .any(|method| method.name.as_str() == "__bool__")
+                    .any(|method| matches!(method.name.as_str(), "__bool__" | "__len__"))
             {
                 custom_truth.insert(id);
-                if class.mapping {
+                // Without __bool__ the truth of a sized record is its length.
+                if class.mapping
+                    || class
+                        .methods
+                        .iter()
+                        .any(|method| method.name.as_str() == "__len__")
+                {
                     truth_dispatch.insert(id);
                 }
                 if class.abstract_methods.is_empty() {
@@ -1052,6 +1059,10 @@ fn lower_graph(
         }
         for (index, method) in class.methods.iter().enumerate() {
             if class.forwarder.is_some() && method.name.as_str() == "__init__" {
+                continue;
+            }
+            // A binary special method is checked at each operator site for that operand type.
+            if special_methods::templated(class, index) {
                 continue;
             }
             let module_id = class.method_origins[index].module;
@@ -8473,6 +8484,13 @@ impl<'a> Checker<'a> {
                         return Ok((suite, true));
                     }
                     let right = self.expr(&assign.value)?;
+                    if let Some(value) =
+                        self.special_binary(assign.op, true, &left, &right, statement)?
+                    {
+                        let mut suite = Vec::with_capacity(1);
+                        self.assign(&assign.target, value, Some(&mut suite))?;
+                        return Ok((suite, true));
+                    }
                     if self.defer_in_place_addition(assign.op, left.ty, right.ty, statement)? {
                         if let Some(&slot) = self.names.get(name.id.as_str()) {
                             self.assigned_value(slot, &Expr::unrepresented());
@@ -8623,6 +8641,14 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     let receiver = self.expr(&target.value)?;
+                    if self.special_slot(receiver.ty, "__delitem__").is_some()
+                        && !target.slice.is_slice_expr()
+                    {
+                        let key = self.expr(&target.slice)?;
+                        let deleted = self.record_primitive(receiver, "__delitem__", &[key], target)?;
+                        statements.push(Statement::Expr(deleted));
+                        continue;
+                    }
                     if receiver.ty == Type::PythonObject
                         && (self.registered.is_some() || self.is_module_namespace(&receiver))
                     {
@@ -10004,6 +10030,9 @@ impl<'a> Checker<'a> {
             && matches!(right.ty, Type::Int | Type::Float)
         {
             return self.binary_operands(binary, left, right);
+        }
+        if let Some(value) = self.special_binary(binary.op, false, &left, &right, binary)? {
+            return Ok(value);
         }
         let type_union = binary.op == ast::Operator::BitOr
             && matches!(
@@ -11512,6 +11541,9 @@ impl<'a> Checker<'a> {
                 } else {
                     self.expr(&unary.operand)?
                 };
+                if let Some(result) = self.special_unary(unary.op, &value, expression)? {
+                    return Ok(result);
+                }
                 let ty = match unary.op {
                     ast::UnaryOp::Not => Type::Bool,
                     ast::UnaryOp::Invert => {
@@ -11589,6 +11621,13 @@ impl<'a> Checker<'a> {
                     } else {
                         receiver
                     };
+                    if let Some(found) = self.special_membership(&key, &receiver, expression)? {
+                        return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
+                            Expr::not(found)
+                        } else {
+                            found
+                        });
+                    }
                     if self.mapping_class(receiver.ty).is_some() {
                         let found = self.mapping_membership(key, receiver, expression)?;
                         return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
@@ -11708,6 +11747,9 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(exit) = exit {
                     self.restore_state(exit);
+                }
+                if let Some(value) = self.special_comparison(&compare.ops, &values, expression)? {
+                    return Ok(value);
                 }
                 if let Some(first) = self.registered_local_start
                     && let [op] = compare.ops.as_ref()
@@ -16626,6 +16668,11 @@ impl<'a> Checker<'a> {
                     ));
                 }
             };
+            if let Some(converted) =
+                self.special_builtin(name, std::slice::from_ref(&value), call)?
+            {
+                return Ok(converted);
+            }
             let value = if self.types.var_tuple_element(value.ty) == Some(Type::Int)
                 || self
                     .types
@@ -16699,6 +16746,9 @@ impl<'a> Checker<'a> {
             args.push(value);
         }
         keywords?;
+        if let Some(value) = self.special_builtin(name, &args, call)? {
+            return Ok(value);
+        }
         if name == "str" && args.len() == 1 {
             return self.checked_string(args.into_iter().next().unwrap(), call, true);
         }
@@ -16841,6 +16891,7 @@ impl<'a> Checker<'a> {
                 {
                     Builtin::HashRecord
                 }
+                ty if self.special_hashable_tuple(ty) => Builtin::HashRecord,
                 _ => {
                     return Err(error(
                         self.source,

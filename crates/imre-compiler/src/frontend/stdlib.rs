@@ -336,7 +336,7 @@ impl Checker<'_> {
         let pulled = self.locals[input.value];
 
         let (callback, reverse) = self.sort_options(call, key, pulled, &mut body, &mut clear)?;
-        if callback.is_none() {
+        if callback.is_none() && !self.special_ordered(pulled) {
             // The surrounding check can continue after a refused sort.
             self.sortable_key(pulled, call)
                 .inspect_err(|_| self.forget_pull_writes(&input))?;
@@ -552,7 +552,9 @@ impl Checker<'_> {
                 })],
             });
         } else {
-            self.sortable_key(element, call)?;
+            if !self.special_ordered(element) {
+                self.sortable_key(element, call)?;
+            }
             self.sort_values(
                 call,
                 target,
@@ -643,6 +645,18 @@ impl Checker<'_> {
         clear: &mut Vec<usize>,
     ) -> Result<(), String> {
         let element = self.types.element(self.locals[result]).unwrap();
+        if callback.is_none()
+            && let Some(comparator) = self.special_comparator(element, call)?
+        {
+            body.push(Statement::Expr(Expr {
+                ty: Type::None,
+                kind: ExprKind::Builtin(
+                    Builtin::SortByComparator,
+                    vec![self.local(result), comparator, reverse],
+                ),
+            }));
+            return Ok(());
+        }
         if let Some(SortCallback { slot, .. }) = callback
             && let Type::CmpKey(frame, _) = self.locals[slot]
         {
@@ -1047,6 +1061,9 @@ impl Checker<'_> {
             return Err(error(self.source, call, "abs requires one int or float"));
         };
         let mut value = self.expr(value)?;
+        if self.special_slot(value.ty, "__abs__").is_some() {
+            return self.record_primitive(value, "__abs__", &[], call);
+        }
         if value.ty == Type::Bool {
             value = Expr {
                 ty: Type::Int,
@@ -1262,7 +1279,13 @@ impl Checker<'_> {
         } else if let Some(numeric) = NumericField::parse(&specification) {
             Some(numeric)
         } else {
-            return operand(self);
+            let value = self.expr(&field.expression)?;
+            if conversion == ast::ConversionFlag::None
+                && let Some(text) = self.special_formatted(&value, &specification, field)?
+            {
+                return Ok(Formatted(text));
+            }
+            return Ok(Operand(value));
         };
         if format.is_none()
             && let Some(text) = self.unittest_failure_repr(&field.expression)?
@@ -1270,6 +1293,11 @@ impl Checker<'_> {
             return Ok(Formatted(text));
         }
         let value = self.expr(&field.expression)?;
+        if conversion == ast::ConversionFlag::None
+            && let Some(text) = self.special_formatted(&value, &specification, field)?
+        {
+            return Ok(Formatted(text));
+        }
         if field.format_spec.is_none()
             && ((value.ty == Type::Str || value.ty.is_path())
                 && conversion == ast::ConversionFlag::None

@@ -330,11 +330,25 @@ impl<'syntax> Classes<'syntax> {
         Self::collect_layouts(graph, None)
     }
 
+    /// Every layout that can be built, skipping refused classes. For the facts
+    /// comparison only; the result is not a program that can be lowered.
+    pub(crate) fn survey(graph: &'syntax SourceGraph) -> Result<Self, Diagnostic> {
+        Self::assemble(graph, None, true)
+    }
+
     /// Assigns nominal identities in module and source order. A registered binder may
     /// retain completed declarations when a fixed layout reports its first error.
     pub(crate) fn collect_layouts(
         graph: &'syntax SourceGraph,
         first_layout: Option<&mut Option<Diagnostic>>,
+    ) -> Result<Self, Diagnostic> {
+        Self::assemble(graph, first_layout, false)
+    }
+
+    fn assemble(
+        graph: &'syntax SourceGraph,
+        first_layout: Option<&mut Option<Diagnostic>>,
+        survey: bool,
     ) -> Result<Self, Diagnostic> {
         let mut resolved = exceptions::collect(graph)?;
         let mut registered_classes = std::mem::take(&mut resolved.registered);
@@ -430,9 +444,10 @@ impl<'syntax> Classes<'syntax> {
             &resolved,
             registered_classes,
             first_layout,
+            survey,
         )?;
         // An inner class uses the object runtime, but every fixed class must validate first.
-        if let Some(error) = graph.class_layout_error.borrow().as_ref() {
+        if !survey && let Some(error) = graph.class_layout_error.borrow().as_ref() {
             return Err(error.clone());
         }
         let data_names: HashSet<_> = definitions
@@ -2691,6 +2706,7 @@ mod review_tests {
         for source in [
             fixture!("a08_property_setter_in_branch.py"),
             fixture!("a09_inherited_property_setter_in_init.py"),
+            fixture!("f06_property_becomes_field.py"),
         ] {
             assert!(collects(source), "{source}");
         }

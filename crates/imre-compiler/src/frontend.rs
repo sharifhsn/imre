@@ -810,13 +810,13 @@ fn lower_graph(
     let types = Types::default();
     typing::collect_sites(graph, &types);
     namedtuples::collect(graph, &types)?;
-    let can_bind = graph.command_startup.is_some();
-    let mut declarations = Classes::collect_layouts(graph, can_bind.then_some(&mut *layout_error))?;
     if std::env::var_os("IMRE_CLASS_FACTS").is_some_and(|value| value == "check") {
-        for difference in crate::class_facts::differences(graph, &declarations) {
+        for difference in crate::class_facts::check(graph) {
             eprintln!("class-facts: {difference}");
         }
     }
+    let can_bind = graph.command_startup.is_some();
+    let mut declarations = Classes::collect_layouts(graph, can_bind.then_some(&mut *layout_error))?;
     let (mut classes, mut initializer_defaults) = ClassInfo::new(graph, &types, &mut declarations)?;
     dataclass_values::validate(&classes, graph, &types)?;
     let mut signatures = HashMap::new();

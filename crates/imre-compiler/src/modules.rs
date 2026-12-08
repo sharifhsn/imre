@@ -5133,6 +5133,11 @@ struct Loader<'a> {
     reachable_only: bool,
     initialization: Vec<(ModuleId, Range<usize>)>,
     pub(crate) errno_names: Vec<String>,
+    /// What folding has decided about each module name, so every guard in the
+    /// program sees the same answer.
+    module_facts: HashMap<String, Arc<folding::ModuleFacts>>,
+    /// `sys.platform` and `os.name` are this host's, so the fold may decide them.
+    host_target: bool,
 }
 
 impl<'a> Loader<'a> {
@@ -5214,6 +5219,10 @@ impl<'a> Loader<'a> {
             pending_reexports: Vec::new(),
             partial_value_imports: HashSet::new(),
             ordered_imports: false,
+            module_facts: HashMap::new(),
+            host_target: options
+                .and_then(|options| options.target_os)
+                .is_none_or(|os| os == std::env::consts::OS),
             import_failure: None,
             import_depth: 0,
             allow_imports: true,
@@ -8434,36 +8443,8 @@ except ImportError:
 
         let entry = directory.path().join("main.py");
         fs::write(&entry, "from settings import _label, parts, previous\n").unwrap();
-        if crate::NATIVE_ONLY {
-            // The closed program resolves .values, so the protected suite runs and its
-            // import rebinds the module value exactly as CPython would.
-            let error = SourceGraph::load(&entry, Some(directory.path()), &[])
-                .err()
-                .unwrap();
-            assert!(error.contains("__init__.py:7:25"), "{error}");
-            assert!(error.contains("static binding \"previous\" cannot be rebound"), "{error}");
-            // Without the rebinding, the selected suite binds plain module values.
-            let source = fs::read_to_string(package.join("__init__.py")).unwrap();
-            fs::write(
-                package.join("__init__.py"),
-                source.replace("    from .values import extra as previous\n", ""),
-            )
-            .unwrap();
-            let graph = SourceGraph::load(&entry, Some(directory.path()), &[]).unwrap();
-            let module = graph
-                .modules
-                .iter()
-                .find(|module| module.name == "settings")
-                .unwrap();
-            for name in ["_label", "parts"] {
-                assert!(
-                    matches!(module.export(name), Some(super::Binding::Value(_))),
-                    "{name}"
-                );
-            }
-            assert_eq!(module.export("missing"), None);
-            return;
-        }
+        // The protected import rebinds an earlier module value, so the guard keeps
+        // its run-time rebinding even in a closed program.
         let graph = SourceGraph::load(&entry, Some(directory.path()), &[]).unwrap();
         let module = graph
             .modules

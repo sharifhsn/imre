@@ -163,6 +163,34 @@ fn read1(file: &Object, size: i64) -> Result<Vec<u8>> {
     }))
 }
 
+/// peek(): the buffered bytes, after at most one receive when none are buffered.
+/// Like io.BufferedReader.peek, the size is a hint and the position does not move.
+fn peek(file: &Object) -> Result<Vec<u8>> {
+    let socket = open_socket(file, "peek")?;
+    if with_file(file, |file| file.available().is_empty()) {
+        fill(file, &socket)?;
+    }
+    Ok(with_file(file, |file| file.available().to_vec()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_file_peek(file: &Object, size: usize) -> *const Bytes {
+    finish(
+        integer(size, "size").and_then(|_| peek(file)).and_then(bytes),
+        ptr::null(),
+    )
+}
+
+/// fileno(): the descriptor of the socket this reader shares.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_file_fileno(file: &Object) -> usize {
+    let result = with_file(file, |file| file.socket.clone())
+        .ok_or_else(|| Error::new(Kind::ValueError, "I/O operation on closed file.".to_owned()))
+        .and_then(|socket| crate::objects::socket::fileno(&socket))
+        .map(|fd| super::integer_word(i64::from(fd)));
+    finish(result, 1)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_net_file_read(file: &Object, size: usize) -> *const Bytes {
     finish(

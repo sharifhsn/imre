@@ -496,7 +496,7 @@ struct ProgramOutput {
 
 // Fixed lowering is the sole successful program entry for every command.
 // Retain the registered implementation for provider tooling while it is in use.
-const NATIVE_ONLY: bool = true;
+pub(crate) const NATIVE_ONLY: bool = true;
 
 /// Check the entry graph and select how its modules initialize and call compiled functions.
 fn object_fallback(

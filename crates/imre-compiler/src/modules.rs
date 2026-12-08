@@ -35,6 +35,8 @@ mod declarations;
 pub(crate) mod doctest;
 mod empty_keywords;
 mod entry_profile;
+pub(crate) mod folding;
+pub(crate) use folding::ModuleSyntax;
 #[cfg(test)]
 mod module_entry_tests;
 mod namedtuple_fields;
@@ -2803,7 +2805,8 @@ pub(crate) struct SourceModule {
     pub(crate) unread_imports: HashSet<TextRange>,
     /// The fixed interface can use one declaration from a complete shipped module.
     checked_declaration: Option<usize>,
-    pub(crate) parsed: ParsedModuleRef,
+    /// ty's parse with closed-world guards folded into their selected statements.
+    pub(crate) parsed: ModuleSyntax,
     pub(crate) bindings: HashMap<String, Binding>,
     type_bindings: HashMap<String, Binding>,
     /// First checked import site for each selected intrinsic child.
@@ -5250,7 +5253,7 @@ impl<'a> Loader<'a> {
             initializer_only: false,
             unread_imports: HashSet::new(),
             checked_declaration,
-            parsed,
+            parsed: parsed.into(),
             is_package,
             search_roots: SearchRoots::Single(0),
             entry_ownership: None,
@@ -5460,6 +5463,7 @@ impl<'a> Loader<'a> {
     }
 
     fn scan(&mut self, id: ModuleId) -> Result<(), String> {
+        self.fold_guards(id);
         if self.modules[id].bundled {
             // Activate adapter requests when their fixed definitions are first needed.
             // token initializes its tables and quopri selects a codec from live module globals.
@@ -5918,7 +5922,8 @@ impl<'a> Loader<'a> {
                 let spaces = " ".repeat(range.len());
                 source.replace_range(range, &spaces);
             }
-            module.parsed = self.session.replace_source(id, source)?;
+            let parsed = self.session.replace_source(id, source)?;
+            self.modules[id].parsed.replace(parsed);
         }
         self.loading.remove(&id);
         self.initialization.push((id, segment..selected.end));

@@ -373,6 +373,7 @@ impl Types {
             | Type::TupleBuffer
             | Type::Exception
             | Type::ObjectValue
+            | Type::Dyn
             | Type::ReadOnlyObjectMapping
             | Type::ImportException
             | Type::TimeoutExpired
@@ -812,6 +813,10 @@ impl Types {
 
     /// Joins values only when one existing concrete or nullable layout can hold both.
     pub(crate) fn join(&self, left: Type, right: Type) -> Option<Type> {
+        if left == Type::Dyn || right == Type::Dyn {
+            // The universal word holds either operand, including None.
+            return Some(Type::Dyn);
+        }
         if let (Some(left), Some(right)) = (self.directory_value(left), self.directory_value(right))
         {
             return self
@@ -2028,7 +2033,8 @@ impl Types {
     }
 
     pub(crate) fn optional(&self, element: Type) -> Type {
-        if matches!(element, Type::None | Type::Optional(_)) {
+        if matches!(element, Type::None | Type::Optional(_) | Type::Dyn) {
+            // None is already a value of the universal word.
             element
         } else {
             Type::Optional(self.intern(Shape::Optional(element)))

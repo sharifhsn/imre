@@ -165,7 +165,9 @@ impl Builtin {
             Self::MappingObjectGet | Self::ObjectTextProject | Self::RecordFromFields => {
                 Contract::new(true, PreservesOwners)
             }
+            Self::DynCast { .. } => Contract::new(true, PreservesLists),
             Self::BoxValue
+            | Self::IntoDyn
             | Self::ObjectRecordProject(_)
             | Self::IsExactTuple
             | Self::ObjectStreamProject

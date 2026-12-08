@@ -5083,7 +5083,8 @@ impl<'a> Checker<'a> {
     }
 
     /// Optional and finite-union promotions are explicit; containers stay invariant.
-    fn coerce(&self, value: Expr, expected: Type, node: &impl Ranged) -> Result<Expr, String> {
+    /// `coerce` (in `dyn_values`) adds the conversions of the universal word around this.
+    fn coerce_static(&self, value: Expr, expected: Type, node: &impl Ranged) -> Result<Expr, String> {
         self.keep_module_list_layout(&value);
         // A consumer of an existing mutable owner may populate it.
         if self.types.is_display_container(expected)

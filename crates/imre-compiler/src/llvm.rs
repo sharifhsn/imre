@@ -28,6 +28,7 @@ mod callables;
 mod character_filters;
 mod conditionals;
 mod contextvars;
+mod dyn_values;
 mod finally;
 mod int_buffers;
 mod integer_regions;
@@ -118,6 +119,8 @@ enum WordKind {
     ForwardRef = 12,
     AnnotationValue = 13,
     Function = 14,
+    /// The universal word; its low bits select the concrete kind.
+    Dyn = 15,
     Nullable = 256,
 }
 
@@ -140,6 +143,7 @@ impl Type {
             Self::IntEnum(_) | Self::StrEnum(_) | Self::Enum(_) => WordKind::Enum,
             Self::Bytes => WordKind::Bytes,
             Self::Union(_) | Self::StringIterable => WordKind::Union,
+            Self::Dyn => WordKind::Dyn,
             Self::ListInt => WordKind::IntList,
             Self::Class(_)
             | Self::RecordUnion(_)
@@ -239,7 +243,11 @@ impl Type {
             WordKind::None => LlvmType::I8,
             WordKind::Bool => LlvmType::I1,
             WordKind::Float => LlvmType::Double,
-            WordKind::Int | WordKind::Enum | WordKind::Nullable | WordKind::Union => LlvmType::I64,
+            WordKind::Int
+            | WordKind::Enum
+            | WordKind::Nullable
+            | WordKind::Union
+            | WordKind::Dyn => LlvmType::I64,
             WordKind::Str
             | WordKind::IntList
             | WordKind::Object
@@ -1079,6 +1087,7 @@ impl Emitter<'_, '_> {
                 }
                 return;
             }
+            WordKind::Dyn => return self.dyn_reference(value, operation),
             WordKind::Int => "int",
             WordKind::Union => "union",
             WordKind::Str | WordKind::BuiltinClass => "str",
@@ -3962,6 +3971,7 @@ impl Emitter<'_, '_> {
                 | Type::Exception
                 | Type::NamedException(_)
                 | Type::ObjectValue
+                | Type::Dyn
                 | Type::ReadOnlyObjectMapping
                 | Type::ImportException
                 | Type::TimeoutExpired
@@ -5782,6 +5792,14 @@ impl Emitter<'_, '_> {
             Builtin::UnionProject => {
                 let value = self.own_operand(args.into_iter().next().unwrap());
                 return self.union_project(value, returns);
+            }
+            Builtin::IntoDyn => {
+                let value = self.own_operand(args.into_iter().next().unwrap());
+                return self.into_dyn(value);
+            }
+            Builtin::DynCast { classes, expected } => {
+                let value = self.own_operand(args.into_iter().next().unwrap());
+                return self.dyn_cast(value, returns, classes, expected);
             }
             Builtin::AnnotationRef => self.call(
                 "imre_annotation_ref",

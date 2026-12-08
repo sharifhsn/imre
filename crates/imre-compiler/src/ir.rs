@@ -103,6 +103,9 @@ pub(crate) enum Type {
     NamedException(usize),
     /// An owned view of a concrete Python scalar, tuple, or native module attribute.
     ObjectValue,
+    /// The universal value word: any value whose class is only known when the program
+    /// runs. Small integers, records and exact strings are held without a box.
+    Dyn,
     /// A live Python value rooted by the registered activation and identified in its heap.
     PythonObject,
     ReadOnlyObjectMapping,
@@ -407,6 +410,7 @@ impl std::fmt::Display for Type {
             Self::Iterator => "iterator",
             Self::Exception | Self::NamedException(_) => "Exception",
             Self::ObjectValue => "object value",
+            Self::Dyn => "dynamic value",
             Self::PythonObject => "Python object",
             Self::WeakProxy(_) => "weakref.proxy",
             Self::ReadOnlyObjectMapping => "Mapping[str, object]",
@@ -2308,6 +2312,16 @@ pub(crate) enum Builtin {
     ImportErrorReset,
     ImportErrorRejectReset,
     BoxValue,
+    /// Moves a value of any native representation into the universal word. Only a
+    /// value with no inline form (a float, bytes, a wide integer) allocates.
+    IntoDyn,
+    /// Moves a universal word into the result type after checking what it holds,
+    /// raising `TypeError` naming `expected` otherwise. A record result accepts the
+    /// listed classes. The view as an `object value` accepts everything.
+    DynCast {
+        classes: Vec<usize>,
+        expected: String,
+    },
     ObjectRecordProject(usize),
     ObjectStreamProject,
     ObjectTextProject,

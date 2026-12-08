@@ -456,13 +456,8 @@ impl<'a> ClassInfo<'a> {
         }
         let cached_properties = cached_properties::slots(graph, types, declarations, &mut fields)?;
         let setup_fields = unittest_setup::slots(graph, types, declarations, &mut fields)?;
-        // Reference counting is sufficient only while no accepted field graph can
-        // close a cycle. This concerns storage types, not method signatures.
-        if let Some(id) = Self::cyclic_field_root(&fields, types) {
-            let class = &declarations.definitions[id];
-            return Err(graph.modules[class.definition.module].diagnostic(class.node.as_ref(),
-                "cyclic heap types are unsupported; class fields must form an acyclic ownership graph"));
-        }
+        // Field types may refer back to their own class. Reference counting never
+        // frees records that keep each other alive through such a cycle.
         loop {
             let before = hashable.len();
             hashable.retain(|&id| {
@@ -577,47 +572,6 @@ impl<'a> ClassInfo<'a> {
                 .map(|class| class.bases.clone())
                 .collect(),
         );
-    }
-
-    fn cyclic_field_root(fields: &[Vec<Type>], types: &Types) -> Option<usize> {
-        enum Step {
-            Visit(Type),
-            Finish(usize),
-        }
-        let mut states = vec![0; fields.len()];
-        let mut pending = Vec::new();
-        for root in 0..fields.len() {
-            if states[root] != 0 {
-                continue;
-            }
-            pending.push(Step::Visit(Type::Class(root)));
-            while let Some(step) = pending.pop() {
-                match step {
-                    Step::Finish(id) => states[id] = 2,
-                    Step::Visit(Type::Class(id)) => match states[id] {
-                        1 => return Some(root),
-                        2 => {}
-                        _ => {
-                            states[id] = 1;
-                            pending.push(Step::Finish(id));
-                            pending.extend(fields[id].iter().copied().map(Step::Visit));
-                            // A base-typed field can own any concrete subclass.
-                            pending.extend(
-                                types
-                                    .concrete_subclasses(id)
-                                    .iter()
-                                    .copied()
-                                    .map(Step::Visit),
-                            );
-                        }
-                    },
-                    Step::Visit(ty) => {
-                        pending.extend(types.children(ty).into_iter().map(Step::Visit));
-                    }
-                }
-            }
-        }
-        None
     }
 }
 
@@ -18321,28 +18275,31 @@ scan("a\nb", Path("lines.txt"), "4")
     }
 
     #[test]
-    fn fields_can_own_a_concrete_subclass_of_the_declared_type() {
-        use super::{ClassInfo, Type, Types};
-
-        let types = Types::default();
-        types.add_concrete_subclass(1, &[0]);
-        let mut fields = vec![vec![], vec![], vec![types.list(Type::Class(0))]];
-        assert_eq!(ClassInfo::cyclic_field_root(&fields, &types), None);
-        fields[1].push(Type::Class(2));
-        assert!(ClassInfo::cyclic_field_root(&fields, &types).is_some());
+    fn class_fields_can_refer_back_to_their_own_class() {
+        for source in [
+            "class Node:\n    next: \"Node | None\"\n    def __init__(self) -> None:\n        self.next = None\nnode = Node()\nnode.next = node\nprint(node.next is node)\n",
+            "class Node:\n    parent: \"Node | None\"\n    children: list[\"Node\"]\n    def __init__(self, parent: \"Node | None\") -> None:\n        self.parent = parent\n        self.children = []\nroot = Node(None)\nroot.children.append(Node(root))\nprint(len(root.children))\n",
+            "class Left:\n    right: \"Right | None\"\n    def __init__(self) -> None:\n        self.right = None\nclass Right:\n    left: Left\n    def __init__(self, left: Left) -> None:\n        self.left = left\nleft = Left()\nleft.right = Right(left)\nprint(left.right is not None)\n",
+            "class Node:\n    edges: dict[str, \"Node\"]\n    pair: tuple[\"Node | None\", int]\n    def __init__(self) -> None:\n        self.edges = {}\n        self.pair = (None, 0)\nnode = Node()\nnode.edges[\"self\"] = node\nprint(len(node.edges))\n",
+        ] {
+            let llvm = crate::compile(source, &crate::CompileOptions::default())
+                .unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+            assert!(llvm.contains("@layout_class_"), "{source}");
+        }
     }
 
     #[test]
-    fn deeply_nested_field_graphs_preserve_cycle_detection() {
-        use super::{ClassInfo, Type, Types};
-
-        let types = Types::default();
-        let mut fields: Vec<_> = (1..=20_000)
-            .map(|id| vec![types.list(Type::Class(id))])
-            .collect();
-        fields.push(vec![Type::Int]);
-        assert_eq!(ClassInfo::cyclic_field_root(&fields, &types), None);
-        fields.last_mut().unwrap().push(types.list(Type::Class(0)));
-        assert_eq!(ClassInfo::cyclic_field_root(&fields, &types), Some(0));
+    fn long_chains_of_self_referential_classes_compile() {
+        // Each class stores the next one and the last closes the ring.
+        let count = 400;
+        let mut source = String::new();
+        for id in 0..count {
+            let next = (id + 1) % count;
+            source.push_str(&format!(
+                "class C{id}:\n    next: \"C{next} | None\"\n    def __init__(self) -> None:\n        self.next = None\n"
+            ));
+        }
+        source.push_str("first = C0()\nprint(first.next is None)\n");
+        crate::compile(&source, &crate::CompileOptions::default()).unwrap();
     }
 }

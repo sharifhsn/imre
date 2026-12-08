@@ -716,7 +716,8 @@ pub unsafe extern "C" fn imre_record_try_cached_result(payload: *const usize) ->
 ///
 /// # Safety
 /// `payload` is null or transfers one live record owner on its execution thread.
-/// The compiler preserves field kinds, acyclic ownership, and descriptor lifetime.
+/// The compiler preserves field kinds and descriptor lifetime. Records that
+/// keep each other alive through a cycle of fields are never released.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_record_release(payload: *const usize) {
     if payload.is_null() {

@@ -43,8 +43,10 @@ pub(super) fn may_suppress(body: &[ast::Stmt]) -> bool {
                     &handler.body
                 })
             };
+            // A handler completes by falling off its end or by jumping out early.
             let caught = yields(&protected.body)
-                && handlers().any(|body| !matches!(body.last(), Some(ast::Stmt::Raise(_))));
+                && handlers()
+                    .any(|body| !matches!(body.last(), Some(ast::Stmt::Raise(_))) || jumps(body));
             let discarded = jumps(&protected.finalbody)
                 && (yields(&protected.body)
                     || yields(&protected.orelse)

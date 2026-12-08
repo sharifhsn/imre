@@ -663,8 +663,14 @@ impl Types {
 
     /// Half-open id ranges covering exactly the given classes, in ascending order.
     /// A class together with its storage subclasses always collapses to one range.
-    pub(crate) fn class_id_ranges(&self, classes: impl IntoIterator<Item = usize>) -> Vec<(u32, u32)> {
-        let mut ids: Vec<u32> = classes.into_iter().map(|class| self.class_id(class)).collect();
+    pub(crate) fn class_id_ranges(
+        &self,
+        classes: impl IntoIterator<Item = usize>,
+    ) -> Vec<(u32, u32)> {
+        let mut ids: Vec<u32> = classes
+            .into_iter()
+            .map(|class| self.class_id(class))
+            .collect();
         ids.sort_unstable();
         ids.dedup();
         let mut ranges: Vec<(u32, u32)> = Vec::new();
@@ -1014,7 +1020,9 @@ impl Types {
 
     /// The classes of a record union, in class table order.
     pub(crate) fn record_union_classes(&self, ty: Type) -> Option<Vec<usize>> {
-        let Type::RecordUnion(_) = ty else { return None };
+        let Type::RecordUnion(_) = ty else {
+            return None;
+        };
         Some(
             self.members(ty)?
                 .into_iter()
@@ -2515,12 +2523,18 @@ mod tests {
         assert_eq!(types.payload(nullable), Some(pair));
         let triple = types.union(&[pair, class(3)]).unwrap();
         assert_eq!(types.record_union_classes(triple), Some(vec![0, 2, 3]));
-        assert_eq!(types.union(&[nullable, class(3)]), Some(types.optional(triple)));
+        assert_eq!(
+            types.union(&[nullable, class(3)]),
+            Some(types.optional(triple))
+        );
         assert!(types.record_subtype(class(1), pair));
         assert!(types.record_subtype(pair, triple));
         assert!(!types.record_subtype(triple, pair));
         assert!(!types.record_subtype(class(3), pair));
-        assert_eq!(types.join(class(2), class(3)), types.union(&[class(3), class(2)]));
+        assert_eq!(
+            types.join(class(2), class(3)),
+            types.union(&[class(3), class(2)])
+        );
         assert_eq!(types.truthiness(pair), Some(true));
         // Other member kinds keep their tagged or rejected forms.
         assert_eq!(types.union(&[class(0), Type::Int]), None);

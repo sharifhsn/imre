@@ -6738,9 +6738,7 @@ impl<'a> Checker<'a> {
     fn tuple_table_types(&self, dict: &ast::ExprDict) -> Option<(Type, Type)> {
         let scalar = |expression: &ast::Expr| match expression {
             ast::Expr::StringLiteral(_) => Some(Type::Str),
-            ast::Expr::NumberLiteral(n)
-                if matches!(&n.value, ast::Number::Int(value) if value.as_i64().is_some()) =>
-            {
+            ast::Expr::NumberLiteral(n) if matches!(&n.value, ast::Number::Int(value) if value.as_i64().is_some()) => {
                 Some(Type::Int)
             }
             _ => None,

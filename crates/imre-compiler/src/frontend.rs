@@ -541,6 +541,7 @@ impl<'a> ClassInfo<'a> {
         let parsers = argparse::Parsers::collect(graph, types, declarations, &mut fields);
         // Number the classes again now that every synthetic layout has joined the table.
         Self::register_hierarchy(types, declarations);
+        types.set_sealed_records(parsers.namespace_classes().collect());
         let classes = Self {
             types,
             parsers,
@@ -4926,6 +4927,47 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Updates an int or float field in place. A member selected from a union of
+    /// classes has no source site of its own to record.
+    fn augment_field(
+        &mut self,
+        assign: &ast::StmtAugAssign,
+        target: &ast::ExprAttribute,
+        receiver: Expr,
+        statement: &ast::Stmt,
+        record_site: bool,
+    ) -> Result<Statement, String> {
+        let (receiver, field, ty) = self.writable_field_value(target, receiver)?;
+        if !matches!(ty, Type::Int | Type::Float) {
+            return Err(error(
+                self.source,
+                target,
+                "augmented fields require int or float storage",
+            )
+            .into());
+        }
+        let value = self.expr(&assign.value)?;
+        let value = self.integer_operand(assign.op, value, ty);
+        let (op, result) = self.binary_op(assign.op, ty, value.ty, statement)?;
+        self.expect(ty, result, statement)?;
+        // AugmentField keeps its old value implicit. Expose the checked integer
+        // conversion in the RHS so effect analysis preserves OverflowError
+        // through callers.
+        let value = if ty == Type::Float && value.ty == Type::Int {
+            Expr {
+                ty: Type::Float,
+                kind: ExprKind::Builtin(Builtin::Float(None), vec![value]),
+            }
+        } else {
+            value
+        };
+        let mut field = ir::StoreField::Native(field);
+        if record_site && let Some(sites) = &mut self.fixed_sites {
+            sites.store_field(target, target.value.range(), &mut field, Some(op));
+        }
+        Ok(Statement::AugmentField(receiver, field, op, value))
+    }
+
     fn writable_field_value(
         &self,
         attribute: &ast::ExprAttribute,
@@ -8528,34 +8570,24 @@ impl<'a> Checker<'a> {
                             true,
                         ));
                     }
-                    let (receiver, field, ty) = self.writable_field_value(target, receiver)?;
-                    if !matches!(ty, Type::Int | Type::Float) {
-                        return Err(error(
-                            self.source,
-                            target,
-                            "augmented fields require int or float storage",
-                        ));
+                    if self.types.is_record_union(receiver.ty) {
+                        // The member selected by the class id updates its own field.
+                        let update = self.dispatch_union(receiver, target, |checker, member| {
+                            if checker.writable_property(member.ty, target).is_some() {
+                                return Err(error(
+                                    checker.source,
+                                    target,
+                                    "an augmented property assignment needs a narrowed receiver",
+                                )
+                                .into());
+                            }
+                            let update =
+                                checker.augment_field(assign, target, member, statement, false)?;
+                            Ok(Expr::scope(vec![update], Expr::none(), Vec::new()))
+                        })?;
+                        return Ok((vec![Statement::Expr(update)], true));
                     }
-                    let value = self.expr(&assign.value)?;
-                    let value = self.integer_operand(assign.op, value, ty);
-                    let (op, result) = self.binary_op(assign.op, ty, value.ty, statement)?;
-                    self.expect(ty, result, statement)?;
-                    // AugmentField keeps its old value implicit. Expose the
-                    // checked integer conversion in the RHS so effect analysis
-                    // preserves OverflowError through callers.
-                    let value = if ty == Type::Float && value.ty == Type::Int {
-                        Expr {
-                            ty: Type::Float,
-                            kind: ExprKind::Builtin(Builtin::Float(None), vec![value]),
-                        }
-                    } else {
-                        value
-                    };
-                    let mut field = ir::StoreField::Native(field);
-                    if let Some(sites) = &mut self.fixed_sites {
-                        sites.store_field(target, target.value.range(), &mut field, Some(op));
-                    }
-                    Some(Statement::AugmentField(receiver, field, op, value))
+                    Some(self.augment_field(assign, target, receiver, statement, true)?)
                 } else if let ast::Expr::Name(name) = &*assign.target {
                     let left = self.expr(&assign.target)?;
                     if self.registered_local_start.is_some() {

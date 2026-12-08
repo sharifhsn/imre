@@ -313,12 +313,11 @@ impl Checker<'_> {
         }
         let mut result = alternatives[0].1.ty;
         for (_, value) in &alternatives[1..] {
+            // Results that are classes join into a union of classes. Members whose
+            // results share no native slot need Python object operations, as an
+            // unannotated mix of classes did before unions of classes existed.
             result = self.types.join(result, value.ty).ok_or_else(|| {
-                error(
-                    self.source,
-                    at,
-                    "union members must produce a common result layout",
-                )
+                self.scoped_builtin_error("a result that differs between union members", at)
             })?;
         }
         let (_, last) = alternatives.pop().expect("a union has members");

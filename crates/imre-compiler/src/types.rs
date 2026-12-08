@@ -177,6 +177,8 @@ struct Storage {
     hashable_records: HashSet<usize>,
     value_structs: HashSet<usize>,
     custom_truth: HashSet<usize>,
+    /// Synthetic layouts with their own join rule; they never enter a union of classes.
+    sealed_records: HashSet<usize>,
     pathlike_records: HashSet<usize>,
     fallible_keys: HashSet<usize>,
     concrete_subclasses: HashMap<usize, Vec<Type>>,
@@ -636,6 +638,12 @@ impl Types {
         self.0.borrow_mut().custom_truth = records;
     }
 
+    /// Parser namespaces widen to their parent namespace, which is not a base
+    /// class. Joining two of them must fail here so that rule still applies.
+    pub(crate) fn set_sealed_records(&self, records: HashSet<usize>) {
+        self.0.borrow_mut().sealed_records = records;
+    }
+
     pub(crate) fn concrete_subclasses(&self, class: usize) -> Ref<'_, [Type]> {
         Ref::map(self.0.borrow(), |storage| {
             storage
@@ -691,8 +699,14 @@ impl Types {
 
     /// Half-open id ranges covering exactly the given classes, in ascending order.
     /// A class together with its storage subclasses always collapses to one range.
-    pub(crate) fn class_id_ranges(&self, classes: impl IntoIterator<Item = usize>) -> Vec<(u32, u32)> {
-        let mut ids: Vec<u32> = classes.into_iter().map(|class| self.class_id(class)).collect();
+    pub(crate) fn class_id_ranges(
+        &self,
+        classes: impl IntoIterator<Item = usize>,
+    ) -> Vec<(u32, u32)> {
+        let mut ids: Vec<u32> = classes
+            .into_iter()
+            .map(|class| self.class_id(class))
+            .collect();
         ids.sort_unstable();
         ids.dedup();
         let mut ranges: Vec<(u32, u32)> = Vec::new();
@@ -978,7 +992,11 @@ impl Types {
             }
             // Every record carries its class in its header, so any set of
             // fixed-layout classes shares one untagged pointer representation.
-            choices @ [_, _, ..] if choices.iter().all(|ty| matches!(ty, Type::Class(_))) => {
+            choices @ [_, _, ..]
+                if choices.iter().all(|ty| {
+                    matches!(ty, Type::Class(id) if !self.0.borrow().sealed_records.contains(id))
+                }) =>
+            {
                 let classes: Vec<usize> = choices
                     .iter()
                     .map(|ty| match ty {
@@ -1042,7 +1060,9 @@ impl Types {
 
     /// The classes of a record union, in class table order.
     pub(crate) fn record_union_classes(&self, ty: Type) -> Option<Vec<usize>> {
-        let Type::RecordUnion(_) = ty else { return None };
+        let Type::RecordUnion(_) = ty else {
+            return None;
+        };
         Some(
             self.members(ty)?
                 .into_iter()
@@ -2581,12 +2601,18 @@ mod tests {
         assert_eq!(types.payload(nullable), Some(pair));
         let triple = types.union(&[pair, class(3)]).unwrap();
         assert_eq!(types.record_union_classes(triple), Some(vec![0, 2, 3]));
-        assert_eq!(types.union(&[nullable, class(3)]), Some(types.optional(triple)));
+        assert_eq!(
+            types.union(&[nullable, class(3)]),
+            Some(types.optional(triple))
+        );
         assert!(types.record_subtype(class(1), pair));
         assert!(types.record_subtype(pair, triple));
         assert!(!types.record_subtype(triple, pair));
         assert!(!types.record_subtype(class(3), pair));
-        assert_eq!(types.join(class(2), class(3)), types.union(&[class(3), class(2)]));
+        assert_eq!(
+            types.join(class(2), class(3)),
+            types.union(&[class(3), class(2)])
+        );
         assert_eq!(types.truthiness(pair), Some(true));
         // Other member kinds keep their tagged or rejected forms.
         assert_eq!(types.union(&[class(0), Type::Int]), None);

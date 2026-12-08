@@ -217,10 +217,7 @@ impl Emitter<'_, '_> {
     /// preorder, so a class listed with all of its storage subclasses is a single
     /// unsigned range compare; a class reached through a mixin adds one more range.
     pub(super) fn record_class_test(&mut self, value: &Value, classes: &[usize]) -> String {
-        let ranges = self
-            .module
-            .types
-            .class_id_ranges(classes.iter().copied());
+        let ranges = self.module.types.class_id_ranges(classes.iter().copied());
         if ranges.is_empty() {
             return "false".to_owned();
         }
@@ -378,25 +375,23 @@ impl Emitter<'_, '_> {
         }
         let mut result = "false".to_owned();
         // Every class named for a record view is tested together against its header id.
-        let record_classes: Vec<usize> = if matches!(value.ty, Type::Class(_) | Type::RecordUnion(_))
-        {
-            classes
-                .iter()
-                .filter_map(|class| match class {
-                    InstanceType::Exact(Type::Class(class)) => Some(*class),
-                    _ => None,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let record_classes: Vec<usize> =
+            if matches!(value.ty, Type::Class(_) | Type::RecordUnion(_)) {
+                classes
+                    .iter()
+                    .filter_map(|class| match class {
+                        InstanceType::Exact(Type::Class(class)) => Some(*class),
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
         if !record_classes.is_empty() {
             result = self.record_class_test(value, &record_classes);
         }
         for &class in classes {
-            if !record_classes.is_empty()
-                && matches!(class, InstanceType::Exact(Type::Class(_)))
-            {
+            if !record_classes.is_empty() && matches!(class, InstanceType::Exact(Type::Class(_))) {
                 continue;
             }
             let current = if matches!(value.ty, Type::RecordUnion(_)) {
@@ -565,7 +560,10 @@ print(is_round(shape), is_circle(shape), describe(shape))
         assert!(ir.contains("define internal i32 @imre_class_id(ptr %record) alwaysinline"));
         // Preorder: Shape 1, Round 2, Circle 3, Square 4.
         for id in 1..=4 {
-            assert!(ir.contains(&format!(", i32 {id} }}\n")), "missing layout id {id}");
+            assert!(
+                ir.contains(&format!(", i32 {id} }}\n")),
+                "missing layout id {id}"
+            );
         }
         // Round and its subclass Circle are the range [2, 4): one subtraction and compare.
         let round = function(&ir, "icmp ult i32");

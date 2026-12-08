@@ -15,12 +15,14 @@ export CARGO=${CARGO:-/home/lain/.local/bin/cargo}
 # Aster budget (AGENTS.md): at most two compiler jobs; target dir under /home.
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/target}
-# The wasm32-wasip1 runtime requires nightly Rust: it uses std's unstable
-# `wasi_ext` (Metadata dev/ino/nlink). Scripts pass +$WASI_TOOLCHAIN to cargo for
-# every wasm32 build; native builds (the compiler) stay on the stable toolchain.
-# Install: rustup toolchain install nightly-2026-12-01 --profile minimal --target wasm32-wasip1 --target wasm32-wasip2
+# The wasm32 runtime uses std's unstable `wasi_ext` (Metadata dev/ino/nlink).
+# Ohm, Aster's Rust toolchain, ships std for wasm32-wasip1, wasm32-wasip2 and
+# wasm32-wasip1-threads and allows it; scripts pass +$WASI_TOOLCHAIN to cargo
+# for every wasm32 build. Elsewhere a nightly with those targets works, e.g.
+#   rustup toolchain install nightly-2026-12-01 --profile minimal --target wasm32-wasip1 --target wasm32-wasip2 --target wasm32-wasip1-threads
+#   WASI_TOOLCHAIN=nightly-2026-12-01 wasm/test.sh
 # wasm32-wasip2 also needs wasm-tools (component new):
 #   cargo install wasm-tools --locked --root ~/.local/opt/wasm-tools
-export WASI_TOOLCHAIN=${WASI_TOOLCHAIN:-nightly-2026-12-01}
+export WASI_TOOLCHAIN=${WASI_TOOLCHAIN:-ohm}
 # The wasmtime 48 embedder (wasm/host) that runs wasm32-wasip1-threads modules.
 export IMRE_HOST=${IMRE_HOST:-$CARGO_TARGET_DIR/host/release/imre-host}

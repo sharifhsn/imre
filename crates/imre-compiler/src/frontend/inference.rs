@@ -76,7 +76,10 @@ fn first_insertion<'ast>(
                     let common = first.class.zip(class).and_then(|(current, next)| {
                         std::iter::once(current)
                             .chain(declarations.definitions[current].bases.iter().copied())
-                            .find(|&base| declarations.subclass(next, base))
+                            .find(|&base| {
+                                declarations.views_as(current, base)
+                                    && declarations.views_as(next, base)
+                            })
                     });
                     first.class = common.or(self.original_class);
                     self.widen = common.is_some();

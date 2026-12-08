@@ -462,7 +462,14 @@ impl<'a> ClassInfo<'a> {
             .collect::<StdResult<Vec<_>, _>>()?;
         for (id, class) in declarations.definitions.iter().enumerate() {
             if class.abstract_methods.is_empty() && !class.bases.is_empty() {
-                types.add_concrete_subclass(id, &class.bases);
+                // A base can hold this class only where the layouts agree.
+                let views: Vec<usize> = class
+                    .bases
+                    .iter()
+                    .copied()
+                    .filter(|&base| declarations.views_as(id, base))
+                    .collect();
+                types.add_concrete_subclass(id, &views);
             }
             if let Some(base) = class.storage_base
                 && !fields[id].starts_with(&fields[base])
@@ -592,6 +599,16 @@ impl<'a> ClassInfo<'a> {
                 .definitions
                 .iter()
                 .map(|class| class.bases.clone())
+                .collect(),
+            (0..declarations.definitions.len())
+                .map(|id| {
+                    declarations.definitions[id]
+                        .bases
+                        .iter()
+                        .copied()
+                        .filter(|&base| declarations.views_as(id, base))
+                        .collect()
+                })
                 .collect(),
         );
     }
@@ -3677,7 +3694,13 @@ fn declaration_annotation(
     if classes.registered_classes.contains(&definition) {
         return Some(Type::PythonObject);
     }
-    classes.ids.get(&definition).map(|&id| classes.instance(id))
+    classes
+        .ids
+        .get(&definition)
+        .map(|&id| match classes.instance(id) {
+            Type::Class(class) => types.declared_class(class),
+            other => other,
+        })
 }
 
 pub(crate) fn builtin_annotation(name: &str) -> Option<Type> {
@@ -4425,6 +4448,8 @@ struct Checker<'a> {
     /// Parameters and class-body locals that take precedence over module and builtin lookup.
     shadowing_locals: HashSet<String>,
     super_method_owner: Option<usize>,
+    /// The class whose body holds the method being lowered.
+    method_owner: Option<usize>,
     iterator_source: Option<TextRange>,
     super_initializer: Option<records::BaseInitializer>,
     exception_formatter: Option<bool>,
@@ -4571,6 +4596,7 @@ impl<'a> Checker<'a> {
             class_receiver: None,
             shadowing_locals: HashSet::new(),
             super_method_owner: None,
+            method_owner: None,
             iterator_source: None,
             super_initializer: None,
             exception_formatter: None,
@@ -5244,7 +5270,7 @@ impl<'a> Checker<'a> {
     }
 
     fn record_upcast(&self, from: Type, to: Type) -> bool {
-        matches!((from, to), (Type::Class(child), Type::Class(parent)) if self.classes.parsers.child_of(child, parent) || self.classes.declarations.definitions[child].bases.contains(&parent))
+        matches!((from, to), (Type::Class(child), Type::Class(parent)) if self.classes.parsers.child_of(child, parent) || (child != parent && self.classes.declarations.views_as(child, parent)))
     }
 
     /// Optional and finite-union promotions are explicit; containers stay invariant.
@@ -14148,6 +14174,9 @@ impl<'a> Checker<'a> {
         if let Some((method, name)) = crate::classes::super_method(call)
             && self.unshadowed_builtin(name, "super")
         {
+            if let Some(target) = self.combined_super(method.attr.as_str()) {
+                return self.call_combined_super(call, method, target);
+            }
             if method.attr.as_str() == "__init__" {
                 return self.call_super_initializer(call);
             }

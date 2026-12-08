@@ -37,6 +37,10 @@ pub(super) fn resolve<'syntax>(
         let mut base: Option<usize> = None;
         let mut mixin = None;
         let mut leading_mixin = false;
+        // Every listed fixed class, and those beyond the storage base and one mixin.
+        let mut listed = Vec::new();
+        let mut extras: Vec<usize> = Vec::new();
+        let parsed = matches!(source, Cow::Borrowed(_));
         if let Some(args) = &node.arguments {
             for argument in &args.args {
                 if graph.is_protocol_base(definition.module, argument) {
@@ -141,6 +145,7 @@ pub(super) fn resolve<'syntax>(
                             path.pop();
                             return Ok(());
                         }
+                        listed.push(next);
                         if let Some(first) = base {
                             let parent: &Class = layouts.fixed[first].as_ref().unwrap();
                             if parent.bases.contains(&next) {
@@ -160,6 +165,21 @@ pub(super) fn resolve<'syntax>(
                                     leading_mixin = true;
                                     continue;
                                 }
+                            }
+                            if first != next
+                                && !extras.contains(&next)
+                                && parsed
+                                && !exceptions.layouts.contains(&definition)
+                            {
+                                let second = layouts.fixed[next].as_ref().unwrap();
+                                if parent.fields.is_empty() && !second.fields.is_empty() {
+                                    // The first base with fields gives the layout its start.
+                                    extras.push(first);
+                                    base = Some(next);
+                                } else {
+                                    extras.push(next);
+                                }
+                                continue;
                             }
                             return Err(module.diagnostic(
                                 argument,
@@ -212,11 +232,26 @@ pub(super) fn resolve<'syntax>(
             }
         }
         let mut decorators = DeferredMethodDecorators::default();
+        // The single-lineage rules check the class without the calls that start
+        // its further storage bases; those calls return once the class is collected.
+        let base_calls = multiple_bases::without_base_calls(
+            graph,
+            definition,
+            node,
+            &extras
+                .iter()
+                .map(|&id| (id, layouts.fixed[id].as_ref().unwrap().definition))
+                .collect::<Vec<_>>(),
+        );
+        let (checked, base_calls) = match base_calls {
+            Some((checked, calls)) => (Some(checked), Some(calls)),
+            None => (None, None),
+        };
         let class = collect_class(
             graph,
             module,
             definition,
-            source,
+            checked.as_ref().unwrap_or(source),
             [base, mixin].map(|parent| parent.map(|id| (id, layouts.fixed[id].as_ref().unwrap()))),
             exceptions,
             &mut decorators,
@@ -234,6 +269,19 @@ pub(super) fn resolve<'syntax>(
         if leading_mixin {
             // The independent root has no ancestors. It precedes the entire storage lineage.
             class.bases.rotate_right(1);
+        }
+        if !extras.is_empty() {
+            multiple_bases::extend(
+                graph,
+                &mut class,
+                source,
+                &listed,
+                &extras,
+                &layouts.fixed,
+                base_calls,
+            )?;
+        } else if class.combined {
+            multiple_bases::bind_super_calls(&mut class, &layouts.fixed);
         }
         if exceptions.layouts.contains(&definition) {
             let index = (exceptions.ids[&definition] - exceptions::FIRST_USER_EXCEPTION) as usize;

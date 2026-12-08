@@ -162,6 +162,8 @@ struct Storage {
     hashable_records: HashSet<usize>,
     value_structs: HashSet<usize>,
     custom_truth: HashSet<usize>,
+    /// Synthetic layouts with their own join rule; they never enter a union of classes.
+    sealed_records: HashSet<usize>,
     pathlike_records: HashSet<usize>,
     fallible_keys: HashSet<usize>,
     concrete_subclasses: HashMap<usize, Vec<Type>>,
@@ -608,6 +610,12 @@ impl Types {
         self.0.borrow_mut().custom_truth = records;
     }
 
+    /// Parser namespaces widen to their parent namespace, which is not a base
+    /// class. Joining two of them must fail here so that rule still applies.
+    pub(crate) fn set_sealed_records(&self, records: HashSet<usize>) {
+        self.0.borrow_mut().sealed_records = records;
+    }
+
     pub(crate) fn concrete_subclasses(&self, class: usize) -> Ref<'_, [Type]> {
         Ref::map(self.0.borrow(), |storage| {
             storage
@@ -956,7 +964,11 @@ impl Types {
             }
             // Every record carries its class in its header, so any set of
             // fixed-layout classes shares one untagged pointer representation.
-            choices @ [_, _, ..] if choices.iter().all(|ty| matches!(ty, Type::Class(_))) => {
+            choices @ [_, _, ..]
+                if choices.iter().all(|ty| {
+                    matches!(ty, Type::Class(id) if !self.0.borrow().sealed_records.contains(id))
+                }) =>
+            {
                 let classes: Vec<usize> = choices
                     .iter()
                     .map(|ty| match ty {

@@ -1001,6 +1001,10 @@ impl Parsers {
         self.namespaces.contains(&class)
     }
 
+    pub(super) fn namespace_classes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.namespaces.iter().copied()
+    }
+
     pub(super) fn child_of(&self, child: usize, parent: usize) -> bool {
         self.commands
             .get(&parent)

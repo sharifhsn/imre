@@ -536,6 +536,7 @@ impl<'a> ClassInfo<'a> {
         let parsers = argparse::Parsers::collect(graph, types, declarations, &mut fields);
         // Number the classes again now that every synthetic layout has joined the table.
         Self::register_hierarchy(types, declarations);
+        types.set_sealed_records(parsers.namespace_classes().collect());
         let classes = Self {
             types,
             parsers,

@@ -154,6 +154,21 @@ impl Checker<'_> {
             return Expr::local(slot, ty);
         }
         let storage = self.types.payload(value.ty).unwrap_or(value.ty);
+        if self.types.is_record_union(storage) {
+            // Narrowing a union of classes keeps the same record pointer.
+            let record = if storage == value.ty || self.types.payload(ty).is_some() {
+                value
+            } else {
+                Expr {
+                    ty: storage,
+                    kind: ExprKind::Unwrap(Box::new(value)),
+                }
+            };
+            return Expr {
+                ty,
+                kind: ExprKind::Builtin(Builtin::RecordView, vec![record]),
+            };
+        }
         if storage == Type::Calendar(CalendarType::Date)
             && ty == Type::Calendar(CalendarType::DateTime)
             || matches!((storage, ty), (Type::Class(parent), Type::Class(child))
@@ -1067,11 +1082,25 @@ impl Checker<'_> {
                 continue;
             }
             let mut members = self.instance_members(current);
+            let record_union = self
+                .types
+                .is_record_union(self.types.payload(current).unwrap_or(current));
             for (classes, truth) in &constraints {
                 members.retain(|&ty| {
                     self.instance_member_matches(ty, classes)
                         .is_none_or(|matches| matches == *truth)
                 });
+                if *truth && record_union {
+                    // A successful test for a subclass of a member proves that layout.
+                    for member in &mut members {
+                        if let Type::Class(base) = *member
+                            && self.instance_member_matches(*member, classes).is_none()
+                            && let Some(child) = self.tested_subclass(base, classes)
+                        {
+                            *member = Type::Class(child);
+                        }
+                    }
+                }
                 if *truth
                     && matches!(
                         classes.as_slice(),

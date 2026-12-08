@@ -142,6 +142,7 @@ impl Type {
             Self::Union(_) | Self::StringIterable => WordKind::Union,
             Self::ListInt => WordKind::IntList,
             Self::Class(_)
+            | Self::RecordUnion(_)
             | Self::VarTuple(_)
             | Self::Tuple(_)
             | Self::CmpKey(..)
@@ -3873,6 +3874,21 @@ impl Emitter<'_, '_> {
                         left.operand, right.operand
                     ));
                     self.instruction(format!("icmp {predicate} i32 {order}, 0"))
+                }
+                // The runtime reads each record's own equality semantics: generated
+                // dataclass equality within one class, identity for everything else.
+                Type::RecordUnion(_) => {
+                    let equal = self.instruction(format!(
+                        "call i32 @imre_record_equal(ptr {}, ptr {})",
+                        left.operand, right.operand
+                    ));
+                    self.check_error();
+                    let predicate = if matches!(op, Compare::Equal) {
+                        "ne"
+                    } else {
+                        "eq"
+                    };
+                    self.instruction(format!("icmp {predicate} i32 {equal}, 0"))
                 }
                 Type::Class(class)
                     if self

@@ -23,6 +23,9 @@ impl Emitter<'_, '_> {
     /// The low bits select the concrete member. A nullable
     /// source preserves its absent zero word when transitioning into a union.
     pub(super) fn union_inject(&mut self, value: Value, returns: Type) -> Value {
+        if let Some(view) = self.record_union_view(&value, returns) {
+            return view;
+        }
         let source = self.module.types.payload(value.ty).unwrap_or(value.ty);
         // Words 1 and 2 are not tagged live addresses. Reuse optional bool's
         // encoding so widening bool | None preserves absence as well.
@@ -87,6 +90,9 @@ impl Emitter<'_, '_> {
     /// Local flow proves the member before projection. An integer may need to
     /// recover its immediate representation; other owners transfer unchanged.
     pub(super) fn union_project(&mut self, value: Value, returns: Type) -> Value {
+        if let Some(view) = self.record_union_view(&value, returns) {
+            return view;
+        }
         if returns == Type::Bool || self.module.types.payload(returns) == Some(Type::Bool) {
             self.forget(&value);
             let operand = if returns == Type::Bool {
@@ -156,6 +162,41 @@ impl Emitter<'_, '_> {
             };
         self.forget(&value);
         self.decode_word(word, returns)
+    }
+
+    /// A union of classes is the record pointer itself, and its nullable form is
+    /// the same word with zero for None. Entering or leaving the union therefore
+    /// only changes the static type; the owner transfers unchanged.
+    fn record_union_view(&mut self, value: &Value, returns: Type) -> Option<Value> {
+        let types = &self.module.types;
+        let record = |ty: Type| {
+            let ty = types.payload(ty).unwrap_or(ty);
+            types.is_record_union(ty).then_some(ty)
+        };
+        if record(value.ty).is_none() && record(returns).is_none() {
+            return None;
+        }
+        debug_assert!(matches!(
+            types.payload(value.ty).unwrap_or(value.ty),
+            Type::Class(_) | Type::RecordUnion(_)
+        ));
+        debug_assert!(matches!(
+            types.payload(returns).unwrap_or(returns),
+            Type::Class(_) | Type::RecordUnion(_)
+        ));
+        let nullable = |ty: Type| types.payload(ty).is_some();
+        let operand = match (nullable(value.ty), nullable(returns)) {
+            (false, true) => self.instruction(format!("ptrtoint ptr {} to i64", value.operand)),
+            (true, false) => self.instruction(format!("inttoptr i64 {} to ptr", value.operand)),
+            _ => value.operand.clone(),
+        };
+        // Like every other member transfer, the result takes over the operand's owner.
+        self.forget(value);
+        Some(Value {
+            ty: returns,
+            operand,
+            small_integer: false,
+        })
     }
 
     /// A record's header retains its actual descriptor through base-class views.
@@ -337,7 +378,8 @@ impl Emitter<'_, '_> {
         }
         let mut result = "false".to_owned();
         // Every class named for a record view is tested together against its header id.
-        let record_classes: Vec<usize> = if matches!(value.ty, Type::Class(_)) {
+        let record_classes: Vec<usize> = if matches!(value.ty, Type::Class(_) | Type::RecordUnion(_))
+        {
             classes
                 .iter()
                 .filter_map(|class| match class {
@@ -357,7 +399,10 @@ impl Emitter<'_, '_> {
             {
                 continue;
             }
-            let current = if value.ty == Type::StringIterable {
+            let current = if matches!(value.ty, Type::RecordUnion(_)) {
+                // Only classes inhabit this union; any other kind of test is false.
+                "false".into()
+            } else if value.ty == Type::StringIterable {
                 match class {
                     InstanceType::Tuple | InstanceType::List => {
                         let tag = if matches!(class, InstanceType::List) {
@@ -531,5 +576,47 @@ print(is_round(shape), is_circle(shape), describe(shape))
         assert!(ir.split("\ndefine ").any(|body| {
             body.contains("icmp eq i32") && body.contains("call i32 @imre_class_id(")
         }));
+    }
+
+    const UNION: &str = "\
+class Circle:
+    def __init__(self, radius: int) -> None:
+        self.radius = radius
+    def area(self) -> int:
+        return 3 * self.radius * self.radius
+class Square:
+    def __init__(self, side: int) -> None:
+        self.side = side
+    def area(self) -> int:
+        return self.side * self.side
+def measure(shape: Circle | Square) -> int:
+    if isinstance(shape, Circle):
+        return shape.radius
+    return shape.side
+def area(shape: Circle | Square | None) -> int:
+    if shape is None:
+        return 0
+    return shape.area()
+def pick(flag: bool) -> Circle | Square:
+    if flag:
+        return Circle(2)
+    return Square(3)
+shapes: list[Circle | Square] = [pick(True), pick(False)]
+print(measure(shapes[0]), measure(shapes[1]), area(shapes[1]), area(None))
+";
+
+    #[test]
+    fn unions_of_classes_are_pointers_selected_by_the_header_id() {
+        let llvm = compile(UNION, &CompileOptions::default()).unwrap();
+        // The union is the record pointer itself: nothing tags, untags or boxes it.
+        for line in llvm.lines() {
+            assert!(
+                !(line.contains("call") && line.contains("@imre_union_")),
+                "{line}"
+            );
+        }
+        assert!(!llvm.contains("imre_record_has_type"));
+        // Narrowing and the method call both read the class id.
+        assert!(llvm.matches("call i32 @imre_class_id(").count() >= 2);
     }
 }

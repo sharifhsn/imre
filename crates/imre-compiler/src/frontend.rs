@@ -304,6 +304,8 @@ impl<'a> ClassInfo<'a> {
         declarations: &'a mut Classes<'a>,
     ) -> StdResult<(Self, InitializerDefaults), Diagnostic> {
         let mut initializer_defaults = InitializerDefaults::new();
+        // Field annotations below already canonicalize unions of related classes.
+        Self::register_hierarchy(types, declarations);
         types.set_exception_declarations(declarations.exception_declarations.clone());
         types.set_value_structs(
             declarations
@@ -537,19 +539,8 @@ impl<'a> ClassInfo<'a> {
             }
         }
         let parsers = argparse::Parsers::collect(graph, types, declarations, &mut fields);
-        // Number the classes only after every synthetic layout has joined the table.
-        types.set_class_hierarchy(
-            &declarations
-                .definitions
-                .iter()
-                .map(|class| class.storage_base)
-                .collect::<Vec<_>>(),
-            declarations
-                .definitions
-                .iter()
-                .map(|class| class.bases.clone())
-                .collect(),
-        );
+        // Number the classes again now that every synthetic layout has joined the table.
+        Self::register_hierarchy(types, declarations);
         let classes = Self {
             types,
             parsers,
@@ -570,6 +561,22 @@ impl<'a> ClassInfo<'a> {
             fields,
         };
         Ok((classes, initializer_defaults))
+    }
+
+    /// Publishes inheritance and the class ids derived from the storage hierarchy.
+    fn register_hierarchy(types: &Types, declarations: &Classes) {
+        types.set_class_hierarchy(
+            &declarations
+                .definitions
+                .iter()
+                .map(|class| class.storage_base)
+                .collect::<Vec<_>>(),
+            declarations
+                .definitions
+                .iter()
+                .map(|class| class.bases.clone())
+                .collect(),
+        );
     }
 
     fn cyclic_field_root(fields: &[Vec<Type>], types: &Types) -> Option<usize> {
@@ -5164,6 +5171,21 @@ impl<'a> Checker<'a> {
         }
         if value.ty == expected {
             return Ok(value);
+        }
+        // A union of classes is the record pointer itself. Entering it, widening
+        // it or viewing it through a common base changes only the static type.
+        {
+            let source = self.types.payload(value.ty).unwrap_or(value.ty);
+            let target = self.types.payload(expected).unwrap_or(expected);
+            if (self.types.is_record_union(source) || self.types.is_record_union(target))
+                && (source == value.ty) == (target == expected)
+                && self.types.record_subtype(source, target)
+            {
+                return Ok(Expr {
+                    ty: expected,
+                    kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
+                });
+            }
         }
         if value.ty == Type::BytesIO
             && self.types.payload(expected).unwrap_or(expected) == Type::BinaryIO
@@ -12100,7 +12122,13 @@ impl<'a> Checker<'a> {
                     let numeric = matches!(ty, Type::Int | Type::Float)
                         && matches!(right, Type::Int | Type::Float);
                     let records = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
-                        && matches!((ty, right), (Type::Class(_), Type::Class(_)));
+                        && matches!(
+                            (ty, right),
+                            (
+                                Type::Class(_) | Type::RecordUnion(_),
+                                Type::Class(_) | Type::RecordUnion(_)
+                            )
+                        );
                     let tuples = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
                         && matches!((ty, right), (Type::Tuple(_), Type::Tuple(_)))
                         && self.types.fields(ty) == self.types.fields(right);
@@ -12229,6 +12257,7 @@ impl<'a> Checker<'a> {
                         | Type::Calendar(_)
                         | Type::ClockTime
                         | Type::Class(_)
+                        | Type::RecordUnion(_)
                         | Type::Bool
                         | Type::None
                         | Type::TimedFileHandler
@@ -12958,6 +12987,11 @@ impl<'a> Checker<'a> {
                     Self::exception_record(receiver)
                 };
                 let receiver = self.checked_record_receiver(Self::weak_target(receiver), attribute);
+                if self.types.is_record_union(receiver.ty) {
+                    return self.dispatch_union(receiver, attribute, |checker, member| {
+                        checker.union_member_attribute(attribute, member)
+                    });
+                }
                 if let Type::IntEnum(class) | Type::StrEnum(class) | Type::Enum(class) = receiver.ty
                 {
                     match attribute.attr.as_str() {
@@ -15557,6 +15591,12 @@ impl<'a> Checker<'a> {
             if attribute.attr.as_str() == "get" && self.dict_or_record(receiver.ty).is_some() {
                 return self.dict_or_record_get(receiver, attribute, call);
             }
+            if self.types.is_record_union(receiver.ty) {
+                // Each member lowers this call again with its own exact receiver view.
+                return self.dispatch_union(receiver, call, |checker, member| {
+                    checker.call_on(call, Some(member))
+                });
+            }
             if let Type::Class(class) = receiver.ty {
                 if self.classes.declarations.definitions[class]
                     .exception_aliases
@@ -17131,7 +17171,10 @@ impl<'a> Checker<'a> {
         {
             return Ok(namespaces::backing(receiver.clone(), id));
         }
-        if name == "repr" && args.len() == 1 && matches!(args[0].ty, Type::Class(_)) {
+        if name == "repr"
+            && args.len() == 1
+            && matches!(args[0].ty, Type::Class(_) | Type::RecordUnion(_))
+        {
             return self.record_repr(args.into_iter().next().unwrap(), call);
         }
         if matches!(name, "print" | "repr")

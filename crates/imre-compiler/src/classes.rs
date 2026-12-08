@@ -2649,6 +2649,14 @@ impl<'a> Visitor<'a> for SelfUse<'a, '_> {
             // Defaults are rejected, and this self belongs only to the lambda.
             return;
         }
+        // Zero-argument `super()` passes the receiver without naming it.
+        if let ast::Expr::Call(call) = expression
+            && call.arguments.is_empty()
+            && matches!(&*call.func, ast::Expr::Name(name) if name.id == "super")
+        {
+            self.1 = Some(expression);
+            return;
+        }
         // A comprehension target named self is distinct from the incomplete
         // receiver. Its leftmost iterable still belongs to the enclosing scope.
         if let Some(plan) = imre_ast::comprehension::Plan::from_expr(expression)
@@ -2757,6 +2765,18 @@ mod review_tests {
         assert!(collects(include_str!(
             "../../../tests/fixtures/class_typing/abstract_bases.py"
         )));
+    }
+
+    /// A parameter that shadows a module function keeps its own result type.
+    #[test]
+    fn shadowed_callee_does_not_type_a_field() {
+        assert!(collects(fixture!("r09_shadowed_callee.py")));
+    }
+
+    #[test]
+    fn zero_argument_super_exposes_the_receiver() {
+        let source = "class Base:\n    def compute(self) -> int:\n        return 1\nclass Child(Base):\n    def __init__(self) -> None:\n        self.first = super().compute()\n        self.second = 2\n";
+        assert!(!collects(source));
     }
 
     /// Layouts do not mangle names, so a private name that a base also holds is

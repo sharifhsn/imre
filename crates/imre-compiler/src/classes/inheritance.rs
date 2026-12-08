@@ -558,6 +558,20 @@ pub(super) fn infer_fields(
         .iter_non_variadic_params()
         .map(|p| (p.name().as_str(), p.annotation()))
         .collect::<HashMap<_, _>>();
+    // A callee that the initializer binds itself is not the module's function.
+    let locals = crate::narrowing::assigned_names(&init.body);
+    let bound = |value: &ast::Expr| {
+        value
+            .as_call_expr()
+            .and_then(|call| call.func.as_name_expr())
+            .is_some_and(|callee| {
+                locals.contains(callee.id.as_str())
+                    || init
+                        .parameters
+                        .iter()
+                        .any(|parameter| parameter.name().as_str() == callee.id.as_str())
+            })
+    };
     let mut statements = Vec::new();
     flatten_branches(&init.body, &mut statements);
     for stmt in statements {
@@ -586,7 +600,10 @@ pub(super) fn infer_fields(
             value if let Some(annotation) = scalar_field_annotation(graph, module, value) => {
                 Some(annotation)
             }
-            value if let Some(annotation) = declared_result(graph, module, value) => {
+            value
+                if !bound(value)
+                    && let Some(annotation) = declared_result(graph, module, value) =>
+            {
                 Some(annotation)
             }
             ast::Expr::Call(call)

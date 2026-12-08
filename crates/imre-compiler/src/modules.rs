@@ -704,6 +704,7 @@ pub(crate) enum IntrinsicModule {
     ReConstants,
     Enum,
     Zlib,
+    Ssl,
     Json,
     JsonNative,
     JsonEncoder,
@@ -1031,6 +1032,8 @@ pub(crate) enum Intrinsic {
     TomlDecodeError,
     ZlibError,
     Adler32,
+    /// A function lowered as a direct runtime call; the key is its public dotted name.
+    Native(&'static str),
     JsonDecode,
     JsonEncode,
     JsonDumps,
@@ -1315,6 +1318,7 @@ impl IntrinsicModule {
             "re._constants" => Some(Self::ReConstants),
             "enum" => Some(Self::Enum),
             "zlib" => Some(Self::Zlib),
+            "ssl" => Some(Self::Ssl),
             "json" => Some(Self::Json),
             "_json" => Some(Self::JsonNative),
             "json.encoder" => Some(Self::JsonEncoder),
@@ -1355,6 +1359,7 @@ impl IntrinsicModule {
                 "setfirstweekday" => {
                     Binding::Intrinsic(Intrinsic::ScopedObjectExport("calendar.setfirstweekday"))
                 }
+                "timegm" => Binding::Intrinsic(Intrinsic::Native("calendar.timegm")),
                 _ => Binding::ConditionalValue,
             });
         }
@@ -1702,6 +1707,7 @@ impl IntrinsicModule {
             (Self::Warnings, "filterwarnings") => Intrinsic::WarningFilter { simple: false },
             (Self::Warnings, "catch_warnings") => Intrinsic::CatchWarnings,
             (Self::Warnings, "resetwarnings") => Intrinsic::WarningReset,
+            (Self::Warnings, "warn") => Intrinsic::Native("warnings.warn"),
             (Self::Warnings, "formatwarning") => Intrinsic::WarningDisplay { show: false },
             (Self::Warnings, "showwarning") => Intrinsic::WarningDisplay { show: true },
             #[cfg(target_os = "linux")]
@@ -1721,6 +1727,18 @@ impl IntrinsicModule {
                 Intrinsic::ObjectRuntimeExport("time.clock_gettime_ns")
             }
             (Self::Time, "sleep") => Intrinsic::TimeSleep,
+            (Self::Time, "monotonic" | "perf_counter") => Intrinsic::Native("time.monotonic"),
+            (Self::GenericPath | Self::PosixPath, "isfile") => Intrinsic::Native("os.path.isfile"),
+            (Self::GenericPath | Self::PosixPath, "isdir") => Intrinsic::Native("os.path.isdir"),
+            (Self::PosixPath, "expanduser") => Intrinsic::Native("os.path.expanduser"),
+            (Self::PosixPath, "expandvars") => Intrinsic::Native("os.path.expandvars"),
+            (Self::Binascii, "hexlify" | "b2a_hex") => Intrinsic::Native("binascii.hexlify"),
+            (Self::Re, "escape") => Intrinsic::Native("re.escape"),
+            (Self::UrllibParse, "unquote_plus") => Intrinsic::Native("urllib.parse.unquote_plus"),
+            (Self::UrllibParse, "urlparse") => Intrinsic::Native("urllib.parse.urlparse"),
+            (Self::UrllibParse, "urlunparse") => Intrinsic::Native("urllib.parse.urlunparse"),
+            (Self::UrllibParse, "urldefrag") => Intrinsic::Native("urllib.parse.urldefrag"),
+            (Self::Hashlib, "md5") => Intrinsic::NamedHash("md5"),
             (Self::Time, "time") => Intrinsic::WallTime,
             (Self::Signal | Self::SignalNative, "signal") if cfg!(unix) => {
                 Intrinsic::ObjectRuntimeExport("_signal.signal")
@@ -2053,7 +2071,7 @@ impl IntrinsicModule {
                 Intrinsic::ObjectRuntimeExport("codecs.utf_8_decode")
             }
             (Self::Thread | Self::Threading, "get_ident") => {
-                Intrinsic::ObjectRuntimeExport("_thread.get_ident")
+                Intrinsic::Native("threading.get_ident")
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             (Self::Thread | Self::Threading, "get_native_id") => {
@@ -2066,9 +2084,9 @@ impl IntrinsicModule {
             (Self::Thread, "interrupt_main") => {
                 Intrinsic::ObjectRuntimeExport("_thread.interrupt_main")
             }
-            (Self::Threading, "Lock") | (Self::Thread, "LockType") => {
-                Intrinsic::ObjectRuntimeExport("_thread.lock")
-            }
+            // One thread runs compiled code, so both locks are the reentrant handler lock.
+            (Self::Threading, "Lock" | "RLock") => Intrinsic::HandlerLock,
+            (Self::Thread, "LockType") => Intrinsic::ObjectRuntimeExport("_thread.lock"),
             (Self::Threading, "local") | (Self::Thread, "_local") => {
                 Intrinsic::ObjectRuntimeExport("_thread._local")
             }
@@ -2180,9 +2198,7 @@ impl IntrinsicModule {
             (Self::SocketNative, "setdefaulttimeout") => {
                 Intrinsic::ScopedObjectExport("_socket.setdefaulttimeout")
             }
-            (Self::Socket, "getdefaulttimeout") => {
-                Intrinsic::ScopedObjectExport("socket.getdefaulttimeout")
-            }
+            (Self::Socket, "getdefaulttimeout") => Intrinsic::Native("socket.getdefaulttimeout"),
             (Self::Socket, "setdefaulttimeout") => {
                 Intrinsic::ScopedObjectExport("socket.setdefaulttimeout")
             }
@@ -2223,6 +2239,30 @@ impl IntrinsicModule {
                 }
             }
             (Self::Socket, "getfqdn") => Intrinsic::SocketGetFqdn,
+            (Self::Socket, "gethostbyname") => Intrinsic::Native("socket.gethostbyname"),
+            (Self::Socket, "inet_aton") => Intrinsic::Native("socket.inet_aton"),
+            (Self::Socket, "inet_ntoa") => Intrinsic::Native("socket.inet_ntoa"),
+            (Self::Socket, "getaddrinfo") => Intrinsic::Native("socket.getaddrinfo"),
+            (Self::Socket, "create_connection") => {
+                Intrinsic::Native("socket.create_connection")
+            }
+            (Self::Socket, "has_ipv6") => Intrinsic::BoolConstant(true),
+            #[cfg(unix)]
+            (Self::Socket, "AF_INET6") => Intrinsic::IntConstant(i64::from(libc::AF_INET6)),
+            #[cfg(unix)]
+            (Self::Socket, "AF_UNSPEC") => Intrinsic::IntConstant(i64::from(libc::AF_UNSPEC)),
+            #[cfg(unix)]
+            (Self::Socket, "SO_KEEPALIVE") => {
+                Intrinsic::IntConstant(i64::from(libc::SO_KEEPALIVE))
+            }
+            #[cfg(unix)]
+            (Self::Socket, "SOL_TCP") => Intrinsic::IntConstant(i64::from(libc::IPPROTO_TCP)),
+            #[cfg(unix)]
+            (Self::Socket, "IPPROTO_IPV6") => {
+                Intrinsic::IntConstant(i64::from(libc::IPPROTO_IPV6))
+            }
+            #[cfg(unix)]
+            (Self::Socket, "AI_PASSIVE") => Intrinsic::IntConstant(i64::from(libc::AI_PASSIVE)),
             (Self::Socket, "socket") => Intrinsic::Socket,
             (Self::Socket, "gaierror") => Intrinsic::GaiError,
             (Self::Socket, name) => Intrinsic::SocketConstant(match name {
@@ -2490,7 +2530,50 @@ impl IntrinsicModule {
             (Self::Lzma, "_encode_filter_properties") => {
                 Intrinsic::ScopedObjectExport("lzma._encode_filter_properties")
             }
-            (Self::Zlib, "decompressobj") => Intrinsic::ScopedObjectExport("zlib.decompressobj"),
+            (Self::Ssl, "SSLContext") => Intrinsic::Native("ssl.SSLContext"),
+            (Self::Ssl, "create_default_context") => {
+                Intrinsic::Native("ssl.create_default_context")
+            }
+            (
+                Self::Ssl,
+                "SSLError"
+                | "SSLCertVerificationError"
+                | "CertificateError"
+                | "SSLZeroReturnError"
+                | "SSLWantReadError"
+                | "SSLWantWriteError"
+                | "SSLSyscallError"
+                | "SSLEOFError",
+            ) => Intrinsic::Native("ssl.SSLError"),
+            (
+                Self::Ssl,
+                "HAS_SNI" | "HAS_ALPN" | "HAS_NEVER_CHECK_COMMON_NAME" | "HAS_TLSv1_2"
+                | "HAS_TLSv1_3" | "HAS_ECDH",
+            ) => Intrinsic::BoolConstant(true),
+            (Self::Ssl, name) => Intrinsic::IntConstant(match name {
+                "CERT_NONE" | "VERIFY_DEFAULT" | "OP_NO_SSLv2" => 0,
+                "CERT_OPTIONAL" => 1,
+                "CERT_REQUIRED" | "PROTOCOL_TLS" | "PROTOCOL_SSLv23" => 2,
+                "PROTOCOL_TLS_CLIENT" => 16,
+                "PROTOCOL_TLS_SERVER" => 17,
+                "OP_ALL" => 0x8000_0050,
+                "OP_NO_SSLv3" => 0x0200_0000,
+                "OP_NO_TLSv1" => 0x0400_0000,
+                "OP_NO_TLSv1_2" => 0x0800_0000,
+                "OP_NO_TLSv1_1" => 0x1000_0000,
+                "OP_NO_TLSv1_3" => 0x2000_0000,
+                "OP_NO_COMPRESSION" => 0x0002_0000,
+                "OP_NO_TICKET" => 0x4000,
+                "OP_CIPHER_SERVER_PREFERENCE" => 0x0040_0000,
+                "OP_NO_RENEGOTIATION" => 0x4000_0000,
+                "VERIFY_X509_STRICT" => 0x20,
+                "VERIFY_X509_TRUSTED_FIRST" => 0x8000,
+                "VERIFY_X509_PARTIAL_CHAIN" => 0x8_0000,
+                _ => return None,
+            }),
+            (Self::Zlib, "decompressobj") => Intrinsic::Native("zlib.decompressobj"),
+            (Self::Zlib, "decompress") => Intrinsic::Native("zlib.decompress"),
+            (Self::Zlib, "compress") => Intrinsic::Native("zlib.compress"),
             (Self::Zlib, "error") => Intrinsic::ZlibError,
             (Self::Zlib, "adler32") => Intrinsic::Adler32,
             (Self::ImreJson, "decode") => Intrinsic::JsonDecode,
@@ -2520,7 +2603,7 @@ impl IntrinsicModule {
             (Self::Random, "randbytes") => Intrinsic::ScopedObjectExport("random.randbytes"),
             (Self::Random, "sample") => Intrinsic::ScopedObjectExport("random.sample"),
             (Self::Random, "Random") => Intrinsic::ScopedObjectExport("random.Random"),
-            (Self::Random, "uniform") => Intrinsic::ScopedObjectExport("random.uniform"),
+            (Self::Random, "uniform") => Intrinsic::Native("random.uniform"),
             (Self::Random, "expovariate") => Intrinsic::ScopedObjectExport("random.expovariate"),
             (Self::Random, "gauss") => Intrinsic::ScopedObjectExport("random.gauss"),
             (Self::Random, "choices") => Intrinsic::ObjectRuntimeExport("random.choices"),

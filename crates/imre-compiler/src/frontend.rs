@@ -154,6 +154,7 @@ mod shutil;
 mod sign_parameters;
 pub(crate) use sign_parameters::only_compares_zero;
 mod single_dispatch;
+mod netstd;
 mod socket;
 mod statements;
 use statements::StatementLowering;
@@ -8377,6 +8378,20 @@ impl<'a> Checker<'a> {
                         }
                         self.require_registered_operation(statement)?;
                     }
+                    if let Type::Native(class) = receiver.ty {
+                        let slot = self.hidden(receiver.ty);
+                        let old = self.native_attribute(class, self.local(slot), target)?;
+                        let rhs = self.expr(&assign.value)?;
+                        let combined = self.binary_expr(assign.op, old, rhs, statement)?;
+                        let put = self.native_store(class, self.local(slot), target, combined)?;
+                        return Ok((
+                            vec![Statement::Scope {
+                                body: vec![Statement::Assign(slot, receiver), put],
+                                clear: vec![slot],
+                            }],
+                            true,
+                        ));
+                    }
                     if let Some(property @ (class, _)) = self.writable_property(receiver.ty, target)
                     {
                         let slot = self.hidden(receiver.ty);
@@ -8852,6 +8867,10 @@ impl<'a> Checker<'a> {
         let archive = manager.ty == Type::ZipFile;
         let token = matches!(manager.ty, Type::ContextToken(_));
         let socket = manager.ty == Type::Socket;
+        let native_close = match manager.ty {
+            Type::Native(class) => class.close(),
+            _ => None,
+        };
         let server = match manager.ty {
             Type::Class(class) if self.is_tcpserver(class) => Some(class),
             _ => None,
@@ -8877,6 +8896,7 @@ impl<'a> Checker<'a> {
             && !archive
             && !token
             && !socket
+            && native_close.is_none()
             && server.is_none()
             && !popen
             && context_methods.is_none()
@@ -8957,6 +8977,8 @@ impl<'a> Checker<'a> {
             Builtin::ContextVar(ir::ContextOperation::ExitToken)
         } else if socket {
             Builtin::Socket(ir::SocketOp::Close)
+        } else if let Some(close) = native_close {
+            Builtin::Native(close)
         } else if archive {
             Builtin::ZipClose
         } else {
@@ -9317,6 +9339,10 @@ impl<'a> Checker<'a> {
                 "socket.timeout" | "_socket.timeout",
             ))) => exception_kind("TimeoutError"),
             Some(Binding::Intrinsic(Intrinsic::GaiError)) => Some(68),
+            // The native TLS provider reports every failure as an OSError.
+            Some(Binding::Intrinsic(Intrinsic::Native("ssl.SSLError"))) => {
+                exception_kind("OSError")
+            }
             Some(Binding::Intrinsic(Intrinsic::HError)) => Some(72),
             Some(Binding::Intrinsic(Intrinsic::BinasciiError)) => Some(69),
             Some(Binding::Intrinsic(Intrinsic::BinasciiIncomplete)) => Some(70),
@@ -12223,6 +12249,7 @@ impl<'a> Checker<'a> {
                         | Type::PathInfo
                         | Type::Poll
                         | Type::Socket
+                        | Type::Native(_)
                         | Type::ProcessSelectorClass
                         | Type::Hash
                         | Type::JsonDecoder
@@ -13040,6 +13067,9 @@ impl<'a> Checker<'a> {
                 }
                 if receiver.ty == Type::Hash {
                     return self.hash_attribute(receiver, attribute);
+                }
+                if let Type::Native(class) = receiver.ty {
+                    return self.native_attribute(class, receiver, attribute);
                 }
                 if receiver.ty == Type::JsonDecoder && attribute.attr.as_str() == "memo" {
                     return Ok(Expr {
@@ -15138,6 +15168,19 @@ impl<'a> Checker<'a> {
                 return self.binascii_unhexlify(call, name);
             }
             Some(Binding::Intrinsic(Intrinsic::Adler32)) => return self.adler32(call),
+            Some(Binding::Intrinsic(Intrinsic::Native(key))) => {
+                return match key {
+                    "urllib.parse.urlparse" => self.url_parse(call),
+                    "urllib.parse.urlunparse" => self.url_unparse(call),
+                    "urllib.parse.urldefrag" => self.url_defrag(call),
+                    "calendar.timegm" => self.calendar_timegm(call),
+                    "warnings.warn" => self.warnings_warn(call),
+                    "socket.getaddrinfo" => self.socket_getaddrinfo(call),
+                    "socket.create_connection" => self.socket_create_connection(call),
+                    "socket.getdefaulttimeout" => self.socket_getdefaulttimeout(call),
+                    _ => self.native_call(call, key),
+                };
+            }
             Some(Binding::Intrinsic(
                 op @ (Intrinsic::BinasciiDecode | Intrinsic::BinasciiEncode),
             )) => {
@@ -15727,6 +15770,14 @@ impl<'a> Checker<'a> {
             }
             if receiver.ty == Type::Socket {
                 return self.socket_method(receiver, attribute, call);
+            }
+            if let Type::Native(class) = receiver.ty {
+                return self.native_method(
+                    crate::netstd::Receiver::Class(class),
+                    receiver,
+                    attribute,
+                    call,
+                );
             }
             if receiver.ty == Type::CodecWriter {
                 return self.codec_writer_method(receiver, attribute, call);

@@ -42,6 +42,7 @@ mod processes;
 mod records;
 pub(crate) mod registered;
 mod runtime;
+mod netstd;
 mod socket;
 mod stdlib;
 mod string_enums;
@@ -205,6 +206,7 @@ impl Type {
             | Self::CodecInfo
             | Self::Poll
             | Self::Socket
+            | Self::Native(_)
             | Self::CodecWriterClass
             | Self::CodecWriter
             | Self::TextOutput
@@ -3945,6 +3947,7 @@ impl Emitter<'_, '_> {
                 | Type::CodecInfo
                 | Type::Poll
                 | Type::Socket
+                | Type::Native(_)
                 | Type::CodecWriterClass
                 | Type::CodecWriter
                 | Type::TextOutput
@@ -6669,6 +6672,7 @@ impl Emitter<'_, '_> {
                 &[&args[0].value, &args[1].value, &args[2].value],
             ),
             Builtin::Socket(op) => self.socket_operation(*op, &args, returns),
+            Builtin::Native(symbol) => self.native_runtime_call(symbol, &args, returns),
             Builtin::HmacCompareDigest { text } => self.call(
                 if *text {
                     "imre_hmac_compare_digest_str"
@@ -10312,6 +10316,7 @@ fn write_declarations(output: &mut String, uses_format_field: bool) {
         output.push_str("declare ptr @imre_format_scalar(i32, i64, ptr)\n");
         output.push_str("declare ptr @imre_format_object(i32, i64, ptr)\n");
     }
+    crate::netstd::write_declarations(output);
     output.push_str(
         r#"
 declare ptr @imre_run_config(ptr, i32, i64, i64, i32, i32, i1, ptr)

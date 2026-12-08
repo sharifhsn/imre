@@ -1025,6 +1025,9 @@ impl Checker<'_> {
                     break 'place self.store_class_data(class, attribute, value)?;
                 }
                 let receiver = Self::weak_target(self.expr(&attribute.value)?);
+                if let Type::Native(class) = receiver.ty {
+                    break 'place self.native_store(class, receiver, attribute, value)?;
+                }
                 if self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::PythonObject {
                     break 'place registered::attribute_statement(
                         ir::AttributeAction::Store,

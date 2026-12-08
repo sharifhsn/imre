@@ -833,6 +833,41 @@ fn collect_class<'syntax>(
                 class_bindings.insert(name.id.to_string());
                 exception_aliases.insert(name.id.to_string(), target);
             }
+            ast::Stmt::AnnAssign(_)
+                if !is_enum
+                    && dataclass.is_none()
+                    && !exception_layout
+                    && let Some((name, value)) =
+                        constant_declaration(graph, definition.module, statement) =>
+            {
+                let member = name.id.as_str();
+                if !names.insert(member.to_owned())
+                    || member.starts_with("__")
+                    || base.is_some_and(|(_, b)| {
+                        b.fields.iter().any(|f| f.name == member)
+                            || b.methods.iter().any(|m| m.name.as_str() == member)
+                            || b.exception_aliases.contains_key(member)
+                    })
+                {
+                    return Err(
+                        module.diagnostic(name, "duplicate or reserved static class binding")
+                    );
+                }
+                let binding = constants::value(
+                    graph,
+                    definition,
+                    ordinal,
+                    value,
+                    &class_bindings,
+                    &static_bindings,
+                )?
+                .unwrap_or(ClassValue::Runtime {
+                    owner: definition,
+                    ordinal,
+                });
+                class_bindings.insert(member.to_owned());
+                static_bindings.insert(member.to_owned(), binding);
+            }
             ast::Stmt::AnnAssign(field)
                 if !is_enum && (field.value.is_none() || dataclass.is_some()) =>
             {
@@ -1868,6 +1903,45 @@ struct InitializerFields<'a> {
     exposes_self: bool,
     inherited: &'a [Field],
     bindings: &'a HashMap<String, ClassValue>,
+}
+
+/// `NAME: Final = 0`, `NAME: Final[int] = 0` and `NAME: ClassVar[int] = 0` declare class
+/// data. A scalar literal has exactly its declared type, so no other context is needed.
+pub(crate) fn constant_declaration<'a>(
+    graph: &SourceGraph,
+    module: crate::modules::ModuleId,
+    statement: &'a ast::Stmt,
+) -> Option<(&'a ast::ExprName, &'a ast::Expr)> {
+    let ast::Stmt::AnnAssign(declaration) = statement else {
+        return None;
+    };
+    let name = declaration.target.as_name_expr()?;
+    let value = declaration.value.as_deref()?;
+    let kind = match value {
+        ast::Expr::NumberLiteral(number) => match number.value {
+            ast::Number::Int(_) => "int",
+            ast::Number::Float(_) => "float",
+            ast::Number::Complex { .. } => return None,
+        },
+        ast::Expr::BooleanLiteral(_) => "bool",
+        ast::Expr::StringLiteral(_) => "str",
+        ast::Expr::BytesLiteral(_) => "bytes",
+        _ => return None,
+    };
+    let (marker, inner) = match &*declaration.annotation {
+        ast::Expr::Subscript(subscript) => (&*subscript.value, Some(&*subscript.slice)),
+        marker => (marker, None),
+    };
+    let marker = graph.resolve_type(module, marker);
+    let class_variable = marker == Some(Binding::Intrinsic(Intrinsic::ClassVar));
+    if !class_variable && marker != Some(Binding::Intrinsic(Intrinsic::Final)) {
+        return None;
+    }
+    match inner {
+        Some(inner) => inner.as_name_expr()?.id.as_str() == kind,
+        None => !class_variable,
+    }
+    .then_some((name, value))
 }
 
 /// The name a `NAME` or `module.NAME` guard reads first.

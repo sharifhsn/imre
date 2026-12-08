@@ -382,7 +382,17 @@ impl Checker<'_> {
                         class.static_bindings.get(target.id.as_str()),
                     )
                 }
-                _ => continue,
+                _ => {
+                    let Some((target, _)) =
+                        crate::classes::constant_declaration(self.graph, self.module, stmt)
+                    else {
+                        continue;
+                    };
+                    (
+                        target.id.as_str(),
+                        class.static_bindings.get(target.id.as_str()),
+                    )
+                }
             };
             let start = body.as_deref().map_or(0, Vec::len);
             let initialized = self.globals.types.borrow().len();
@@ -416,6 +426,17 @@ impl Checker<'_> {
                         ));
                     }
                     value
+                }
+                Some(ClassValue::Runtime { owner, ordinal: at })
+                    if *owner == definition
+                        && *at == ordinal
+                        && let Some((_, literal)) = crate::classes::constant_declaration(
+                            self.graph,
+                            self.module,
+                            stmt,
+                        ) =>
+                {
+                    self.expr(literal)?
                 }
                 Some(ClassValue::String(text)) => unpacking::string(text),
                 Some(ClassValue::Strings { owner, ordinal, .. }) => {

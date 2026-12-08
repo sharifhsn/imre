@@ -1,6 +1,7 @@
 """Compare sealed synchronous processes, deadline byte snapshots, and ownership."""
 
 import argparse
+import ctypes
 import fcntl
 import os
 import re
@@ -246,6 +247,29 @@ def main() -> None:
     resolved = files.run([args.python, "-I", "-c", "import sys; print(sys.executable)"], FIXTURES)
     files.check_result(resolved, None, "CPython interpreter")
     python = str(Path(resolved.stdout.decode().strip()).resolve())
+    # CPython before 3.14 registers stdin only when a communicate() call passes
+    # input, so resuming after TimeoutExpired never writes the saved input and
+    # popen_pipes deadlocks in the reference itself. CI uses 3.14.5.
+    version = files.run([python, "-I", "-c", "import sys; print(*sys.version_info[:2], sep=chr(46))"], FIXTURES)
+    files.check_result(version, None, "CPython version")
+    if tuple(map(int, version.stdout.split(b"."))) < (3, 14):
+        raise SystemExit(
+            f"reference CPython {version.stdout.decode().strip()} cannot resume communicate() "
+            "after a timeout; pass --python with CPython 3.14 or newer"
+        )
+    # Imre chooses posix_spawn from the host libc (dlsym), CPython from its own
+    # build configuration. A CPython built against older headers (uv's
+    # python-build-standalone) lacks closefrom and forks, which changes
+    # observable error details. Run both on the fork path in that case.
+    spawn = files.run(
+        [python, "-I", "-c", "import subprocess as s; print(int(s._USE_POSIX_SPAWN), int(s._HAVE_POSIX_SPAWN_CLOSEFROM))"],
+        FIXTURES,
+    )
+    files.check_result(spawn, None, "CPython posix_spawn support")
+    host_closefrom = hasattr(ctypes.CDLL(None), "posix_spawn_file_actions_addclosefrom_np")
+    if spawn.stdout.split() == [b"1", b"0"] and host_closefrom and "_PYTHON_SUBPROCESS_USE_POSIX_SPAWN" not in os.environ:
+        print("reference CPython lacks posix_spawn closefrom; comparing on the fork path", file=sys.stderr)
+        os.environ["_PYTHON_SUBPROCESS_USE_POSIX_SPAWN"] = "0"
     checks = 0
     with tempfile.TemporaryDirectory(prefix="imre-processes-") as directory, open(os.devnull, "rb") as original:
         temporary = Path(directory)

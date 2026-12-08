@@ -2036,6 +2036,9 @@ impl IntrinsicModule {
             (Self::CollectionsAbc, "Mapping") => Intrinsic::Mapping,
             (Self::Typing | Self::CollectionsAbc, "Iterable") => Intrinsic::Iterable,
             (Self::Typing | Self::CollectionsAbc, "Iterator") => Intrinsic::Iterator,
+            (Self::Typing | Self::CollectionsAbc, "Generator") => {
+                Intrinsic::NominalClass("collections.abc.Generator")
+            }
             (Self::Io, "UnsupportedOperation") => Intrinsic::UnsupportedOperation,
             (Self::Gzip, "open") => Intrinsic::GzipOpen,
             (Self::Gzip, "compress") => Intrinsic::ScopedObjectExport("gzip.compress"),

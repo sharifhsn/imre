@@ -46,8 +46,14 @@ pub(super) fn executable_method<'a>(
         ));
     }
     let origin = classes.definitions[context.class].method_origins[context.index].module;
-    let returns_iterator = matches!(method.returns.as_deref(), Some(ast::Expr::Subscript(annotation))
+    let mut returns_iterator = matches!(method.returns.as_deref(), Some(ast::Expr::Subscript(annotation))
         if graph.resolve(origin, &annotation.value) == Some(Binding::Intrinsic(Intrinsic::Iterator)));
+    // A single terminal delegation returns its source to an immediate consumer.
+    // Every other shape is an ordinary method or a producer with its own frame.
+    let annotated = returns_iterator;
+    if returns_iterator && !terminal_delegation(&method.body, graph, origin) {
+        returns_iterator = false;
+    }
     if returns_iterator {
         let Some(ast::Stmt::Expr(stmt)) = method.body.last() else {
             return Err(graph.modules[origin].error(
@@ -102,7 +108,17 @@ pub(super) fn executable_method<'a>(
             node_index: ast::AtomicNodeIndex::NONE,
             value: Some(value),
         });
-    } else if method.name.as_str() == "__iter__" {
+        // The delegated source is returned as the list its consumer iterates.
+        if let Some(ast::Expr::Subscript(annotation)) = method.to_mut().returns.as_deref_mut() {
+            let range = annotation.value.range();
+            *annotation.value = ast::Expr::Name(ast::ExprName {
+                range,
+                node_index: ast::AtomicNodeIndex::NONE,
+                id: "list".into(),
+                ctx: ast::ExprContext::Load,
+            });
+        }
+    } else if method.name.as_str() == "__iter__" && !annotated {
         return Err(graph.modules[origin].error(
             method.as_ref(),
             "__iter__ requires an Iterator[T] return annotation",
@@ -132,6 +148,27 @@ pub(super) fn executable_method<'a>(
         }
     }
     Ok((method, returns_iterator))
+}
+
+/// Whether the body is a prelude without exits followed by one `yield from`
+/// whose source can be returned to an immediate consumer.
+fn terminal_delegation(body: &[ast::Stmt], graph: &SourceGraph, module: usize) -> bool {
+    let Some((ast::Stmt::Expr(stmt), prelude)) = body.split_last() else {
+        return false;
+    };
+    let ast::Expr::YieldFrom(yielded) = &*stmt.value else {
+        return false;
+    };
+    if early_generator_exit(prelude) {
+        return false;
+    }
+    if let ast::Expr::Call(call) = &*yielded.value
+        && let ast::Expr::Attribute(method) = &*call.func
+        && method.attr.as_str() == "items"
+    {
+        return private_items(prelude, &method.value, graph, module);
+    }
+    true
 }
 
 /// A generator's early return ends iteration and discards its value. Only a

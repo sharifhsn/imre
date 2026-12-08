@@ -294,6 +294,10 @@ struct ClassInfo<'a> {
     producer_items: HashMap<usize, Type>,
     caller_frame_stores: std::cell::RefCell<HashMap<usize, Box<assignments::Assigned>>>,
     contexts: HashSet<usize>,
+    /// The value a generator context manager yields to its `as` target.
+    context_items: HashMap<usize, Type>,
+    /// Generator context managers that can finish normally after an injected exception.
+    suppressing_contexts: HashSet<usize>,
 }
 
 impl<'a> ClassInfo<'a> {
@@ -553,6 +557,8 @@ impl<'a> ClassInfo<'a> {
             producer_items: HashMap::new(),
             caller_frame_stores: Default::default(),
             contexts: HashSet::new(),
+            context_items: HashMap::new(),
+            suppressing_contexts: HashSet::new(),
             declarations,
             fields,
         };
@@ -914,13 +920,29 @@ fn lower_graph(
                         graph.runtime_overload(module_id, function.name.range());
                         typing::strip_overload(function.to_mut());
                     }
-                    if cached.is_some() || inspect::marks_function(graph, module_id, &function) {
+                    let context = contexts::decorated(&function, graph, module_id);
+                    if cached.is_some()
+                        || context
+                        || inspect::marks_function(graph, module_id, &function)
+                    {
                         function.to_mut().decorator_list.clear();
                     }
                     let element = native_generators::item_type(
-                        &function, graph, module_id, &classes, &types,
+                        &function, graph, module_id, &classes, &types, None, context,
                     )?;
+                    if context
+                        && let Some(range) = native_generators::yield_expression(&function.body)
+                    {
+                        return Err(module.diagnostic(
+                            &range,
+                            "a context manager yields only in statement position",
+                        ));
+                    }
+                    let suppresses = context && contexts::may_suppress(&function.body);
                     if element.is_some() {
+                        if !context {
+                            native_generators::expand_delegations(function.to_mut());
+                        }
                         if cached.is_some() {
                             return Err(module.diagnostic(
                                 function.as_ref(),
@@ -995,7 +1017,15 @@ fn lower_graph(
                         }
                         classes.cached.insert(signature.id, policy);
                     }
-                    if let Some(element) = element {
+                    if context {
+                        classes.contexts.insert(signature.id);
+                        if suppresses {
+                            classes.suppressing_contexts.insert(signature.id);
+                        }
+                        if let Some(element) = element.filter(|&ty| ty != Type::None) {
+                            classes.context_items.insert(signature.id, element);
+                        }
+                    } else if let Some(element) = element {
                         classes.producer_items.insert(signature.id, element);
                     }
                     if module_id == graph.entry {
@@ -1080,6 +1110,35 @@ fn lower_graph(
             }
             let (mut method, returns_iterator) =
                 records::executable_method(method, context, classes.declarations, graph, &types)?;
+            // A general generator method suspends on its own frame, like a function.
+            let managed = contexts::decorated(&class.methods[index], graph, module_id);
+            let produced = if returns_iterator
+                || (!managed && !method.decorator_list.is_empty())
+                || kind != crate::classes::MethodKind::Instance
+            {
+                None
+            } else {
+                native_generators::item_type(
+                    &method,
+                    graph,
+                    module_id,
+                    &classes,
+                    &types,
+                    Some(class_id),
+                    managed,
+                )?
+            };
+            if produced.is_some() {
+                let method = method.to_mut();
+                if !managed {
+                    native_generators::expand_delegations(method);
+                }
+                let range = method.returns.as_ref().unwrap().range();
+                method.returns = Some(Box::new(ast::Expr::NoneLiteral(ast::ExprNoneLiteral {
+                    range,
+                    node_index: ast::AtomicNodeIndex::NONE,
+                })));
+            }
             let keyword_copy =
                 record_inputs::copies_keywords(&class.methods[index], graph, module_id);
             if keyword_copy {
@@ -1184,22 +1243,35 @@ fn lower_graph(
                 &mut classes.methods[class_id]
             };
             table.insert(method.name.to_string(), signature.clone());
-            if contexts::decorated(&class.methods[index], graph, module_id) {
-                if !contexts::single_yield(&method) {
-                    return Err(module.diagnostic(method.as_ref(), "a context manager requires one bare yield on each successful path and an optional finally suite"));
+            if managed {
+                if let Some(range) = native_generators::yield_expression(&method.body) {
+                    return Err(module.diagnostic(
+                        &range,
+                        "a context manager yields only in statement position",
+                    ));
                 }
                 if signature.returns != Type::None {
                     return Err(module.diagnostic(
                         method.as_ref(),
-                        "a bare-yield context manager must return None",
+                        "a generator context manager must return None",
                     ));
                 }
                 classes.contexts.insert(signature.id);
+                if contexts::may_suppress(&method.body) {
+                    classes.suppressing_contexts.insert(signature.id);
+                }
+                if let Some(element) = produced.filter(|&ty| ty != Type::None) {
+                    classes.context_items.insert(signature.id, element);
+                }
             }
             if returns_iterator {
                 classes.generators.insert(signature.id);
             } else {
-                signature.physical_frame = physical_entry;
+                // Rewriting a producer takes ownership of its declaration.
+                signature.physical_frame = physical_entry && produced.is_none();
+            }
+            if let Some(element) = produced.filter(|_| !managed) {
+                classes.producer_items.insert(signature.id, element);
             }
             definitions.push((module_id, method, signature));
             callable_definitions.push(class.definition);
@@ -4000,9 +4072,26 @@ fn annotation_with_aliases(
                     && graph.resolve(module, item) == Some(Binding::Intrinsic(Intrinsic::Iterable))
                 {
                     Ok(Type::StringIterable)
+                } else if graph.resolve(module, item) == Some(Binding::Intrinsic(Intrinsic::Iterator))
+                {
+                    // A one-shot iterator value is a suspended source generator.
+                    Ok(types.generator(element))
                 } else {
                     Ok(types.list(element))
                 }
+            }
+            item if graph.resolve(module, item)
+                == Some(Binding::Intrinsic(Intrinsic::NominalClass(
+                    "collections.abc.Generator",
+                ))) =>
+            {
+                let element = match &*value.slice {
+                    ast::Expr::Tuple(arguments) if !arguments.elts.is_empty() => {
+                        &arguments.elts[0]
+                    }
+                    element => element,
+                };
+                Ok(types.generator(nested(element)?))
             }
             item if graph.resolve_type(module, item)
                 == Some(Binding::Intrinsic(Intrinsic::TYPING_IO)) =>
@@ -4261,6 +4350,8 @@ struct Checker<'a> {
     interactive_names: bool,
     positional_pack: Option<(String, usize)>,
     context_method: bool,
+    /// The state at the entry of each enclosing manager that may suppress an exception.
+    suppressed_exits: Vec<LocalState>,
     fixed_tuple: Option<fixed_tuples::Call>,
     generator_item: Option<Type>,
     asynchronous: bool,
@@ -4419,6 +4510,7 @@ impl<'a> Checker<'a> {
             zip_sum_rhs: None,
             asynchronous: false,
             context_method: false,
+            suppressed_exits: Vec::new(),
             fixed_tuple: None,
             generator_item: None,
             zip_sums: HashMap::new(),
@@ -4559,7 +4651,12 @@ impl<'a> Checker<'a> {
         self.asynchronous = signature.asynchronous;
         self.method_context(signature.method);
         self.context_method = self.classes.contexts.contains(&signature.id);
-        self.generator_item = self.classes.producer_items.get(&signature.id).copied();
+        self.generator_item = self
+            .classes
+            .producer_items
+            .get(&signature.id)
+            .or_else(|| self.classes.context_items.get(&signature.id))
+            .copied();
         self.return_declaration = definition
             .returns
             .as_deref()
@@ -6977,6 +7074,11 @@ impl<'a> Checker<'a> {
         if let Some(element) = self.types.cursor_element(iterable.ty) {
             return Ok(Iteration::Prepared(self.prepare_cursor(iterable, element)));
         }
+        if let Some(element) = self.types.generator_element(iterable.ty) {
+            return Ok(Iteration::Prepared(
+                self.prepare_generator(iterable, element),
+            ));
+        }
         if let Some(prepared) = self.record_iteration(&iterable, node)? {
             return Ok(Iteration::Prepared(prepared));
         }
@@ -7280,6 +7382,16 @@ impl<'a> Checker<'a> {
             return self.lower_prepared_iteration(
                 target,
                 cursor,
+                orelse,
+                before_iteration,
+                lower_body,
+            );
+        }
+        if !items && let Some(element) = self.types.generator_element(iterable.ty) {
+            let generator = self.prepare_generator(iterable, element);
+            return self.lower_prepared_iteration(
+                target,
+                generator,
                 orelse,
                 before_iteration,
                 lower_body,
@@ -8763,7 +8875,8 @@ impl<'a> Checker<'a> {
         body: &[ast::Stmt],
         keep_body: bool,
     ) -> Result<(Vec<Statement>, bool), String> {
-        contexts::with_items(
+        let enclosing = self.suppressed_exits.len();
+        let lowered = contexts::with_items(
             self,
             items.iter().enumerate(),
             |scope, (index, item), out| {
@@ -8776,7 +8889,34 @@ impl<'a> Checker<'a> {
                 )
             },
             |scope, protected| scope.lower_block(body, keep_body.then_some(protected)),
-        )
+        );
+        let mut suppressed = self.suppressed_exits.split_off(enclosing).into_iter();
+        let (statements, falls) = lowered?;
+        let Some(mut entry) = suppressed.next() else {
+            return Ok((statements, falls));
+        };
+        // A suppressed exception leaves the suite wherever it was raised, like
+        // a handler that completes: later statements see only the entry state
+        // less everything the suite may have rebound or deleted.
+        let mut exit = falls.then(|| self.local_state());
+        let (deleted, _) = narrowing::protected_deletions(body);
+        for name in &deleted {
+            if let Some(slot) = self.names.get(name) {
+                entry.assigned.remove(slot);
+            }
+        }
+        for name in &narrowing::assigned_names(body) {
+            if let Some(slot) = self.names.get(name) {
+                entry.narrowed.remove_mut(slot);
+                entry
+                    .assigned
+                    .set_type_source(*slot, self.declared_slots.get(slot).copied());
+            }
+        }
+        self.restore_state(entry);
+        self.merge_exit(&mut exit);
+        self.restore_state(exit.expect("merged the suppressed exit"));
+        Ok((statements, true))
     }
 
     fn acquire_with<'s>(
@@ -14117,6 +14257,10 @@ impl<'a> Checker<'a> {
                 let cursor = self.prepare_cursor(source, element);
                 return self.collect_set(cursor, input);
             }
+            if let Some(element) = self.types.generator_element(source.ty) {
+                let generator = self.prepare_generator(source, element);
+                return self.collect_set(generator, input);
+            }
             if let Some(key) = key.or_else(|| {
                 let (key, _) = self.types.mapping(source.ty)?;
                 self.graph.has_object_constructor_fallback.set(true);
@@ -15358,13 +15502,6 @@ impl<'a> Checker<'a> {
                 .functions
                 .get(&definition)
                 .ok_or_else(|| error(self.source, call, "definition is not a callable function"))?;
-            if self.classes.producer_items.contains_key(&signature.id) {
-                return Err(error(
-                    self.source,
-                    call,
-                    "generator functions require direct iteration",
-                ));
-            }
             let mut value = self.source_call(call, signature, None, 0)?;
             if self.module_scope
                 && self.placement_only
@@ -16742,6 +16879,18 @@ impl<'a> Checker<'a> {
             && let Some(tuple) = self.iterable_tuple(value)
         {
             return Ok(tuple);
+        }
+        if self.unshadowed_builtin(&call.func, "tuple")
+            && let [value] = args.as_slice()
+            && let Some(element) = self.types.generator_element(value.ty)
+        {
+            // A generator has no length: drain it into a list, then freeze that.
+            let input = self.iteration_value(value.clone(), false, call)?;
+            let list = self.collect_list(input, false, Some(element), call)?;
+            return Ok(Expr {
+                ty: self.types.var_tuple(element),
+                kind: ExprKind::Builtin(Builtin::IterableTuple, vec![list]),
+            });
         }
         if name == "tuple"
             && self.unshadowed_builtin(&call.func, "tuple")

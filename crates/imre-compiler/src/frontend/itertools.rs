@@ -446,7 +446,7 @@ impl Checker<'_> {
             }
         };
         let source = self.expr(source)?;
-        if !matches!(source.ty, Type::Cursor(_)) {
+        if self.types.cursor_element(source.ty).is_none() {
             return Err(error(
                 self.source,
                 call,
@@ -493,7 +493,10 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::DequeIter { reverse: false }, vec![cursor]),
             });
         }
-        if cursor.ty != Type::CsvReader && self.types.cursor_element(cursor.ty).is_none() {
+        if cursor.ty != Type::CsvReader
+            && self.types.cursor_element(cursor.ty).is_none()
+            && self.types.generator_element(cursor.ty).is_none()
+        {
             return Err(error(
                 self.source,
                 call,
@@ -545,6 +548,8 @@ impl Checker<'_> {
             // separate closed-file check before readline.
             lines.acquire.clear();
             lines
+        } else if let Some(element) = self.types.generator_element(source.ty) {
+            self.prepare_generator(source, element)
         } else {
             let element = self
                 .types

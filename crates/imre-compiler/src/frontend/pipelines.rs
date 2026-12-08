@@ -1022,33 +1022,9 @@ impl<'s> Checker<'s> {
         }
         if let Some((signature, element)) = self.generator_signature(binding) {
             let frame = self.source_call(call, &signature, None, 0)?;
-            let handle = self.hidden(Type::GeneratorContext);
-            let value = self.hidden(element);
-            let ready = self.hidden(Type::Bool);
-            let op = |kind, ty| contexts::op(kind, ty, vec![self.local(handle)]);
-            let next = vec![
-                Statement::Clear(value),
-                Statement::Assign(ready, op(ir::ProcessOperation::GeneratorNext, Type::Bool)),
-                Statement::If(
-                    self.local(ready),
-                    vec![Statement::Assign(
-                        value,
-                        op(ir::ProcessOperation::GeneratorTake, element),
-                    )],
-                    Vec::new(),
-                ),
-            ];
-            return Ok(Some(Iteration::Prepared(Prepared {
-                evaluate: vec![Statement::Assign(handle, frame)],
-                acquire: Vec::new(),
-                next,
-                value,
-                ready,
-                elementless: false,
-                eager_list: None,
-                writes: HashSet::new(),
-                clear: vec![handle, value, ready],
-            })));
+            return Ok(Some(Iteration::Prepared(
+                self.prepare_generator(frame, element),
+            )));
         }
         if binding.is_some() {
             return Ok(None);
@@ -1548,6 +1524,38 @@ impl<'s> Checker<'s> {
         Ok(Iteration::Prepared(input))
     }
 
+    /// Pull a first-class generator through its frame. Resuming runs user code,
+    /// so this is a call with unknown effects, never a runtime cursor step.
+    pub(super) fn prepare_generator(&mut self, generator: Expr, element: Type) -> Prepared {
+        let handle = self.hidden(generator.ty);
+        let value = self.hidden(element);
+        let ready = self.hidden(Type::Bool);
+        let op = |kind, ty| contexts::op(kind, ty, vec![self.local(handle)]);
+        let next = vec![
+            Statement::Clear(value),
+            Statement::Assign(ready, op(ir::ProcessOperation::GeneratorNext, Type::Bool)),
+            Statement::If(
+                self.local(ready),
+                vec![Statement::Assign(
+                    value,
+                    op(ir::ProcessOperation::GeneratorTake, element),
+                )],
+                Vec::new(),
+            ),
+        ];
+        Prepared {
+            evaluate: vec![Statement::Assign(handle, generator)],
+            acquire: Vec::new(),
+            next,
+            value,
+            ready,
+            elementless: false,
+            eager_list: None,
+            writes: HashSet::new(),
+            clear: vec![handle, value, ready],
+        }
+    }
+
     pub(super) fn prepare_cursor(&mut self, cursor: Expr, element: Type) -> Prepared {
         let kind = match cursor.kind {
             ExprKind::Builtin(Builtin::SplitByteIter(_) | Builtin::SortedSplitByteIter(_), _) => {
@@ -2026,6 +2034,16 @@ impl<'s> Checker<'s> {
         };
         if !reverse && iterable.ty == Type::CsvReader {
             return Ok(self.prepare_csv_reader(iterable));
+        }
+        if let Some(element) = self.types.generator_element(iterable.ty) {
+            if reverse {
+                return Err(error(
+                    self.source,
+                    node,
+                    "reversed requires a list, tuple, string, bytes, or range",
+                ));
+            }
+            return Ok(self.prepare_generator(iterable, element));
         }
         if !reverse
             && matches!(

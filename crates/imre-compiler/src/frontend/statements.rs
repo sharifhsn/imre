@@ -229,9 +229,11 @@ impl StatementLowering for Checker<'_> {
         }
         if let ast::Expr::Yield(yielded) = expr
             && let Some(element) = self.generator_item
-            && let Some(value) = &yielded.value
         {
-            let item = self.expr_expected(value, element)?;
+            let item = match &yielded.value {
+                Some(value) => self.expr_expected(value, element)?,
+                None => self.coerce(Expr::none(), element, expr)?,
+            };
             let resume = contexts::op(ir::ProcessOperation::GeneratorYield, Type::Bool, vec![item]);
             return Ok((
                 Some(Statement::If(
@@ -243,7 +245,10 @@ impl StatementLowering for Checker<'_> {
             ));
         }
         if let ast::Expr::Yield(yielded) = expr
-            && yielded.value.is_none()
+            && yielded
+                .value
+                .as_deref()
+                .is_none_or(ast::Expr::is_none_literal_expr)
             && self.context_method
         {
             return Ok((

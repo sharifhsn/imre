@@ -195,6 +195,56 @@ pub(crate) struct Field {
     pub(crate) compare: bool,
 }
 
+fn private_name(name: &str) -> bool {
+    name.starts_with("__") && !name.ends_with("__")
+}
+
+/// A private name this class body uses that a base already holds as a field,
+/// method or class value. Python mangles each by its own class; layouts do not.
+fn shared_private_name(
+    node: &ast::StmtClassDef,
+    parents: [Option<(usize, &Class)>; 2],
+) -> Option<String> {
+    let inherited = parents
+        .iter()
+        .flatten()
+        .flat_map(|(_, parent)| {
+            parent
+                .fields
+                .iter()
+                .map(|field| field.name.as_str())
+                .chain(parent.methods.iter().map(|method| method.name.as_str()))
+                .chain(parent.static_bindings.keys().map(String::as_str))
+        })
+        .filter(|name| private_name(name))
+        .collect::<HashSet<_>>();
+    if inherited.is_empty() {
+        return None;
+    }
+    let own = node.body.iter().find_map(|statement| {
+        let name = match statement {
+            ast::Stmt::FunctionDef(function) => function.name.as_str(),
+            ast::Stmt::Assign(assign) => assign.targets.first()?.as_name_expr()?.id.as_str(),
+            ast::Stmt::AnnAssign(assign) => assign.target.as_name_expr()?.id.as_str(),
+            _ => return None,
+        };
+        inherited.get(name).copied()
+    });
+    if let Some(name) = own {
+        return Some(name.to_owned());
+    }
+    let mut used = None;
+    ruff_python_ast::helpers::any_over_body(&node.body, |expression| {
+        if let Some(attribute) = expression.as_attribute_expr()
+            && inherited.contains(attribute.attr.as_str())
+        {
+            used = Some(attribute.attr.to_string());
+        }
+        used.is_some()
+    });
+    used
+}
+
 fn context_method(name: &str) -> bool {
     matches!(name, "__enter__" | "__exit__")
 }
@@ -607,6 +657,14 @@ fn collect_class<'syntax>(
         return Err(module.diagnostic(
             node,
             "subclasses of a fixed slotted class require Python class construction",
+        ));
+    }
+    if let Some(name) = shared_private_name(node, parents) {
+        return Err(module.diagnostic(
+            node,
+            &format!(
+                "private name {name:?} is also used by a base class; Python keeps them separate, which needs name mangling"
+            ),
         ));
     }
     if defines_pickle_reducer(node) {
@@ -2635,6 +2693,19 @@ mod review_tests {
             fixture!("a09_inherited_property_setter_in_init.py"),
         ] {
             assert!(collects(source), "{source}");
+        }
+    }
+
+    /// Layouts do not mangle names, so a private name that a base also holds is
+    /// refused instead of sharing its slot.
+    #[test]
+    fn private_names_do_not_share_a_base_slot() {
+        for source in [
+            fixture!("u07_private_name_shared_slot.py"),
+            fixture!("u08_private_name_subclass_read.py"),
+            fixture!("u09_private_name_shared_slot_params.py"),
+        ] {
+            assert!(!collects(source), "{source}");
         }
     }
 }

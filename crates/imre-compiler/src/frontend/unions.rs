@@ -139,6 +139,9 @@ impl Checker<'_> {
     pub(super) fn read_local(&self, slot: usize) -> Expr {
         let value = self.local(slot);
         let Some(&ty) = self.narrowed.get(&slot) else {
+            if value.ty == Type::Dyn {
+                return Self::dyn_object_view(value);
+            }
             return value;
         };
         if ty == Type::None {
@@ -148,10 +151,20 @@ impl Checker<'_> {
             };
         }
         if ty == value.ty {
+            if ty == Type::Dyn {
+                // Only a failed bool test is known; the value reads as before.
+                return Self::dyn_object_view(value);
+            }
             return value;
         }
         if self.unevaluated_views.contains(&(slot, ty)) {
             return Expr::local(slot, ty);
+        }
+        if value.ty == Type::Dyn {
+            // The cast repeats the test that narrowed the slot and cannot fail.
+            return self
+                .dyn_cast(value.clone(), ty)
+                .unwrap_or_else(|| Self::dyn_object_view(value));
         }
         let storage = self.types.payload(value.ty).unwrap_or(value.ty);
         if self.types.is_record_union(storage) {
@@ -225,6 +238,14 @@ impl Checker<'_> {
                 ty,
                 kind: ExprKind::Builtin(Builtin::ObjectStreamProject, vec![value]),
             };
+        }
+        if value.ty == Type::ObjectValue
+            && (matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Bytes)
+                || matches!(ty, Type::Class(class) if !self.boxed_dataclass(class)))
+            && !self.graph.strict()
+            && let Some(cast) = self.dyn_cast(Self::into_dyn(value.clone()), ty)
+        {
+            return cast;
         }
         if value.ty == Type::ObjectValue
             && let Type::Class(class) = ty
@@ -666,6 +687,15 @@ impl Checker<'_> {
                 "isinstance on readonly JSON is unsupported; select into an exact type",
             ));
         }
+        if let Some(word) = Self::dyn_operand(&value)
+            && Self::dyn_instance_classes(&classes)
+        {
+            // The class id of the word answers the test without boxing it.
+            return Ok(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::IsInstance(classes), vec![word.clone()]),
+            });
+        }
         Ok(Expr {
             ty: Type::Bool,
             kind: ExprKind::Builtin(Builtin::IsInstance(classes), vec![value]),
@@ -774,7 +804,7 @@ impl Checker<'_> {
     /// Tests for derived records or exception kinds can require runtime inspection.
     /// A stored builtin exception can be either a SystemExit or an Exception.
     fn instance_member_matches(&self, ty: Type, classes: &[InstanceType]) -> Option<bool> {
-        if matches!(ty, Type::ObjectValue | Type::StringIterable) {
+        if matches!(ty, Type::ObjectValue | Type::Dyn | Type::StringIterable) {
             return None;
         }
         let mut unknown = false;
@@ -920,7 +950,7 @@ impl Checker<'_> {
                 || (self.has_static_namespace_root(value)
                     && self.resolve(value) == Some(Binding::Intrinsic(Intrinsic::SysBuiltinModuleNames)))
                 || self.graph.session.is_string_tuple(self.module, value));
-        ((local_type == Some(Type::ObjectValue) || exact_tuple)
+        ((matches!(local_type, Some(Type::ObjectValue | Type::Dyn)) || exact_tuple)
             && self
                 .graph
                 .session
@@ -1028,8 +1058,25 @@ impl Checker<'_> {
                 .get(&slot)
                 .copied()
                 .unwrap_or(self.locals[slot]);
+            if current == Type::Dyn {
+                // A passed test proves what the universal word holds.
+                for (classes, truth) in &constraints {
+                    if !*truth {
+                        self.dyn_excludes_bool(slot, classes);
+                    } else if let Some(ty) = self.dyn_narrowed(classes, self.dyn_not_bool(slot)) {
+                        self.narrowed.insert_mut(slot, ty);
+                    }
+                }
+                continue;
+            }
             if current == Type::ObjectValue {
                 for (classes, truth) in &constraints {
+                    if !*truth {
+                        if !self.graph.strict() {
+                            self.dyn_excludes_bool(slot, classes);
+                        }
+                        continue;
+                    }
                     if *truth && matches!(classes.as_slice(), [InstanceType::ExactText]) {
                         self.narrowed.insert_mut(slot, Type::Str);
                     }
@@ -1044,6 +1091,18 @@ impl Checker<'_> {
                         && self.boxed_dataclass(*class)
                     {
                         self.narrowed.insert_mut(slot, Type::Class(*class));
+                    } else if *truth
+                        && !self.graph.strict()
+                        && let Some(
+                            ty @ (Type::Class(_)
+                            | Type::Int
+                            | Type::Float
+                            | Type::Bool
+                            | Type::Bytes),
+                        ) = self.dyn_narrowed(classes, self.dyn_not_bool(slot))
+                    {
+                        // The boxed value holds a universal word a checked cast reads.
+                        self.narrowed.insert_mut(slot, ty);
                     }
                 }
                 continue;

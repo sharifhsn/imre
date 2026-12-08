@@ -397,6 +397,18 @@ impl<'a> ClassInfo<'a> {
                             types,
                             Some(class_id),
                         )
+                        .map(|ty| dyn_values::storage(graph, ty))
+                        .or_else(|refusal| {
+                            // A field may hold any value once the universal word exists.
+                            if !graph.strict()
+                                && graph.resolve_type(field.module, &field.annotation)
+                                    == Some(Binding::Intrinsic(Intrinsic::Any))
+                            {
+                                Ok(Type::Dyn)
+                            } else {
+                                Err(refusal)
+                            }
+                        })
                         .and_then(|ty| {
                             if class.dataclass.is_some_and(|d| d.value_struct)
                                 && !matches!(ty, Type::Float | Type::Bool)
@@ -3100,10 +3112,10 @@ fn signature(
                         Ok(if layout == documents::LIST {
                             types.list(Type::ObjectValue)
                         } else {
-                            Type::ObjectValue
+                            dyn_values::storage(graph, Type::ObjectValue)
                         })
                     } else {
-                        annotation_in_class(value, graph, module, classes, types, owner).or_else(|error| {
+                        annotation_in_class(value, graph, module, classes, types, owner).map(|ty| dyn_values::storage(graph, ty)).or_else(|error| {
                             if method.is_some() || origin.is_some() || !crate::analysis::ClosedSource::supplies_declarations(&graph.modules[module])
                                 || !graph.session.has_union_parameter(module, parameter)
                                 || !inference.source_checks.accepts(graph, module, parameter.range())
@@ -3318,9 +3330,10 @@ fn signature(
                 annotation_in_class(&subscript.slice, graph, module, classes, types, owner)
                     .map(|element| types.list(element))
             } else if document_return == Some(documents::ANY) {
-                Ok(Type::ObjectValue)
+                Ok(dyn_values::storage(graph, Type::ObjectValue))
             } else {
                 annotation_in_class(value, graph, module, classes, types, owner)
+                    .map(|ty| dyn_values::storage(graph, ty))
             };
             layout.or_else(|error| {
                 let source = &graph.modules[module];
@@ -3934,7 +3947,13 @@ fn annotation_with_aliases(
                 Some(Binding::Intrinsic(Intrinsic::Callable))
             ) =>
         {
-            callable_annotation(types, &value.slice, nested, invalid)
+            // A callable's signature uses the storage of the functions it can hold.
+            callable_annotation(
+                types,
+                &value.slice,
+                |part| nested(part).map(|ty| dyn_values::storage(graph, ty)),
+                invalid,
+            )
         }
         ast::Expr::Subscript(value)
             if graph.resolve_type(module, &value.value)
@@ -5084,7 +5103,12 @@ impl<'a> Checker<'a> {
 
     /// Optional and finite-union promotions are explicit; containers stay invariant.
     /// `coerce` (in `dyn_values`) adds the conversions of the universal word around this.
-    fn coerce_static(&self, value: Expr, expected: Type, node: &impl Ranged) -> Result<Expr, String> {
+    fn coerce_static(
+        &self,
+        value: Expr,
+        expected: Type,
+        node: &impl Ranged,
+    ) -> Result<Expr, String> {
         self.keep_module_list_layout(&value);
         // A consumer of an existing mutable owner may populate it.
         if self.types.is_display_container(expected)
@@ -5608,6 +5632,50 @@ impl<'a> Checker<'a> {
     }
 
     fn expr_in_context_for(
+        &mut self,
+        expression: &ast::Expr,
+        expected: Type,
+        alternative: impl Fn(&Self, Type) -> bool,
+        coerce: impl Fn(&mut Self, Expr, Type, &ast::Expr) -> Result<Expr, String>,
+        declaration: Option<TypeDeclaration>,
+        result: ResultUse<'_>,
+    ) -> Result<Expr, String> {
+        if expected != Type::Dyn {
+            return self.expr_in_context_fixed(
+                expression,
+                expected,
+                alternative,
+                coerce,
+                declaration,
+                result,
+            );
+        }
+        // The operand is lowered in the context an `object` slot always had, so
+        // displays and literals keep their layouts. Every value has a universal
+        // word, including those the boxed view declines, so that conversion waits
+        // for the destination.
+        let value = self.expr_in_context_fixed(
+            expression,
+            Type::ObjectValue,
+            &alternative,
+            |checker: &mut Self, value: Expr, ty: Type, site: &ast::Expr| {
+                if ty == Type::ObjectValue {
+                    Ok(value)
+                } else {
+                    coerce(checker, value, ty, site)
+                }
+            },
+            declaration,
+            result,
+        )?;
+        if value.ty != Type::ObjectValue && alternative(self, value.ty) {
+            return Ok(value);
+        }
+        coerce(self, value, expected, expression)
+            .map_err(|e| e.expected_from(declaration, expression.range()))
+    }
+
+    fn expr_in_context_fixed(
         &mut self,
         expression: &ast::Expr,
         expected: Type,
@@ -8188,7 +8256,7 @@ impl<'a> Checker<'a> {
             ast::Stmt::AnnAssign(assign) if let ast::Expr::Name(name) = &*assign.target => {
                 let document = documents::annotation(self.graph, self.module, &assign.annotation);
                 let ty = if document == Some(documents::ANY) {
-                    Type::ObjectValue
+                    dyn_values::storage(self.graph, Type::ObjectValue)
                 } else {
                     match annotation_in_class(
                         &assign.annotation,
@@ -8198,7 +8266,7 @@ impl<'a> Checker<'a> {
                         self.types,
                         self.class,
                     ) {
-                        Ok(ty) => ty,
+                        Ok(ty) => dyn_values::storage(self.graph, ty),
                         // The checked Python function stores the RHS. Its local annotation
                         // has no runtime value and the source checker owns its validity.
                         Err(_) if self.checked_call_contracts => Type::PythonObject,
@@ -10406,6 +10474,9 @@ impl<'a> Checker<'a> {
         self.with_expression_site(expression, |checker| {
             match checker.lower_expression(expression, result) {
                 Err(failure) if checker.missing_operation(&failure) => Ok(Expr::unrepresented()),
+                // Fixed operations on an erased value take the boxed view; the
+                // operations that understand the universal word read it back.
+                Ok(value) if value.ty == Type::Dyn => Ok(Self::dyn_object_view(value)),
                 result => result,
             }
         })

@@ -8,8 +8,23 @@ use ruff_text_size::Ranged;
 
 use super::phase::{Kind, Result};
 use super::{Checker, error};
-use crate::ir::{Builtin, Expr, ExprKind, Type};
-use crate::modules::DynamicSite;
+use crate::ir::{Builtin, Expr, ExprKind, InstanceType, Type};
+use crate::modules::{DynamicSite, SourceGraph};
+
+/// The refusal an identity test on a boxed value produced before the dynamic
+/// fallback, and still produces under `--strict`.
+pub(super) const STABLE_IDENTITY: &str =
+    "identity comparisons require supported stable object identities";
+
+/// The storage of a slot annotated `Any` or `object`: the universal word. Under
+/// `--strict` it stays the boxed view, with the admission list that view always had.
+pub(super) fn storage(graph: &SourceGraph, ty: Type) -> Type {
+    if ty == Type::ObjectValue && !graph.strict() {
+        Type::Dyn
+    } else {
+        ty
+    }
+}
 
 impl Checker<'_> {
     /// Whether a dynamic fallback may be used at `node`. Under `--strict` the answer
@@ -59,6 +74,16 @@ impl Checker<'_> {
         }
     }
 
+    /// The universal word of an erased value: the word a view was made from, or the
+    /// canonical word inside a boxed object value.
+    pub(super) fn dyn_word(&self, value: &Expr) -> Option<Expr> {
+        if let Some(inner) = Self::dyn_operand(value) {
+            return Some(inner.clone());
+        }
+        (value.ty == Type::ObjectValue && !self.graph.strict())
+            .then(|| Self::into_dyn(value.clone()))
+    }
+
     /// Views a universal word as the boxed `object value` every fixed operation on an
     /// erased value already takes. A consumer that understands the word reads it back
     /// with `dyn_operand`, so the box is only made where an older operation needs it.
@@ -87,6 +112,71 @@ impl Checker<'_> {
         Expr {
             ty: Type::Dyn,
             kind: ExprKind::Builtin(Builtin::IntoDyn, vec![value]),
+        }
+    }
+
+    /// Whether one class id answers every listed class of an `isinstance` test.
+    pub(super) fn dyn_instance_classes(classes: &[InstanceType]) -> bool {
+        classes.iter().all(|class| {
+            matches!(
+                class,
+                InstanceType::ExactText
+                    | InstanceType::List
+                    | InstanceType::Dict
+                    | InstanceType::Set
+                    | InstanceType::Tuple
+                    | InstanceType::Exact(
+                        Type::Class(_)
+                            | Type::Int
+                            | Type::Bool
+                            | Type::Float
+                            | Type::Str
+                            | Type::Bytes
+                            | Type::None
+                    )
+            )
+        })
+    }
+
+    /// Records that an erased local failed `isinstance(x, bool)`. The fact is the
+    /// local narrowed to its own storage type, which reads exactly as before, so it
+    /// follows the same flow as every other narrowing and ends at the next write.
+    pub(super) fn dyn_excludes_bool(&mut self, slot: usize, classes: &[InstanceType]) {
+        if matches!(classes, [InstanceType::Exact(Type::Bool)])
+            && self.narrowed.get(&slot).is_none()
+        {
+            self.narrowed.insert_mut(slot, self.locals[slot]);
+        }
+    }
+
+    pub(super) fn dyn_not_bool(&self, slot: usize) -> bool {
+        self.narrowed.get(&slot) == Some(&self.locals[slot])
+    }
+
+    /// The type a passed `isinstance` or `type(x) is` test proves of a universal word,
+    /// when one exact layout holds every value that passes. `isinstance(x, int)` also
+    /// passes a bool, which must keep printing as one, so it proves an exact int only
+    /// after a bool has been ruled out.
+    pub(super) fn dyn_narrowed(&self, classes: &[InstanceType], not_bool: bool) -> Option<Type> {
+        match classes {
+            [InstanceType::ExactText | InstanceType::Exact(Type::Str)] => Some(Type::Str),
+            [InstanceType::Exact(Type::Int)] => not_bool.then_some(Type::Int),
+            [InstanceType::Exact(ty @ (Type::Float | Type::Bool | Type::Bytes))] => Some(*ty),
+            _ => {
+                // One class together with only its subclasses is that class's layout.
+                let records = &self.classes.declarations;
+                let ids = classes
+                    .iter()
+                    .map(|class| match class {
+                        InstanceType::Exact(Type::Class(id)) => Some(*id),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<usize>>>()?;
+                ids.iter()
+                    .copied()
+                    .find(|&base| ids.iter().all(|&id| records.subclass(id, base)))
+                    .map(Type::Class)
+            }
         }
     }
 
@@ -158,8 +248,8 @@ impl Checker<'_> {
             };
         }
         if expected != Type::ObjectValue
-            && let Some(inner) = Self::dyn_operand(&value)
-            && let Some(cast) = self.dyn_cast(inner.clone(), expected)
+            && let Some(word) = self.dyn_word(&value)
+            && let Some(cast) = self.dyn_cast(word, expected)
         {
             return self.coerce_static(value, expected, node).or(Ok(cast));
         }

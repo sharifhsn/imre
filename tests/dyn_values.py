@@ -21,7 +21,76 @@ CLASSES = Path(__file__).resolve().parent / "fixtures" / "classes"
 STATIC = ("class_ids.py", "class_unions.py")
 
 # name -> (source, refusal reported under --strict)
-STRICT: dict[str, tuple[str, str]] = {}
+STRICT: dict[str, tuple[str, str]] = {
+    # An instance of a class with a base was outside the boxed object view.
+    "derived_instance_to_object": (
+        """class Base:
+    n: int
+
+    def __init__(self) -> None:
+        self.n = 1
+
+
+class Derived(Base):
+    pass
+
+
+def absent(value: object) -> bool:
+    return value is None
+
+
+print(absent(Derived()))
+""",
+        "operand requires a Python object",
+    ),
+    # Any was not an annotation a field could carry.
+    "any_field": (
+        """from typing import Any
+
+
+class Box:
+    content: Any
+
+    def __init__(self, content: Any) -> None:
+        self.content = content
+
+
+print(Box(1).content is None)
+""",
+        "unsupported exact type annotation",
+    ),
+    # A boxed value had no identity to compare with a class instance.
+    "boxed_identity": (
+        """class Base:
+    n: int
+
+    def __init__(self) -> None:
+        self.n = 1
+
+
+class Derived(Base):
+    pass
+
+
+def same(values: list[object], other: Base) -> bool:
+    return values[0] is other
+
+
+print(same([1], Derived()))
+""",
+        "identity comparisons require supported stable object identities",
+    ),
+    # An object parameter only took None as a default.
+    "scalar_default_for_object": (
+        """def absent(value: object = 5) -> bool:
+    return value is None
+
+
+print(absent())
+""",
+        "default requires exact type object value, got int",
+    ),
+}
 
 
 def run(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:

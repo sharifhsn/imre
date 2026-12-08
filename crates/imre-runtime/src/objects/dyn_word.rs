@@ -35,9 +35,8 @@ mod layout {
 }
 use layout::*;
 
-const _: () = assert!(
-    align_of::<Str>() >= 8 && align_of::<Object>() >= 8 && align_of::<usize>() >= 8
-);
+const _: () =
+    assert!(align_of::<Str>() >= 8 && align_of::<Object>() >= 8 && align_of::<usize>() >= 8);
 
 fn kind(raw: u32) -> WordKind {
     WordKind::new(raw)
@@ -88,7 +87,10 @@ pub(super) unsafe fn decode(word: usize) -> (WordKind, usize) {
             DYN_NONE => (kind(0), 0),
             DYN_FALSE => (kind(1), 0),
             DYN_TRUE => (kind(1), 1),
-            _ => super::fail("SystemError", "a dynamic singleton has no native representation"),
+            _ => super::fail(
+                "SystemError",
+                "a dynamic singleton has no native representation",
+            ),
         },
     }
 }
@@ -111,7 +113,8 @@ pub(super) unsafe fn encode(value: OwnedWord) -> usize {
     }
     // SAFETY: the owner roots its word for the borrow.
     let (concrete, word) = unsafe { boxed_values::concrete(value.kind, value.word) };
-    let inline = matches!(concrete.raw(), 0 | 1 | 3 | 5 | 6) || (concrete.raw() == 2 && word & 1 != 0);
+    let inline =
+        matches!(concrete.raw(), 0 | 1 | 3 | 5 | 6) || (concrete.raw() == 2 && word & 1 != 0);
     if !inline && value.kind.raw() == 5 {
         // Already a box (or a module member) around a value with no inline form.
         return value.into_word() | DYN_TAG_OBJECT;
@@ -181,10 +184,12 @@ pub(super) unsafe fn type_name(word: usize) -> Cow<'static, str> {
         6 => {
             // SAFETY: a rooted record owns its immutable descriptor and names.
             unsafe {
-                match records::descriptor(value as *const usize).semantics.as_ref() {
+                match records::descriptor(value as *const usize)
+                    .semantics
+                    .as_ref()
+                {
                     Some(semantics) if !semantics.name.is_null() => {
-                        let bytes =
-                            std::slice::from_raw_parts(semantics.name, semantics.name_len);
+                        let bytes = std::slice::from_raw_parts(semantics.name, semantics.name_len);
                         std::str::from_utf8_unchecked(bytes).to_owned().into()
                     }
                     Some(semantics) if semantics.kind == 1 => "tuple".into(),
@@ -202,7 +207,10 @@ pub(super) unsafe fn type_name(word: usize) -> Cow<'static, str> {
 }
 
 fn type_error(expected: &str, actual: &str) -> Error {
-    Error::new(Kind::TypeError, format!("expected {expected}, got {actual}"))
+    Error::new(
+        Kind::TypeError,
+        format!("expected {expected}, got {actual}"),
+    )
 }
 
 fn kind_name(raw: u32) -> &'static str {
@@ -233,12 +241,10 @@ pub unsafe extern "C" fn imre_dyn_retain(word: usize) {
     unsafe {
         match word & DYN_TAG_MASK {
             DYN_TAG_RECORD => records::imre_record_retain(word as *const usize),
-            DYN_TAG_STR => {
-                StrOwner::increment_strong_count((word & !DYN_TAG_MASK) as *const Str)
+            DYN_TAG_STR => StrOwner::increment_strong_count((word & !DYN_TAG_MASK) as *const Str),
+            DYN_TAG_OBJECT => {
+                crate::ObjectOwner::increment_strong_count((word & !DYN_TAG_MASK) as *const Object)
             }
-            DYN_TAG_OBJECT => crate::ObjectOwner::increment_strong_count(
-                (word & !DYN_TAG_MASK) as *const Object,
-            ),
             _ => {}
         }
     }
@@ -255,9 +261,7 @@ pub unsafe extern "C" fn imre_dyn_release(word: usize) {
     unsafe {
         match word & DYN_TAG_MASK {
             DYN_TAG_RECORD => records::imre_record_release(word as *const usize),
-            DYN_TAG_STR => {
-                StrOwner::decrement_strong_count((word & !DYN_TAG_MASK) as *const Str)
-            }
+            DYN_TAG_STR => StrOwner::decrement_strong_count((word & !DYN_TAG_MASK) as *const Str),
             DYN_TAG_OBJECT => records::release_object_word(crate::ObjectOwner::from_raw(
                 (word & !DYN_TAG_MASK) as *const Object,
             )),
@@ -444,11 +448,13 @@ pub unsafe extern "C" fn imre_dyn_into_union(word: usize, members: u32) -> usize
             3 => extract(word, concrete, value),
             8 => extract(word, concrete, value) | 1,
             5 => {
-                let tag = object(value as *const Object).0.with(|storage| match storage {
-                    Storage::Exception(_) | Storage::LogRecord(_) => 3,
-                    Storage::Path { .. } => 6,
-                    _ => 2,
-                });
+                let tag = object(value as *const Object)
+                    .0
+                    .with(|storage| match storage {
+                        Storage::Exception(_) | Storage::LogRecord(_) => 3,
+                        Storage::Path { .. } => 6,
+                        _ => 2,
+                    });
                 extract(word, concrete, value) | tag
             }
             6 => extract(word, concrete, value) | 4,
@@ -487,14 +493,16 @@ pub unsafe extern "C" fn imre_dyn_class_slow(word: usize) -> u32 {
         4 => CLASS_LIST,
         // SAFETY: the rooted object is read once without reentering.
         5 => unsafe {
-            object(value as *const Object).0.with(|storage| match storage {
-                Storage::Sequence(_) => CLASS_LIST,
-                Storage::Dictionary(_) => CLASS_DICT,
-                Storage::Set(_) => CLASS_SET,
-                Storage::Exception(_) => CLASS_EXCEPTION,
-                Storage::Path { .. } | Storage::PurePath(_) => CLASS_PATH,
-                _ => CLASS_OBJECT,
-            })
+            object(value as *const Object)
+                .0
+                .with(|storage| match storage {
+                    Storage::Sequence(_) => CLASS_LIST,
+                    Storage::Dictionary(_) => CLASS_DICT,
+                    Storage::Set(_) => CLASS_SET,
+                    Storage::Exception(_) => CLASS_EXCEPTION,
+                    Storage::Path { .. } | Storage::PurePath(_) => CLASS_PATH,
+                    _ => CLASS_OBJECT,
+                })
         },
         6 => {
             // SAFETY: a rooted record owns its immutable descriptor.
@@ -624,7 +632,11 @@ fn float_hash(value: f64) -> i64 {
     if hash >= modulus {
         hash -= modulus;
     }
-    let signed = if value < 0.0 { -(hash as i64) } else { hash as i64 };
+    let signed = if value < 0.0 {
+        -(hash as i64)
+    } else {
+        hash as i64
+    };
     if signed == -1 { -2 } else { signed }
 }
 
@@ -645,14 +657,16 @@ unsafe fn try_hash(concrete: WordKind, value: usize) -> Result<i64, Error> {
             3 => crate::python_hash::text(&*(value as *const Str)),
             4 => return unhashable("list"),
             5 => {
-                let name = object(value as *const Object).0.with(|storage| match storage {
-                    Storage::Sequence(_) => Some("list"),
-                    Storage::Dictionary(_) => Some("dict"),
-                    Storage::Set(_) => Some("set"),
-                    Storage::ByteArray(_) => Some("bytearray"),
-                    Storage::Deque(_) => Some("collections.deque"),
-                    _ => None,
-                });
+                let name = object(value as *const Object)
+                    .0
+                    .with(|storage| match storage {
+                        Storage::Sequence(_) => Some("list"),
+                        Storage::Dictionary(_) => Some("dict"),
+                        Storage::Set(_) => Some("set"),
+                        Storage::ByteArray(_) => Some("bytearray"),
+                        Storage::Deque(_) => Some("collections.deque"),
+                        _ => None,
+                    });
                 match name {
                     Some(name) => return unhashable(name),
                     None => (value >> 4) as i64,
@@ -880,10 +894,17 @@ mod tests {
             assert_eq!(imre_dyn_from_word(1, 1), DYN_TRUE);
             assert_eq!(imre_dyn_class_slow(DYN_NONE), CLASS_NONE);
             assert_eq!(imre_dyn_class_slow(DYN_TRUE), CLASS_BOOL);
-            assert_eq!(imre_dyn_class_slow(DYN_NOT_IMPLEMENTED), CLASS_NOT_IMPLEMENTED);
+            assert_eq!(
+                imre_dyn_class_slow(DYN_NOT_IMPLEMENTED),
+                CLASS_NOT_IMPLEMENTED
+            );
             assert_eq!(into(DYN_TRUE, 1), 1);
             assert_eq!(into(DYN_FALSE, 1 | NULLABLE), 1, "optional bool False is 1");
-            assert_eq!(into(DYN_NONE, 3 | NULLABLE), 0, "None is the absent optional");
+            assert_eq!(
+                into(DYN_NONE, 3 | NULLABLE),
+                0,
+                "None is the absent optional"
+            );
             assert_eq!(into(DYN_TRUE, 2), small(1), "bool is accepted as an int");
 
             let text = string("word");

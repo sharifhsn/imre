@@ -71,6 +71,9 @@ tagged:
     i64 {DYN_TAG_STR}, label %text
   ]
 record:
+  %bound = icmp ne i64 %word, 0
+  br i1 %bound, label %header, label %slow
+header:
   %pointer = inttoptr i64 %word to ptr
   %id = call i32 @imre_class_id(ptr %pointer)
   %instance = icmp ne i32 %id, 0
@@ -101,9 +104,7 @@ impl Emitter<'_, '_> {
             "imre_dyn_into_object" => "declare ptr @imre_dyn_into_object(i64)\n",
             "imre_dyn_class_slow" => "declare i32 @imre_dyn_class_slow(i64)\n",
             "imre_dyn_type_error" => "declare void @imre_dyn_type_error(i64, ptr, i64)\n",
-            "imre_dyn_attribute_error" => {
-                "declare void @imre_dyn_attribute_error(i64, ptr, i64)\n"
-            }
+            "imre_dyn_attribute_error" => "declare void @imre_dyn_attribute_error(i64, ptr, i64)\n",
             _ => unreachable!("undeclared dynamic runtime entry {name}"),
         };
         self.output.local_helper(name, declaration);
@@ -127,6 +128,55 @@ impl Emitter<'_, '_> {
         self.dyn_runtime("imre_dyn_class_slow");
         self.output.local_helper("dyn_class", &class_helper());
         self.instruction(format!("call i32 @dyn_class(i64 {word})"))
+    }
+
+    /// `isinstance` on a rooted universal word. One class id answers every listed
+    /// class: compiled classes by their preorder ranges, builtins by reserved ids.
+    pub(super) fn dyn_instance_test(&mut self, value: &Value, classes: &[InstanceType]) -> String {
+        let id = self.dyn_class(&value.operand);
+        let mut records = Vec::new();
+        let mut builtins = Vec::new();
+        for class in classes {
+            match class {
+                InstanceType::Exact(Type::Class(class)) => records.push(*class),
+                // bool is a subclass of int.
+                InstanceType::Exact(Type::Int) => builtins.extend([CLASS_INT, CLASS_BOOL]),
+                InstanceType::Exact(Type::Bool) => builtins.push(CLASS_BOOL),
+                InstanceType::Exact(Type::Float) => builtins.push(CLASS_FLOAT),
+                InstanceType::Exact(Type::Str) | InstanceType::ExactText => {
+                    builtins.push(CLASS_STR);
+                }
+                InstanceType::Exact(Type::Bytes) => builtins.push(CLASS_BYTES),
+                InstanceType::Exact(Type::None) => builtins.push(CLASS_NONE),
+                InstanceType::List => builtins.push(CLASS_LIST),
+                InstanceType::Dict => builtins.push(CLASS_DICT),
+                InstanceType::Set => builtins.push(CLASS_SET),
+                InstanceType::Tuple => builtins.push(CLASS_TUPLE),
+                _ => unreachable!("the frontend keeps other tests on the boxed view"),
+            }
+        }
+        builtins.sort_unstable();
+        builtins.dedup();
+        let mut tests = Vec::new();
+        for (start, end) in self.module.types.class_id_ranges(records) {
+            tests.push(if end - start == 1 {
+                self.instruction(format!("icmp eq i32 {id}, {start}"))
+            } else {
+                let offset = self.instruction(format!("sub i32 {id}, {start}"));
+                self.instruction(format!("icmp ult i32 {offset}, {}", end - start))
+            });
+        }
+        for class in builtins {
+            tests.push(self.instruction(format!("icmp eq i32 {id}, {class}")));
+        }
+        let mut tests = tests.into_iter();
+        let Some(mut result) = tests.next() else {
+            return "false".to_owned();
+        };
+        for test in tests {
+            result = self.instruction(format!("or i1 {result}, {test}"));
+        }
+        result
     }
 
     /// Moves an owned value of any representation into the universal word.
@@ -218,7 +268,8 @@ impl Emitter<'_, '_> {
     /// Continues only when the test holds.
     fn dyn_require(&mut self, word: &str, holds: &str, expected: &str) {
         let (mismatch, matched) = (self.label(), self.label());
-        self.body.conditional(holds, &matched, &mismatch, Some(true));
+        self.body
+            .conditional(holds, &matched, &mismatch, Some(true));
         self.start(&mismatch);
         self.dyn_cast_failure(word, expected);
         self.start(&matched);
@@ -343,5 +394,108 @@ impl Emitter<'_, '_> {
             convert(self)
         };
         self.decode_word(converted, returns)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CompileOptions, compile};
+
+    const POINT: &str = "\
+from typing import Any
+class Point:
+    x: int
+    def __init__(self, x: int) -> None:
+        self.x = x
+def is_point(value: Any) -> bool:
+    return isinstance(value, Point)
+import sys
+print(is_point(Point(len(sys.argv))))
+";
+
+    const TEXT: &str = "\
+from typing import Any
+def is_text(value: Any) -> bool:
+    return isinstance(value, str)
+import sys
+print(is_text(sys.argv[0]))
+";
+
+    const NUMBER: &str = "\
+from typing import Any
+def is_number(value: Any) -> bool:
+    return isinstance(value, int)
+def wrap(number: int) -> bool:
+    return is_number(number)
+import sys
+print(wrap(len(sys.argv)))
+";
+
+    const STATIC: &str = "\
+class Point:
+    x: int
+    def __init__(self, x: int) -> None:
+        self.x = x
+def total(point: Point, text: str) -> int:
+    return point.x + len(text)
+import sys
+print(total(Point(len(sys.argv)), sys.argv[0]))
+";
+
+    /// Whether any instruction calls the function; its declaration does not count.
+    fn calls(ir: &str, function: &str) -> bool {
+        ir.lines()
+            .any(|line| line.contains("call") && line.contains(function))
+    }
+
+    #[test]
+    fn a_class_instance_is_its_own_universal_word() {
+        let ir = compile(POINT, &CompileOptions::default()).unwrap();
+        // Nothing converts or boxes the record; the test reads its class id.
+        for call in ["@imre_dyn_from_", "@imre_dyn_into_", "@imre_box_value("] {
+            assert!(!calls(&ir, call), "{call}");
+        }
+        assert!(ir.contains("define internal i32 @dyn_class(i64 %word) alwaysinline"));
+        assert!(ir.contains("call i32 @dyn_class(i64 "));
+    }
+
+    #[test]
+    fn a_string_enters_the_universal_word_with_one_or() {
+        let ir = compile(TEXT, &CompileOptions::default()).unwrap();
+        assert!(
+            ir.lines()
+                .any(|line| line.contains("= or i64 ") && line.ends_with(", 2"))
+        );
+        assert!(!ir.contains("call i64 @imre_dyn_from_"));
+        assert!(!calls(&ir, "@imre_box_value("));
+    }
+
+    #[test]
+    fn an_integer_calls_the_runtime_only_when_it_is_wide() {
+        let ir = compile(NUMBER, &CompileOptions::default()).unwrap();
+        let (test, call) = (
+            ir.find("= and i64 ").expect("tag test"),
+            ir.find("call i64 @imre_dyn_from_word(i32 2, ")
+                .expect("wide path"),
+        );
+        assert!(test < call);
+        assert!(ir.contains("!prof !1"));
+    }
+
+    #[test]
+    fn a_static_program_names_no_dynamic_symbol() {
+        let ir = compile(STATIC, &CompileOptions::default()).unwrap();
+        assert!(!ir.contains("imre_dyn_") && !ir.contains("@dyn_"));
+    }
+
+    #[test]
+    fn strict_keeps_the_boxed_object_view() {
+        let options = CompileOptions {
+            strict: true,
+            ..CompileOptions::default()
+        };
+        let ir = compile(TEXT, &options).unwrap();
+        assert!(!ir.contains("imre_dyn_") && !ir.contains("@dyn_"));
+        assert!(calls(&ir, "@imre_box_value("));
     }
 }

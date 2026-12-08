@@ -87,3 +87,9 @@ world stub {
 world e2e {
   import process;
 }
+
+/// Imre's runtime on wasm32-wasip2 with the `host-process` feature imports
+/// the interface for subprocess.run (crates/imre-runtime, popen/hosted.rs).
+world guest {
+  import process;
+}

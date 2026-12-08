@@ -37,6 +37,8 @@ done
 python3 wasm/examples/net_tcp.py >"$work/net_tcp.expected"
 python3 wasm/examples/threads.py >"$work/threads.expected" 2>/dev/null
 python3 wasm/examples/futures.py >"$work/futures.expected"
+# errno numbers are WASI's own: ENOENT is 44.
+python3 wasm/examples/subprocess_host.py | sed 's/\[Errno 2\]/[Errno 44]/' >"$work/subprocess_host.expected"
 printf 'HTTP/1.0 200 OK\n' >"$work/net_http.expected"
 python3 wasm/examples/net_api.py 127.0.0.1 "$port" /sub/ >"$work/net_api.expected"
 python3 wasm/examples/net_urllib.py 127.0.0.1 "$port" >"$work/net_urllib.expected"
@@ -62,6 +64,12 @@ for target in $targets; do
         wasm/examples/net_api.py 127.0.0.1 "$port" /sub/
       check "$target $backend net_urllib" "$work/net_urllib.expected" "$target" "$backend" \
         wasm/examples/net_urllib.py 127.0.0.1 "$port"
+      # subprocess over imre:host/process (wasm/PROCESS.md), with imre-host
+      # allowing processes, then refusing them (spawn fails with ENOSYS).
+      IMRE_HOST_PROCESS=allow check "$target $backend subprocess_host" "$work/subprocess_host.expected" \
+        "$target" "$backend" wasm/examples/subprocess_host.py
+      IMRE_HOST_PROCESS=deny check "$target $backend unsupported (host denies)" wasm/examples/unsupported.wasi.txt \
+        "$target" "$backend" wasm/examples/unsupported.py
     fi
   done
 done

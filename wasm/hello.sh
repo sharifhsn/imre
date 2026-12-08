@@ -4,6 +4,9 @@
 # IMRE_WASI_TARGET=wasm32-wasip1 (default) builds a core module;
 # IMRE_WASI_TARGET=wasm32-wasip2 builds a WASI 0.2 component with sockets;
 # IMRE_WASI_TARGET=wasm32-wasip1-threads builds a wasi-threads core module.
+# IMRE_HOST_PROCESS=allow|deny (wasm32-wasip2 only) builds the runtime with
+# subprocess support over imre:host/process and runs under imre-host, with or
+# without --allow-process.
 # Builds the native compiler and the runtime for that target (release) first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -26,8 +29,16 @@ debug) profile_flag= ;;
 *) profile_flag="--profile $profile" ;;
 esac
 "$CARGO" build --release -p imre-compiler
-"$CARGO" +"$WASI_TOOLCHAIN" build $profile_flag -p imre-runtime --target "$target"
-runtime=$CARGO_TARGET_DIR/$target/$profile/libimre_runtime.a
+runtime_target_dir=$CARGO_TARGET_DIR
+runtime_features=()
+if [ -n "${IMRE_HOST_PROCESS:-}" ]; then
+  [ "$target" = wasm32-wasip2 ] || { echo "IMRE_HOST_PROCESS needs wasm32-wasip2" >&2; exit 2; }
+  # A separate target dir, so switching does not rebuild the default runtime.
+  runtime_target_dir=$CARGO_TARGET_DIR/host-process
+  runtime_features=(--features host-process)
+fi
+CARGO_TARGET_DIR=$runtime_target_dir "$CARGO" +"$WASI_TOOLCHAIN" build $profile_flag -p imre-runtime --target "$target" "${runtime_features[@]}"
+runtime=$runtime_target_dir/$target/$profile/libimre_runtime.a
 # wasi-threads: every thread instantiates the module again, so the memory is
 # imported (one SharedMemory for all of them) rather than defined. Shared
 # memory cannot grow past its declared maximum, which defaults to the initial
@@ -76,6 +87,15 @@ wasm32-wasip1-threads)
   mv "$out/$name.wasm" "$out/$name.core.wasm"
   "$WASM_TOOLS" component new "$out/$name.core.wasm" -o "$out/$name.wasm" --skip-validation
   run+=(-S inherit-network=y,allow-ip-name-lookup=y)
+  case ${IMRE_HOST_PROCESS:-} in
+  '') ;;
+  allow|deny)
+    [ -x "$IMRE_HOST" ] || wasm/host/build.sh
+    run=("$IMRE_HOST" --dir . --network)
+    [ "$IMRE_HOST_PROCESS" = allow ] && run+=(--allow-process)
+    ;;
+  *) echo "IMRE_HOST_PROCESS is allow or deny" >&2; exit 2 ;;
+  esac
   ;;
 esac
 "${run[@]}" "$out/$name.wasm" "$@"

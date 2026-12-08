@@ -84,3 +84,21 @@ gives -9. `wasm/test.sh` compares its output with CPython under imre-host
    `kill`, tested with a hand-written guest.
 2. The stub component and the `wac plug` step in hello.sh.
 3. The runtime's wasip2 subprocess backend and the example in test.sh.
+
+## Status (2026-12-08)
+
+1. Done: imre-host runs components with the interface; `wasm/host/e2e.sh`
+   spawns real processes from a wasip2 guest (allowed and denied).
+2. The stub builds (`wasm/host/stub`). The `wac plug` step waits on wac
+   being installed; e2e.sh skips it until then.
+3. Done for `subprocess.run` and `check_output` (`popen/hosted.rs`, runtime
+   feature `host-process`, `IMRE_HOST_PROCESS=allow|deny` in hello.sh). The
+   example is `wasm/examples/subprocess_host.py` (capture, input, shell with
+   stderr=STDOUT, exit codes, a signal, check, timeout, a missing program,
+   env and cwd, DEVNULL); test.sh compares it with CPython under imre-host
+   for both fiber backends, and checks the denied path. Not yet: `Popen`
+   objects and `call` (Popen's pipes are fd-backed file objects, which WASI
+   0.2 streams cannot become without a stream-backed file type), descriptor
+   and file redirects, and pass_fds; these raise OSError (ENOSYS). argv and
+   cwd are host paths, and an explicit `executable=` replaces argv[0].
+   The default runtime build is unchanged and still runs on stock wasmtime.

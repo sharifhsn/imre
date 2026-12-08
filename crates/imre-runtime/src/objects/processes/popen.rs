@@ -12,6 +12,8 @@ mod boxed;
 pub(crate) use boxed::{BoxedPipe, BoxedPopen, BoxedPreparation};
 mod communicate;
 mod control;
+#[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
+mod hosted;
 mod poll;
 mod selector;
 

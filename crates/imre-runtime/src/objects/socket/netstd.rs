@@ -362,8 +362,9 @@ pub unsafe extern "C" fn imre_net_getaddrinfo(
     let result = (|| {
         let host = host_bytes(host, "getaddrinfo")?;
         let service = c_int(port)?.to_string();
+        // An empty host is a name that does not resolve; only None means "no node".
         let rows = getaddrinfo_raw(
-            (!host.is_empty()).then_some(host.as_slice()),
+            Some(host.as_slice()),
             Some(service.as_bytes()),
             c_int(family)?,
             c_int(ty)?,

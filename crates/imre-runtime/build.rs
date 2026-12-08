@@ -177,6 +177,12 @@ fn main() {
         "#include <limits.h>\n#ifndef NGROUPS_MAX\n#define NGROUPS_MAX 64\n#endif\n\
          size_t imre_platform_max_groups(void) { return NGROUPS_MAX; }\n",
     );
+    if std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("wasm")
+        && std::env::var("CARGO_CFG_TARGET_FEATURE").is_ok_and(|f| f.split(',').any(|x| x == "atomics"))
+    {
+        native.file("native/futex.c").flag("-matomics");
+        println!("cargo:rerun-if-changed=native/futex.c");
+    }
     let path = out_dir.join("platform.c");
     std::fs::write(&path, c).unwrap();
     println!("cargo:rerun-if-changed=native/ssl_capabilities.c");

@@ -18,45 +18,23 @@ use std::time::{Duration, Instant};
 
 use super::exceptions::{kind_of, take_pending};
 use super::{Error, Kind};
+use super::futex::RawLock;
 use super::locks::{PrimitiveLock, thread_ident};
 use super::words::{OwnedWord, WordKind};
 use super::*;
 
 type Callback = unsafe extern "C" fn(*const Word) -> Word;
 
-struct GilState {
-    held: bool,
-    waiters: usize,
-}
-
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-static GIL: Mutex<GilState> = Mutex::new(GilState {
-    held: false,
-    waiters: 0,
-});
-static CHANGED: Condvar = Condvar::new();
-
-fn gil() -> MutexGuard<'static, GilState> {
-    GIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+/// The interpreter lock: a futex lock that wakes one waiter per release.
+static GIL: RawLock = RawLock::new();
 
 fn acquire() {
-    let mut state = gil();
-    if state.held {
-        state.waiters += 1;
-        while state.held {
-            state = CHANGED
-                .wait(state)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-        state.waiters -= 1;
-    }
-    state.held = true;
+    GIL.acquire(None);
 }
 
 fn release() {
-    gil().held = false;
-    CHANGED.notify_all();
+    GIL.release();
 }
 
 /// Run a blocking operation without the interpreter lock. The closure must
@@ -109,9 +87,7 @@ fn wait_limit(timeout: f64) -> Option<Duration> {
 fn activate() {
     if !ACTIVE.load(Ordering::Acquire) {
         // The first starter is the only running thread, so it becomes the holder.
-        let mut state = gil();
-        state.held = true;
-        drop(state);
+        GIL.force(true);
         ACTIVE.store(true, Ordering::Release);
     }
 }

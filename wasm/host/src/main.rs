@@ -29,8 +29,8 @@
 mod component;
 
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wasmtime::error::Context;
@@ -51,28 +51,51 @@ unsafe impl Send for SharedWasi {}
 unsafe impl Sync for SharedWasi {}
 
 /// A lock that one call takes and the store's call hook releases, so the
-/// holder is tracked in store data rather than as a guard.
+/// holder is tracked in store data rather than as a guard. It is the futex
+/// lock from Rust Atomics and Locks: 0 free, 1 held, 2 held with possible
+/// waiters; a release wakes one waiter, and only when there may be one.
 struct WasiLock {
-    held: Mutex<bool>,
-    freed: Condvar,
+    state: AtomicU32,
 }
 
 impl WasiLock {
     fn acquire(&self) {
-        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
-        while *held {
-            held = self.freed.wait(held).unwrap_or_else(|p| p.into_inner());
+        if self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            return;
         }
-        *held = true;
+        let mut spins = 0;
+        while self.state.load(Ordering::Relaxed) == 1 && spins < 100 {
+            std::hint::spin_loop();
+            spins += 1;
+        }
+        if self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            return;
+        }
+        while self.state.swap(2, Ordering::Acquire) != 0 {
+            // SAFETY: FUTEX_WAIT sleeps while the live atomic still holds 2.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_futex,
+                    self.state.as_ptr(),
+                    libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
+                    2u32,
+                    std::ptr::null::<libc::timespec>(),
+                );
+            }
+        }
     }
 
     fn release(&self) {
-        *self.held.lock().unwrap_or_else(|p| p.into_inner()) = false;
-        self.freed.notify_one();
+        if self.state.swap(0, Ordering::Release) == 2 {
+            // SAFETY: FUTEX_WAKE only uses the address as a key.
+            unsafe {
+                libc::syscall(libc::SYS_futex, self.state.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1);
+            }
+        }
     }
 }
 
-static WASI_LOCK: WasiLock = WasiLock { held: Mutex::new(false), freed: Condvar::new() };
+static WASI_LOCK: WasiLock = WasiLock { state: AtomicU32::new(0) };
 /// wasi-threads thread ids are positive and below 2^29; the main thread is 0.
 static NEXT_TID: AtomicI32 = AtomicI32::new(1);
 const MAX_TID: i32 = 0x1FFF_FFFF;

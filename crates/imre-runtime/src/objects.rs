@@ -90,6 +90,7 @@ pub(crate) use json::{
 mod linecache;
 pub(crate) use linecache::{SourceDecodeError, decode_compile_source, decode_source_lines};
 pub(crate) mod locks;
+pub(crate) mod futex;
 pub(crate) mod logging;
 pub(crate) use logging::record::{
     brace_float_field, brace_integer_field, percent_float_field, percent_integer_field,

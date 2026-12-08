@@ -1,7 +1,9 @@
 //! Primitive Python locks can be released by any thread.
 use super::exceptions::Result;
 use super::{Error, Int, Kind};
-use std::sync::{Arc, Condvar, Mutex};
+use super::futex::RawLock;
+#[cfg(unix)]
+use std::sync::Arc;
 use std::time::Duration;
 
 /// An ordinary wait can poll for Python signals without starting another acquisition.
@@ -35,16 +37,14 @@ pub(crate) fn native_thread_id() -> u64 {
 pub(crate) struct PrimitiveLock {
     // A child cannot acquire Rust synchronization left locked by a vanished thread.
     creator_pid: u32,
-    held: Mutex<bool>,
-    available: Condvar,
+    state: RawLock,
 }
 
 impl Default for PrimitiveLock {
     fn default() -> Self {
         Self {
             creator_pid: crate::objects::os::process_id(),
-            held: Mutex::new(false),
-            available: Condvar::new(),
+            state: RawLock::new(),
         }
     }
 }
@@ -54,46 +54,28 @@ impl PrimitiveLock {
     pub(crate) fn at_fork_reinit(lock: &mut Arc<Self>) {
         if lock.creator_pid == crate::objects::os::process_id() {
             // Keep the state shared by existing native holders of this Python lock.
-            *lock.held.lock().unwrap() = false;
+            lock.state.force(false);
         } else {
             *lock = Arc::default();
         }
     }
 
     pub(crate) fn locked(&self) -> bool {
-        *self.held.lock().unwrap()
+        self.state.locked()
     }
 
-    /// Wait for an unlocked state and claim it under the same mutex.
+    /// Claim the lock, waiting at most `timeout` when blocking.
     pub(crate) fn acquire(&self, blocking: bool, timeout: Option<Duration>) -> bool {
-        let mut held = self.held.lock().unwrap();
-        if *held && blocking {
-            held = match timeout {
-                Some(limit) => {
-                    self.available
-                        .wait_timeout_while(held, limit, |v| *v)
-                        .unwrap()
-                        .0
-                }
-                None => self.available.wait_while(held, |v| *v).unwrap(),
-            };
-        }
-        if *held {
-            return false;
-        }
-        *held = true;
-        true
+        if blocking { self.state.acquire(timeout) } else { self.state.try_acquire() }
     }
 
     /// The thread releasing a primitive lock need not be the acquiring thread.
     pub(crate) fn release(&self) -> Result<()> {
-        let mut held = self.held.lock().unwrap();
-        if !*held {
-            return Err(Error::new(Kind::RuntimeError, "release unlocked lock"));
+        if self.state.release() {
+            Ok(())
+        } else {
+            Err(Error::new(Kind::RuntimeError, "release unlocked lock"))
         }
-        *held = false;
-        self.available.notify_one();
-        Ok(())
     }
 }
 

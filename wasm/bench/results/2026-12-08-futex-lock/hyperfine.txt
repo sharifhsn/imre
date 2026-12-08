@@ -1,0 +1,57 @@
+Benchmark 1: before pingpong
+  Time (mean ± σ):     107.3 ms ±   3.1 ms    [User: 18.9 ms, System: 89.7 ms]
+  Range (min … max):   104.1 ms … 114.4 ms    15 runs
+Benchmark 2: after pingpong
+  Time (mean ± σ):      88.6 ms ±  32.3 ms    [User: 15.4 ms, System: 69.1 ms]
+  Range (min … max):    32.6 ms … 114.2 ms    15 runs
+  Warning: Statistical outliers were detected. Consider re-running this benchmark on a quiet system without any interferences from other programs. It might help to use the '--warmup' or '--prepare' options.
+Summary
+  after pingpong ran
+    1.21 ± 0.44 times faster than before pingpong
+Benchmark 1: before pingpong (imre-host)
+  Time (mean ± σ):     291.3 ms ±   6.4 ms    [User: 1572.3 ms, System: 117.0 ms]
+  Range (min … max):   284.1 ms … 304.6 ms    10 runs
+Benchmark 2: after pingpong (imre-host)
+  Time (mean ± σ):     291.6 ms ±   6.0 ms    [User: 1570.0 ms, System: 116.4 ms]
+  Range (min … max):   284.1 ms … 302.9 ms    10 runs
+Summary
+  before pingpong (imre-host) ran
+    1.00 ± 0.03 times faster than after pingpong (imre-host)
+Benchmark 1: before threads
+  Time (mean ± σ):     211.9 ms ±   0.1 ms    [User: 1.9 ms, System: 0.0 ms]
+  Range (min … max):   211.7 ms … 212.1 ms    15 runs
+Benchmark 2: after threads
+  Time (mean ± σ):     212.0 ms ±   0.1 ms    [User: 2.0 ms, System: 0.0 ms]
+  Range (min … max):   211.7 ms … 212.2 ms    15 runs
+Summary
+  before threads ran
+    1.00 ± 0.00 times faster than after threads
+Benchmark 1: before threads (imre-host)
+  Time (mean ± σ):     500.1 ms ±  86.2 ms    [User: 1823.4 ms, System: 71.0 ms]
+  Range (min … max):   455.4 ms … 740.6 ms    10 runs
+  Warning: Statistical outliers were detected. Consider re-running this benchmark on a quiet system without any interferences from other programs. It might help to use the '--warmup' or '--prepare' options.
+Benchmark 2: after threads (imre-host)
+  Time (mean ± σ):     489.1 ms ±  64.9 ms    [User: 1831.7 ms, System: 69.9 ms]
+  Range (min … max):   453.3 ms … 672.0 ms    10 runs
+  Warning: Statistical outliers were detected. Consider re-running this benchmark on a quiet system without any interferences from other programs. It might help to use the '--warmup' or '--prepare' options.
+Summary
+  after threads (imre-host) ran
+    1.02 ± 0.22 times faster than before threads (imre-host)
+Benchmark 1: before futures
+  Time (mean ± σ):     502.0 ms ±   0.1 ms    [User: 1.2 ms, System: 0.8 ms]
+  Range (min … max):   501.8 ms … 502.2 ms    15 runs
+Benchmark 2: after futures
+  Time (mean ± σ):     502.0 ms ±   0.1 ms    [User: 1.6 ms, System: 0.4 ms]
+  Range (min … max):   501.8 ms … 502.2 ms    15 runs
+Summary
+  after futures ran
+    1.00 ± 0.00 times faster than before futures
+Benchmark 1: before futures (imre-host)
+  Time (mean ± σ):     747.6 ms ±  14.7 ms    [User: 1705.4 ms, System: 79.7 ms]
+  Range (min … max):   727.1 ms … 782.1 ms    10 runs
+Benchmark 2: after futures (imre-host)
+  Time (mean ± σ):     738.7 ms ±  11.6 ms    [User: 1718.9 ms, System: 68.5 ms]
+  Range (min … max):   722.9 ms … 760.9 ms    10 runs
+Summary
+  after futures (imre-host) ran
+    1.01 ± 0.03 times faster than before futures (imre-host)

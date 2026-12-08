@@ -91,6 +91,18 @@ def main() -> None:
     first = second
     print("rebound")
     print(next(first))
+    closing = guarded("closing", 3)
+    print(next(closing))
+    closing.close()
+    print("closed", next(closing, -1))
+    closing.close()
+    fresh = guarded("fresh", 3)
+    fresh.close()
+    print("never started", list(fresh))
+    inner = nested("explicit")
+    print(next(inner))
+    inner.close()
+    print("nested closed")
 
 
 main()

@@ -16220,6 +16220,17 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(builtin, args),
                 });
             }
+            if self.types.generator_element(receiver.ty).is_some()
+                && attribute.attr.as_str() == "close"
+                && call.arguments.is_empty()
+            {
+                // Closing resumes a suspended frame as an early return.
+                return Ok(contexts::op(
+                    ir::ProcessOperation::GeneratorClose,
+                    Type::None,
+                    vec![receiver],
+                ));
+            }
             if receiver.ty == Type::Bytes
                 && attribute.attr.as_str() == "hex"
                 && call.arguments.is_empty()

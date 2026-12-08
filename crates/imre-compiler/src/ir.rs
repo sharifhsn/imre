@@ -3684,6 +3684,7 @@ pub(crate) enum ProcessOperation {
     ContextEnter,
     ContextYield,
     GeneratorNext,
+    GeneratorClose,
     GeneratorTake,
     GeneratorYield,
     ContextExit,

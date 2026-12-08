@@ -236,6 +236,42 @@ pub unsafe extern "C" fn imre_generator_next(handle: *const Object) -> u32 {
     }
 }
 
+/// Closes a generator: an unstarted frame is released, and a suspended one
+/// resumes as an early return, so its pending cleanup suites run now.
+///
+/// # Safety
+/// The handle roots a generator for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_generator_close(handle: *const Object) {
+    // SAFETY: the caller roots this exact manager throughout the close.
+    let owner = unsafe { manager(handle) };
+    match owner.fiber.try_borrow() {
+        Ok(fiber) if fiber.is_none() => return,
+        Ok(_) => {}
+        Err(_) => {
+            return Error::new(Kind::ValueError, "generator already executing").returning(());
+        }
+    }
+    if !owner.generator.get() {
+        // The body never ran, so there is nothing to unwind.
+        owner.fiber.take();
+        return;
+    }
+    owner.closing.set(true);
+    *owner.active.borrow_mut() = active_exception();
+    // A cleanup suite can reach another yield, which closes in turn.
+    while owner.fiber.borrow().is_some() {
+        if let CoroutineResult::Return(error) = owner.resume(None) {
+            // Unlike an implicit release, an explicit close reports a cleanup failure.
+            if error.is_some() {
+                replace_pending(error);
+            }
+            break;
+        }
+    }
+    owner.item.take();
+}
+
 /// Transfers the new item to its consumer, without conflating None with exhaustion.
 ///
 /// # Safety

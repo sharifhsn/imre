@@ -24,6 +24,17 @@ REJECTED = {
     + "def values() -> Iterator[int]:\n    try:\n        yield 1\n    except BaseException:\n        print('closing')\n        raise\nfor value in values():\n    break\n",
     "close_observed_exit": ITERATOR
     + "def values() -> Iterator[int]:\n    try:\n        yield 1\n    except (ValueError, GeneratorExit):\n        print('closing')\nfor value in values():\n    break\n",
+    "generator_function_value": ITERATOR
+    + "def values() -> Iterator[int]:\n    yield 1\nsaved = values\nprint(list(saved()))\n",
+    "close_argument": ITERATOR
+    + "def values() -> Iterator[int]:\n    yield 1\nsaved = values()\nsaved.close(1)\n",
+    "generator_throw": ITERATOR
+    + "def values() -> Iterator[int]:\n    yield 1\nsaved = values()\nsaved.throw(ValueError('x'))\n",
+    "local_generator_value": ITERATOR
+    + "def outer() -> list[int]:\n    def values() -> Iterator[int]:\n        yield 1\n    saved = values\n    return list(saved())\nprint(outer())\n",
+    "local_generator_rebound_capture": ITERATOR
+    + "def outer() -> list[int]:\n    limit = 1\n    def values() -> Iterator[int]:\n        yield limit\n    saved = values()\n    limit = 2\n    return list(saved)\nprint(outer())\n",
+    "iterable_parameter": "from collections.abc import Iterable, Iterator\ndef values() -> Iterator[int]:\n    yield 1\ndef total(items: Iterable[int]) -> int:\n    return sum(items)\nprint(total(values()))\n",
     "wrong_item": ITERATOR
     + "def values() -> Iterator[int]:\n    yield 'text'\nprint(list(values()))\n",
     "returned_value": ITERATOR
@@ -60,6 +71,11 @@ ERRORS = {
         ITERATOR
         + "def values() -> Iterator[int]:\n    yield 1\n    raise KeyError('once')\nsaved = values()\nprint(next(saved))\ntry:\n    next(saved)\nexcept KeyError as error:\n    print('caught', error)\nprint(next(saved, -1))\nnext(saved)\n",
         "StopIteration",
+    ),
+    "close_cleanup_fails": (
+        ITERATOR
+        + "def values() -> Iterator[int]:\n    try:\n        yield 1\n    finally:\n        raise KeyError('cleanup')\nsaved = values()\nprint(next(saved))\nsaved.close()\n",
+        "KeyError",
     ),
     "consumer_raises": (
         ITERATOR

@@ -1365,6 +1365,13 @@ fn collect_class<'syntax>(
                     });
             }
             ast::Stmt::Pass(_) => {}
+            // TYPE_CHECKING is False at runtime, so this suite binds nothing.
+            ast::Stmt::If(branch)
+                if branch.elif_else_clauses.is_empty()
+                    && !guard_root(&branch.test)
+                        .is_some_and(|name| class_bindings.contains(name))
+                    && graph.resolve(definition.module, &branch.test)
+                        == Some(Binding::Intrinsic(Intrinsic::TypeChecking)) => {}
             ast::Stmt::If(branch)
                 if branch
                     .body
@@ -1861,6 +1868,15 @@ struct InitializerFields<'a> {
     exposes_self: bool,
     inherited: &'a [Field],
     bindings: &'a HashMap<String, ClassValue>,
+}
+
+/// The name a `NAME` or `module.NAME` guard reads first.
+fn guard_root(test: &ast::Expr) -> Option<&str> {
+    match test {
+        ast::Expr::Name(name) => Some(name.id.as_str()),
+        ast::Expr::Attribute(attribute) => guard_root(&attribute.value),
+        _ => None,
+    }
 }
 
 /// A constructor branch which only rebinds locals or raises leaves field initialization

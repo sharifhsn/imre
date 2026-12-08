@@ -110,3 +110,41 @@ gives -9. `wasm/test.sh` compares its output with CPython under imre-host
    paths, and an explicit `executable=` replaces argv[0]. The vtable layout
    follows wasi-libc at wasi-sdk-34 and must be rechecked on SDK upgrades.
    The default runtime build is unchanged and still runs on stock wasmtime.
+
+## Open decision: redirects to other descriptors and files
+
+`Popen(cmd, stdout=f)` where `f` is a guest file (or `stdout=fd` for any
+descriptor other than the same standard one) raises OSError (ENOSYS) on
+wasip2. A guest descriptor is an entry in wasi-libc's table inside the
+component; the host child cannot inherit it. Two ways to support it:
+
+**A. The host opens the path.** Extend `stdio` with
+`file(path, flags)`: the guest passes the redirect target's path and open
+mode, and the host opens it for the child.
+- The child writes straight to the file: no copying, works with `Popen`
+  that outlives the call, and the child sees a real file (seekable,
+  `isatty` false, correct size).
+- Needs the guest path behind the descriptor: wasi-libc does not keep it,
+  so Imre would have to record the path when it opens a file (only Imre's
+  own `open()`; descriptors from elsewhere have none).
+- Guest paths are relative to preopens; the host must map them to host
+  paths and must refuse anything outside the preopened directories, or the
+  interface becomes a way around the sandbox. Two kinds of path (guest for
+  redirects, host for argv and cwd) in one call is easy to misuse.
+- Sockets and other non-file descriptors stay unsupported.
+
+**B. A guest-side pump.** Spawn with a pipe and have the runtime copy
+between the pipe and the guest descriptor.
+- Works for any guest descriptor (files, sockets, memory pipes) and needs
+  no interface change or host path mapping; the sandbox is unchanged.
+- Someone has to run the copy. `run`, `call`, `check_output` and
+  `communicate` can pump inside their wait loop; a bare `Popen` that the
+  program does not wait on would stall once the pipe fills, unless the
+  pump runs from every Imre blocking point (or a thread on
+  wasip1-threads, which has no imre:host/process today).
+- Ordering against the guest's own writes to the same file differs from a
+  shared file offset; `stdout=f, stderr=f` interleaving is per chunk.
+
+Recommendation: B for the waiting calls (run, call, check_output,
+communicate, wait), which covers most uses without touching the
+interface; A only if programs need long-lived `Popen` redirects to files.

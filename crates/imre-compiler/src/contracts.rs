@@ -168,7 +168,8 @@ impl Builtin {
             Self::DynCast { .. }
             | Self::DynAttributeError(_)
             | Self::DynAbsent(_)
-            | Self::DynStoreError(_) => Contract::new(true, PreservesLists),
+            | Self::DynStoreError(_)
+            | Self::DynUndecided(_) => Contract::new(true, PreservesLists),
             Self::BoxValue
             | Self::IntoDyn
             | Self::ObjectRecordProject(_)

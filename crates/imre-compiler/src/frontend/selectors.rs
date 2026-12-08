@@ -3,12 +3,14 @@
 //! again with its own exact receiver view, so every arm is an ordinary typed
 //! operation. A receiver of any other class raises AttributeError.
 
+use std::collections::BTreeSet;
+
 use ruff_python_ast as ast;
 use ruff_text_size::Ranged;
 
 use super::phase::Result;
-use super::{Checker, error};
-use crate::ir::{Builtin, Expr, ExprKind, Statement, Type};
+use super::{Checker, error, pipelines, unpacking};
+use crate::ir::{Builtin, Compare, Expr, ExprKind, Statement, Type};
 
 /// The refusal a method call on a value of unknown class produced before the
 /// dynamic fallback, and still produces under `--strict`.
@@ -92,6 +94,105 @@ impl Checker<'_> {
         Expr {
             ty: Type::None,
             kind: ExprKind::Builtin(Builtin::DynAbsent(name.to_owned()), vec![self.local(slot)]),
+        }
+    }
+
+    /// Raises TypeError for an attribute the word has but a lookup by name cannot
+    /// produce.
+    fn dyn_undecided(&self, slot: usize, name: &str, ty: Type) -> Expr {
+        Expr {
+            ty,
+            kind: ExprKind::Builtin(
+                Builtin::DynUndecided(name.to_owned()),
+                vec![self.local(slot)],
+            ),
+        }
+    }
+
+    /// The miss of a lookup whose name the program computed: the same builtin with
+    /// the string in `key` as its second operand.
+    fn dyn_computed_miss(&self, builtin: Builtin, slot: usize, key: usize, ty: Type) -> Expr {
+        Expr {
+            ty,
+            kind: ExprKind::Builtin(builtin, vec![self.local(slot), self.local(key)]),
+        }
+    }
+
+    fn dyn_flag(value: bool) -> Expr {
+        Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Bool(value),
+        }
+    }
+
+    /// Every attribute name some class of the program answers, in a fixed order:
+    /// the names a computed lookup can select.
+    fn dyn_names(&self, stored_only: bool) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for (class, definition) in self.classes.declarations.definitions.iter().enumerate() {
+            names.extend(definition.fields.iter().map(|field| field.name.clone()));
+            if !stored_only {
+                names.extend(self.classes.methods[class].keys().cloned());
+                names.extend(definition.static_bindings.keys().cloned());
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    /// The value of attribute `name` for each root class that has it: a stored field
+    /// or a property. A method value or class data is not read by name. With
+    /// `undecided` such a class raises TypeError; without it the result is None and
+    /// the caller keeps its refusal.
+    fn dyn_named_reads(
+        &mut self,
+        slot: usize,
+        name: &str,
+        undecided: bool,
+        at: &impl Ranged,
+    ) -> Result<Option<Vec<(usize, Expr)>>, String> {
+        let mut alternatives = Vec::new();
+        for class in self.dyn_member_classes(name) {
+            let value = if let Some((field, ty)) = self.declared_field(class, name) {
+                Expr {
+                    ty,
+                    kind: ExprKind::Field(Box::new(self.dyn_view(slot, class)), field),
+                }
+            } else {
+                let property = if self.has_property(class, name) {
+                    let view = self.dyn_view(slot, class);
+                    Some(self.record_primitive(view, name, &[], at))
+                } else {
+                    None
+                };
+                match property {
+                    Some(Ok(value)) => value,
+                    Some(Err(refusal)) if !undecided => return Err(refusal),
+                    None if !undecided => return Ok(None),
+                    _ => self.dyn_undecided(slot, name, Type::Dyn),
+                }
+            };
+            alternatives.push((class, value));
+        }
+        Ok(Some(alternatives))
+    }
+
+    /// `hasattr` for one name on the word in `slot`: a class of the program answers,
+    /// or the runtime decides that the value lacks the name.
+    fn dyn_has(&self, slot: usize, name: &str) -> Expr {
+        let classes = self.dyn_member_classes(name);
+        let test = self.dyn_class_test(self.local(slot), &classes);
+        let miss = Expr::scope(
+            vec![Statement::Expr(self.dyn_absent(slot, name))],
+            Self::dyn_flag(false),
+            Vec::new(),
+        );
+        Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Conditional(
+                Box::new(test),
+                Box::new(Self::dyn_flag(true)),
+                Box::new(miss),
+            ),
         }
     }
 
@@ -229,25 +330,7 @@ impl Checker<'_> {
         debug_assert_eq!(word.ty, Type::Dyn);
         let slot = self.hidden(Type::Dyn);
         let held = self.hidden(value.ty);
-        let mut statement = Statement::Expr(Expr {
-            ty: Type::None,
-            kind: ExprKind::Builtin(
-                Builtin::DynStoreError(name.to_owned()),
-                vec![self.local(slot)],
-            ),
-        });
-        for class in self.dyn_field_classes(name).into_iter().rev() {
-            if !self.dyn_writable(class, name) {
-                continue;
-            }
-            let (field, ty) = self
-                .declared_field(class, name)
-                .expect("a field class declares the field");
-            let stored = self.dyn_checked(self.local(held), ty, at)?;
-            let store = Statement::set_field(self.dyn_view(slot, class), field, stored);
-            let test = self.dyn_class_test(self.local(slot), &[class]);
-            statement = Statement::If(test, vec![store], vec![statement]);
-        }
+        let statement = self.dyn_store_arms(slot, held, name, false, at)?;
         // An assignment evaluates its right-hand side before the target; a call
         // evaluates its arguments in order.
         let mut body = vec![
@@ -264,8 +347,205 @@ impl Checker<'_> {
         })
     }
 
-    /// `hasattr`, `getattr` and `setattr` with a constant name on a universal word.
-    /// Returns None where the fixed refusal still applies.
+    /// The write of the value in `held` to field `name` of the word in `slot`, by
+    /// class. With `undecided` a class whose field cannot check the value raises
+    /// TypeError when it is selected; without it that is a refusal.
+    fn dyn_store_arms(
+        &mut self,
+        slot: usize,
+        held: usize,
+        name: &str,
+        undecided: bool,
+        at: &impl Ranged,
+    ) -> Result<Statement, String> {
+        let mut statement = Statement::Expr(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(
+                Builtin::DynStoreError(name.to_owned()),
+                vec![self.local(slot)],
+            ),
+        });
+        for class in self.dyn_field_classes(name).into_iter().rev() {
+            if !self.dyn_writable(class, name) {
+                continue;
+            }
+            let (field, ty) = self
+                .declared_field(class, name)
+                .expect("a field class declares the field");
+            let store = match self.dyn_checked(self.local(held), ty, at) {
+                Ok(stored) => Statement::set_field(self.dyn_view(slot, class), field, stored),
+                Err(_) if undecided => Statement::Expr(self.dyn_undecided(slot, name, Type::None)),
+                Err(refusal) => return Err(refusal),
+            };
+            let test = self.dyn_class_test(self.local(slot), &[class]);
+            statement = Statement::If(test, vec![store], vec![statement]);
+        }
+        Ok(statement)
+    }
+
+    /// `hasattr`, `getattr` and `setattr` on a universal word with a name the program
+    /// computes. The name is compared with every attribute name of the program's
+    /// classes; the one that matches is then looked up as a constant name is. A
+    /// receiver of a fixed class takes the same path: the name selects its member.
+    fn dyn_computed_builtin(
+        &mut self,
+        call: &ast::ExprCall,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<Option<Expr>, String> {
+        if !matches!(args[1].ty, Type::Str | Type::StrLiteral(_)) {
+            return Ok(None);
+        }
+        let word = match self.dyn_word(&args[0]) {
+            Some(word) => word,
+            None if matches!(args[0].ty, Type::Class(_)) && !self.graph.strict() => {
+                Self::into_dyn(args[0].clone())
+            }
+            None => return Ok(None),
+        };
+        if !self.dynamic_fallback(call, UNSUPPORTED_BUILTIN) {
+            return Ok(None);
+        }
+        let slot = self.hidden(Type::Dyn);
+        let key = self.hidden(Type::Str);
+        let matched = self.hidden(Type::Bool);
+        let mut body = vec![
+            Statement::Assign(slot, word),
+            Statement::Assign(key, self.coerce(args[1].clone(), Type::Str, call)?),
+            Statement::Assign(matched, Self::dyn_flag(false)),
+        ];
+        let mut clear = vec![slot, key];
+        let selects = |checker: &Self, member: &str| {
+            pipelines::compare(
+                Compare::Equal,
+                checker.local(key),
+                unpacking::string(member),
+            )
+        };
+        let value = match name {
+            "hasattr" => {
+                let result = self.hidden(Type::Bool);
+                body.push(Statement::Assign(result, Self::dyn_flag(false)));
+                for member in self.dyn_names(false) {
+                    body.push(Statement::If(
+                        selects(self, &member),
+                        vec![
+                            Statement::Assign(result, self.dyn_has(slot, &member)),
+                            Statement::Assign(matched, Self::dyn_flag(true)),
+                        ],
+                        Vec::new(),
+                    ));
+                }
+                let miss = self.dyn_computed_miss(
+                    Builtin::DynAbsent(String::new()),
+                    slot,
+                    key,
+                    Type::None,
+                );
+                body.push(Statement::If(
+                    Expr::not(self.local(matched)),
+                    vec![Statement::Expr(miss)],
+                    Vec::new(),
+                ));
+                self.local(result)
+            }
+            "getattr" => {
+                let result = self.hidden(Type::Dyn);
+                clear.push(result);
+                // The default is an argument: it is evaluated before the lookup.
+                let default = match args.get(2) {
+                    Some(default) => {
+                        let held = self.hidden(Type::Dyn);
+                        let value = self.coerce(default.clone(), Type::Dyn, call)?;
+                        body.push(Statement::Assign(held, value));
+                        clear.push(held);
+                        Some(held)
+                    }
+                    None => None,
+                };
+                for member in self.dyn_names(false) {
+                    let miss = default.map(|held| {
+                        Expr::scope(
+                            vec![Statement::Expr(self.dyn_absent(slot, &member))],
+                            self.local(held),
+                            Vec::new(),
+                        )
+                    });
+                    let alternatives = self
+                        .dyn_named_reads(slot, &member, true, call)?
+                        .expect("an undecided read has an arm for every class");
+                    let found = self.dyn_select(slot, alternatives, miss, &member, call)?;
+                    // A field the universal word cannot carry is not read by name.
+                    let found = match self.coerce(found, Type::Dyn, call) {
+                        Ok(found) => found,
+                        Err(_) => self.dyn_undecided(slot, &member, Type::Dyn),
+                    };
+                    body.push(Statement::If(
+                        selects(self, &member),
+                        vec![
+                            Statement::Assign(result, found),
+                            Statement::Assign(matched, Self::dyn_flag(true)),
+                        ],
+                        Vec::new(),
+                    ));
+                }
+                let miss = match default {
+                    Some(held) => Expr::scope(
+                        vec![Statement::Expr(self.dyn_computed_miss(
+                            Builtin::DynAbsent(String::new()),
+                            slot,
+                            key,
+                            Type::None,
+                        ))],
+                        self.local(held),
+                        Vec::new(),
+                    ),
+                    None => self.dyn_computed_miss(
+                        Builtin::DynAttributeError(String::new()),
+                        slot,
+                        key,
+                        Type::Dyn,
+                    ),
+                };
+                body.push(Statement::If(
+                    Expr::not(self.local(matched)),
+                    vec![Statement::Assign(result, miss)],
+                    Vec::new(),
+                ));
+                self.local(result)
+            }
+            _ => {
+                let held = self.hidden(args[2].ty);
+                body.push(Statement::Assign(held, args[2].clone()));
+                clear.push(held);
+                for member in self.dyn_names(true) {
+                    let store = self.dyn_store_arms(slot, held, &member, true, call)?;
+                    body.push(Statement::If(
+                        selects(self, &member),
+                        vec![store, Statement::Assign(matched, Self::dyn_flag(true))],
+                        Vec::new(),
+                    ));
+                }
+                let miss = self.dyn_computed_miss(
+                    Builtin::DynStoreError(String::new()),
+                    slot,
+                    key,
+                    Type::None,
+                );
+                body.push(Statement::If(
+                    Expr::not(self.local(matched)),
+                    vec![Statement::Expr(miss)],
+                    Vec::new(),
+                ));
+                Expr::none()
+            }
+        };
+        clear.reverse();
+        Ok(Some(Expr::scope(body, value, clear)))
+    }
+
+    /// `hasattr`, `getattr` and `setattr` on a universal word, with a constant name
+    /// or a computed one. Returns None where the fixed refusal still applies.
     pub(super) fn dyn_attribute_builtin(
         &mut self,
         call: &ast::ExprCall,
@@ -281,7 +561,7 @@ impl Checker<'_> {
             return Ok(None);
         }
         let ExprKind::Str(member) = &args[1].without_location().kind else {
-            return Ok(None);
+            return self.dyn_computed_builtin(call, name, args);
         };
         let member = member.as_str();
         let Some(word) = self.dyn_word(&args[0]) else {

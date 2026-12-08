@@ -858,16 +858,14 @@ unsafe fn undecided(word: usize, name: &str) -> Error {
     )
 }
 
-/// Raises `AttributeError: 'T' object has no attribute 'name'` for a value that
-/// certainly lacks the attribute, and `TypeError` for one this lookup cannot decide.
+/// `AttributeError: 'T' object has no attribute 'name'` for a value that certainly
+/// lacks the attribute, and `TypeError` for one this lookup cannot decide.
 ///
 /// # Safety
-/// `word` is a rooted universal word; the name is compiler-emitted UTF-8.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_dyn_attribute_error(word: usize, data: *const u8, length: usize) {
-    // SAFETY: the caller roots the word and owns the static name bytes.
-    let error = unsafe {
-        let name = name(data, length);
+/// `word` is a rooted universal word.
+unsafe fn attribute_error(word: usize, name: &str) -> Error {
+    // SAFETY: the caller roots the word.
+    unsafe {
         if lacks(word, name) {
             Error::new(
                 Kind::AttributeError,
@@ -876,21 +874,18 @@ pub unsafe extern "C" fn imre_dyn_attribute_error(word: usize, data: *const u8, 
         } else {
             undecided(word, name)
         }
-    };
-    error.raise();
+    }
 }
 
-/// Raises for a write to attribute `name` that no compiled class of the program
+/// The error for a write to attribute `name` that no compiled class of the program
 /// stores for this value. A builtin scalar or container takes no new attribute; an
 /// instance of a compiled class would take one in Python, which fixed layouts cannot.
 ///
 /// # Safety
-/// `word` is a rooted universal word; the name is compiler-emitted UTF-8.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_dyn_store_error(word: usize, data: *const u8, length: usize) {
-    // SAFETY: the caller roots the word and owns the static name bytes.
-    let error = unsafe {
-        let name = name(data, length);
+/// `word` is a rooted universal word.
+unsafe fn store_error(word: usize, name: &str) -> Error {
+    // SAFETY: the caller roots the word.
+    unsafe {
         let owner = type_name(word);
         match imre_dyn_class_slow(word) {
             CLASS_NONE | CLASS_BOOL | CLASS_INT | CLASS_FLOAT | CLASS_STR | CLASS_BYTES
@@ -905,8 +900,54 @@ pub unsafe extern "C" fn imre_dyn_store_error(word: usize, data: *const u8, leng
                 format!("dynamic store of attribute '{name}' on '{owner}' object is unsupported"),
             ),
         }
-    };
-    error.raise();
+    }
+}
+
+/// # Safety
+/// `text` is a rooted string.
+unsafe fn computed<'a>(text: *const Str) -> &'a str {
+    // SAFETY: the caller roots the string for the call.
+    unsafe { (*text).as_str() }
+}
+
+/// Raises the error of a read of attribute `name` that no compiled class answered.
+///
+/// # Safety
+/// `word` is a rooted universal word; the name is compiler-emitted UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_dyn_attribute_error(word: usize, data: *const u8, length: usize) {
+    // SAFETY: the caller roots the word and owns the static name bytes.
+    unsafe { attribute_error(word, name(data, length)) }.raise();
+}
+
+/// The same for a name the program computed.
+///
+/// # Safety
+/// `word` is a rooted universal word and `text` a rooted string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_dyn_attribute_error_named(word: usize, text: *const Str) {
+    // SAFETY: the caller roots both operands.
+    unsafe { attribute_error(word, computed(text)) }.raise();
+}
+
+/// Raises the error of a write to attribute `name` that no compiled class stores.
+///
+/// # Safety
+/// `word` is a rooted universal word; the name is compiler-emitted UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_dyn_store_error(word: usize, data: *const u8, length: usize) {
+    // SAFETY: the caller roots the word and owns the static name bytes.
+    unsafe { store_error(word, name(data, length)) }.raise();
+}
+
+/// The same for a name the program computed.
+///
+/// # Safety
+/// `word` is a rooted universal word and `text` a rooted string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_dyn_store_error_named(word: usize, text: *const Str) {
+    // SAFETY: the caller roots both operands.
+    unsafe { store_error(word, computed(text)) }.raise();
 }
 
 /// Returns when the value certainly has no attribute `name`; otherwise leaves
@@ -923,6 +964,32 @@ pub unsafe extern "C" fn imre_dyn_absent(word: usize, data: *const u8, length: u
             undecided(word, name).raise();
         }
     }
+}
+
+/// The same for a name the program computed.
+///
+/// # Safety
+/// `word` is a rooted universal word and `text` a rooted string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_dyn_absent_named(word: usize, text: *const Str) {
+    // SAFETY: the caller roots both operands.
+    unsafe {
+        let name = computed(text);
+        if !lacks(word, name) {
+            undecided(word, name).raise();
+        }
+    }
+}
+
+/// Raises `TypeError` for an attribute the value has but a lookup by name cannot
+/// produce, such as a method value.
+///
+/// # Safety
+/// `word` is a rooted universal word; the name is compiler-emitted UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_dyn_undecided(word: usize, data: *const u8, length: usize) {
+    // SAFETY: the caller roots the word and owns the static name bytes.
+    unsafe { undecided(word, name(data, length)) }.raise();
 }
 
 /// Raises `TypeError: expected <expected>, got <type of word>`.
@@ -984,6 +1051,17 @@ mod tests {
             clear_error();
             imre_dyn_store_error(word, "radius".as_ptr(), 6);
             clear_error();
+            imre_dyn_undecided(word, "radius".as_ptr(), 6);
+            clear_error();
+
+            let name = string("radius") as *const Str;
+            imre_dyn_absent_named(word, name);
+            assert_eq!(imre_error_pending(), 0);
+            imre_dyn_attribute_error_named(word, name);
+            clear_error();
+            imre_dyn_store_error_named(word, name);
+            clear_error();
+            StrOwner::decrement_strong_count(name);
             imre_dyn_release(word);
         }
     }

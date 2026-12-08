@@ -5803,20 +5803,35 @@ impl Emitter<'_, '_> {
             }
             Builtin::DynAttributeError(name)
             | Builtin::DynAbsent(name)
-            | Builtin::DynStoreError(name) => {
-                let entry = match builtin {
-                    Builtin::DynAbsent(_) => "imre_dyn_absent",
-                    Builtin::DynStoreError(_) => "imre_dyn_store_error",
-                    _ => "imre_dyn_attribute_error",
+            | Builtin::DynStoreError(name)
+            | Builtin::DynUndecided(name) => {
+                let computed = args.len() == 2;
+                let entry = match (builtin, computed) {
+                    (Builtin::DynAbsent(_), false) => "imre_dyn_absent",
+                    (Builtin::DynAbsent(_), true) => "imre_dyn_absent_named",
+                    (Builtin::DynStoreError(_), false) => "imre_dyn_store_error",
+                    (Builtin::DynStoreError(_), true) => "imre_dyn_store_error_named",
+                    (Builtin::DynUndecided(_), _) => "imre_dyn_undecided",
+                    (_, false) => "imre_dyn_attribute_error",
+                    (_, true) => "imre_dyn_attribute_error_named",
                 };
                 self.dyn_runtime(entry);
-                let text = self.byte_array(name.as_bytes().to_vec());
-                self.checked_line(format!(
-                    "call void @{entry}(i64 {}, ptr @{text}, i64 {})",
-                    args[0].value.operand,
-                    name.len()
-                ));
-                // The runtime always transfers control to the exception handler.
+                let call = if computed {
+                    // The program computed the name; the runtime reads the string.
+                    format!(
+                        "call void @{entry}(i64 {}, ptr {})",
+                        args[0].value.operand, args[1].value.operand
+                    )
+                } else {
+                    let text = self.byte_array(name.as_bytes().to_vec());
+                    format!(
+                        "call void @{entry}(i64 {}, ptr @{text}, i64 {})",
+                        args[0].value.operand,
+                        name.len()
+                    )
+                };
+                self.checked_line(call);
+                // A failed lookup transfers control to the exception handler.
                 Value {
                     ty: returns,
                     operand: returns.initial().to_owned(),

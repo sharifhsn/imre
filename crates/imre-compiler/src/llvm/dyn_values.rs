@@ -107,6 +107,12 @@ impl Emitter<'_, '_> {
             "imre_dyn_attribute_error" => "declare void @imre_dyn_attribute_error(i64, ptr, i64)\n",
             "imre_dyn_absent" => "declare void @imre_dyn_absent(i64, ptr, i64)\n",
             "imre_dyn_store_error" => "declare void @imre_dyn_store_error(i64, ptr, i64)\n",
+            "imre_dyn_undecided" => "declare void @imre_dyn_undecided(i64, ptr, i64)\n",
+            "imre_dyn_attribute_error_named" => {
+                "declare void @imre_dyn_attribute_error_named(i64, ptr)\n"
+            }
+            "imre_dyn_absent_named" => "declare void @imre_dyn_absent_named(i64, ptr)\n",
+            "imre_dyn_store_error_named" => "declare void @imre_dyn_store_error_named(i64, ptr)\n",
             _ => unreachable!("undeclared dynamic runtime entry {name}"),
         };
         self.output.local_helper(name, declaration);

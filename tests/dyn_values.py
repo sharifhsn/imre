@@ -215,6 +215,44 @@ print(point.x)
 """,
         "unknown function or unsupported builtin arguments",
     ),
+    # A name computed by the program selected no attribute, of any receiver.
+    "computed_getattr": (
+        """from typing import Any
+
+
+class Point:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 1
+
+
+def read(value: Any, name: str) -> Any:
+    return getattr(value, name)
+
+
+print(read(Point(), "x"))
+""",
+        "unknown function or unsupported builtin arguments",
+    ),
+    "computed_getattr_of_a_fixed_class": (
+        """class Point:
+    x: int
+    y: int
+
+    def __init__(self) -> None:
+        self.x = 1
+        self.y = 2
+
+
+def read(point: Point, name: str) -> int:
+    return getattr(point, name)
+
+
+print(read(Point(), "x"))
+""",
+        "unknown function or unsupported builtin arguments",
+    ),
     # An object parameter only took None as a default.
     "scalar_default_for_object": (
         """def absent(value: object = 5) -> bool:

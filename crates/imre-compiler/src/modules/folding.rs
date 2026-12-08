@@ -23,6 +23,9 @@ pub(crate) enum Decision {
     Declaration,
     /// `a = b = literal` binds each name in turn to an equal immutable literal.
     Chained,
+    /// `name = name` after an unconditional binding of `name` that nothing deletes.
+    /// It rebinds the name to the object it already denotes.
+    Alias,
 }
 
 pub(crate) type Decisions = HashMap<TextRange, Decision>;
@@ -99,7 +102,7 @@ impl ModuleSyntax {
                     None => ranges.push(handler.range()),
                 }
             }
-            (_, Some(Decision::Declaration)) => ranges.push(statement.range()),
+            (_, Some(Decision::Declaration | Decision::Alias)) => ranges.push(statement.range()),
             _ => {}
         };
         let mut stack: Vec<&ast::Stmt> = self.parsed.syntax().body.iter().collect();
@@ -186,7 +189,7 @@ pub(crate) fn expand<'a>(
 ) {
     let selected: &[ast::Stmt] = match (statement, decisions.get(&statement.range())) {
         (_, None) => return out(statement),
-        (_, Some(Decision::Declaration)) => return,
+        (_, Some(Decision::Declaration | Decision::Alias)) => return,
         (ast::Stmt::If(guard), Some(Decision::Branch(clause))) => match clause {
             None => &[],
             Some(0) => &guard.body,
@@ -229,6 +232,14 @@ struct StaticNames {
     platform: HashSet<String>,
     typing: HashSet<String>,
     type_checking: HashSet<String>,
+    /// The module binds `hasattr` itself.
+    shadowed_hasattr: bool,
+    /// Local names that denote an imported module, by module name.
+    modules: HashMap<String, String>,
+    /// Dotted module names imported without an alias.
+    dotted: HashSet<String>,
+    /// `hasattr(module, name)` answers for standard-library modules in this program.
+    attributes: HashMap<(String, String), bool>,
 }
 
 impl StaticNames {
@@ -239,6 +250,7 @@ impl StaticNames {
         struct Collect {
             imports: HashMap<String, HashSet<(&'static str, Option<String>)>>,
             other: HashSet<String>,
+            dotted: HashSet<String>,
         }
         impl Collect {
             fn target(&mut self, target: &ast::Expr) {
@@ -263,6 +275,9 @@ impl StaticNames {
                             let (local, origin) = match &alias.asname {
                                 Some(local) => (local.as_str(), name),
                                 None => {
+                                    if name.contains('.') {
+                                        self.dotted.insert(name.to_owned());
+                                    }
                                     let root = name.split('.').next().unwrap();
                                     (root, root)
                                 }
@@ -326,14 +341,22 @@ impl StaticNames {
 
         let mut collect = Collect::default();
         collect.visit_body(body);
-        let mut names = Self::default();
+        let mut names = Self {
+            shadowed_hasattr: collect.other.contains("hasattr")
+                || collect.imports.contains_key("hasattr"),
+            dotted: collect.dotted,
+            ..Self::default()
+        };
         for (local, origins) in collect.imports {
             if collect.other.contains(&local) || origins.len() != 1 {
                 continue;
             }
-            let (_, Some(origin)) = origins.into_iter().next().unwrap() else {
+            let (kind, Some(origin)) = origins.into_iter().next().unwrap() else {
                 continue;
             };
+            if kind == "module" {
+                names.modules.insert(local.clone(), origin.clone());
+            }
             let set = match origin.as_str() {
                 "sys" => &mut names.sys,
                 "sys.version_info" => &mut names.version_info,
@@ -366,6 +389,52 @@ impl StaticNames {
 
     fn platform(&self, expression: &ast::Expr) -> bool {
         Self::named(expression, &self.platform) || self.is_member(expression, &self.sys, "platform")
+    }
+
+    /// The value of `sys.platform` or `os.name`, which the host fixes for the program.
+    fn host_string(&self, expression: &ast::Expr) -> Option<&'static str> {
+        if self.platform(expression) {
+            return Some(host_platform());
+        }
+        match expression {
+            ast::Expr::Attribute(attribute)
+                if attribute.attr.as_str() == "name"
+                    && self.module_name(&attribute.value).as_deref() == Some("os") =>
+            {
+                Some(host_os_name())
+            }
+            _ => None,
+        }
+    }
+
+    /// The imported module an expression denotes.
+    fn module_name(&self, expression: &ast::Expr) -> Option<String> {
+        match expression {
+            ast::Expr::Name(name) => self.modules.get(name.id.as_str()).cloned(),
+            ast::Expr::Attribute(attribute) => {
+                let dotted = format!("{}.{}", self.module_name(&attribute.value)?, attribute.attr);
+                self.dotted.contains(&dotted).then_some(dotted)
+            }
+            _ => None,
+        }
+    }
+
+    /// The module and attribute of a `hasattr(module, "name")` test.
+    fn has_attribute(&self, expression: &ast::Expr) -> Option<(String, String)> {
+        let ast::Expr::Call(call) = expression else {
+            return None;
+        };
+        let (ast::Expr::Name(function), [module, ast::Expr::StringLiteral(attribute)]) =
+            (&*call.func, call.arguments.args.as_ref())
+        else {
+            return None;
+        };
+        // A module-level name that shadows the builtin binds an import or another value.
+        (function.id.as_str() == "hasattr"
+            && call.arguments.keywords.is_empty()
+            && !self.shadowed_hasattr)
+            .then_some(())?;
+        Some((self.module_name(module)?, attribute.value.to_str().to_owned()))
     }
 
     /// The value of a `sys.version_info` operand, or a slice, index or field of it.
@@ -437,8 +506,7 @@ impl StaticNames {
                 if let Some(version) = self.version(left) {
                     return version.compare(*op, &Constant::literal(right)?);
                 }
-                if self.platform(left) {
-                    let platform = host_platform();
+                if let Some(platform) = self.host_string(left) {
                     return match (op, right) {
                         (ast::CmpOp::Eq | ast::CmpOp::NotEq, ast::Expr::StringLiteral(text)) => {
                             Some((text.value.to_str() == platform) == (*op == ast::CmpOp::Eq))
@@ -462,6 +530,9 @@ impl StaticNames {
                     };
                 }
                 None
+            }
+            ast::Expr::Call(_) if let Some(key) = self.has_attribute(expression) => {
+                self.attributes.get(&key).copied()
             }
             ast::Expr::Call(call)
                 if call.arguments.keywords.is_empty()
@@ -516,6 +587,11 @@ pub(crate) fn host_platform() -> &'static str {
     } else {
         "linux"
     }
+}
+
+/// The `os.name` of the host, which matches its `sys.platform`.
+fn host_os_name() -> &'static str {
+    if cfg!(target_os = "windows") { "nt" } else { "posix" }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -652,7 +728,31 @@ impl Loader<'_> {
         }
         let parsed = module.parsed.clone();
         let body = &parsed.syntax().body;
-        let names = StaticNames::collect(body);
+        let mut names = StaticNames::collect(body);
+        let mut tests = Vec::new();
+        guard_tests(body, &mut tests);
+        for test in tests {
+            use ast::visitor::{Visitor, walk_expr};
+            struct Calls<'n>(&'n StaticNames, Vec<(String, String)>);
+            impl<'a> Visitor<'a> for Calls<'_> {
+                fn visit_expr(&mut self, expr: &'a ast::Expr) {
+                    if let Some(key) = self.0.has_attribute(expr) {
+                        self.1.push(key);
+                    }
+                    walk_expr(self, expr);
+                }
+            }
+            let mut calls = Calls(&names, Vec::new());
+            calls.visit_expr(test);
+            for (module, attribute) in calls.1 {
+                if let Some(present) = self.session.stdlib_stub(id, &module).and_then(|stub| {
+                    let parsed = ruff_python_parser::parse_module(&stub).ok()?;
+                    stub_binds(parsed.suite(), &attribute)
+                }) {
+                    names.attributes.insert((module, attribute), present);
+                }
+            }
+        }
         let mut decisions = Decisions::new();
         self.decide_suite(id, &names, body, &mut decisions);
         // An annotation-only declaration is initialized by a later module statement.
@@ -684,6 +784,9 @@ impl Loader<'_> {
             {
                 decisions.insert(statement.range(), Decision::Declaration);
             }
+        }
+        for range in self_aliases(&flat, body) {
+            decisions.insert(range, Decision::Alias);
         }
         if !decisions.is_empty() {
             self.modules[id].parsed.fold(decisions);
@@ -938,6 +1041,170 @@ fn immutable_literal(expression: &ast::Expr) -> bool {
     }
 }
 
+/// The tests of the module-level `if` statements in `body`, including nested suites.
+fn guard_tests<'a>(body: &'a [ast::Stmt], tests: &mut Vec<&'a ast::Expr>) {
+    for statement in body {
+        match statement {
+            ast::Stmt::If(guard) => {
+                tests.push(&guard.test);
+                guard_tests(&guard.body, tests);
+                for clause in &guard.elif_else_clauses {
+                    tests.extend(clause.test.as_ref());
+                    guard_tests(&clause.body, tests);
+                }
+            }
+            ast::Stmt::Try(guard) => {
+                guard_tests(&guard.body, tests);
+                guard_tests(&guard.orelse, tests);
+                for ast::ExceptHandler::ExceptHandler(handler) in &guard.handlers {
+                    guard_tests(&handler.body, tests);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether a standard-library stub binds `name` for this program's version and platform.
+/// Typeshed omits some private runtime names, so only a binding found answers for them.
+fn stub_binds(body: &[ast::Stmt], name: &str) -> Option<bool> {
+    fn binds(statement: &ast::Stmt, name: &str) -> bool {
+        let named = |target: &ast::Expr| target.as_name_expr().is_some_and(|n| n.id.as_str() == name);
+        match statement {
+            ast::Stmt::FunctionDef(function) => function.name.as_str() == name,
+            ast::Stmt::ClassDef(class) => class.name.as_str() == name,
+            ast::Stmt::Assign(assign) => assign.targets.iter().any(named),
+            ast::Stmt::AnnAssign(assign) => named(&assign.target),
+            ast::Stmt::TypeAlias(alias) => named(&alias.name),
+            ast::Stmt::Import(import) => import.names.iter().any(|alias| {
+                alias.asname.as_ref().map_or_else(
+                    || alias.name.split('.').next() == Some(name),
+                    |local| local.as_str() == name,
+                )
+            }),
+            ast::Stmt::ImportFrom(import) => import
+                .names
+                .iter()
+                .any(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name),
+            _ => false,
+        }
+    }
+    // Some(true) bound, Some(false) not bound, None unknown.
+    fn suite(names: &StaticNames, body: &[ast::Stmt], name: &str) -> Option<bool> {
+        let mut unknown = false;
+        for statement in body {
+            match statement {
+                ast::Stmt::If(guard) => {
+                    let clauses = std::iter::once((Some(&*guard.test), &guard.body)).chain(
+                        guard
+                            .elif_else_clauses
+                            .iter()
+                            .map(|clause| (clause.test.as_ref(), &clause.body)),
+                    );
+                    for (test, body) in clauses {
+                        match test.map_or(Some(true), |test| names.truth(test)) {
+                            Some(true) => {
+                                match suite(names, body, name) {
+                                    Some(true) => return Some(true),
+                                    Some(false) => {}
+                                    None => unknown = true,
+                                }
+                                break;
+                            }
+                            Some(false) => {}
+                            None => {
+                                unknown |= suite(names, body, name) != Some(false);
+                            }
+                        }
+                    }
+                }
+                ast::Stmt::Try(_) => unknown = true,
+                ast::Stmt::ImportFrom(import)
+                    if import.names.iter().any(|alias| alias.name.as_str() == "*") =>
+                {
+                    unknown = true;
+                }
+                _ if binds(statement, name) => return Some(true),
+                _ => {}
+            }
+        }
+        (!unknown).then_some(false)
+    }
+    let names = StaticNames::collect(body);
+    match suite(&names, body, name) {
+        Some(false) if name.starts_with('_') => None,
+        answer => answer,
+    }
+}
+
+/// Ranges of `name = name` statements in `flat` that follow an unconditional binding of
+/// `name`. No statement anywhere in the module deletes the name, so it is still bound.
+fn self_aliases(flat: &[&ast::Stmt], body: &[ast::Stmt]) -> Vec<TextRange> {
+    use ast::statement_visitor::{StatementVisitor, walk_stmt};
+
+    #[derive(Default)]
+    struct Deleted(HashSet<String>);
+    impl<'a> StatementVisitor<'a> for Deleted {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            if let ast::Stmt::Delete(delete) = stmt {
+                for target in &delete.targets {
+                    if let Some(name) = target.as_name_expr() {
+                        self.0.insert(name.id.to_string());
+                    }
+                }
+            }
+            walk_stmt(self, stmt);
+        }
+    }
+    let mut deleted = Deleted::default();
+    deleted.visit_body(body);
+    let mut bound = HashSet::new();
+    let mut aliases = Vec::new();
+    for statement in flat {
+        match statement {
+            ast::Stmt::Assign(assign)
+                if let [ast::Expr::Name(target)] = assign.targets.as_slice()
+                    && let ast::Expr::Name(value) = &*assign.value
+                    && target.id == value.id
+                    && bound.contains(target.id.as_str())
+                    && !deleted.0.contains(target.id.as_str()) =>
+            {
+                aliases.push(statement.range());
+            }
+            ast::Stmt::Import(import) => bound.extend(import.names.iter().map(|alias| {
+                alias.asname.as_ref().map_or_else(
+                    || alias.name.split('.').next().unwrap_or_default(),
+                    |name| name.as_str(),
+                )
+            })),
+            ast::Stmt::ImportFrom(import) => bound.extend(
+                import
+                    .names
+                    .iter()
+                    .filter(|alias| alias.name.as_str() != "*")
+                    .map(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str()),
+            ),
+            ast::Stmt::FunctionDef(function) => {
+                bound.insert(function.name.as_str());
+            }
+            ast::Stmt::ClassDef(class) => {
+                bound.insert(class.name.as_str());
+            }
+            ast::Stmt::Assign(assign) => bound.extend(
+                assign
+                    .targets
+                    .iter()
+                    .filter_map(|target| Some(target.as_name_expr()?.id.as_str())),
+            ),
+            ast::Stmt::AnnAssign(assign) if assign.value.is_some() => {
+                bound.extend(assign.target.as_name_expr().map(|name| name.id.as_str()));
+            }
+            _ => {}
+        }
+    }
+    aliases
+}
+
 /// A module statement that binds `name` to a value.
 fn initializes(statement: &ast::Stmt, name: &str) -> bool {
     let named = |target: &ast::Expr| target.as_name_expr().is_some_and(|n| n.id.as_str() == name);
@@ -1063,9 +1330,83 @@ version = 'x'
     }
 
     #[test]
+    fn os_name_and_known_module_attributes_fold() {
+        let posix = host_os_name() == "posix";
+        assert_eq!(truth("import os\nif os.name == 'posix': pass\n"), Some(posix));
+        assert_eq!(truth("import os\nos = None\nif os.name == 'posix': pass\n"), None);
+        let (mut names, parsed) =
+            names("import typing\nimport collections.abc\nif hasattr(typing, 'Self'): pass\n");
+        let ast::Stmt::If(guard) = &parsed.suite()[2] else { unreachable!() };
+        assert_eq!(names.truth(&guard.test), None);
+        assert_eq!(
+            names.has_attribute(&guard.test),
+            Some(("typing".to_owned(), "Self".to_owned()))
+        );
+        names.attributes.insert(("typing".into(), "Self".into()), true);
+        assert_eq!(names.truth(&guard.test), Some(true));
+        let call = ruff_python_parser::parse_expression("hasattr(collections.abc, 'Buffer')")
+            .unwrap()
+            .into_expr();
+        assert_eq!(
+            names.has_attribute(&call),
+            Some(("collections.abc".to_owned(), "Buffer".to_owned()))
+        );
+    }
+
+    #[test]
+    fn stub_bindings_follow_the_language_version() {
+        let stub = "\
+import sys
+from typing import Any as Any
+if sys.version_info >= (3, 11):
+    class Self: ...
+if sys.version_info >= (3, 99):
+    def later() -> None: ...
+else:
+    OLDER: int
+if sys.platform == 'plan9':
+    PLAN9: int
+";
+        let parsed = ruff_python_parser::parse_module(stub).unwrap();
+        let binds = |name| stub_binds(parsed.suite(), name);
+        assert_eq!(binds("Self"), Some(true));
+        assert_eq!(binds("Any"), Some(true));
+        assert_eq!(binds("OLDER"), Some(true));
+        assert_eq!(binds("later"), Some(false));
+        assert_eq!(binds("PLAN9"), Some(false));
+        // Typeshed omits private runtime names.
+        assert_eq!(binds("_private"), None);
+        let starred = ruff_python_parser::parse_module("from os import *\n").unwrap();
+        assert_eq!(stub_binds(starred.suite(), "sep"), None);
+    }
+
+    #[test]
+    fn self_aliases_of_bound_names_are_dropped() {
+        let source = "\
+early = early
+from ._version import __version__
+import os.path
+__version__ = __version__
+os = os
+gone = 1
+gone = gone
+def f():
+    global gone
+    del gone
+";
+        let parsed = ruff_python_parser::parse_module(source).unwrap();
+        let flat: Vec<_> = parsed.suite().iter().collect();
+        let aliases: Vec<_> = self_aliases(&flat, parsed.suite())
+            .into_iter()
+            .map(|range| &source[range])
+            .collect();
+        assert_eq!(aliases, ["__version__ = __version__", "os = os"]);
+    }
+
+    #[test]
     fn closed_values_read_only_earlier_bindings_and_builtins() {
         let parse = |s: &str| ruff_python_parser::parse_expression(s).unwrap().into_expr();
-        let bound = |name: &str| matches!(name, "version_info" | "major");
+        let bound = |name: &str| matches!(name, "version_info" | "major" | "str" | "len");
         assert!(super::super::closed_value(&parse("version_info(3, major)"), bound));
         assert!(super::super::closed_value(&parse("str(len('abc'))"), bound));
         assert!(!super::super::closed_value(&parse("later_import.x"), bound));

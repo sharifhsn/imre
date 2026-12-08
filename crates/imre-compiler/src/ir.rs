@@ -3218,6 +3218,7 @@ pub(crate) enum UnicodeProperty {
     Bidirectional,
     Category,
     EastAsianWidth,
+    Name,
 }
 
 impl UnicodeProperty {
@@ -3226,6 +3227,7 @@ impl UnicodeProperty {
             Self::Bidirectional => "bidirectional",
             Self::Category => "category",
             Self::EastAsianWidth => "east_asian_width",
+            Self::Name => "name",
         }
     }
 }

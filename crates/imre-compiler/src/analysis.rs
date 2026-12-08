@@ -3393,6 +3393,15 @@ impl Session {
         Some(owner.module(&self.db).name(&self.db).as_str())
     }
 
+    /// The typeshed stub source ty resolves for a standard-library module imported by `module`.
+    pub(crate) fn stdlib_stub(&self, module: usize, name: &str) -> Option<String> {
+        let model = SemanticModel::new(&self.db, self.db.program_file(self.files[module]));
+        let file = model.resolve_module(Some(name), 0)?.file(&self.db)?;
+        file.path(&self.db)
+            .is_vendored_path()
+            .then(|| ruff_db::source::source_text(&self.db, file).as_str().to_owned())
+    }
+
     pub(crate) fn is_stdlib_module(&self, module: usize, expression: &Expr, name: &str) -> bool {
         self.hint_reads.set(self.hint_reads.get() + 1);
         self.module_name_at(module, expression) == Some(name)

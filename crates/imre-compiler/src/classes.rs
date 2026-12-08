@@ -320,7 +320,7 @@ impl<'syntax> Classes<'syntax> {
 
     pub(crate) fn instance(&self, id: usize) -> Type {
         if let Some(members) = &self.definitions[id].enum_members {
-            if members.http == Some(enums::HttpEnum::Status) {
+            if members.integer || members.http == Some(enums::HttpEnum::Status) {
                 Type::IntEnum(id)
             } else if members.plain {
                 Type::Enum(id)
@@ -698,7 +698,7 @@ fn collect_class<'syntax>(
     }
     let http = enums::HttpEnum::bundled(module, node);
     let is_enum = http.is_some() || node.arguments.as_ref().is_some_and(|arguments| {
-        matches!(arguments.args.as_ref(), [base] if matches!(graph.resolve(definition.module, base), Some(Binding::Intrinsic(Intrinsic::StrEnum | Intrinsic::StandardEnum))))
+        matches!(arguments.args.as_ref(), [base] if matches!(graph.resolve(definition.module, base), Some(Binding::Intrinsic(Intrinsic::StrEnum | Intrinsic::StandardEnum | Intrinsic::IntEnum))))
             && arguments.keywords.is_empty()
     });
     let direct_mapping = node.arguments.as_ref().is_some_and(|args| {
@@ -747,6 +747,11 @@ fn collect_class<'syntax>(
     let mut enum_members = is_enum.then(enums::Members::default);
     if let Some(members) = &mut enum_members {
         members.http = http;
+        members.integer = http.is_none()
+            && node.arguments.as_ref().is_some_and(|args| {
+                graph.resolve(definition.module, &args.args[0])
+                    == Some(Binding::Intrinsic(Intrinsic::IntEnum))
+            });
         members.plain = node.arguments.as_ref().is_some_and(|args| {
             graph.resolve(definition.module, &args.args[0])
                 == Some(Binding::Intrinsic(Intrinsic::StandardEnum))
@@ -1076,7 +1081,10 @@ fn collect_class<'syntax>(
                         ));
                     }
                     if !abc {
-                        return Err(module.diagnostic(method, "an abstract record method must be a declaration on an ABC"));
+                        return Err(module.diagnostic(
+                            method,
+                            "an abstract record method must be a declaration on an ABC",
+                        ));
                     }
                     abstract_methods.insert(name.to_owned());
                     if !names.insert(name.to_owned()) {

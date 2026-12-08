@@ -41,7 +41,7 @@ impl Emitter<'_, '_> {
                 if has_http {
                     let row = class.http_members.get(index).map(|http| {
                         (
-                            http.code.map_or(0, |n| (u64::from(n) << 1) | 1),
+                            http.code.map_or(0, |n| (n << 1) | 1),
                             self.intern_literal(http.phrase.as_bytes(), Type::Str),
                             self.intern_literal(http.description.as_bytes(), Type::Str),
                         )

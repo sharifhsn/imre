@@ -121,8 +121,9 @@ pub(super) fn resolve<'syntax>(
                         return Err(module
                             .diagnostic(argument, "calendar subclasses require object lowering"));
                     }
-                    Some(Binding::Intrinsic(Intrinsic::StrEnum | Intrinsic::StandardEnum))
-                        if args.args.len() == 1 && args.keywords.is_empty() => {}
+                    Some(Binding::Intrinsic(
+                        Intrinsic::StrEnum | Intrinsic::StandardEnum | Intrinsic::IntEnum,
+                    )) if args.args.len() == 1 && args.keywords.is_empty() => {}
                     Some(Binding::Intrinsic(Intrinsic::Abc)) => {}
                     Some(Binding::Definition(source)) if ids.contains_key(&source) => {
                         if source.module != definition.module

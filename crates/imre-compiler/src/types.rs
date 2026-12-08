@@ -843,6 +843,7 @@ impl Types {
             | Type::Str
             | Type::StrLiteral(_)
             | Type::StrEnum(_)
+            | Type::IntEnum(_)
             | Type::Bytes => true,
             Type::Tuple(_) => self
                 .fields(ty)

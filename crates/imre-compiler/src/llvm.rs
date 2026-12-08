@@ -797,7 +797,7 @@ struct Emitter<'a, 'units> {
     bytes_literals: BTreeMap<Vec<u8>, usize>,
     integer_literals: BTreeMap<Vec<u8>, usize>,
     enum_members: Vec<[usize; 3]>,
-    http_members: Vec<Option<(u64, usize, usize)>>,
+    http_members: Vec<Option<(i64, usize, usize)>>,
     literal_globals: Vec<Option<String>>,
     loops: Vec<NativeLoop>,
     locals: Vec<Type>,

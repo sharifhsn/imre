@@ -1484,6 +1484,13 @@ impl Checker<'_> {
                 },
             });
         }
+        // An IntEnum formats as its integer.
+        if matches!(value.ty, Type::IntEnum(_)) {
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(Builtin::StrEnumValue, vec![value]),
+            });
+        }
         if !matches!(
             value.ty,
             Type::Int

@@ -1810,7 +1810,7 @@ impl Checker<'_> {
         if self.classes.declarations.definitions[class]
             .enum_members
             .as_ref()
-            .is_some_and(|members| members.plain || members.http.is_some())
+            .is_some_and(|members| members.plain || members.integer || members.http.is_some())
         {
             self.reject_builtin_keywords(call)?;
             let [value] = call.arguments.args.as_ref() else {

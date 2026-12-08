@@ -9996,6 +9996,15 @@ impl<'a> Checker<'a> {
     }
 
     fn integer_operand(&self, op: ast::Operator, value: Expr, other: Type) -> Expr {
+        // Arithmetic on an IntEnum member is arithmetic on its integer.
+        let value = if matches!(
+            other,
+            Type::Int | Type::Bool | Type::Float | Type::IntEnum(_)
+        ) {
+            Self::enum_integer(value)
+        } else {
+            value
+        };
         if matches!(op, ast::Operator::LShift | ast::Operator::RShift) {
             self.integer_value(value)
         } else if matches!(op, ast::Operator::Add | ast::Operator::Sub)
@@ -11559,6 +11568,10 @@ impl<'a> Checker<'a> {
                 } else {
                     self.expr(&unary.operand)?
                 };
+                let value = match unary.op {
+                    ast::UnaryOp::Not => value,
+                    _ => Self::enum_integer(value),
+                };
                 let ty = match unary.op {
                     ast::UnaryOp::Not => Type::Bool,
                     ast::UnaryOp::Invert => {
@@ -13019,7 +13032,13 @@ impl<'a> Checker<'a> {
                         "value" if matches!(receiver.ty, Type::IntEnum(_)) => {
                             return Ok(Self::enum_integer(receiver));
                         }
-                        "phrase" if matches!(receiver.ty, Type::IntEnum(_)) => {
+                        "phrase"
+                            if matches!(receiver.ty, Type::IntEnum(_))
+                                && self.classes.declarations.definitions[class]
+                                    .enum_members
+                                    .as_ref()
+                                    .is_some_and(|m| m.http.is_some()) =>
+                        {
                             return Ok(Expr {
                                 ty: Type::Str,
                                 kind: ExprKind::Builtin(Builtin::HttpEnumPhrase, vec![receiver]),
@@ -16971,10 +16990,15 @@ impl<'a> Checker<'a> {
             );
         }
         if args.len() == 1
-            && matches!(args[0].ty, Type::Enum(_) | Type::BuiltinClass)
-            && (name == "print" || (args[0].ty == Type::BuiltinClass && name == "repr"))
+            && matches!(
+                args[0].ty,
+                Type::Enum(_) | Type::IntEnum(_) | Type::BuiltinClass
+            )
+            && (matches!(args[0].ty, Type::Enum(_)) && name == "print"
+                || args[0].ty == Type::BuiltinClass && matches!(name, "print" | "repr")
+                || matches!(args[0].ty, Type::IntEnum(_)) && name == "repr")
         {
-            let builtin = if args[0].ty == Type::BuiltinClass {
+            let builtin = if !matches!(args[0].ty, Type::Enum(_)) {
                 Builtin::Repr
             } else {
                 Builtin::EnumString
@@ -17449,7 +17473,11 @@ impl<'a> Checker<'a> {
                                     | Type::TimeoutExpired
                             )
                             || self.types.payload(arg.ty) == Some(Type::Exception)
-                            || (args.len() > 1 && self.types.element(arg.ty).is_some_and(scalar))
+                            || matches!(arg.ty, Type::IntEnum(_))
+                            || (args.len() > 1
+                                && self.types.element(arg.ty).is_some_and(|element| {
+                                    scalar(element) || matches!(element, Type::IntEnum(_))
+                                }))
                             || (args.len() > 1
                                 && self.types.is_plain_tuple(arg.ty)
                                 && self
@@ -17467,7 +17495,13 @@ impl<'a> Checker<'a> {
                 args = args
                     .into_iter()
                     .map(|value| {
-                        if matches!(value.ty, Type::Optional(_)) {
+                        // An IntEnum member prints as its integer text.
+                        if matches!(value.ty, Type::IntEnum(_)) {
+                            Ok(Expr {
+                                ty: Type::Str,
+                                kind: ExprKind::Builtin(Builtin::StrEnumValue, vec![value]),
+                            })
+                        } else if matches!(value.ty, Type::Optional(_)) {
                             self.coerce(value, Type::ObjectValue, call)
                         } else {
                             Ok(value)

@@ -79,10 +79,11 @@ pub unsafe extern "C" fn imre_run_config(
     }
     // SAFETY: the caller roots the configuration and its typed launch fields;
     // the timeout representation and input type were selected at the same call site.
-    let (timeout, input) = unsafe {
+    let (timeout, input, process) = unsafe {
         (
             Deadline::from_word(deadline_kind, deadline),
             input_bytes(input as *const (), config.streams & (1 << 16) != 0),
+            spawn(&config, extras),
         )
     };
     let kind = if config.streams & (1 << 16) != 0 {
@@ -105,60 +106,7 @@ pub unsafe extern "C" fn imre_run_config(
         };
         completed_stream(bytes, WordKind::new(kind))
     };
-    // Shared by the native and hosted backends: build the CompletedProcess,
-    // checked output or exception from a finished exchange.
-    let complete = |args: &OwnedWord, exchange: Exchange, code: Option<i32>| -> Result<*const ()> {
-        match exchange {
-            Exchange::Done([stdout, stderr]) => {
-                let stdout_kind = if config.streams & 15 == 1 { kind } else { 0 };
-                let stdout = stream(stdout, stdout_kind)?;
-                let stderr_kind = if (config.streams >> 4) & 15 == 1 {
-                    kind
-                } else {
-                    0
-                };
-                let stderr = stream(stderr, stderr_kind)?;
-                let code = code.expect("communicate reaped the child");
-                if check && code != 0 {
-                    raise_process(ProcessError {
-                        positional_streams: false,
-                        cmd: args.clone(),
-                        returncode: code,
-                        stdout,
-                        stderr,
-                    });
-                    Ok(std::ptr::null())
-                } else if descriptor.is_null() {
-                    Ok(stdout.into_word() as *const ())
-                } else {
-                    // SAFETY: the compiler's descriptor uses this same command and capture layout.
-                    Ok(unsafe {
-                        completed_record(descriptor, args.clone(), code, stdout, stderr)
-                    }
-                    .cast())
-                }
-            }
-            Exchange::Timeout([stdout, stderr], wait_budget) => {
-                raise_timeout(TimeoutError {
-                    cmd: args.clone(),
-                    timeout: timeout.clone().expect("timed communication"),
-                    wait_budget,
-                    stdout: stdout.map(crate::BytesOwner::new),
-                    stderr: stderr.map(crate::BytesOwner::new),
-                });
-                Ok(std::ptr::null())
-            }
-        }
-    };
-    #[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
-    let _ = extras;
-    #[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
-    // SAFETY: the caller roots the configuration and its typed launch fields.
-    let result = unsafe { super::hosted::run(&config, input, timeout.as_ref()) }
-        .and_then(|(args, exchange, code)| complete(&args, exchange, code));
-    #[cfg(not(all(target_os = "wasi", target_env = "p2", feature = "host-process")))]
-    // SAFETY: the caller roots the configuration and its typed launch fields.
-    let result = unsafe { spawn(&config, extras) }.and_then(|mut p| {
+    let result = process.and_then(|mut p| {
         // No caller can have consumed the freshly opened streams. Decode them
         // once after communication so timeouts keep their original raw bytes.
         let exchange = p.communicate(input, timeout.as_ref(), false, selector::current());
@@ -169,9 +117,51 @@ pub unsafe extern "C" fn imre_run_config(
         };
         p.close_wait()?;
         killed?;
-        let exchange = exchange?;
-        let code = p.control.status().map(|status| status.kernel());
-        complete(&p.args, exchange, code)
+        match exchange? {
+            Exchange::Done([stdout, stderr]) => {
+                let stdout_kind = if config.streams & 15 == 1 { kind } else { 0 };
+                let stdout = stream(stdout, stdout_kind)?;
+                let stderr_kind = if (config.streams >> 4) & 15 == 1 {
+                    kind
+                } else {
+                    0
+                };
+                let stderr = stream(stderr, stderr_kind)?;
+                let code = p
+                    .control
+                    .status()
+                    .expect("communicate reaped the child")
+                    .kernel();
+                if check && code != 0 {
+                    raise_process(ProcessError {
+                        positional_streams: false,
+                        cmd: p.args.clone(),
+                        returncode: code,
+                        stdout,
+                        stderr,
+                    });
+                    Ok(std::ptr::null())
+                } else if descriptor.is_null() {
+                    Ok(stdout.into_word() as *const ())
+                } else {
+                    // SAFETY: the compiler's descriptor uses this same command and capture layout.
+                    Ok(unsafe {
+                        completed_record(descriptor, p.args.clone(), code, stdout, stderr)
+                    }
+                    .cast())
+                }
+            }
+            Exchange::Timeout([stdout, stderr], wait_budget) => {
+                raise_timeout(TimeoutError {
+                    cmd: p.args.clone(),
+                    timeout: timeout.expect("timed communication"),
+                    wait_budget,
+                    stdout: stdout.map(crate::BytesOwner::new),
+                    stderr: stderr.map(crate::BytesOwner::new),
+                });
+                Ok(std::ptr::null())
+            }
+        }
     });
     finish(result, std::ptr::null())
 }

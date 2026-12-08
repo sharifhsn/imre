@@ -48,6 +48,9 @@ pub(super) struct ForkLaunch<'a> {
 pub(super) enum LaunchedChild {
     Process(Child),
     Forked(libc::pid_t),
+    /// Launched by the WASI host over imre:host/process.
+    #[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
+    Hosted(hosted::Child),
 }
 
 impl LaunchedChild {
@@ -55,6 +58,8 @@ impl LaunchedChild {
         match self {
             Self::Process(child) => child.id() as libc::pid_t,
             Self::Forked(pid) => *pid,
+            #[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
+            Self::Hosted(child) => child.pid() as libc::pid_t,
         }
     }
 }
@@ -442,6 +447,9 @@ fn redirect_number(fd: &Int) -> (i32, bool) {
 /// # Safety
 /// The caller roots the argv, optional directory/environment and buffer size.
 unsafe fn spawn(config: &LaunchConfig, mut extras: LaunchExtras<'_, '_>) -> Result<Popen> {
+    #[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
+    // SAFETY: the caller's guarantees carry over.
+    return unsafe { hosted::spawn(config, extras) };
     // CPython runs _cleanup before validating the new Popen's arguments.
     cleanup();
     // SAFETY: settings describe the rooted command, path and integer representations.

@@ -91,14 +91,22 @@ gives -9. `wasm/test.sh` compares its output with CPython under imre-host
    spawns real processes from a wasip2 guest (allowed and denied).
 2. The stub builds (`wasm/host/stub`). The `wac plug` step waits on wac
    being installed; e2e.sh skips it until then.
-3. Done for `subprocess.run` and `check_output` (`popen/hosted.rs`, runtime
-   feature `host-process`, `IMRE_HOST_PROCESS=allow|deny` in hello.sh). The
-   example is `wasm/examples/subprocess_host.py` (capture, input, shell with
-   stderr=STDOUT, exit codes, a signal, check, timeout, a missing program,
-   env and cwd, DEVNULL); test.sh compares it with CPython under imre-host
-   for both fiber backends, and checks the denied path. Not yet: `Popen`
-   objects and `call` (Popen's pipes are fd-backed file objects, which WASI
-   0.2 streams cannot become without a stream-backed file type), descriptor
-   and file redirects, and pass_fds; these raise OSError (ENOSYS). argv and
-   cwd are host paths, and an explicit `executable=` replaces argv[0].
+3. Done (`popen/hosted.rs`, runtime feature `host-process`,
+   `IMRE_HOST_PROCESS=allow|deny` in hello.sh). The host's pipes become
+   ordinary guest file descriptors: each wasi:io stream is registered in
+   wasi-libc's descriptor table (`descriptor_table_insert`, with a small
+   vtable for read/write streams, blocking flags and fstat), so libc's read,
+   write, poll and close work on it. Popen's file objects, communicate(),
+   `run`, `check_output` and `call` then use the native code unchanged; only
+   the launch and the child's status (try-wait, the exit pollable, kill) go
+   through the host. `wasm/examples/subprocess_host.py` covers run, input,
+   shell with stderr=STDOUT, exit codes, signals, check, timeouts, a missing
+   program, env, cwd, DEVNULL, Popen with communicate, line iteration, poll,
+   kill, terminate, wait(timeout), call, piped stdin/stdout, and
+   stdin=0/stdout=1/stderr=2; test.sh compares it with CPython under
+   imre-host on both fiber backends, and checks the denied path. Not
+   supported (OSError ENOSYS): redirects to other descriptors or files,
+   preexec_fn, process groups, sessions and umask. argv and cwd are host
+   paths, and an explicit `executable=` replaces argv[0]. The vtable layout
+   follows wasi-libc at wasi-sdk-34 and must be rechecked on SDK upgrades.
    The default runtime build is unchanged and still runs on stock wasmtime.

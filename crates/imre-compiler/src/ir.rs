@@ -2325,6 +2325,14 @@ pub(crate) enum Builtin {
     /// Raises `AttributeError: 'T' object has no attribute <name>` for the class of
     /// the universal word. The arm of a dynamic dispatch no class answers.
     DynAttributeError(String),
+    /// Continues when the universal word certainly has no attribute of this name and
+    /// raises `TypeError` when the lookup cannot decide. No class of the program
+    /// answered for the word.
+    DynAbsent(String),
+    /// Raises for a write to an attribute no class of the program stores for the
+    /// universal word: `AttributeError` for a builtin value, which takes no new
+    /// attribute, and `TypeError` for a value this write cannot decide.
+    DynStoreError(String),
     ObjectRecordProject(usize),
     ObjectStreamProject,
     ObjectTextProject,

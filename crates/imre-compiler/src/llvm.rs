@@ -5801,11 +5801,18 @@ impl Emitter<'_, '_> {
                 let value = self.own_operand(args.into_iter().next().unwrap());
                 return self.dyn_cast(value, returns, classes, expected);
             }
-            Builtin::DynAttributeError(name) => {
-                self.dyn_runtime("imre_dyn_attribute_error");
+            Builtin::DynAttributeError(name)
+            | Builtin::DynAbsent(name)
+            | Builtin::DynStoreError(name) => {
+                let entry = match builtin {
+                    Builtin::DynAbsent(_) => "imre_dyn_absent",
+                    Builtin::DynStoreError(_) => "imre_dyn_store_error",
+                    _ => "imre_dyn_attribute_error",
+                };
+                self.dyn_runtime(entry);
                 let text = self.byte_array(name.as_bytes().to_vec());
                 self.checked_line(format!(
-                    "call void @imre_dyn_attribute_error(i64 {}, ptr @{text}, i64 {})",
+                    "call void @{entry}(i64 {}, ptr @{text}, i64 {})",
                     args[0].value.operand,
                     name.len()
                 ));

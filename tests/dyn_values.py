@@ -118,6 +118,103 @@ print(legs(Dog()), legs(Bird()))
 """,
         "supported value methods are typed-list append/pop, dict.get, set.add/discard, and str.split()",
     ),
+    # A field of a value of unknown class could not be read.
+    "dynamic_field_read": (
+        """class Point:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 1
+
+
+class Label:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 2
+
+
+def first(value: object) -> int:
+    return value.x
+
+
+print(first(Point()), first(Label()))
+""",
+        "field access requires a fixed class instance",
+    ),
+    # Nor written.
+    "dynamic_field_write": (
+        """class Point:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 1
+
+
+def move(value: object) -> None:
+    value.x = 5
+
+
+point = Point()
+move(point)
+print(point.x)
+""",
+        "field access requires a fixed class instance",
+    ),
+    # hasattr, getattr and setattr took no value of unknown class.
+    "dynamic_hasattr": (
+        """class Point:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 1
+
+
+def has_x(value: object) -> bool:
+    return hasattr(value, "x")
+
+
+print(has_x(Point()), has_x(1))
+""",
+        "unknown function or unsupported builtin arguments",
+    ),
+    "dynamic_getattr": (
+        """class Point:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 1
+
+
+def first(value: object) -> int:
+    return getattr(value, "x")
+
+
+print(first(Point()))
+""",
+        "unknown function or unsupported builtin arguments",
+    ),
+    "dynamic_setattr": (
+        """from typing import Any
+
+
+class Point:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 1
+
+
+def move(value: Any) -> None:
+    setattr(value, "x", 5)
+
+
+point = Point()
+move(point)
+print(point.x)
+""",
+        "unknown function or unsupported builtin arguments",
+    ),
     # An object parameter only took None as a default.
     "scalar_default_for_object": (
         """def absent(value: object = 5) -> bool:

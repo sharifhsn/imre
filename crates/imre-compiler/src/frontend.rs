@@ -13369,6 +13369,13 @@ impl<'a> Checker<'a> {
                 {
                     return Err(self.scoped_builtin_error("str method descriptor", attribute));
                 }
+                if let Some(word) = self.dyn_word(&receiver)
+                    && !self.dyn_member_classes(attribute.attr.as_str()).is_empty()
+                    && self.dynamic_fallback(attribute, selectors::FIXED_CLASS_FIELD)
+                {
+                    // The class of the receiver selects the member when the program runs.
+                    return self.dyn_attribute(word, attribute);
+                }
                 let (receiver, field, ty) = self.field_value(attribute, receiver)?;
                 if let Some(name) = attribute.value.as_name_expr()
                     && let Some(&slot) = self.names.get(name.id.as_str())
@@ -17555,6 +17562,9 @@ impl<'a> Checker<'a> {
             }
             Ok(self.registered_builtin_call(call, name, args))
         } else {
+            if let Some(value) = self.dyn_attribute_builtin(call, name, &args)? {
+                return Ok(value);
+            }
             Err(error(
                 self.source,
                 call,

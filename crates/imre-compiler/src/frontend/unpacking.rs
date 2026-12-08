@@ -1241,6 +1241,19 @@ impl Checker<'_> {
                         clear: vec![],
                     };
                 }
+                if let Some(word) = self.dyn_word(&receiver)
+                    && !self.dyn_field_classes(attribute.attr.as_str()).is_empty()
+                    && self.dynamic_fallback(attribute, super::selectors::FIXED_CLASS_FIELD)
+                {
+                    // The class of the receiver selects the field when the program runs.
+                    break 'place self.dyn_store(
+                        word,
+                        attribute.attr.as_str(),
+                        value,
+                        true,
+                        target,
+                    )?;
+                }
                 let mock_effect = self.native_mock_instance(receiver.ty)
                     && attribute.attr.as_str() == "side_effect";
                 let (receiver, field, mut ty) = self.writable_field_value(attribute, receiver)?;

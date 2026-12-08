@@ -165,9 +165,10 @@ impl Builtin {
             Self::MappingObjectGet | Self::ObjectTextProject | Self::RecordFromFields => {
                 Contract::new(true, PreservesOwners)
             }
-            Self::DynCast { .. } | Self::DynAttributeError(_) => {
-                Contract::new(true, PreservesLists)
-            }
+            Self::DynCast { .. }
+            | Self::DynAttributeError(_)
+            | Self::DynAbsent(_)
+            | Self::DynStoreError(_) => Contract::new(true, PreservesLists),
             Self::BoxValue
             | Self::IntoDyn
             | Self::ObjectRecordProject(_)

@@ -35,6 +35,10 @@ mod layout {
 }
 use layout::*;
 
+mod members {
+    include!("dyn_builtin_members.rs");
+}
+
 const _: () =
     assert!(align_of::<Str>() >= 8 && align_of::<Object>() >= 8 && align_of::<usize>() >= 8);
 
@@ -820,21 +824,105 @@ unsafe fn name<'a>(data: *const u8, length: usize) -> &'a str {
     unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(data, length)) }
 }
 
-/// Raises `AttributeError: 'T' object has no attribute 'name'`.
+/// Whether the value certainly has no attribute `name`, given that no compiled class
+/// of the program answered for it. An instance of a compiled class has exactly the
+/// members of its class besides the special names every object has. A builtin scalar
+/// or container lacks every name outside the builtin member table. Anything else,
+/// such as an exception, a path or a function, is not decided here.
+///
+/// # Safety
+/// `word` is a rooted universal word.
+unsafe fn lacks(word: usize, name: &str) -> bool {
+    if name.starts_with("__") && name.ends_with("__") {
+        return false;
+    }
+    // SAFETY: the caller roots the word.
+    match unsafe { imre_dyn_class_slow(word) } {
+        class if class < BUILTIN_CLASS_BASE => true,
+        CLASS_NONE | CLASS_BOOL | CLASS_INT | CLASS_FLOAT | CLASS_STR | CLASS_BYTES
+        | CLASS_LIST | CLASS_DICT | CLASS_SET | CLASS_FROZENSET => {
+            members::BUILTIN_MEMBERS.binary_search(&name).is_err()
+        }
+        _ => false,
+    }
+}
+
+/// # Safety
+/// `word` is a rooted universal word.
+unsafe fn undecided(word: usize, name: &str) -> Error {
+    // SAFETY: the caller roots the word.
+    let owner = unsafe { type_name(word) };
+    Error::new(
+        Kind::TypeError,
+        format!("dynamic lookup of attribute '{name}' on '{owner}' object is unsupported"),
+    )
+}
+
+/// Raises `AttributeError: 'T' object has no attribute 'name'` for a value that
+/// certainly lacks the attribute, and `TypeError` for one this lookup cannot decide.
 ///
 /// # Safety
 /// `word` is a rooted universal word; the name is compiler-emitted UTF-8.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_dyn_attribute_error(word: usize, data: *const u8, length: usize) {
     // SAFETY: the caller roots the word and owns the static name bytes.
-    let message = unsafe {
-        format!(
-            "'{}' object has no attribute '{}'",
-            type_name(word),
-            name(data, length)
-        )
+    let error = unsafe {
+        let name = name(data, length);
+        if lacks(word, name) {
+            Error::new(
+                Kind::AttributeError,
+                format!("'{}' object has no attribute '{}'", type_name(word), name),
+            )
+        } else {
+            undecided(word, name)
+        }
     };
-    Error::new(Kind::AttributeError, message).raise();
+    error.raise();
+}
+
+/// Raises for a write to attribute `name` that no compiled class of the program
+/// stores for this value. A builtin scalar or container takes no new attribute; an
+/// instance of a compiled class would take one in Python, which fixed layouts cannot.
+///
+/// # Safety
+/// `word` is a rooted universal word; the name is compiler-emitted UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_dyn_store_error(word: usize, data: *const u8, length: usize) {
+    // SAFETY: the caller roots the word and owns the static name bytes.
+    let error = unsafe {
+        let name = name(data, length);
+        let owner = type_name(word);
+        match imre_dyn_class_slow(word) {
+            CLASS_NONE | CLASS_BOOL | CLASS_INT | CLASS_FLOAT | CLASS_STR | CLASS_BYTES
+            | CLASS_LIST | CLASS_DICT | CLASS_SET | CLASS_FROZENSET => Error::new(
+                Kind::AttributeError,
+                format!(
+                    "'{owner}' object has no attribute '{name}' and no __dict__ for setting new attributes"
+                ),
+            ),
+            _ => Error::new(
+                Kind::TypeError,
+                format!("dynamic store of attribute '{name}' on '{owner}' object is unsupported"),
+            ),
+        }
+    };
+    error.raise();
+}
+
+/// Returns when the value certainly has no attribute `name`; otherwise leaves
+/// `TypeError` pending. The miss path of `hasattr` and of `getattr` with a default.
+///
+/// # Safety
+/// `word` is a rooted universal word; the name is compiler-emitted UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_dyn_absent(word: usize, data: *const u8, length: usize) {
+    // SAFETY: the caller roots the word and owns the static name bytes.
+    unsafe {
+        let name = name(data, length);
+        if !lacks(word, name) {
+            undecided(word, name).raise();
+        }
+    }
 }
 
 /// Raises `TypeError: expected <expected>, got <type of word>`.
@@ -870,6 +958,34 @@ mod tests {
         let error = imre_error_take();
         // SAFETY: take transfers one owned exception.
         drop(unsafe { crate::ObjectOwner::from_raw(error) });
+    }
+
+    #[test]
+    fn a_missing_attribute_is_decided_only_for_types_with_known_members() {
+        // SAFETY: every word below is owned by this test and released once.
+        unsafe {
+            assert!(lacks(small(5), "radius"));
+            assert!(!lacks(small(5), "real"), "an int has it");
+            assert!(
+                !lacks(small(5), "upper"),
+                "one table serves every builtin type"
+            );
+            assert!(!lacks(small(5), "__class__"));
+            assert!(lacks(DYN_NONE, "radius"));
+            let word = imre_dyn_from_word(3, string("word"));
+            assert!(lacks(word, "radius"));
+            assert!(!lacks(word, "upper"));
+
+            imre_dyn_absent(word, "radius".as_ptr(), 6);
+            assert_eq!(imre_error_pending(), 0);
+            imre_dyn_absent(word, "upper".as_ptr(), 5);
+            clear_error();
+            imre_dyn_attribute_error(word, "radius".as_ptr(), 6);
+            clear_error();
+            imre_dyn_store_error(word, "radius".as_ptr(), 6);
+            clear_error();
+            imre_dyn_release(word);
+        }
     }
 
     /// Converts out to `target` and returns the word; panics on a mismatch.

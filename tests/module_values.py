@@ -33,7 +33,7 @@ REJECTED = {
         "library.py": "def first() -> int:\n    return later.VALUE\nLIMIT = first()\nimport later\n",
         "later.py": "VALUE = 1\n",
     },
-    "early_class_reads_later_import": {
+    "method_reads_later_import": {
         "library.py": "class Box:\n    def __init__(self) -> None:\n        self.value = later.VALUE\nBOX = Box()\nimport later\n",
         "later.py": "VALUE = 1\n",
     },

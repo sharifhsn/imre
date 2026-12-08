@@ -28,6 +28,15 @@ REJECTED = {
         "main.py": "def relay(label: str) -> None:\n    print(label)\nrelay('before')\ndef print(label: str) -> None:\n    pass\nrelay('after')\n",
     },
     "entry_call_before_definition": {"main.py": "VALUE = make()\ndef make() -> int:\n    return 1\n"},
+    # The function reads a module the later import binds; CPython raises NameError.
+    "early_read_of_later_import": {
+        "library.py": "def first() -> int:\n    return later.VALUE\nLIMIT = first()\nimport later\n",
+        "later.py": "VALUE = 1\n",
+    },
+    "early_class_reads_later_import": {
+        "library.py": "class Box:\n    def __init__(self) -> None:\n        self.value = later.VALUE\nBOX = Box()\nimport later\n",
+        "later.py": "VALUE = 1\n",
+    },
     "entry_early_read": {"main.py": "def read() -> int:\n    return SECOND\nFIRST = read()\nSECOND = 2\ndef last() -> None:\n    pass\n"},
     "early_class_entry_enum": {
         "main.py": 'from enum import StrEnum\ndef read() -> str:\n    return Later.ITEM.value\nVALUE = read()\nclass Later(StrEnum):\n    ITEM = "item"\nprint(VALUE)\n',

@@ -3529,6 +3529,7 @@ mod tests {
         };
         let kinds = [6 | NULLABLE, 2];
         let layout = RecordDescriptor {
+            class_id: 0,
             length: 2,
             kinds: kinds.as_ptr(),
             semantics: &semantics,

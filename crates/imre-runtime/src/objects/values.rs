@@ -1252,11 +1252,13 @@ mod tests {
         let leaf_kinds = [2];
         let pair_kinds = [6, 2];
         let leaf_layout = RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: leaf_kinds.as_ptr(),
             semantics: &semantics,
         };
         let pair_layout = RecordDescriptor {
+            class_id: 0,
             length: 2,
             kinds: pair_kinds.as_ptr(),
             semantics: &semantics,
@@ -1335,6 +1337,7 @@ mod tests {
         };
         let kinds = [7];
         let layout = RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: kinds.as_ptr(),
             semantics: &semantics,

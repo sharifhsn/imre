@@ -537,6 +537,19 @@ impl<'a> ClassInfo<'a> {
             }
         }
         let parsers = argparse::Parsers::collect(graph, types, declarations, &mut fields);
+        // Number the classes only after every synthetic layout has joined the table.
+        types.set_class_hierarchy(
+            &declarations
+                .definitions
+                .iter()
+                .map(|class| class.storage_base)
+                .collect::<Vec<_>>(),
+            declarations
+                .definitions
+                .iter()
+                .map(|class| class.bases.clone())
+                .collect(),
+        );
         let classes = Self {
             types,
             parsers,

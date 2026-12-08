@@ -1081,6 +1081,7 @@ mod tests {
 
     // The tests need the field kinds and struct flag, but never format a record.
     const POINT: &RecordDescriptor = &RecordDescriptor {
+        class_id: 0,
         length: 2,
         kinds: [7, 1].as_ptr(),
         semantics: &RecordSemantics {

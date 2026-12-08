@@ -37,7 +37,16 @@ pub struct RecordDescriptor {
     pub kinds: *const u32,
     /// Null for internal records without user-visible value operations.
     pub semantics: *const RecordSemantics,
+    /// Dense identity of a fixed-layout class within one build, numbered in preorder
+    /// over the storage hierarchy so a class and its subclasses share a contiguous range.
+    /// Zero for tuples, callables and every descriptor the runtime builds itself.
+    pub class_id: u32,
 }
+
+// Generated code loads the class id at this fixed offset.
+const _: () = assert!(
+    std::mem::offset_of!(RecordDescriptor, class_id) == 24 && size_of::<RecordDescriptor>() == 32
+);
 
 /// Kinds are zero for a class, one for a tuple, two for a ModuleSpec, and three
 /// for a Python function with a wrapper link. Flags select generated equality and representation.
@@ -282,6 +291,18 @@ pub unsafe extern "C" fn imre_record_has_type(
 ) -> u32 {
     // SAFETY: the caller supplies a rooted class and an immutable class descriptor.
     unsafe { u32::from(descriptor(payload).same_class(&*expected)) }
+}
+
+/// Reads the class id of a record whose header carries a tagged layout pointer:
+/// a batch block, a weak anchor or an owned tuple layout. Generated code reads
+/// an untagged header inline and calls this only for the remaining forms.
+///
+/// # Safety
+/// `payload` is a live native record rooted by the caller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_record_class_id(payload: *const usize) -> u32 {
+    // SAFETY: the caller roots the record, which keeps its descriptor alive.
+    unsafe { descriptor(payload).class_id }
 }
 
 /// Test the original record type even when a tuple annotation has erased its shape.
@@ -993,6 +1014,7 @@ mod tests {
         fn layout<const N: usize>() -> &'static RecordDescriptor {
             const {
                 &RecordDescriptor {
+                    class_id: 0,
                     length: N,
                     kinds: [3; N].as_ptr(),
                     semantics: std::ptr::null(),
@@ -1058,6 +1080,7 @@ mod tests {
                 fields: std::ptr::null(),
             };
             let descriptor = RecordDescriptor {
+                class_id: 0,
                 length: 10,
                 kinds: std::ptr::null(),
                 semantics: &semantics,
@@ -1075,6 +1098,7 @@ mod tests {
     fn sequence_batches_preserve_reverse_order_across_null_words() {
         let kinds = [3];
         let descriptor = RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),
@@ -1090,6 +1114,7 @@ mod tests {
             fields: std::ptr::null(),
         };
         let scalar = RecordDescriptor {
+            class_id: 0,
             semantics: &semantics,
             ..descriptor
         };
@@ -1177,12 +1202,14 @@ mod tests {
     fn deep_record_chains_release_iteratively_and_preserve_shared_children() {
         let record_kind = [6];
         let descriptor = RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: record_kind.as_ptr(),
             semantics: std::ptr::null(),
         };
         let string_kind = [3];
         let leaf_descriptor = RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: string_kind.as_ptr(),
             semantics: std::ptr::null(),
@@ -1214,6 +1241,7 @@ mod tests {
             fn drop(&mut self) {
                 let kinds = [0];
                 let descriptor = RecordDescriptor {
+                    class_id: 0,
                     length: kinds.len(),
                     kinds: kinds.as_ptr(),
                     semantics: std::ptr::null(),
@@ -1235,12 +1263,14 @@ mod tests {
     fn compact_records_reclaim_partial_fields_without_disturbing_pending() {
         let kinds = [0, 1, 2, 3, 4, 5, 6, 258, 259, 260, 261, 262];
         let descriptor = RecordDescriptor {
+            class_id: 0,
             length: kinds.len(),
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),
         };
         let child_kinds = [3];
         let child_descriptor = RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: child_kinds.as_ptr(),
             semantics: std::ptr::null(),
@@ -1290,6 +1320,7 @@ mod tests {
     fn record_aliases_and_sole_owner_replacement_preserve_snapshots() {
         let kinds = [3, 258, 257];
         let descriptor = RecordDescriptor {
+            class_id: 0,
             length: 3,
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),
@@ -1327,6 +1358,7 @@ mod tests {
     fn wide_record_releases_every_initialized_field() {
         let kinds = [5; 65];
         let layout = RecordDescriptor {
+            class_id: 0,
             length: kinds.len(),
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),
@@ -1350,6 +1382,7 @@ mod tests {
     fn escaped_array_record_keeps_only_its_own_fields_and_block_alive() {
         let kinds = [3, 3];
         let layout = RecordDescriptor {
+            class_id: 0,
             length: kinds.len(),
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),
@@ -1410,6 +1443,7 @@ mod tests {
     fn cached_results_reuse_only_exclusive_records_and_release_their_fields() {
         let kinds = [3, 258];
         let descriptor = RecordDescriptor {
+            class_id: 0,
             length: kinds.len(),
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),

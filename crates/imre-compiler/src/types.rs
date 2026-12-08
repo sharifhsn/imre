@@ -165,6 +165,10 @@ struct Storage {
     pathlike_records: HashSet<usize>,
     fallible_keys: HashSet<usize>,
     concrete_subclasses: HashMap<usize, Vec<Type>>,
+    /// Dense runtime identity per class, indexed like `class_fields`.
+    class_ids: Vec<u32>,
+    /// Every ancestor of each class in method lookup order, including mixins.
+    class_ancestors: Vec<Vec<usize>>,
 }
 
 /// Only an unannotated allocation with exclusively string appends needs a
@@ -606,6 +610,76 @@ impl Types {
                 .get(&class)
                 .map_or(&[][..], Vec::as_slice)
         })
+    }
+
+    /// Numbers every class in preorder over the storage hierarchy, children in
+    /// declaration order. A class and the classes that extend its field layout
+    /// then occupy one contiguous range. Zero is reserved for records without a class.
+    pub(crate) fn set_class_hierarchy(
+        &self,
+        storage_bases: &[Option<usize>],
+        ancestors: Vec<Vec<usize>>,
+    ) {
+        let count = storage_bases.len();
+        let mut children = vec![Vec::new(); count];
+        let mut roots = Vec::new();
+        for (class, base) in storage_bases.iter().enumerate() {
+            match *base {
+                Some(base) => children[base].push(class),
+                None => roots.push(class),
+            }
+        }
+        let mut ids = vec![0; count];
+        let mut next = 1;
+        // Reversed pushes pop in declaration order without recursing over a deep lineage.
+        let mut pending: Vec<usize> = roots.into_iter().rev().collect();
+        while let Some(class) = pending.pop() {
+            ids[class] = next;
+            next += 1;
+            pending.extend(children[class].iter().rev());
+        }
+        debug_assert!(ids.iter().all(|&id| id != 0));
+        let mut storage = self.0.borrow_mut();
+        storage.class_ids = ids;
+        storage.class_ancestors = ancestors;
+    }
+
+    /// The identity stored in the class descriptor and compared by type tests.
+    /// A module assembled without a hierarchy numbers its classes in table order.
+    pub(crate) fn class_id(&self, class: usize) -> u32 {
+        self.0
+            .borrow()
+            .class_ids
+            .get(class)
+            .copied()
+            .unwrap_or_else(|| u32::try_from(class + 1).expect("class table fits the id space"))
+    }
+
+    /// Half-open id ranges covering exactly the given classes, in ascending order.
+    /// A class together with its storage subclasses always collapses to one range.
+    pub(crate) fn class_id_ranges(&self, classes: impl IntoIterator<Item = usize>) -> Vec<(u32, u32)> {
+        let mut ids: Vec<u32> = classes.into_iter().map(|class| self.class_id(class)).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        for id in ids {
+            match ranges.last_mut() {
+                Some((_, end)) if *end == id => *end = id + 1,
+                _ => ranges.push((id, id + 1)),
+            }
+        }
+        ranges
+    }
+
+    /// Whether `child` is `parent` or inherits from it, through storage or a mixin.
+    pub(crate) fn is_subclass(&self, child: usize, parent: usize) -> bool {
+        child == parent
+            || self
+                .0
+                .borrow()
+                .class_ancestors
+                .get(child)
+                .is_some_and(|ancestors| ancestors.contains(&parent))
     }
 
     pub(crate) fn add_concrete_subclass(&self, class: usize, bases: &[usize]) {
@@ -2299,6 +2373,40 @@ mod tests {
             assert!(types.may_own_file(types.tuple(vec![resource]), &[], false));
         }
         assert!(!types.may_own_file(types.tuple(vec![Type::Path]), &[], false));
+    }
+
+    #[test]
+    fn class_ids_number_storage_subtrees_contiguously() {
+        let types = Types::default();
+        // An unnumbered table falls back to table order, leaving zero for non-classes.
+        assert_eq!((types.class_id(0), types.class_id(3)), (1, 4));
+        // 0: Shape; 1: Square(Shape); 2: Round(Shape); 3: Circle(Round);
+        // 4: Named, a method-only mixin; 5: Badge(Round, Named); 6: Other.
+        let storage = [None, Some(0), Some(0), Some(2), None, Some(2), None];
+        let ancestors = vec![
+            vec![],
+            vec![0],
+            vec![0],
+            vec![2, 0],
+            vec![],
+            vec![2, 0, 4],
+            vec![],
+        ];
+        types.set_class_hierarchy(&storage, ancestors);
+        let ids: Vec<u32> = (0..7).map(|class| types.class_id(class)).collect();
+        // Preorder with children in declaration order: Shape, Square, Round, Circle, Badge.
+        assert_eq!(ids, [1, 2, 3, 4, 6, 5, 7]);
+        let types = &types;
+        let subclasses =
+            |parent: usize| (0..7).filter(move |&child| types.is_subclass(child, parent));
+        assert_eq!(types.class_id_ranges(subclasses(0)), [(1, 6)]);
+        assert_eq!(types.class_id_ranges(subclasses(2)), [(3, 6)]);
+        assert_eq!(types.class_id_ranges(subclasses(3)), [(4, 5)]);
+        // The mixin's instances are its own range and the storage subtree of its heir.
+        assert_eq!(types.class_id_ranges(subclasses(4)), [(5, 7)]);
+        assert_eq!(types.class_id_ranges([1, 3, 6]), [(2, 3), (4, 5), (7, 8)]);
+        assert!(types.class_id_ranges([]).is_empty());
+        assert!(types.is_subclass(5, 4) && !types.is_subclass(3, 4) && !types.is_subclass(0, 2));
     }
 
     #[test]

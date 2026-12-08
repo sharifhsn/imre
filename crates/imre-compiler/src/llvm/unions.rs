@@ -159,13 +159,45 @@ impl Emitter<'_, '_> {
     }
 
     /// A record's header retains its actual descriptor through base-class views.
+    /// The descriptor carries the class id, so no runtime call compares layouts.
+    pub(super) fn record_class_id(&mut self, value: &Value) -> String {
+        self.output
+            .local_helper("imre_class_id", super::CLASS_ID_HELPER);
+        self.instruction(format!("call i32 @imre_class_id(ptr {})", value.operand))
+    }
+
     pub(super) fn exact_record_test(&mut self, value: &Value, class: usize) -> String {
-        let layout = self.output.record_layout(Type::Class(class));
-        let matched = self.instruction(format!(
-            "call i32 @imre_record_has_type(ptr {}, ptr @{layout})",
-            value.operand
-        ));
-        self.instruction(format!("icmp ne i32 {matched}, 0"))
+        let id = self.record_class_id(value);
+        let expected = self.module.types.class_id(class);
+        self.instruction(format!("icmp eq i32 {id}, {expected}"))
+    }
+
+    /// Tests membership in a set of classes with one load. Ids are numbered in
+    /// preorder, so a class listed with all of its storage subclasses is a single
+    /// unsigned range compare; a class reached through a mixin adds one more range.
+    pub(super) fn record_class_test(&mut self, value: &Value, classes: &[usize]) -> String {
+        let ranges = self
+            .module
+            .types
+            .class_id_ranges(classes.iter().copied());
+        if ranges.is_empty() {
+            return "false".to_owned();
+        }
+        let id = self.record_class_id(value);
+        let mut result = None;
+        for (start, end) in ranges {
+            let current = if end - start == 1 {
+                self.instruction(format!("icmp eq i32 {id}, {start}"))
+            } else {
+                let offset = self.instruction(format!("sub i32 {id}, {start}"));
+                self.instruction(format!("icmp ult i32 {offset}, {}", end - start))
+            };
+            result = Some(match result {
+                None => current,
+                Some(previous) => self.instruction(format!("or i1 {previous}, {current}")),
+            });
+        }
+        result.unwrap()
     }
 
     /// Borrow the payload only if this erased value retains the exact record.
@@ -304,7 +336,27 @@ impl Emitter<'_, '_> {
             return matched.unwrap_or_else(|| "false".into());
         }
         let mut result = "false".to_owned();
+        // Every class named for a record view is tested together against its header id.
+        let record_classes: Vec<usize> = if matches!(value.ty, Type::Class(_)) {
+            classes
+                .iter()
+                .filter_map(|class| match class {
+                    InstanceType::Exact(Type::Class(class)) => Some(*class),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !record_classes.is_empty() {
+            result = self.record_class_test(value, &record_classes);
+        }
         for &class in classes {
+            if !record_classes.is_empty()
+                && matches!(class, InstanceType::Exact(Type::Class(_)))
+            {
+                continue;
+            }
             let current = if value.ty == Type::StringIterable {
                 match class {
                     InstanceType::Tuple | InstanceType::List => {
@@ -414,5 +466,70 @@ impl Emitter<'_, '_> {
             result = self.instruction(format!("or i1 {result}, {current}"));
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CompileOptions, compile};
+
+    const SHAPES: &str = "\
+class Shape:
+    def __init__(self) -> None:
+        pass
+    def name(self) -> str:
+        return 'shape'
+class Round(Shape):
+    def name(self) -> str:
+        return 'round'
+class Circle(Round):
+    def name(self) -> str:
+        return 'circle'
+class Square(Shape):
+    def name(self) -> str:
+        return 'square'
+def pick(n: int) -> Shape:
+    if n == 0:
+        return Shape()
+    if n == 1:
+        return Round()
+    if n == 2:
+        return Circle()
+    return Square()
+def is_round(shape: Shape) -> bool:
+    return isinstance(shape, Round)
+def is_circle(shape: Shape) -> bool:
+    return isinstance(shape, Circle)
+def describe(shape: Shape) -> str:
+    return shape.name()
+import sys
+shape = pick(len(sys.argv))
+print(is_round(shape), is_circle(shape), describe(shape))
+";
+
+    fn function<'a>(ir: &'a str, needle: &str) -> &'a str {
+        ir.split("\ndefine ")
+            .find(|body| body.contains(needle))
+            .unwrap_or_else(|| panic!("no function contains {needle}"))
+    }
+
+    #[test]
+    fn class_tests_compare_header_ids_without_runtime_calls() {
+        let ir = compile(SHAPES, &CompileOptions::default()).unwrap();
+        assert!(!ir.contains("imre_record_has_type"));
+        assert!(ir.contains("define internal i32 @imre_class_id(ptr %record) alwaysinline"));
+        // Preorder: Shape 1, Round 2, Circle 3, Square 4.
+        for id in 1..=4 {
+            assert!(ir.contains(&format!(", i32 {id} }}\n")), "missing layout id {id}");
+        }
+        // Round and its subclass Circle are the range [2, 4): one subtraction and compare.
+        let round = function(&ir, "icmp ult i32");
+        assert_eq!(round.matches("call i32 @imre_class_id(").count(), 1);
+        assert!(round.contains(", 2\n") && round.contains("sub i32"));
+        assert!(!round.contains("icmp eq i32"));
+        // A leaf class is a single equality.
+        assert!(ir.split("\ndefine ").any(|body| {
+            body.contains("icmp eq i32") && body.contains("call i32 @imre_class_id(")
+        }));
     }
 }

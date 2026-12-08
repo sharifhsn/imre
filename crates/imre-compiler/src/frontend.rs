@@ -3917,6 +3917,13 @@ fn annotation_with_aliases(
         Some(Binding::Intrinsic(Intrinsic::JsonDecoderClass)) => return Ok(Type::JsonDecoder),
         Some(Binding::Intrinsic(Intrinsic::JsonEncoderClass)) => return Ok(Type::JsonEncoder),
         Some(Binding::Intrinsic(Intrinsic::Socket)) => return Ok(Type::Socket),
+        // The only native io.BufferedReader is the reader socket.makefile("rb") returns.
+        Some(Binding::Intrinsic(Intrinsic::ObjectRuntimeExport("io.BufferedReader"))) => {
+            return Ok(Type::Native(crate::netstd::NativeClass::SocketFile));
+        }
+        Some(Binding::Intrinsic(Intrinsic::Native("ssl.SSLContext"))) => {
+            return Ok(Type::Native(crate::netstd::NativeClass::SslContext));
+        }
         Some(Binding::Intrinsic(Intrinsic::ZipFile)) => return Ok(Type::ZipFile),
         Some(Binding::Intrinsic(Intrinsic::ZipInfo)) => return Ok(Type::ZipInfo),
         Some(Binding::Intrinsic(Intrinsic::ContextVar)) => {

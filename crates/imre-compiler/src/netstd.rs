@@ -367,6 +367,13 @@ pub(crate) static NATIVE_METHODS: &[NativeMethod] = &[
         &[req("buffer", Operand::ByteArray)],
         Type::Int,
     ),
+    file_method(
+        "peek",
+        "imre_net_file_peek",
+        &[opt("size", Operand::Int, Preset::Int(0))],
+        Type::Bytes,
+    ),
+    file_method("fileno", "imre_net_file_fileno", &[], Type::Int),
     file_method("close", "imre_net_file_close", &[], Type::None),
     file_method("flush", "imre_net_file_flush", &[], Type::None),
     NativeMethod {

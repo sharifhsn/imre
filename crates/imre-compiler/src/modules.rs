@@ -3322,6 +3322,7 @@ impl SourceModule {
     pub(crate) fn closes_context(&self, class: &str) -> bool {
         (self.is_bundled("selectors") && class == "PollSelector")
             || (self.is_bundled(TEMPFILE_SPOOL) && class == "SpooledTemporaryFile")
+            || (self.is_bundled("http.client") && class == "HTTPResponse")
     }
 
     /// These annotation-only declarations receive immutable data from the checked resolver.
@@ -7524,6 +7525,15 @@ impl<'a> Loader<'a> {
             "email.message" => Some((
                 "email/message.py",
                 include_str!("../stdlib/email/message.py"),
+            )),
+            // The fixed-layout classes http.client and its subclasses build on.
+            "email.errors" if usage != ImportUse::SourceExports => Some((
+                "email/errors.py",
+                include_str!("../stdlib/email/errors.py"),
+            )),
+            "http.client" => Some((
+                "http/client.py",
+                include_str!("../stdlib/http/client.py"),
             )),
             "unittest" => Some((
                 "unittest/__init__.py",

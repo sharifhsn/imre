@@ -908,7 +908,7 @@ pub(super) fn extend<'syntax>(
                     && matches!(&method.function, MethodSource::Owned(owned) if **owned == *declared)
                 {
                     method.function = MethodSource::Parsed(
-                        module.parsed.clone(),
+                        (*module.parsed).clone(),
                         AstNodeRef::new(&module.parsed, declared),
                     );
                 }

@@ -382,7 +382,7 @@ impl<'a> Checker<'a> {
             return Err(error(
                 self.source,
                 node,
-                "generator functions require direct iteration",
+                "a generator function can only be called directly, not used as a value",
             ));
         }
         let skip = usize::from(receiver.is_some());

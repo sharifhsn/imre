@@ -435,6 +435,68 @@ pub(crate) fn class_facts(
     Reader { session }.facts(&source_key(session, module, node)?)
 }
 
+/// The annotation for the type ty infers for the expression at `range`, for a
+/// field without a written one. Only spellings made of builtin names, `None`
+/// and `|` are returned; their node ranges are all `range`.
+pub(crate) fn value_annotation(
+    session: &Session,
+    module: usize,
+    range: TextRange,
+) -> Option<ast::Expr> {
+    struct Find<'n> {
+        range: TextRange,
+        found: Option<&'n ast::Expr>,
+    }
+    impl<'n> Visitor<'n> for Find<'n> {
+        fn visit_expr(&mut self, expression: &'n ast::Expr) {
+            if self.found.is_none() && expression.range() == self.range {
+                self.found = Some(expression);
+            } else if self.found.is_none() {
+                walk_expr(self, expression);
+            }
+        }
+    }
+    let model = session.class_model(session.class_file(module)?);
+    let parsed = ruff_db::parsed::parsed_module(model.db(), model.python_file()).load(model.db());
+    let mut find = Find { range, found: None };
+    find.visit_body(&parsed.syntax().body);
+    let ty = find.found?.inferred_type(&model)?;
+    let spelling = ty
+        .display(model.db(), &model.program_environment())
+        .to_string();
+    let mut annotation = *ruff_python_parser::parse_expression(&spelling)
+        .ok()?
+        .into_syntax()
+        .body;
+    plain_annotation(&annotation).then(|| {
+        ruff_python_ast::relocate::relocate_expr(&mut annotation, range);
+        annotation
+    })
+}
+
+fn plain_annotation(annotation: &ast::Expr) -> bool {
+    match annotation {
+        ast::Expr::Name(name) => {
+            matches!(name.id.as_str(), "int" | "str" | "float" | "bool" | "bytes")
+        }
+        ast::Expr::Subscript(subscript) => {
+            let Some(container) = subscript.value.as_name_expr() else {
+                return false;
+            };
+            let items = match &*subscript.slice {
+                ast::Expr::Tuple(tuple) => tuple.elts.iter().collect::<Vec<_>>(),
+                item => vec![item],
+            };
+            matches!(container.id.as_str(), "list" | "set" | "dict" | "tuple")
+                && items.into_iter().all(plain_annotation)
+        }
+        ast::Expr::BinOp(union) if union.op == ast::Operator::BitOr => [&union.left, &union.right]
+            .into_iter()
+            .all(|side| side.is_none_literal_expr() || plain_annotation(side)),
+        _ => false,
+    }
+}
+
 /// ty keys a private name by its mangled spelling.
 fn source_spelling<'n>(name: &'n str, owner: &str) -> &'n str {
     name.strip_prefix('_')
@@ -446,25 +508,15 @@ fn source_spelling<'n>(name: &'n str, owner: &str) -> &'n str {
 /// Compares ty's facts with Imre's derivation for every class Imre accepted.
 /// Each line is one disagreement, or one fact ty could not supply.
 pub(crate) fn differences(graph: &SourceGraph, classes: &Classes<'_>) -> Vec<String> {
-    let keys = classes
-        .definitions
-        .iter()
-        .map(|class| source_key(&graph.session, class.definition.module, &class.node))
-        .collect::<Vec<_>>();
     let mut report = Vec::new();
-    for (class, key) in classes.definitions.iter().zip(&keys) {
+    for class in &classes.definitions {
         let module = &graph.modules[class.definition.module];
         let line = module.source[..usize::from(class.node.name.start())]
             .matches('\n')
             .count()
             + 1;
         let place = format!("{} ({}:{line})", class.name, module.path.display());
-        let facts = key.as_ref().and_then(|key| {
-            Reader {
-                session: &graph.session,
-            }
-            .facts(key)
-        });
+        let facts = class_facts(&graph.session, class.definition.module, &class.node);
         let Some(facts) = facts else {
             report.push(format!(
                 "{place}: unknown: ty did not find the class statement"

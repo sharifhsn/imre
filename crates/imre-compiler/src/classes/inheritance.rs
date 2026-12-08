@@ -399,6 +399,13 @@ pub(crate) fn direct_base_init(
 }
 
 /// Infer scalar field storage without changing how the constructor evaluates its value.
+/// No name in a spelled-out builtin annotation is shadowed in this module.
+fn builtin_names(graph: &SourceGraph, module: usize, annotation: &ast::Expr) -> bool {
+    !ruff_python_ast::helpers::any_over_expr(annotation, |expression| {
+        expression.is_name_expr() && graph.resolve(module, expression).is_some()
+    })
+}
+
 /// Statements in source order, including those inside `if` branches.
 fn flatten_branches<'a>(body: &'a [ast::Stmt], statements: &mut Vec<&'a ast::Stmt>) {
     for statement in body {
@@ -621,7 +628,8 @@ pub(super) fn infer_fields(
                         && matches!(&*list.slice, ast::Expr::Name(ty) if matches!(ty.id.as_str(), "str" | "bytes")));
                 preserving.then(|| field.annotation.clone())
             }
-            _ => None,
+            value => crate::class_facts::value_annotation(&graph.session, module, value.range())
+                .filter(|annotation| builtin_names(graph, module, annotation)),
         };
         if let Some(annotation) = ann {
             fields.push(Field {

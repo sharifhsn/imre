@@ -186,6 +186,48 @@ fn timeout(seconds: f64, blocking: bool) -> Result<Option<Duration>> {
     }
 }
 
+/// The timeout socket.setdefaulttimeout() installed for new sockets, in
+/// nanoseconds; negative when there is none.
+static DEFAULT_TIMEOUT_NS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
+
+fn default_timeout() -> Option<Duration> {
+    u64::try_from(DEFAULT_TIMEOUT_NS.load(std::sync::atomic::Ordering::Relaxed))
+        .ok()
+        .map(Duration::from_nanos)
+}
+
+/// Give a new socket the process default timeout, as socket.socket() does.
+pub(super) fn apply_default_timeout(socket: &Object) -> Result<()> {
+    match default_timeout() {
+        Some(timeout) => set_timeout(socket, Some(timeout)),
+        None => Ok(()),
+    }
+}
+
+/// socket.setdefaulttimeout(value): `blocking` is true when the value is None.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_setdefaulttimeout(seconds: f64, blocking: bool) {
+    let result = timeout(seconds, blocking).map(|timeout| {
+        let nanos = timeout.map_or(-1, |timeout| {
+            i64::try_from(timeout.as_nanos()).unwrap_or(i64::MAX)
+        });
+        DEFAULT_TIMEOUT_NS.store(nanos, std::sync::atomic::Ordering::Relaxed);
+    });
+    finish(result, ());
+}
+
+/// True when socket.getdefaulttimeout() is None.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_defaulttimeout_none() -> bool {
+    default_timeout().is_none()
+}
+
+/// socket.getdefaulttimeout() in seconds when a default is installed.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_defaulttimeout() -> f64 {
+    default_timeout().map_or(0.0, |timeout| timeout.as_secs_f64())
+}
+
 /// socket.settimeout(value): `blocking` is true when the value is None.
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_net_sock_settimeout(s: &Object, seconds: f64, blocking: bool) {
@@ -291,8 +333,9 @@ fn connect_first(
     for info in rows {
         let attempt = (|| -> Result<crate::ObjectOwner> {
             let socket = open(info.addr.family(), info.ty, info.protocol)?;
-            if let Some(timeout) = timeout {
-                set_timeout(&socket, timeout)?;
+            match timeout {
+                Some(timeout) => set_timeout(&socket, timeout)?,
+                None => apply_default_timeout(&socket)?,
             }
             if let Some(source) = source {
                 // SAFETY: the caller keeps the exact (str, int) source tuple rooted.

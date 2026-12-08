@@ -517,7 +517,7 @@ impl Checker<'_> {
         }))
     }
 
-    /// socket.getdefaulttimeout(): no default timeout can be installed natively.
+    /// socket.getdefaulttimeout(): the timeout new sockets start with, or None.
     pub(super) fn socket_getdefaulttimeout(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
         if !call.arguments.is_empty() {
             return Err(error(
@@ -526,7 +526,47 @@ impl Checker<'_> {
                 "getdefaulttimeout() takes no arguments",
             ));
         }
-        Ok(Expr::none())
+        let optional = self.types.optional(Type::Float);
+        let native = |symbol: &'static str, ty: Type| Expr {
+            ty,
+            kind: ExprKind::Builtin(Builtin::Native(symbol), Vec::new()),
+        };
+        Ok(Expr {
+            ty: optional,
+            kind: ExprKind::Conditional(
+                Box::new(native("imre_net_defaulttimeout_none", Type::Bool)),
+                Box::new(Expr::absent(optional)),
+                Box::new(Expr {
+                    ty: optional,
+                    kind: ExprKind::Present(Box::new(native(
+                        "imre_net_defaulttimeout",
+                        Type::Float,
+                    ))),
+                }),
+            ),
+        })
+    }
+
+    /// socket.setdefaulttimeout(value) for a number of seconds or None.
+    pub(super) fn socket_setdefaulttimeout(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        self.reject_builtin_keywords(call)?;
+        let [value] = call.arguments.args.as_ref() else {
+            return Err(error(
+                self.source,
+                call,
+                "setdefaulttimeout() takes exactly one argument",
+            ));
+        };
+        let mut scope = calls::ArgumentScope::default();
+        let (seconds, blocking) = self.timeout_operands(&mut scope, value, "setdefaulttimeout()")?;
+        Ok(scope.finish(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(
+                Builtin::Native("imre_net_setdefaulttimeout"),
+                vec![seconds, blocking],
+            ),
+        }))
     }
 
     /// Assign a writable data attribute of an opaque runtime object.

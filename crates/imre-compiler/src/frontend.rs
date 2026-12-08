@@ -15178,6 +15178,7 @@ impl<'a> Checker<'a> {
                     "socket.getaddrinfo" => self.socket_getaddrinfo(call),
                     "socket.create_connection" => self.socket_create_connection(call),
                     "socket.getdefaulttimeout" => self.socket_getdefaulttimeout(call),
+                    "socket.setdefaulttimeout" => self.socket_setdefaulttimeout(call),
                     _ => self.native_call(call, key),
                 };
             }

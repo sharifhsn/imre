@@ -863,7 +863,9 @@ pub extern "C" fn imre_socket_new(family: usize, ty: usize, proto: usize) -> *co
                     "typed socket addresses require AF_INET or AF_INET6",
                 ));
             }
-            open(family, c_int(ty)?, c_int(proto)?)
+            let socket = open(family, c_int(ty)?, c_int(proto)?)?;
+            netstd::apply_default_timeout(&socket)?;
+            Ok(socket)
         })()
         .map(crate::ObjectOwner::into_raw),
         ptr::null(),
@@ -2216,6 +2218,7 @@ pub unsafe extern "C" fn imre_socket_accept(
 ) -> *mut usize {
     let result = accept(s, super::stdlib::check_interrupt).and_then(|(child, a)| {
         let a = a.internet()?;
+        netstd::apply_default_timeout(&child)?;
         // SAFETY: both descriptors match these transferred owners. No fallible syscall remains.
         unsafe {
             let address = netstd::internet_tuple(addr_layout, a)?;

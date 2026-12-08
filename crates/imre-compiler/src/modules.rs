@@ -2197,9 +2197,7 @@ impl IntrinsicModule {
                 Intrinsic::ScopedObjectExport("_socket.setdefaulttimeout")
             }
             (Self::Socket, "getdefaulttimeout") => Intrinsic::Native("socket.getdefaulttimeout"),
-            (Self::Socket, "setdefaulttimeout") => {
-                Intrinsic::ScopedObjectExport("socket.setdefaulttimeout")
-            }
+            (Self::Socket, "setdefaulttimeout") => Intrinsic::Native("socket.setdefaulttimeout"),
             (Self::Socket, "_GLOBAL_DEFAULT_TIMEOUT") => {
                 Intrinsic::ScopedObjectExport("socket._GLOBAL_DEFAULT_TIMEOUT")
             }

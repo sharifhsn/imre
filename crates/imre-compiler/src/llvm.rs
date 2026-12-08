@@ -7538,6 +7538,18 @@ impl Emitter<'_, '_> {
                         Type::Str => self.call("imre_str_len", Type::Int, &[receiver]),
                         Type::Bytes => self.call("imre_bytes_len", Type::Int, &[receiver]),
                         Type::ByteArray => self.call("imre_bytearray_len", Type::Int, &[receiver]),
+                        // The frontend admits only the union of str and bytes.
+                        Type::Union(_) => {
+                            let kind = representation_kind(receiver.ty, &self.module.types);
+                            let word = self.word(receiver);
+                            Value {
+                                ty: Type::Int,
+                                operand: self.checked_instruction(format!(
+                                    "call i64 @imre_text_union_len(i64 {word}, i32 {kind})"
+                                )),
+                                small_integer: true,
+                            }
+                        }
                         _ => self.container_length(receiver),
                     }
                 }
@@ -11448,6 +11460,7 @@ declare i64 @imre_random_choice_index(i64)
 declare i64 @imre_secrets_choice_index(i64)
 declare i64 @imre_random_progression(i64, i64, i64, i32)
 declare i64 @imre_ord(i64, i32)
+declare i64 @imre_text_union_len(i64, i32)
 declare i64 @imre_int_pow(i64, i64)
 declare double @imre_int_negative_pow(i64, i64)
 declare i64 @imre_int_modpow(i64, i64, i64)

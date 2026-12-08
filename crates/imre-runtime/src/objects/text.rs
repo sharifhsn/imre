@@ -301,6 +301,22 @@ pub(crate) fn ord_byte(bytes: &[u8]) -> Result<u32> {
 /// Returns the scalar value of one character or the unsigned value of one byte.
 ///
 /// # Safety
+/// The caller roots a checked union of str and bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_text_union_len(word: usize, kind: u32) -> usize {
+    debug_assert_eq!(kind & !super::words::NULLABLE, 9);
+    let (payload, member) = super::unions::member(word);
+    let length = match member.base() {
+        // SAFETY: the member tag identifies a rooted UTF-8 string.
+        3 => crate::string_cursor::length(unsafe { &*(payload as *const Str) }),
+        // SAFETY: the member tag identifies an immutable rooted bytes value.
+        8 => unsafe { &*(payload as *const crate::Bytes) }.as_slice().len(),
+        _ => unreachable!("len's checked text layout"),
+    };
+    Int::from_usize(length).into_raw()
+}
+
+/// # Safety
 /// The caller roots a string, bytes, bytearray, or a checked nullable union of them.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_ord(mut word: usize, mut kind: u32) -> usize {

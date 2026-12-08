@@ -17308,6 +17308,9 @@ impl<'a> Checker<'a> {
                 let source = scope.hold(self, args.pop().unwrap());
                 return Ok(scope.finish(self.sequence_read(&source, item, None)));
             }
+            "len" if args.len() == 1 && self.types.is_text_bytes_union(args[0].ty) => {
+                (Builtin::Len, Type::Int)
+            }
             "len" if args.len() == 1 && args[0].ty == Type::Context => {
                 (Builtin::ContextVar(ir::ContextOperation::Len), Type::Int)
             }

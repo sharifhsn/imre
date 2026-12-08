@@ -59,7 +59,7 @@ else:
 import json
 import unicodedata
 
-DUMPED = json.dumps([SEP, MODERN])
+DUMPED = json.dumps({"sep": SEP, "modern": str(MODERN)})
 
 
 def letter(point: int) -> str:
@@ -85,7 +85,7 @@ print(plat.SEP, plat.MODERN, plat.DUMPED, plat.letter(0x3B1))
     ),
 ];
 
-const EXPECTED: &str = "start 3\nnoisy init\n7 2.1 someone\n10 12 15 15\n1.0 2.0 abb\n/ True [\"/\", true] GREEK SMALL LETTER ALPHA\n";
+const EXPECTED: &str = "start 3\nnoisy init\n7 2.1 someone\n10 12 15 15\n1.0 2.0 abb\n/ True {\"sep\": \"/\", \"modern\": \"True\"} GREEK SMALL LETTER ALPHA\n";
 
 fn write_project(root: &Path) {
     for (path, text) in FILES {

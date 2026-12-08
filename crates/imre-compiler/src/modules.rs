@@ -5764,26 +5764,47 @@ impl<'a> Loader<'a> {
                         // The entry's preceding statements run as module initialization
                         // before the imported module, as in Python. They must not run code
                         // of this module that could read a name the import binds.
+                        // Values of this segment are not module bindings yet; each statement
+                        // may read those bound by the segment's earlier statements.
                         let entry_ordered = crate::NATIVE_ONLY
                             && is_entry
                             && module.archive.is_none()
-                            && prefix
-                                .clone()
-                                .chain(
-                                    module
-                                        .entry_globals
-                                        .iter()
-                                        .rev()
-                                        .take_while(|&&at| at >= segment)
-                                        .map(|&at| &parsed.syntax().body[at]),
-                                )
-                                .all(|stmt| {
-                                    closed(stmt)
-                                        || matches!(stmt, ast::Stmt::Expr(expression)
-                                            if closed_value(&expression.value, |name| {
-                                                module.closed_binding(id, name, CLOSED_DEPTH)
-                                            }))
-                                });
+                            && {
+                                let mut segment_statements: Vec<usize> = module
+                                    .executable
+                                    .iter()
+                                    .chain(&module.entry_globals)
+                                    .copied()
+                                    .filter(|&at| at >= segment && at < index)
+                                    .collect();
+                                segment_statements.sort_unstable();
+                                segment_statements.dedup();
+                                let mut earlier = HashSet::new();
+                                segment_statements.iter().all(|&at| {
+                                    let stmt = &parsed.syntax().body[at];
+                                    let bound = |name: &str| {
+                                        earlier.contains(name)
+                                            || module.closed_binding(id, name, CLOSED_DEPTH)
+                                    };
+                                    let accepted = match stmt {
+                                        ast::Stmt::Expr(expression) => {
+                                            closed_value(&expression.value, bound)
+                                        }
+                                        _ => {
+                                            closed(stmt)
+                                                || value_name(stmt).is_some()
+                                                    && module.rebound_target(id, stmt).is_none()
+                                                    && module_value(stmt).is_some_and(|value| {
+                                                        closed_value(value, bound)
+                                                    })
+                                        }
+                                    };
+                                    if let Some(name) = value_name(stmt) {
+                                        earlier.insert(name);
+                                    }
+                                    accepted
+                                })
+                            };
                         if is_entry && !entry_ordered || !is_entry && !simple && !ordered {
                             self.import_failure = if is_entry {
                                 Some(EntryImportFailure::AfterStatement)

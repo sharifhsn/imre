@@ -398,8 +398,12 @@ impl Builtin {
                 | ProcessOperation::AsyncSpawn { .. }
                 // Each of these can let another thread run and change any list.
                 | ProcessOperation::ThreadStart
+                | ProcessOperation::Readiness(crate::ir::Readiness::Poll | crate::ir::Readiness::Select)
                 | ProcessOperation::ThreadJoin
-                | ProcessOperation::LockAcquire => Contract::new(true, Unknown),
+                | ProcessOperation::LockAcquire
+                | ProcessOperation::PoolSubmit { .. }
+                | ProcessOperation::PoolShutdown { .. }
+                | ProcessOperation::FutureResult => Contract::new(true, Unknown),
                 ProcessOperation::ThreadIsAlive
                 | ProcessOperation::ThreadName
                 | ProcessOperation::ThreadDaemon
@@ -407,9 +411,11 @@ impl Builtin {
                 | ProcessOperation::ThreadCurrent
                 | ProcessOperation::ThreadGetIdent
                 | ProcessOperation::ThreadActiveCount
-                | ProcessOperation::LockLocked => Contract::new(false, PreservesLists),
+                | ProcessOperation::LockLocked
+                | ProcessOperation::FutureDone => Contract::new(false, PreservesLists),
                 ProcessOperation::ThreadNew { .. }
                 | ProcessOperation::LockNew { .. }
+                | ProcessOperation::PoolNew { .. }
                 | ProcessOperation::LockRelease => Contract::new(true, PreservesLists),
                 ProcessOperation::GetPid => Contract::new(false, PreservesLists),
                 ProcessOperation::Executable

@@ -206,6 +206,8 @@ impl Type {
             | Self::Socket
             | Self::Thread
             | Self::ThreadLock
+            | Self::ThreadPool
+            | Self::Future(_)
             | Self::CodecWriterClass
             | Self::CodecWriter
             | Self::TextOutput
@@ -445,7 +447,10 @@ fn emit_program(
                 | Builtin::BuiltinsLen
                 | Builtin::BuiltinsSetLen => uses_builtins_last = true,
                 Builtin::SysStdoutSet | Builtin::SysStdoutDelete => changes_stdout = true,
-                Builtin::Process(ir::ProcessOperation::ThreadStart, _) => uses_threads = true,
+                Builtin::Process(
+                    ir::ProcessOperation::ThreadStart | ir::ProcessOperation::PoolSubmit { .. },
+                    _,
+                ) => uses_threads = true,
                 _ => {}
             }
         });
@@ -3941,6 +3946,8 @@ impl Emitter<'_, '_> {
                 | Type::Socket
                 | Type::Thread
                 | Type::ThreadLock
+                | Type::ThreadPool
+                | Type::Future(_)
                 | Type::CodecWriterClass
                 | Type::CodecWriter
                 | Type::TextOutput
@@ -10280,6 +10287,11 @@ declare ptr @imre_thread_current()
 declare i64 @imre_thread_get_ident()
 declare i64 @imre_thread_active_count()
 declare void @imre_threads_shutdown()
+declare ptr @imre_pool_new(i64, ptr)
+declare ptr @imre_pool_submit(ptr, ptr, ptr, i32)
+declare void @imre_pool_shutdown(ptr, i1)
+declare i64 @imre_future_result(ptr, double)
+declare i1 @imre_future_done(ptr)
 declare ptr @imre_lock_new(i1)
 declare i1 @imre_lock_acquire(ptr, i1, double)
 declare void @imre_lock_release(ptr)

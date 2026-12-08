@@ -67,8 +67,43 @@ pub(crate) fn allow_threads<R>(f: impl FnOnce() -> R) -> R {
     }
     release();
     let result = f();
+    // Re-taking the lock can wait on a futex, which sets errno; callers read
+    // errno after the closure's syscall, so keep the value it left.
+    let saved = errno();
     acquire();
+    set_errno(saved);
     result
+}
+
+#[cfg(target_vendor = "apple")]
+fn errno_location() -> *mut libc::c_int {
+    // SAFETY: returns this thread's errno slot.
+    unsafe { libc::__error() }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn errno_location() -> *mut libc::c_int {
+    // SAFETY: returns this thread's errno slot.
+    unsafe { libc::__errno_location() }
+}
+
+fn errno() -> libc::c_int {
+    // SAFETY: the slot belongs to the current thread.
+    unsafe { *errno_location() }
+}
+
+fn set_errno(value: libc::c_int) {
+    // SAFETY: the slot belongs to the current thread.
+    unsafe { *errno_location() = value };
+}
+
+/// A join or result timeout: infinity waits forever, a negative or NaN
+/// timeout does not wait.
+fn wait_limit(timeout: f64) -> Option<Duration> {
+    (timeout != f64::INFINITY).then(|| {
+        let seconds = if timeout > 0.0 { timeout.min(1e9) } else { 0.0 };
+        Duration::from_secs_f64(seconds)
+    })
 }
 
 fn activate() {
@@ -320,7 +355,8 @@ pub unsafe extern "C" fn imre_thread_start(handle: *const Object) {
 }
 
 /// # Safety
-/// `handle` is a rooted thread handle. A negative timeout waits forever.
+/// `handle` is a rooted thread handle. An infinite timeout waits forever; a
+/// negative one is a non-blocking check.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_thread_join(handle: *const Object, timeout: f64) {
     // SAFETY: the compiler roots the exact handle.
@@ -338,7 +374,7 @@ pub unsafe extern "C" fn imre_thread_join(handle: *const Object, timeout: f64) {
     if current {
         return Error::new(Kind::RuntimeError, "cannot join current thread").raise();
     }
-    let timeout = (timeout >= 0.0).then(|| Duration::from_secs_f64(timeout.min(1e9)));
+    let timeout = wait_limit(timeout);
     let shared = thread.shared.clone();
     allow_threads(|| shared.wait_done(timeout));
 }
@@ -454,6 +490,7 @@ pub extern "C" fn imre_threads_shutdown() {
     if !ACTIVE.load(Ordering::Acquire) {
         return;
     }
+    close_pools();
     loop {
         let next = LIVE
             .lock()
@@ -588,5 +625,395 @@ pub unsafe extern "C" fn imre_lock_locked(handle: *const Object) -> bool {
     match lock_of(handle) {
         LockRef::Plain(lock) => lock.locked(),
         LockRef::Reentrant(lock) => lock.count.get() > 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// concurrent.futures.ThreadPoolExecutor
+//
+// Workers are ordinary runtime threads: each holds the interpreter lock while
+// it runs a job and waits for the next job with the lock released. A job is a
+// call frame bound at submit() (the same thunk Thread uses) and the Future
+// that receives its outcome.
+
+/// What a finished call left: its owned result, or the exception it raised.
+enum Outcome {
+    Value(OwnedWord),
+    Raised(crate::ObjectOwner),
+}
+
+#[derive(Default)]
+struct FutureShared {
+    done: Mutex<bool>,
+    changed: Condvar,
+    /// Written once, under the interpreter lock, before `done` is set.
+    outcome: Mutex<Option<Locked<Outcome>>>,
+}
+
+impl FutureShared {
+    fn finish(&self, outcome: Outcome) {
+        *self
+            .outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Locked(outcome));
+        *self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.changed.notify_all();
+    }
+
+    fn is_done(&self) -> bool {
+        *self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn wait(&self, timeout: Option<Duration>) -> bool {
+        let deadline = timeout.map(|t| Instant::now() + t);
+        let mut done = self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !*done {
+            done = match deadline {
+                None => self
+                    .changed
+                    .wait(done)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return false;
+                    }
+                    self.changed
+                        .wait_timeout(done, left)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .0
+                }
+            };
+        }
+        true
+    }
+}
+
+pub(super) struct FutureHandle {
+    shared: Arc<FutureShared>,
+}
+
+struct Job {
+    call: Call,
+    future: Arc<FutureShared>,
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: std::collections::VecDeque<Locked<Job>>,
+    idle: usize,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct PoolShared {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+}
+
+impl PoolShared {
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn close(&self) {
+        self.queue().closed = true;
+        self.ready.notify_all();
+    }
+
+    /// The next job, or None once the pool is closed and drained. Called
+    /// without the interpreter lock; jobs are only moved, never touched.
+    fn next(&self) -> Option<Locked<Job>> {
+        let mut queue = self.queue();
+        loop {
+            if let Some(job) = queue.jobs.pop_front() {
+                return Some(job);
+            }
+            if queue.closed {
+                return None;
+            }
+            queue.idle += 1;
+            queue = self
+                .ready
+                .wait(queue)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            queue.idle -= 1;
+        }
+    }
+}
+
+pub(super) struct Pool {
+    shared: Arc<PoolShared>,
+    prefix: String,
+    max_workers: usize,
+    /// Each worker's completion, for shutdown(wait=True).
+    workers: RefCell<Vec<Arc<Shared>>>,
+    shut_down: Cell<bool>,
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        // Like CPython, an unreferenced executor lets its workers finish the
+        // queued jobs and exit; nothing waits for them here.
+        self.shared.close();
+    }
+}
+
+/// Executors still able to run jobs; interpreter shutdown closes them all.
+static POOLS: Mutex<Vec<std::sync::Weak<PoolShared>>> = Mutex::new(Vec::new());
+static POOL_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn pool_of(handle: &Object) -> &Pool {
+    // SAFETY: the compiler passes an exact, rooted executor handle.
+    unsafe {
+        handle.0.with(|storage| match storage {
+            Storage::ThreadPool(pool) => &*std::ptr::from_ref::<Pool>(pool),
+            _ => unreachable!("typed executor handle"),
+        })
+    }
+}
+
+fn future_of(handle: &Object) -> &FutureHandle {
+    // SAFETY: the compiler passes an exact, rooted future handle.
+    unsafe {
+        handle.0.with(|storage| match storage {
+            Storage::Future(future) => &*std::ptr::from_ref::<FutureHandle>(future),
+            _ => unreachable!("typed future handle"),
+        })
+    }
+}
+
+/// `ThreadPoolExecutor(max_workers, thread_name_prefix)`. A zero
+/// `max_workers` means CPython's default, min(32, cpu_count + 4).
+///
+/// # Safety
+/// `max_workers` is a rooted int; `prefix` is null or a rooted string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_pool_new(max_workers: Word, prefix: *const Str) -> *const Object {
+    // SAFETY: the compiler passes a rooted canonical integer.
+    let requested = unsafe { Int::borrow(max_workers) };
+    let requested = requested.as_small().unwrap_or(i64::MAX);
+    let max_workers = if requested == 0 {
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        32.min(cpus + 4)
+    } else if requested < 0 {
+        Error::new(Kind::ValueError, "max_workers must be greater than 0").raise();
+        return std::ptr::null();
+    } else {
+        usize::try_from(requested).unwrap_or(usize::MAX)
+    };
+    // SAFETY: a non-null prefix is a rooted string.
+    let given = (!prefix.is_null()).then(|| unsafe { &*prefix }.as_str());
+    // CPython numbers only executors that have no prefix.
+    let prefix = match given {
+        Some(text) if !text.is_empty() => text.to_owned(),
+        _ => format!(
+            "ThreadPoolExecutor-{}",
+            POOL_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ),
+    };
+    let shared = Arc::new(PoolShared::default());
+    POOLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(Arc::downgrade(&shared));
+    new_resource(Storage::ThreadPool(Box::new(Pool {
+        shared,
+        prefix,
+        max_workers,
+        workers: RefCell::new(Vec::new()),
+        shut_down: Cell::new(false),
+    })))
+}
+
+fn spawn_worker(pool: &Pool) -> Result<(), std::io::Error> {
+    let index = pool.workers.borrow().len();
+    let name = format!("{}_{index}", pool.prefix);
+    let status = Arc::new(Shared::default());
+    let queue = pool.shared.clone();
+    let worker_status = status.clone();
+    let handle = new_handle(Thread {
+        call: RefCell::new(None),
+        name: RefCell::new(StrOwner::new(Str::new(&name))),
+        daemon: Cell::new(false),
+        shared: status.clone(),
+    });
+    let payload = Locked(handle);
+    RUNNING.fetch_add(1, Ordering::AcqRel);
+    let spawned = std::thread::Builder::new().spawn(move || {
+        let payload = payload;
+        {
+            let mut status = worker_status.status();
+            status.started = true;
+            status.ident = thread_ident();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                status.native_id = super::locks::native_thread_id();
+            }
+        }
+        worker_status.changed.notify_all();
+        acquire();
+        HOLDER.with(|_| ());
+        let Locked(handle) = payload;
+        CURRENT.with(|current| *current.borrow_mut() = Some(handle));
+        while let Some(Locked(job)) = allow_threads(|| queue.next()) {
+            let Job { call, future } = job;
+            // SAFETY: the compiler paired this thunk with its exact argument record.
+            let word = unsafe { (call.callback)(call.frame.word as *const Word) };
+            let outcome = match take_pending() {
+                Some(error) => Outcome::Raised(error),
+                // SAFETY: a successful generated call transfers an exact owned result.
+                None => Outcome::Value(unsafe { OwnedWord::from_owned(word, call.kind) }),
+            };
+            drop(call);
+            future.finish(outcome);
+            drop(future);
+        }
+        CURRENT.with(|current| current.borrow_mut().take());
+        RUNNING.fetch_sub(1, Ordering::AcqRel);
+        worker_status.finish();
+    });
+    match spawned {
+        Ok(_) => {
+            // Interpreter shutdown closes the pool, then joins its workers.
+            LIVE.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(status.clone());
+            pool.workers.borrow_mut().push(status);
+            Ok(())
+        }
+        Err(error) => {
+            RUNNING.fetch_sub(1, Ordering::AcqRel);
+            Err(error)
+        }
+    }
+}
+
+/// `executor.submit(fn, *args)`: `frame` binds the call; returns a Future.
+///
+/// # Safety
+/// `handle` is a rooted executor and `frame` a rooted record that `callback`
+/// accepts, returning one owned word of representation `kind`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_pool_submit(
+    handle: *const Object,
+    callback: Callback,
+    frame: *const Word,
+    kind: u32,
+) -> *const Object {
+    // SAFETY: the compiler roots the exact handle.
+    let pool = pool_of(unsafe { object(handle) });
+    if pool.shut_down.get() {
+        Error::new(
+            Kind::RuntimeError,
+            "cannot schedule new futures after shutdown",
+        )
+        .raise();
+        return std::ptr::null();
+    }
+    activate();
+    // SAFETY: the caller roots the frame; the job keeps its own reference.
+    unsafe { super::records::imre_record_retain(frame) };
+    // SAFETY: kind 6 owns the fixed record retained directly above.
+    let frame = unsafe { OwnedWord::from_owned(frame as Word, WordKind::new(6)) };
+    let future = Arc::new(FutureShared::default());
+    let job = Job {
+        call: Call {
+            callback,
+            frame,
+            kind: WordKind::new(kind),
+        },
+        future: future.clone(),
+    };
+    let spawn = {
+        let mut queue = pool.shared.queue();
+        queue.jobs.push_back(Locked(job));
+        // An idle worker takes the job; otherwise grow the pool to its limit.
+        queue.idle < queue.jobs.len() && pool.workers.borrow().len() < pool.max_workers
+    };
+    pool.shared.ready.notify_one();
+    if spawn && let Err(error) = spawn_worker(pool) {
+        if pool.workers.borrow().is_empty() {
+            Error::new(
+                Kind::RuntimeError,
+                &format!("can't start new thread: {error}"),
+            )
+            .raise();
+            return std::ptr::null();
+        }
+    }
+    new_resource(Storage::Future(Box::new(FutureHandle { shared: future })))
+}
+
+/// `executor.shutdown(wait)`: no new jobs; queued jobs still run. With
+/// `wait`, returns once every worker has exited.
+///
+/// # Safety
+/// `handle` is a rooted executor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_pool_shutdown(handle: *const Object, wait: bool) {
+    // SAFETY: the compiler roots the exact handle.
+    let pool = pool_of(unsafe { object(handle) });
+    pool.shut_down.set(true);
+    pool.shared.close();
+    if wait {
+        let workers = pool.workers.borrow().clone();
+        allow_threads(|| {
+            for worker in &workers {
+                worker.wait_done(None);
+            }
+        });
+    }
+}
+
+/// `future.result(timeout)`: the call's result (a new reference), or its
+/// exception raised again. An infinite timeout waits forever.
+///
+/// # Safety
+/// `handle` is a rooted future.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_future_result(handle: *const Object, timeout: f64) -> Word {
+    // SAFETY: the compiler roots the exact handle.
+    let future = future_of(unsafe { object(handle) });
+    let shared = future.shared.clone();
+    if !shared.is_done() && !allow_threads(|| shared.wait(wait_limit(timeout))) {
+        Error::new(Kind::TimeoutError, "").raise();
+        return 0;
+    }
+    let outcome = shared
+        .outcome
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match outcome.as_ref().map(|Locked(outcome)| outcome) {
+        Some(Outcome::Value(value)) => value.clone().into_word(),
+        Some(Outcome::Raised(error)) => {
+            let error = crate::ObjectOwner::as_ptr(error);
+            drop(outcome);
+            // SAFETY: the future keeps the exception alive; raising acquires a reference.
+            unsafe { super::exceptions::imre_exception_raise(error) };
+            0
+        }
+        None => unreachable!("a done future has an outcome"),
+    }
+}
+
+/// # Safety
+/// `handle` is a rooted future.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_future_done(handle: *const Object) -> bool {
+    // SAFETY: the compiler roots the exact handle.
+    future_of(unsafe { object(handle) }).shared.is_done()
+}
+
+/// Close every executor so its workers exit after their queued jobs; the
+/// shutdown path then joins them with the other non-daemon threads.
+fn close_pools() {
+    let pools = std::mem::take(
+        &mut *POOLS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    for pool in pools.iter().filter_map(std::sync::Weak::upgrade) {
+        pool.close();
     }
 }

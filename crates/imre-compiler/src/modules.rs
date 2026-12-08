@@ -689,6 +689,9 @@ pub(crate) enum IntrinsicModule {
     WeakRef,
     Threading,
     Thread,
+    /// concurrent.futures: ThreadPoolExecutor runs natively; the rest of the
+    /// package has no native implementation.
+    ConcurrentFutures,
     Codecs,
     CodecsNative,
     Socket,
@@ -954,6 +957,7 @@ pub(crate) enum Intrinsic {
     SocketGetAddrInfo,
     SocketCreateConnection,
     ThreadClass,
+    ThreadPoolClass,
     ThreadLockClass {
         reentrant: bool,
     },
@@ -1208,7 +1212,7 @@ impl IntrinsicModule {
             "abc" => Some(Self::Abc),
             "asyncio" => Some(Self::Asyncio),
             "concurrent" => Some(Self::RuntimeSource("concurrent")),
-            "concurrent.futures" => Some(Self::RuntimeSource("concurrent.futures")),
+            "concurrent.futures" => Some(Self::ConcurrentFutures),
             "contextvars" => Some(Self::ContextVars),
             "_contextvars" => Some(Self::ContextVarsNative),
             "inspect" => Some(Self::Inspect),
@@ -2059,6 +2063,7 @@ impl IntrinsicModule {
             }
             (Self::Thread | Self::Threading, "get_ident") => Intrinsic::ThreadGetIdent,
             (Self::Threading, "Thread") => Intrinsic::ThreadClass,
+            (Self::ConcurrentFutures, "ThreadPoolExecutor") => Intrinsic::ThreadPoolClass,
             (Self::Threading, "current_thread" | "currentThread") => Intrinsic::ThreadCurrent,
             (Self::Threading, "active_count" | "activeCount") | (Self::Thread, "_count") => {
                 Intrinsic::ThreadActiveCount

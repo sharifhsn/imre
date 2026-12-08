@@ -273,6 +273,68 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 })
             }
+            ProcessOperation::PoolNew { prefixed } => {
+                let prefix = if prefixed {
+                    args[1].value.operand.clone()
+                } else {
+                    "null".to_owned()
+                };
+                let operand = self.checked_instruction(format!(
+                    "call ptr @imre_pool_new(i64 {}, ptr {prefix})",
+                    args[0].value.operand
+                ));
+                self.owned(Value {
+                    ty: returns,
+                    operand,
+                    small_integer: false,
+                })
+            }
+            ProcessOperation::PoolSubmit { signature, result } => {
+                let Type::Callable(id) = signature else {
+                    unreachable!()
+                };
+                self.async_invoke_frames
+                    .insert(id, (self.output.record_type(args[0].value.ty), result));
+                let kind = representation_kind(result, &self.module.types);
+                let thunk = self
+                    .output
+                    .used(self.output.entry, format!("async_invoke_{id}"));
+                let operand = self.checked_instruction(format!(
+                    "call ptr @imre_pool_submit(ptr {}, ptr @{thunk}, ptr {}, i32 {kind})",
+                    args[1].value.operand, args[0].value.operand
+                ));
+                self.owned(Value {
+                    ty: returns,
+                    operand,
+                    small_integer: false,
+                })
+            }
+            ProcessOperation::PoolShutdown { wait } => {
+                self.checked_line(format!(
+                    "call void @imre_pool_shutdown(ptr {}, i1 {})",
+                    args[0].value.operand,
+                    u8::from(wait)
+                ));
+                none()
+            }
+            ProcessOperation::FutureResult => {
+                let word = self.checked_instruction(format!(
+                    "call i64 @imre_future_result(ptr {}, double {})",
+                    args[0].value.operand, args[1].value.operand
+                ));
+                self.unpack_word(word, returns)
+            }
+            ProcessOperation::FutureDone => {
+                let operand = self.instruction(format!(
+                    "call i1 @imre_future_done(ptr {})",
+                    args[0].value.operand
+                ));
+                Value {
+                    ty: Type::Bool,
+                    operand,
+                    small_integer: false,
+                }
+            }
             ProcessOperation::ThreadStart
             | ProcessOperation::ThreadJoin
             | ProcessOperation::LockRelease => {

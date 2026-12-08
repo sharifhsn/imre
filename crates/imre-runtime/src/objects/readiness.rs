@@ -76,7 +76,9 @@ impl Poll {
         let count = wait(timeout, check_signals, |remaining| {
             let ms = remaining.map_or(-1, |d| d.as_nanos().div_ceil(1_000_000) as i32);
             // SAFETY: nfds is the length of this owned, initialized snapshot.
-            let count = unsafe { libc::poll(fds.as_mut_ptr(), nfds, ms) };
+            let count = super::threads::allow_threads(|| unsafe {
+                libc::poll(fds.as_mut_ptr(), nfds, ms)
+            });
             syscall_result(count)
         });
         handle.borrow_mut().running = false;
@@ -393,16 +395,13 @@ impl SelectFds {
                 tv_usec: (us % 1_000_000) as _,
             }
         });
+        // The interpreter lock is released around the wait: nothing here is a Python object.
+        let timeout = tv.as_mut().map_or(ptr::null_mut(), ptr::from_mut);
+        let max = self.max;
         // SAFETY: all sets and the optional timeval belong to this invocation.
-        let count = unsafe {
-            libc::select(
-                self.max + 1,
-                r,
-                w,
-                x,
-                tv.as_mut().map_or(ptr::null_mut(), ptr::from_mut) as _,
-            )
-        };
+        let count = super::threads::allow_threads(|| unsafe {
+            libc::select(max + 1, r, w, x, timeout as _)
+        });
         Ok((syscall_result(count)? != 0).then_some(self))
     }
 

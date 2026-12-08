@@ -177,6 +177,10 @@ pub(crate) enum Type {
     Thread,
     /// threading.Lock or threading.RLock.
     ThreadLock,
+    /// concurrent.futures.ThreadPoolExecutor.
+    ThreadPool,
+    /// A concurrent.futures.Future whose result type is its Awaitable shape.
+    Future(usize),
     CodecWriterClass,
     CodecWriter,
     TextOutput,
@@ -480,6 +484,8 @@ impl std::fmt::Display for Type {
             Self::Socket => "socket.socket",
             Self::Thread => "threading.Thread",
             Self::ThreadLock => "threading.Lock",
+            Self::ThreadPool => "concurrent.futures.ThreadPoolExecutor",
+            Self::Future(_) => "concurrent.futures.Future",
             Self::CodecWriterClass => "type[codecs.StreamWriter]",
             Self::CodecWriter => "codecs.StreamWriter",
             Self::TextOutput => "writable text stream",
@@ -3013,6 +3019,7 @@ impl Builtin {
                 ProcessOperation::Coroutine { .. }
                     | ProcessOperation::IndirectCoroutine { .. }
                     | ProcessOperation::ThreadNew { .. }
+                    | ProcessOperation::PoolSubmit { .. }
                     | ProcessOperation::ContextNew { .. },
                 _
             )
@@ -3730,6 +3737,25 @@ pub(crate) enum ProcessOperation {
     LockAcquire,
     LockRelease,
     LockLocked,
+    /// concurrent.futures.ThreadPoolExecutor(max_workers, thread_name_prefix):
+    /// operands are max_workers (an int, 0 for the default) and, when
+    /// `prefixed`, the prefix string.
+    PoolNew {
+        prefixed: bool,
+    },
+    /// executor.submit(fn, *args): a frame of (fn, args...) like ThreadNew,
+    /// then the executor. Returns a Future of `result`.
+    PoolSubmit {
+        signature: Type,
+        result: Type,
+    },
+    /// executor.shutdown(wait=...); a `with` exit waits.
+    PoolShutdown {
+        wait: bool,
+    },
+    /// future.result(timeout): the result, or the call's exception re-raised.
+    FutureResult,
+    FutureDone,
     Await,
     RunLoop,
     NewLoop,

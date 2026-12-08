@@ -151,6 +151,8 @@ pub(super) fn repr_supported(ty: Type, types: &Types) -> bool {
         | Type::Socket
         | Type::Thread
         | Type::ThreadLock
+        | Type::ThreadPool
+        | Type::Future(_)
         | Type::CodecWriterClass
         | Type::CodecWriter
         | Type::TextOutput
@@ -300,6 +302,8 @@ fn contains_opaque(ty: Type, types: &Types) -> bool {
             | Type::Socket
             | Type::Thread
             | Type::ThreadLock
+            | Type::ThreadPool
+            | Type::Future(_)
             | Type::CodecWriterClass
             | Type::CodecWriter
             | Type::TextOutput

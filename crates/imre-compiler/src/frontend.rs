@@ -3793,6 +3793,7 @@ fn annotation_with_aliases(
         Some(Binding::Intrinsic(Intrinsic::JsonEncoderClass)) => return Ok(Type::JsonEncoder),
         Some(Binding::Intrinsic(Intrinsic::Socket)) => return Ok(Type::Socket),
         Some(Binding::Intrinsic(Intrinsic::ThreadClass)) => return Ok(Type::Thread),
+        Some(Binding::Intrinsic(Intrinsic::ThreadPoolClass)) => return Ok(Type::ThreadPool),
         Some(Binding::Intrinsic(Intrinsic::ThreadLockClass { .. })) => return Ok(Type::ThreadLock),
         Some(Binding::Intrinsic(Intrinsic::ZipFile)) => return Ok(Type::ZipFile),
         Some(Binding::Intrinsic(Intrinsic::ZipInfo)) => return Ok(Type::ZipInfo),
@@ -8760,6 +8761,7 @@ impl<'a> Checker<'a> {
         let token = matches!(manager.ty, Type::ContextToken(_));
         let socket = manager.ty == Type::Socket;
         let lock = manager.ty == Type::ThreadLock;
+        let pool = manager.ty == Type::ThreadPool;
         let server = match manager.ty {
             Type::Class(class) if self.is_tcpserver(class) => Some(class),
             _ => None,
@@ -8786,6 +8788,7 @@ impl<'a> Checker<'a> {
             && !token
             && !socket
             && !lock
+            && !pool
             && server.is_none()
             && !popen
             && context_methods.is_none()
@@ -8883,6 +8886,8 @@ impl<'a> Checker<'a> {
             Builtin::Socket(ir::SocketOp::Close)
         } else if lock {
             Builtin::process(ir::ProcessOperation::LockRelease)
+        } else if pool {
+            Builtin::process(ir::ProcessOperation::PoolShutdown { wait: true })
         } else if archive {
             Builtin::ZipClose
         } else {
@@ -12139,6 +12144,8 @@ impl<'a> Checker<'a> {
                         | Type::Socket
                         | Type::Thread
                         | Type::ThreadLock
+                        | Type::ThreadPool
+                        | Type::Future(_)
                         | Type::ProcessSelectorClass
                         | Type::Hash
                         | Type::JsonDecoder
@@ -14260,6 +14267,7 @@ impl<'a> Checker<'a> {
             }
             Some(Binding::Intrinsic(Intrinsic::Socket)) => return self.socket_constructor(call),
             Some(Binding::Intrinsic(Intrinsic::ThreadClass)) => return self.thread_constructor(call),
+            Some(Binding::Intrinsic(Intrinsic::ThreadPoolClass)) => return self.pool_constructor(call),
             Some(Binding::Intrinsic(Intrinsic::ThreadLockClass { reentrant })) => {
                 return self.lock_constructor(call, reentrant);
             }
@@ -15653,6 +15661,9 @@ impl<'a> Checker<'a> {
             }
             if matches!(receiver.ty, Type::Thread | Type::ThreadLock) {
                 return self.thread_method(receiver, attribute, call);
+            }
+            if matches!(receiver.ty, Type::ThreadPool | Type::Future(_)) {
+                return self.pool_method(receiver, attribute, call);
             }
             if receiver.ty == Type::CodecWriter {
                 return self.codec_writer_method(receiver, attribute, call);

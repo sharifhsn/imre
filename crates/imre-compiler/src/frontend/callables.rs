@@ -195,7 +195,8 @@ pub(super) fn invoked_signature(value: &Expr) -> Option<Type> {
         ExprKind::Builtin(
             Builtin::Process(
                 ir::ProcessOperation::IndirectCoroutine { signature, .. }
-                | ir::ProcessOperation::ThreadNew { signature, .. },
+                | ir::ProcessOperation::ThreadNew { signature, .. }
+                | ir::ProcessOperation::PoolSubmit { signature, .. },
                 _,
             ),
             _,

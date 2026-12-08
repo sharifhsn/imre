@@ -233,6 +233,8 @@ enum Storage {
     Thread(Box<threads::Thread>),
     ThreadLock(std::sync::Arc<locks::PrimitiveLock>),
     ThreadRLock(Box<threads::ReentrantLock>),
+    ThreadPool(Box<threads::Pool>),
+    Future(Box<threads::FutureHandle>),
     StrDescriptor(u32),
     Sequence(Words),
     JoinBuffer(allocator_api2::boxed::Box<join_buffer::JoinBuffer>),

@@ -971,8 +971,13 @@ pub extern "C" fn imre_typed_interrupt() -> bool {
 /// Suspend the current native thread, rounding a positive timeout up to nanoseconds.
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_time_sleep(seconds: f64) {
-    let result = super::time::sleep_float_ns(seconds)
-        .and_then(|nanos| super::threads::allow_threads(|| super::time::sleep_ns(nanos, check_interrupt)));
+    // Only the sleep itself runs without the interpreter lock: signal
+    // dispatch between attempts may run Python handlers.
+    let result = super::time::sleep_float_ns(seconds).and_then(|nanos| {
+        super::time::sleep_with(nanos, check_interrupt, |when| {
+            Ok(super::threads::allow_threads(|| super::time::sleep_once(when)))
+        })
+    });
     if let Err(error) = result {
         error.raise();
     }

@@ -12,6 +12,9 @@ description = "Wasmtime 48 embedder for Imre WASI programs: wasi-threads and the
 wasmtime = { version = "48", features = ["stack-switching", "call-hook"] }
 wasmtime-wasi = "48"
 wiggle = "48"
+wasmtime-wasi-io = "48"
+tokio = { version = "1", features = ["process", "net", "rt"] }
+libc = "0.2"
 
 [profile.release]
 debug = "line-tables-only"

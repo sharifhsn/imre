@@ -5,8 +5,8 @@
 package imre:host@0.1.0;
 
 interface process {
-  use wasi:io/streams@0.2.6.{input-stream, output-stream};
-  use wasi:io/poll@0.2.6.{pollable};
+  use wasi:io/streams@0.2.12.{input-stream, output-stream};
+  use wasi:io/poll@0.2.12.{pollable};
 
   /// Where a child's standard stream goes.
   enum stdio {
@@ -75,5 +75,15 @@ interface process {
 }
 
 world host {
+  import process;
+}
+
+/// The stub (wasm/host/stub) exports the interface for `wac plug`.
+world stub {
+  export process;
+}
+
+/// The end-to-end test guest (wasm/host/e2e) imports the interface.
+world e2e {
   import process;
 }

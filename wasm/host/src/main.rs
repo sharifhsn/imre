@@ -14,9 +14,19 @@
 //! returns to WebAssembly. `poll_oneoff` with only relative clock timeouts
 //! (what nanosleep, and so `time.sleep`, issues) sleeps without the lock, so
 //! a sleeping thread does not hold up the others. Other blocking calls (a
-//! read from stdin) still hold the lock while they wait.
+//! read from stdin, a poll_oneoff that waits on a descriptor) still hold the
+//! lock while they wait, so every other thread's WASI calls stall until they
+//! return. wasm32-wasip1 has no sockets, so in practice that is stdin and
+//! pipes; a thread waiting on stdin forever blocks the others' I/O.
 //!
-//! usage: imre-host [--dir HOST[::GUEST]]... [--env NAME=VALUE]... MODULE [ARGS...]
+//! WASI 0.2 components (wasm32-wasip2) run through `component.rs`, which
+//! adds the `imre:host/process` interface (child processes) when started
+//! with `--allow-process`.
+//!
+//! usage: imre-host [--dir HOST[::GUEST]]... [--env NAME=VALUE]... [--network]
+//!                  [--allow-process] MODULE [ARGS...]
+
+mod component;
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -92,7 +102,7 @@ impl Host {
     }
 }
 
-const USAGE: &str = "usage: imre-host [--dir HOST[::GUEST]]... [--env NAME=VALUE]... MODULE [ARGS...]";
+const USAGE: &str = "usage: imre-host [--dir HOST[::GUEST]]... [--env NAME=VALUE]... [--network] [--allow-process] MODULE [ARGS...]";
 
 fn main() -> ExitCode {
     match run() {
@@ -107,6 +117,8 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode> {
     let mut dirs = Vec::new();
     let mut envs = Vec::new();
+    let mut network = false;
+    let mut allow_process = false;
     let mut args = std::env::args().skip(1);
     let module_path = loop {
         let arg = args.next().context(USAGE)?;
@@ -117,6 +129,8 @@ fn run() -> Result<ExitCode> {
                 let (name, value) = pair.split_once('=').context("--env needs NAME=VALUE")?;
                 envs.push((name.to_owned(), value.to_owned()));
             }
+            "--network" => network = true,
+            "--allow-process" => allow_process = true,
             _ if arg.starts_with("--") => bail!("unknown option {arg}\n{USAGE}"),
             _ => break arg,
         }
@@ -134,12 +148,29 @@ fn run() -> Result<ExitCode> {
         .wasm_exceptions(true)
         .wasm_gc(true)
         .wasm_multi_memory(true);
+    config.wasm_component_model(true);
     let engine = Engine::new(&config)?;
-    let module = Module::from_file(&engine, &module_path)
-        .with_context(|| format!("loading {module_path}"))?;
+    let bytes = std::fs::read(&module_path).with_context(|| format!("reading {module_path}"))?;
+    let args: Vec<String> = args.collect();
+    // A component's preamble has layer 1 where a core module has 0.
+    if bytes.get(6..8) == Some(&[1, 0]) {
+        return component::run(
+            &engine,
+            &bytes,
+            component::Options {
+                module_path: &module_path,
+                args: &args,
+                envs: &envs,
+                dirs: &dirs,
+                allow_process,
+                network,
+            },
+        );
+    }
+    let module = Module::new(&engine, &bytes).with_context(|| format!("loading {module_path}"))?;
 
     let mut wasi = WasiCtxBuilder::new();
-    wasi.inherit_stdio().arg(&module_path).args(&args.collect::<Vec<_>>()).envs(&envs);
+    wasi.inherit_stdio().arg(&module_path).args(&args).envs(&envs);
     for dir in &dirs {
         let (host, guest) = dir.split_once("::").unwrap_or((dir, dir));
         wasi.preopened_dir(host, guest, FsPerms::ReadWrite)
@@ -220,10 +251,12 @@ fn spawn(process: Arc<Process>, start_arg: i32) -> i32 {
     if process.memory.is_none() {
         return -1;
     }
-    let tid = NEXT_TID.fetch_add(1, Ordering::Relaxed);
-    if tid > MAX_TID {
+    // Thread ids are not reused; stop at the wasi-threads limit rather than wrap.
+    let Ok(tid) = NEXT_TID.try_update(Ordering::Relaxed, Ordering::Relaxed, |tid| {
+        (tid <= MAX_TID).then_some(tid + 1)
+    }) else {
         return -1;
-    }
+    };
     let builder = std::thread::Builder::new().name(format!("wasi-thread-{tid}"));
     let spawned = builder.spawn(move || {
         let outcome = (|| -> Result<()> {
@@ -311,7 +344,8 @@ fn relative_clock_poll(guest: &mut GuestMemory<'_>, input: u32, output: u32, cou
         word[..size as usize].copy_from_slice(&bytes);
         Some(u64::from_le_bytes(word))
     };
-    let mut timeouts = Vec::with_capacity(count as usize);
+    // The guest picks `count`; grow the list as subscriptions are read.
+    let mut timeouts = Vec::new();
     for i in 0..count {
         let at = input.checked_add(i.checked_mul(SUBSCRIPTION)?)?;
         let (tag, clock_id, flags) = (read(guest, at + 8, 1)?, read(guest, at + 16, 4)?, read(guest, at + 40, 2)?);

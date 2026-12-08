@@ -879,6 +879,8 @@ enum Location {
     /// An intrinsic or shipped standard-library module, or a native archive.
     Provided { stdlib: bool },
     Source(PathBuf, bool),
+    /// A standard-library source compiled into Imre, scanned like a dependency.
+    Bundled(&'static str, bool),
     Namespace,
     Missing,
     Unknown,
@@ -1334,7 +1336,7 @@ impl Loader<'_> {
                 None => return unknown,
             }
         }
-        let (source, is_package) = match self.locate(name) {
+        let (source, is_package, stdlib) = match self.locate(name) {
             Location::Loaded(id) => return self.loaded_facts(id),
             Location::Provided { stdlib } => {
                 return ModuleFacts {
@@ -1362,8 +1364,10 @@ impl Loader<'_> {
                 let Some(source) = self.read_scanned(&path) else {
                     return unknown;
                 };
-                (source, is_package)
+                (source, is_package, false)
             }
+            // The names a standard-library module binds come from its stub.
+            Location::Bundled(source, is_package) => (source.to_owned(), is_package, true),
         };
         let Ok(parsed) = ruff_python_parser::parse_module(&source) else {
             return unknown;
@@ -1390,6 +1394,7 @@ impl Loader<'_> {
         }
         let mut facts = ModuleFacts {
             imports: Some(true),
+            stdlib,
             ..ModuleFacts::default()
         };
         for statement in flat {
@@ -1513,6 +1518,19 @@ impl Loader<'_> {
         Some(source.to_string())
     }
 
+    /// A shipped standard-library module. A bundled source is scanned, since its own
+    /// imports decide whether it loads in this build; the loader's named sources and
+    /// shipped interfaces load.
+    fn shipped(&self, name: &str) -> Location {
+        if LOADER_SOURCES.contains(&name) || shipped_interface(name).is_some() {
+            return Location::Provided { stdlib: true };
+        }
+        match bundled_runtime_source(name) {
+            Some((filename, source)) => Location::Bundled(source, filename.ends_with("/__init__.py")),
+            None => Location::Provided { stdlib: true },
+        }
+    }
+
     /// Find a module in the order `load_source` and `load_new_module` search.
     fn locate(&mut self, name: &str) -> Location {
         if let Some(&id) = self.by_name.get(name) {
@@ -1544,7 +1562,7 @@ impl Loader<'_> {
             || shipped_interface(name).is_some()
             || bundled_runtime_source(name).is_some();
         if shipped && !matches!(name, "ssl" | "cmd") {
-            return Location::Provided { stdlib: true };
+            return self.shipped(name);
         }
         // A regular package owns its subtree; a namespace searches its portions.
         let roots: Vec<usize> = match name.rsplit_once('.') {
@@ -1575,7 +1593,7 @@ impl Loader<'_> {
                     // CPython's standard library declares every submodule it has. Any
                     // other child of a shipped standard module is absent, unless a
                     // project file could shadow it.
-                    Location::Provided { stdlib: true } if !shipped => {
+                    Location::Provided { stdlib: true } | Location::Bundled(..) if !shipped => {
                         if super::vendored_stdlib_declaration(name).is_some() {
                             return Location::Unknown;
                         }
@@ -1625,7 +1643,7 @@ impl Loader<'_> {
         if namespace {
             Location::Namespace
         } else if shipped {
-            Location::Provided { stdlib: true }
+            self.shipped(name)
         } else {
             Location::Missing
         }

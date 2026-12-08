@@ -7,7 +7,7 @@
 //! The pinned ty exposes only direct bases, so the lookup order is the C3
 //! linearization of those. Member names come from ty's semantic index.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ruff_db::files::File;
 use ruff_python_ast as ast;
@@ -15,12 +15,14 @@ use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::scope::NodeWithScopeRef;
 use ty_python_core::{attribute_scopes, semantic_index};
-use ty_python_semantic::types::ide_support::type_hierarchy_supertypes;
+use ty_python_semantic::types::ide_support::{
+    static_member_type_for_attribute, type_hierarchy_supertypes,
+};
 use ty_python_semantic::{HasType, SemanticModel};
 
 use crate::analysis::Session;
-use crate::classes::Classes;
-use crate::modules::SourceGraph;
+use crate::classes::{Classes, MethodKind};
+use crate::modules::{DefinitionId, SourceGraph};
 
 /// A class statement, identified by where its name is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +70,10 @@ pub(crate) struct ClassFacts {
     pub(crate) ancestors: Option<Vec<ClassKey>>,
     /// The winning definition of every name along the lookup order.
     pub(crate) members: BTreeMap<String, Member>,
+    /// ty's type of each attribute an instance method stores, as displayed.
+    pub(crate) types: BTreeMap<String, String>,
+    /// Instance attributes in declaration order, base classes first.
+    pub(crate) field_order: Vec<String>,
     pub(crate) kinds: Kinds,
 }
 
@@ -92,6 +98,7 @@ struct Local {
     bases: Option<Vec<ClassKey>>,
     names: Vec<(String, Option<MemberKind>, bool)>,
     abstract_names: HashSet<String>,
+    types: Vec<(String, String)>,
     kinds: Kinds,
 }
 
@@ -210,24 +217,26 @@ impl<'a> Reader<'a> {
 
         let index = semantic_index(db, model.program_file());
         let scope = index.node_scope(NodeWithScopeRef::Class(class));
+        let mut functions = BTreeMap::new();
+        let mut class_variables = HashSet::new();
+        self.declarations(model, &class.body, &mut functions, &mut class_variables);
         // ty lists every `self.x` a method mentions, and its public surface does not
         // say which are written, so that one bit comes from the syntax.
-        let mut stored = Stored::default();
-        stored.visit_body(&class.body);
+        let owner = class.name.as_str();
+        let mut stored = HashMap::new();
+        instance_stores(owner, &class.body, &functions, &mut stored);
         let mut written = BTreeSet::new();
         for method in attribute_scopes(db, scope.to_scope_id(db, model.program_file())) {
             for member in index.place_table(method).members() {
-                if let Some(name) = member.as_instance_attribute()
-                    && stored.0.contains(name)
-                {
-                    written.insert(name.to_owned());
+                if let Some(name) = member.as_instance_attribute() {
+                    let name = mangled(name, owner);
+                    if stored.contains_key(&name) {
+                        written.insert(name);
+                    }
                 }
             }
         }
 
-        let mut functions = BTreeMap::new();
-        let mut class_variables = HashSet::new();
-        self.declarations(model, &class.body, &mut functions, &mut class_variables);
         let mut names = Vec::new();
         let mut abstract_names = HashSet::new();
         let mut seen = HashSet::new();
@@ -235,15 +244,16 @@ impl<'a> Reader<'a> {
             if !symbol.is_bound() && !symbol.is_declared() {
                 continue;
             }
-            let name = symbol.name().to_string();
+            let spelled = symbol.name().to_string();
+            let name = mangled(&spelled, owner);
             seen.insert(name.clone());
-            let (kind, instance) = if let Some((kind, abstract_method)) = functions.get(&name) {
+            let (kind, instance) = if let Some((kind, abstract_method)) = functions.get(&spelled) {
                 if *abstract_method {
                     abstract_names.insert(name.clone());
                 }
                 (*kind, false)
             } else {
-                let field = !class_variables.contains(&name)
+                let field = !class_variables.contains(&spelled)
                     && symbol.is_declared()
                     && (!symbol.is_bound() || kinds.dataclass);
                 if field {
@@ -259,8 +269,16 @@ impl<'a> Reader<'a> {
                 names.push((name, Some(MemberKind::InstanceAttribute), true));
             }
         }
+        let types = stored
+            .into_iter()
+            .filter_map(|(name, attribute)| {
+                let ty = static_member_type_for_attribute(model, attribute)?;
+                Some((name, ty.display(db, &env).to_string()))
+            })
+            .collect();
         Local {
             bases,
+            types,
             names,
             abstract_names,
             kinds,
@@ -370,6 +388,22 @@ impl<'a> Reader<'a> {
         let mut kinds = own.kinds;
         let mut members = BTreeMap::<String, Member>::new();
         let mut resolved = HashSet::new();
+        let mut types = BTreeMap::new();
+        let mut declared = Vec::<Vec<String>>::new();
+        // A property anywhere in the lookup order receives `self.x = ...`, so
+        // such a store creates no instance attribute.
+        let mut properties = HashSet::new();
+        for class in order.as_deref().unwrap_or(std::slice::from_ref(key)) {
+            if !class.stub {
+                properties.extend(
+                    self.local(class)?
+                        .names
+                        .into_iter()
+                        .filter(|(_, kind, _)| *kind == Some(MemberKind::Property))
+                        .map(|(name, ..)| name),
+                );
+            }
+        }
         for class in order.as_deref().unwrap_or(std::slice::from_ref(key)) {
             if class.stub {
                 kinds.enumeration |= class.name == "Enum";
@@ -379,7 +413,21 @@ impl<'a> Reader<'a> {
             kinds.named_tuple |= local.kinds.named_tuple;
             kinds.typed_dict |= local.kinds.typed_dict;
             kinds.dataclass |= local.kinds.dataclass;
+            for (name, ty) in local.types {
+                types.entry(name).or_insert(ty);
+            }
+            declared.push(
+                local
+                    .names
+                    .iter()
+                    .filter(|(_, _, instance)| *instance)
+                    .map(|(name, ..)| name.clone())
+                    .collect(),
+            );
             for (name, kind, instance) in local.names {
+                if kind == Some(MemberKind::InstanceAttribute) && properties.contains(&name) {
+                    continue;
+                }
                 if resolved.insert(name.clone()) && local.abstract_names.contains(&name) {
                     kinds.abstract_class = true;
                 }
@@ -393,7 +441,16 @@ impl<'a> Reader<'a> {
                     });
             }
         }
+        // Fields in the order a dataclass declares them: base classes first.
+        let mut field_order = Vec::new();
+        for name in declared.into_iter().rev().flatten() {
+            if !field_order.contains(&name) {
+                field_order.push(name);
+            }
+        }
         Some(ClassFacts {
+            types,
+            field_order,
             ancestors: order.map(|order| order.into_iter().skip(1).collect()),
             members,
             kinds,
@@ -401,16 +458,78 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Attribute names that some statement assigns or declares.
-#[derive(Default)]
-struct Stored(HashSet<String>);
+/// The attribute name Python stores for `name` written inside class `owner`.
+fn mangled(name: &str, owner: &str) -> String {
+    let owner = owner.trim_start_matches('_');
+    if name.starts_with("__") && !name.ends_with("__") && !owner.is_empty() {
+        format!("_{owner}{name}")
+    } else {
+        name.to_owned()
+    }
+}
 
-impl<'n> Visitor<'n> for Stored {
+/// Attributes that the class's instance methods assign or declare on their
+/// receiver. Writes through an alias or `setattr` are not seen.
+fn instance_stores<'n>(
+    owner: &str,
+    body: &'n [ast::Stmt],
+    functions: &BTreeMap<String, (Option<MemberKind>, bool)>,
+    found: &mut HashMap<String, &'n ast::ExprAttribute>,
+) {
+    for statement in body {
+        match statement {
+            ast::Stmt::FunctionDef(function) => {
+                let name = function.name.as_str();
+                let on_class = matches!(
+                    name,
+                    "__new__" | "__init_subclass__" | "__class_getitem__"
+                ) || matches!(
+                    functions.get(name),
+                    Some((Some(MemberKind::ClassMethod | MemberKind::StaticMethod), _))
+                );
+                let parameters = &function.parameters;
+                if !on_class
+                    && let Some(receiver) =
+                        parameters.posonlyargs.first().or(parameters.args.first())
+                {
+                    Stored {
+                        owner,
+                        receiver: receiver.name().as_str(),
+                        found,
+                    }
+                    .visit_body(&function.body);
+                }
+            }
+            ast::Stmt::If(branch) => {
+                instance_stores(owner, &branch.body, functions, found);
+                for clause in &branch.elif_else_clauses {
+                    instance_stores(owner, &clause.body, functions, found);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+struct Stored<'s, 'n> {
+    owner: &'s str,
+    receiver: &'s str,
+    /// The first store of each attribute.
+    found: &'s mut HashMap<String, &'n ast::ExprAttribute>,
+}
+
+impl<'n> Visitor<'n> for Stored<'_, 'n> {
     fn visit_expr(&mut self, expression: &'n ast::Expr) {
         if let Some(attribute) = expression.as_attribute_expr()
             && attribute.ctx.is_store()
+            && attribute
+                .value
+                .as_name_expr()
+                .is_some_and(|name| name.id.as_str() == self.receiver)
         {
-            self.0.insert(attribute.attr.to_string());
+            self.found
+                .entry(mangled(&attribute.attr, self.owner))
+                .or_insert(attribute);
         }
         walk_expr(self, expression);
     }
@@ -497,18 +616,42 @@ fn plain_annotation(annotation: &ast::Expr) -> bool {
     }
 }
 
-/// ty keys a private name by its mangled spelling.
-fn source_spelling<'n>(name: &'n str, owner: &str) -> &'n str {
-    name.strip_prefix('_')
-        .and_then(|rest| rest.strip_prefix(owner.trim_start_matches('_')))
-        .filter(|rest| rest.starts_with("__"))
-        .unwrap_or(name)
+/// The comparison for a whole program. A refused class does not stop the others
+/// from being compared.
+pub(crate) fn check(graph: &SourceGraph) -> Vec<String> {
+    match Classes::survey(graph) {
+        Ok(classes) => differences(graph, &classes),
+        Err(error) => vec![format!("unknown: nothing compared: {error}")],
+    }
 }
 
 /// Compares ty's facts with Imre's derivation for every class Imre accepted.
 /// Each line is one disagreement, or one fact ty could not supply.
 pub(crate) fn differences(graph: &SourceGraph, classes: &Classes<'_>) -> Vec<String> {
     let mut report = Vec::new();
+    // A class without a layout cannot be compared; say so instead of passing it.
+    for (module_id, module) in graph.modules.iter().enumerate() {
+        if module.bundled {
+            continue;
+        }
+        for (statement, node) in module.parsed.syntax().body.iter().enumerate() {
+            let definition = DefinitionId {
+                module: module_id,
+                statement,
+            };
+            if let ast::Stmt::ClassDef(node) = node
+                && graph.includes(definition)
+                && !classes.ids.contains_key(&definition)
+                && !classes.exceptions.contains_key(&definition)
+            {
+                report.push(format!(
+                    "{} ({}): unknown: not compared, Imre has no layout",
+                    node.name,
+                    module.path.display()
+                ));
+            }
+        }
+    }
     for class in &classes.definitions {
         let module = &graph.modules[class.definition.module];
         let line = module.source[..usize::from(class.node.name.start())]
@@ -543,17 +686,33 @@ pub(crate) fn differences(graph: &SourceGraph, classes: &Classes<'_>) -> Vec<Str
             }
         }
 
+        // Imre keeps source spellings; a private field belongs to the first
+        // class along the base chain that has it.
+        let spelled = |name: &str| {
+            let declaring = class
+                .bases
+                .iter()
+                .rev()
+                .map(|&base| &classes.definitions[base])
+                .find(|base| base.fields.iter().any(|field| field.name == name))
+                .unwrap_or(class);
+            mangled(name, &declaring.node.name)
+        };
+        let fields = class
+            .fields
+            .iter()
+            .filter(|field| !field.name.starts_with('<'))
+            .map(|field| (spelled(&field.name), &field.annotation))
+            .collect::<Vec<_>>();
         let theirs = facts
             .members
             .iter()
             .filter(|(_, member)| member.instance)
-            .map(|(name, member)| source_spelling(name, &member.owner.name))
+            .map(|(name, _)| name.as_str())
             .collect::<BTreeSet<_>>();
-        let ours = class
-            .fields
+        let ours = fields
             .iter()
-            .map(|field| field.name.as_str())
-            .filter(|name| !name.starts_with('<'))
+            .map(|(name, _)| name.as_str())
             .collect::<BTreeSet<_>>();
         if theirs != ours {
             report.push(format!(
@@ -563,21 +722,59 @@ pub(crate) fn differences(graph: &SourceGraph, classes: &Classes<'_>) -> Vec<Str
             ));
         }
 
-        let mut compiled = HashSet::new();
-        for (method, origin) in class.methods.iter().zip(&class.method_origins) {
-            let name = method.name.as_str();
-            if !compiled.insert(name) {
+        for (name, annotation) in &fields {
+            let Some(ty) = facts.types.get(name) else {
                 continue;
+            };
+            // Only builtin spellings mean the same thing on both sides.
+            let written = ruff_python_parser::parse_expression(ty)
+                .ok()
+                .map(|parsed| parsed.into_syntax().body);
+            if plain_annotation(annotation)
+                && let Some(written) = written
+                && plain_annotation(&written)
+                && ast::comparable::ComparableExpr::from(&*written)
+                    != ast::comparable::ComparableExpr::from(*annotation)
+            {
+                report.push(format!("{place}: field {name}: ty type {ty}"));
             }
+        }
+        if class.dataclass.is_some() {
+            let ordered = facts
+                .field_order
+                .iter()
+                .filter(|name| ours.contains(name.as_str()))
+                .collect::<Vec<_>>();
+            let compiled = fields.iter().map(|(name, _)| name).collect::<Vec<_>>();
+            if theirs == ours && ordered != compiled {
+                report.push(format!(
+                    "{place}: field order: ty {ordered:?}, Imre {compiled:?}"
+                ));
+            }
+        }
+
+        let mut compiled = HashSet::new();
+        for ((method, origin), compiled_kind) in class
+            .methods
+            .iter()
+            .zip(&class.method_origins)
+            .zip(&class.method_kinds)
+        {
             let declaring = classes
                 .ids
                 .get(origin)
                 .map(|&id| classes.definitions[id].name.as_str());
-            let member = facts
-                .members
-                .iter()
-                .find(|(key, member)| source_spelling(key, &member.owner.name) == name);
-            match member {
+            let name = mangled(&method.name, declaring.unwrap_or(&class.node.name));
+            if !compiled.insert(name.clone()) {
+                continue;
+            }
+            let expected = match compiled_kind {
+                MethodKind::Instance => MemberKind::Method,
+                MethodKind::Property | MethodKind::PropertySetter => MemberKind::Property,
+                MethodKind::Class => MemberKind::ClassMethod,
+                MethodKind::Static => MemberKind::StaticMethod,
+            };
+            match facts.members.get(&name) {
                 // Imre gives every class an initializer, written or not.
                 None => {
                     if name != "__init__" {
@@ -586,13 +783,10 @@ pub(crate) fn differences(graph: &SourceGraph, classes: &Classes<'_>) -> Vec<Str
                         ));
                     }
                 }
-                Some((_, member)) => {
+                Some(member) => {
                     if member.kind.is_none() {
                         report.push(format!("{place}: unknown: kind of {name}"));
-                    } else if matches!(
-                        member.kind,
-                        Some(MemberKind::InstanceAttribute | MemberKind::ClassAttribute)
-                    ) {
+                    } else if member.kind != Some(expected) {
                         report.push(format!("{place}: method {name}: ty kind {:?}", member.kind));
                     }
                     if declaring != Some(member.owner.name.as_str()) {
@@ -605,7 +799,6 @@ pub(crate) fn differences(graph: &SourceGraph, classes: &Classes<'_>) -> Vec<Str
             }
         }
         for (name, member) in &facts.members {
-            let name = source_spelling(name, &member.owner.name);
             if matches!(
                 member.kind,
                 Some(
@@ -615,8 +808,14 @@ pub(crate) fn differences(graph: &SourceGraph, classes: &Classes<'_>) -> Vec<Str
                         | MemberKind::StaticMethod
                 )
             ) && !compiled.contains(name)
-                && !class.abstract_methods.contains(name)
-                && !class.static_bindings.contains_key(name)
+                && !class
+                    .abstract_methods
+                    .iter()
+                    .any(|method| mangled(method, &member.owner.name) == *name)
+                && !class
+                    .static_bindings
+                    .keys()
+                    .any(|binding| mangled(binding, &member.owner.name) == *name)
             {
                 report.push(format!(
                     "{place}: method {name}: ty declares it on {}, Imre has none",
@@ -723,6 +922,26 @@ class Error(Exception):
 print(Square.unit().area(), Colour.RED.value, Point(1).shifted(), Both("b").shout())
 "#;
 
+    /// One program with a refused class still compares the classes before it.
+    #[test]
+    fn a_refused_class_is_reported_not_skipped() {
+        let graph = SourceGraph::single(include_str!(
+            "../../../tests/fixtures/class_review/f05_refused_class_silences_check.py"
+        ))
+        .unwrap();
+        let lines = check(&graph);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("Refused") && line.contains("not compared")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.starts_with("Vault")),
+            "{lines:?}"
+        );
+    }
+
     fn report(graph: &SourceGraph) -> Option<(usize, Vec<String>)> {
         let classes = Classes::collect(graph).ok()?;
         Some((classes.definitions.len(), differences(graph, &classes)))
@@ -736,11 +955,34 @@ print(Square.unit().area(), Colour.RED.value, Point(1).shifted(), Both("b").shou
         assert_eq!(differences, Vec::<String>::new());
     }
 
+    #[test]
+    fn stores_that_create_no_instance_attribute_are_not_fields() {
+        macro_rules! fixture {
+            ($name:literal) => {
+                include_str!(concat!("../../../tests/fixtures/class_review/", $name))
+            };
+        }
+        for source in [
+            fixture!("f01_class_attr_stored_via_class.py"),
+            fixture!("f02_inherited_property_setter.py"),
+            fixture!("f03_classmethod_store.py"),
+            fixture!("f04_private_field.py"),
+        ] {
+            let graph = SourceGraph::single(source).unwrap();
+            let (_, differences) = report(&graph).expect("the layouts are accepted");
+            assert_eq!(differences, Vec::<String>::new(), "{source}");
+        }
+    }
+
     /// Prints every disagreement across the repository's examples.
     #[test]
     fn ty_agrees_on_example_classes() {
+        // Exact, so an example that stops loading or collecting fails here.
+        const COMPARED: usize = 351;
+        const SKIPPED: usize = 16;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         let mut checked = 0;
+        let mut skipped = 0;
         let mut all = BTreeSet::new();
         for example in std::fs::read_dir(root).unwrap() {
             let Ok(files) = std::fs::read_dir(example.unwrap().path()) else {
@@ -752,17 +994,18 @@ print(Square.unit().area(), Colour.RED.value, Point(1).shifted(), Both("b").shou
                     continue;
                 }
                 let Ok(graph) = SourceGraph::load(&path, None, &[]) else {
+                    skipped += 1;
                     continue;
                 };
                 let Some((count, differences)) = report(&graph) else {
+                    skipped += 1;
                     continue;
                 };
                 checked += count;
                 all.extend(differences);
             }
         }
-        println!("classes compared: {checked}");
-        assert!(checked > 0);
+        assert_eq!((checked, skipped), (COMPARED, SKIPPED));
         // Each known disagreement, without its checkout path.
         let found = all
             .into_iter()

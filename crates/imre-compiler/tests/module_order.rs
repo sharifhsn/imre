@@ -114,3 +114,19 @@ fn a_class_whose_method_reads_a_later_import_is_refused_before_it() {
     let error = refused(root.path());
     assert!(error.contains("imports must precede executable module statements"), "{error}");
 }
+
+#[test]
+fn a_module_can_hold_a_frozenset_of_string_literals() {
+    // idna/core.py: a module-level `frozenset({...})` of literal strings read with `in`.
+    let root = project(&[
+        (
+            "cats.py",
+            "_RTL = frozenset({\"R\", \"AL\", \"R\"})\n\n\ndef right_to_left(category: str) -> bool:\n    return category in _RTL\n",
+        ),
+        (
+            "main.py",
+            "import cats\n\nprint(cats.right_to_left(\"R\"), cats.right_to_left(\"AL\"), cats.right_to_left(\"L\"))\n",
+        ),
+    ]);
+    native_output(root.path(), "True True False\n");
+}

@@ -16913,6 +16913,32 @@ impl<'a> Checker<'a> {
     fn named_builtin_call(&mut self, call: &ast::ExprCall, name: &str) -> Result<Expr, String> {
         const UNSUPPORTED_ARGUMENTS: &str = "unknown function or unsupported builtin arguments";
 
+        // `frozenset({"a", "b"})`: a set display of string literals holds the same
+        // strings as a list of them, which the immutable string set is built from.
+        if name == "frozenset"
+            && call.arguments.keywords.is_empty()
+            && let [ast::Expr::Set(display)] = call.arguments.args.as_ref()
+            && display
+                .elts
+                .iter()
+                .all(|element| matches!(element, ast::Expr::StringLiteral(_)))
+            && self.unshadowed_builtin(&call.func, "frozenset")
+        {
+            let strings = display
+                .elts
+                .iter()
+                .map(|element| self.expr_expected(element, Type::Str))
+                .collect::<Result<Vec<_>, _>>()?;
+            let list = Expr {
+                ty: self.types.list(Type::Str),
+                kind: ExprKind::List(strings),
+            };
+            return Ok(Expr {
+                ty: Type::FrozenStrings,
+                kind: ExprKind::Builtin(Builtin::FreezeStrings, vec![list]),
+            });
+        }
+
         // Passing stderr as a positional value displays the open text stream.
         if matches!(name, "print" | "repr" | "str")
             && call.arguments.keywords.is_empty()

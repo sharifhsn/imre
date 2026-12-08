@@ -611,6 +611,18 @@ fn run() -> Result<ExitCode, String> {
         let mut argument = OsString::from("--ld-path=");
         argument.push(lld);
         linker.arg(argument);
+    } else if target_os == "linux"
+        && target.is_none()
+        && lto_linker.is_none()
+        && !link.args.iter().any(|arg| {
+            let arg = arg.as_encoded_bytes();
+            arg.starts_with(b"-fuse-ld=") || arg.starts_with(b"--ld-path=")
+        })
+        && let Some(fast) = fast_linker()
+    {
+        let mut argument = OsString::from("--ld-path=");
+        argument.push(fast);
+        linker.arg(argument);
     }
     linker
         .arg(format!("-O{}", optimization.to_string_lossy()))
@@ -1052,4 +1064,22 @@ mod tests {
             );
         }
     }
+}
+
+/// Without a bundled lld, the C compiler's default linker (GNU ld.bfd on Debian) dominates native build
+/// time. Prefer a fast ELF linker found on PATH: wild, then mold, then ld.lld. `IMRE_LINKER=PATH`
+/// selects one explicitly; `IMRE_LINKER=system` keeps the compiler's default.
+fn fast_linker() -> Option<std::path::PathBuf> {
+    match std::env::var_os("IMRE_LINKER") {
+        Some(value) if value == "system" => return None,
+        Some(value) if !value.is_empty() => return Some(value.into()),
+        _ => {}
+    }
+    let path = std::env::var_os("PATH")?;
+    ["wild", "mold", "ld.lld"].iter().find_map(|name| {
+        std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+    })
 }

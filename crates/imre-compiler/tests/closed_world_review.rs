@@ -265,3 +265,19 @@ fn a_chained_declaration_that_is_written_again_keeps_its_annotation() {
     ]);
     native_output(root.path(), "x True\n");
 }
+
+#[test]
+fn a_guard_reading_an_attribute_of_its_own_import_folds() {
+    // urllib3/connection.py: the protected suite reads an attribute of the module it
+    // just imported, under `except (ImportError, AttributeError)`.
+    let root = project(&[
+        ("main.py", "import pkg.conn\n\nprint(pkg.conn.X, pkg.conn.SEP)\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/_base.py", "X = 1\n"),
+        (
+            "pkg/conn.py",
+            "try:\n    import os\n\n    SEP = os.sep\nexcept (ImportError, AttributeError):\n    os = None\n    SEP = \"?\"\n\nfrom ._base import X\n",
+        ),
+    ]);
+    native_output(root.path(), "1 /\n");
+}

@@ -823,13 +823,13 @@ fn lower_graph(
     let types = Types::default();
     typing::collect_sites(graph, &types);
     namedtuples::collect(graph, &types)?;
-    let can_bind = graph.command_startup.is_some();
-    let mut declarations = Classes::collect_layouts(graph, can_bind.then_some(&mut *layout_error))?;
     if std::env::var_os("IMRE_CLASS_FACTS").is_some_and(|value| value == "check") {
-        for difference in crate::class_facts::differences(graph, &declarations) {
+        for difference in crate::class_facts::check(graph) {
             eprintln!("class-facts: {difference}");
         }
     }
+    let can_bind = graph.command_startup.is_some();
+    let mut declarations = Classes::collect_layouts(graph, can_bind.then_some(&mut *layout_error))?;
     let (mut classes, mut initializer_defaults) = ClassInfo::new(graph, &types, &mut declarations)?;
     dataclass_values::validate(&classes, graph, &types)?;
     let mut signatures = HashMap::new();
@@ -9613,9 +9613,10 @@ impl<'a> Checker<'a> {
                 "socket.timeout" | "_socket.timeout",
             ))) => exception_kind("TimeoutError"),
             Some(Binding::Intrinsic(Intrinsic::GaiError)) => Some(68),
-            // The native TLS provider reports every failure as an OSError.
-            Some(Binding::Intrinsic(Intrinsic::Native("ssl.SSLError"))) => {
-                exception_kind("OSError")
+            Some(Binding::Intrinsic(Intrinsic::Native(key)))
+                if crate::netstd::exception_kind(key).is_some() =>
+            {
+                crate::netstd::exception_kind(key)
             }
             Some(Binding::Intrinsic(Intrinsic::HError)) => Some(72),
             Some(Binding::Intrinsic(Intrinsic::BinasciiError)) => Some(69),
@@ -13558,6 +13559,11 @@ impl<'a> Checker<'a> {
                 }
                 if let Type::Class(class) = receiver.ty
                     && (self.classes.methods[class].contains_key(attribute.attr.as_str())
+                        // An abstract property or method is supplied by every concrete layout.
+                        || (self.classes.has_concrete_subclasses(class)
+                            && self.classes.declarations.definitions[class]
+                                .abstract_methods
+                                .contains(attribute.attr.as_str()))
                         || (attribute.attr.as_str() == "__float__" && self.decimal_class(class))
                         || matches!(
                             self.classes.declarations.definitions[class]
@@ -15459,7 +15465,10 @@ impl<'a> Checker<'a> {
                 return self.binascii_unhexlify(call, name);
             }
             Some(Binding::Intrinsic(Intrinsic::Adler32)) => return self.adler32(call),
-            Some(Binding::Intrinsic(Intrinsic::Native(key))) => {
+            // An exception class is constructed below, like every other category.
+            Some(Binding::Intrinsic(Intrinsic::Native(key)))
+                if crate::netstd::exception_kind(key).is_none() =>
+            {
                 return match key {
                     "urllib.parse.urlparse" => self.url_parse(call),
                     "urllib.parse.urlunparse" => self.url_unparse(call),
@@ -15469,6 +15478,7 @@ impl<'a> Checker<'a> {
                     "socket.getaddrinfo" => self.socket_getaddrinfo(call),
                     "socket.create_connection" => self.socket_create_connection(call),
                     "socket.getdefaulttimeout" => self.socket_getdefaulttimeout(call),
+                    "socket.setdefaulttimeout" => self.socket_setdefaulttimeout(call),
                     _ => self.native_call(call, key),
                 };
             }

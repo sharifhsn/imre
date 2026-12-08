@@ -35,7 +35,7 @@ try:
 except OSError as error:
     print("OSError", error)
 print(socket.has_ipv6, socket.AF_INET6 != socket.AF_INET, socket.AF_UNSPEC)
-print(socket.getdefaulttimeout())
+show(socket.getdefaulttimeout())
 
 rows = socket.getaddrinfo("127.0.0.1", port, socket.AF_INET, socket.SOCK_STREAM)
 print(len(rows))

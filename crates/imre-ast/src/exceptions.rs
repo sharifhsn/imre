@@ -140,6 +140,13 @@ exception_kinds! {
         LzmaError = 94 => "LZMAError",
         IllegalMonthError = 96 => "IllegalMonthError",
         IllegalWeekdayError = 97 => "IllegalWeekdayError",
+        SslError = 99 => "ssl.SSLError",
+        SslCertVerificationError = 100 => "ssl.SSLCertVerificationError",
+        SslZeroReturnError = 101 => "ssl.SSLZeroReturnError",
+        SslWantReadError = 102 => "ssl.SSLWantReadError",
+        SslWantWriteError = 103 => "ssl.SSLWantWriteError",
+        SslSyscallError = 104 => "ssl.SSLSyscallError",
+        SslEofError = 105 => "ssl.SSLEOFError",
     }
 }
 
@@ -217,6 +224,7 @@ impl Kind {
                     | Self::UnicodeDecodeError
                     | Self::UnicodeEncodeError
                     | Self::UnsupportedOperation
+                    | Self::SslCertVerificationError
             ),
             Self::UnicodeError => matches!(
                 self,
@@ -243,6 +251,7 @@ impl Kind {
                     | Self::PythonFinalizationError
             ),
             Self::ShutilError => matches!(self, Self::ShutilError | Self::SameFileError),
+            Self::SslError => self.is_ssl_error(),
             Self::ConnectionError => matches!(
                 self,
                 Self::ConnectionError
@@ -276,8 +285,22 @@ impl Kind {
                     | Self::ShutilError
                     | Self::SameFileError
                     | Self::SpecialFileError
-            ),
+            ) || self.is_ssl_error(),
             _ => self == expected,
         }
+    }
+
+    /// ssl.SSLError and its subclasses.
+    fn is_ssl_error(self) -> bool {
+        matches!(
+            self,
+            Self::SslError
+                | Self::SslCertVerificationError
+                | Self::SslZeroReturnError
+                | Self::SslWantReadError
+                | Self::SslWantWriteError
+                | Self::SslSyscallError
+                | Self::SslEofError
+        )
     }
 }

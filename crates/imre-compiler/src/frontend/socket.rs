@@ -134,9 +134,9 @@ impl Checker<'_> {
             "settimeout" => return self.socket_settimeout(receiver, call),
             "gettimeout" => return self.socket_gettimeout(receiver, call),
             "makefile" => return self.socket_makefile(receiver, call),
-            "selected_alpn_protocol" => return self.tls_selected_alpn(receiver, call),
-            name if crate::netstd::native_method(crate::netstd::Receiver::Socket, name)
-                .is_some() =>
+            name if matches!(name, "selected_alpn_protocol" | "version")
+                || crate::netstd::native_method(crate::netstd::Receiver::Socket, name)
+                    .is_some() =>
             {
                 return self.native_method(crate::netstd::Receiver::Socket, receiver, attr, call);
             }

@@ -1192,6 +1192,8 @@ impl Loader<'_> {
         // (statement index, names it binds before failing)
         let mut failure = None;
         let mut local = bound.clone();
+        // Names the protected suite has bound to a module by a completed `import`.
+        let mut imported: HashMap<String, String> = HashMap::new();
         for (index, statement) in protected.iter().enumerate() {
             match statement {
                 ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => {
@@ -1204,7 +1206,24 @@ impl Loader<'_> {
                         return None;
                     }
                     match self.statement_failure(importer, statement, 0)? {
-                        None => local.extend(out.into_iter().map(str::to_owned)),
+                        None => {
+                            for name in &out {
+                                imported.remove(*name);
+                            }
+                            if let ast::Stmt::Import(import) = statement {
+                                for alias in &import.names {
+                                    let (local_name, module) = match &alias.asname {
+                                        Some(asname) => (asname.as_str(), alias.name.as_str()),
+                                        None => {
+                                            let first = alias.name.split('.').next().unwrap_or_default();
+                                            (first, first)
+                                        }
+                                    };
+                                    imported.insert(local_name.to_owned(), module.to_owned());
+                                }
+                            }
+                            local.extend(out.into_iter().map(str::to_owned));
+                        }
                         Some(count) => {
                             failure = Some(Some((index, count)));
                             break;
@@ -1212,7 +1231,7 @@ impl Loader<'_> {
                     }
                 }
                 _ => {
-                    match self.inert_protected(importer, names, statement, &local)? {
+                    match self.inert_protected(importer, names, statement, &local, &imported)? {
                         Inert::Runs => {}
                         Inert::Raises if catches_attribute => {
                             failure = Some(Some((index, 0)));
@@ -1222,6 +1241,9 @@ impl Loader<'_> {
                     }
                     let mut out = Vec::new();
                     bound_names(statement, &mut out);
+                    for name in &out {
+                        imported.remove(*name);
+                    }
                     local.extend(out.into_iter().map(str::to_owned));
                 }
             }
@@ -1256,6 +1278,7 @@ impl Loader<'_> {
         names: &StaticNames,
         statement: &ast::Stmt,
         bound: &HashSet<String>,
+        imported: &HashMap<String, String>,
     ) -> Option<Inert> {
         let value = match statement {
             ast::Stmt::Assign(assign) if assign.targets.iter().all(ast::Expr::is_name_expr) => {
@@ -1282,7 +1305,13 @@ impl Loader<'_> {
             .then_some(Inert::Runs),
             // A module attribute exists when the module binds it.
             ast::Expr::Attribute(attribute) => {
-                let module = names.module_name(&attribute.value)?;
+                // A module the protected suite imported, then one the module imports.
+                let module = match &*attribute.value {
+                    ast::Expr::Name(name) if let Some(module) = imported.get(name.id.as_str()) => {
+                        module.clone()
+                    }
+                    _ => names.module_name(&attribute.value)?,
+                };
                 let present = self.module_binds(importer, &module, attribute.attr.as_str(), 0)?;
                 Some(if present { Inert::Runs } else { Inert::Raises })
             }

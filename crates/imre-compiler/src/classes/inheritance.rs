@@ -10,6 +10,7 @@ pub(super) fn resolve<'syntax>(
     exceptions: &exceptions::Declarations,
     registered: HashSet<DefinitionId>,
     first_layout: Option<&mut Option<Diagnostic>>,
+    survey: bool,
 ) -> Result<(Vec<Class<'syntax>>, HashSet<DefinitionId>), Diagnostic> {
     struct Layouts<'syntax> {
         fixed: Vec<Option<Class<'syntax>>>,
@@ -314,6 +315,10 @@ pub(super) fn resolve<'syntax>(
     let mut path = Vec::new();
     for id in 0..nodes.len() {
         if let Err(error) = build(id, graph, nodes, ids, exceptions, &mut layouts, &mut path) {
+            if survey {
+                path.clear();
+                continue;
+            }
             if error.kind == Kind::ClassLayout
                 && graph.class_layout_error.borrow().is_none()
                 && let Some(first_layout) = first_layout

@@ -116,16 +116,25 @@ fn home_of(user: Option<&str>) -> Option<String> {
     }
 }
 
+/// An environment variable as text, read under the lock that guards setenv.
+///
+/// The outer None means the variable is unset. A value that is not UTF-8 has no
+/// str form in compiled code and is the inner None.
+fn environment_text(name: &str) -> Option<Option<String>> {
+    super::processes::with_environment_value(name.as_bytes(), |value| {
+        std::str::from_utf8(value).ok().map(str::to_owned)
+    })
+}
+
 fn expanduser(path: &str) -> String {
     if !path.starts_with('~') {
         return path.to_owned();
     }
     let end = path.find('/').unwrap_or(path.len());
     let home = if end == 1 {
-        match std::env::var("HOME") {
-            Ok(home) => Some(home),
-            Err(std::env::VarError::NotPresent) => home_of(None),
-            Err(std::env::VarError::NotUnicode(_)) => None,
+        match environment_text("HOME") {
+            Some(home) => home,
+            None => home_of(None),
         }
     } else {
         home_of(Some(&path[1..end]))
@@ -169,7 +178,11 @@ fn expandvars(path: &str) -> String {
         let (name, end) = if source.get(start) == Some(&b'{') {
             match source[start..].iter().position(|&b| b == b'}') {
                 Some(close) => (&path[start + 1..start + close], start + close + 1),
-                None => ("", start),
+                // An unclosed brace leaves the rest of the path as it is.
+                None => {
+                    output.push_str(&path[at..]);
+                    break;
+                }
             }
         } else {
             let length = source[start..]
@@ -179,7 +192,7 @@ fn expandvars(path: &str) -> String {
             (&path[start..start + length], start + length)
         };
         match (!name.is_empty())
-            .then(|| std::env::var(name).ok())
+            .then(|| environment_text(name).flatten())
             .flatten()
         {
             Some(value) => output.push_str(&value),
@@ -381,6 +394,8 @@ mod tests {
         assert_eq!(expandvars("$IMRE_NETSTD_MISSING/x"), "$IMRE_NETSTD_MISSING/x");
         assert_eq!(expandvars("a$"), "a$");
         assert_eq!(expandvars("${IMRE_NETSTD_A"), "${IMRE_NETSTD_A");
+        assert_eq!(expandvars("a${$IMRE_NETSTD_A"), "a${$IMRE_NETSTD_A");
+        assert_eq!(expandvars("${}$IMRE_NETSTD_A"), "${}one");
         assert_eq!(expandvars("$$IMRE_NETSTD_A"), "$one");
     }
 

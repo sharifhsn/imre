@@ -1863,6 +1863,54 @@ struct InitializerFields<'a> {
     bindings: &'a HashMap<String, ClassValue>,
 }
 
+/// A constructor branch which only rebinds locals or raises leaves field initialization
+/// unchanged. Methods it calls on the receiver are returned for the caller to check.
+fn local_branch<'a>(
+    statement: &'a ast::Stmt,
+    receiver: &str,
+    initialized: &HashSet<&str>,
+    hook_calls: &mut Vec<&'a str>,
+) -> bool {
+    let hidden = |expression: &ast::Expr| {
+        let mut self_use = SelfUse(receiver, None, initialized);
+        self_use.visit_expr(expression);
+        self_use.1.is_none()
+    };
+    match statement {
+        ast::Stmt::If(branch) => {
+            hidden(&branch.test)
+                && branch
+                    .elif_else_clauses
+                    .iter()
+                    .all(|clause| clause.test.as_ref().is_none_or(&hidden))
+                && branch
+                    .body
+                    .iter()
+                    .chain(branch.elif_else_clauses.iter().flat_map(|c| &c.body))
+                    .all(|inner| local_branch(inner, receiver, initialized, hook_calls))
+        }
+        ast::Stmt::Assign(assign) => {
+            if !assign.targets.iter().all(
+                |target| matches!(target, ast::Expr::Name(name) if name.id.as_str() != receiver),
+            ) {
+                return false;
+            }
+            if hidden(&assign.value) {
+                return true;
+            }
+            let called = init_hooks::receiver_call(&assign.value, receiver, true);
+            hook_calls.extend(called);
+            called.is_some()
+        }
+        ast::Stmt::Raise(raise) => {
+            raise.exc.as_deref().is_none_or(&hidden) && raise.cause.as_deref().is_none_or(&hidden)
+        }
+        ast::Stmt::Expr(value) => value.value.is_string_literal_expr(),
+        ast::Stmt::Pass(_) => true,
+        _ => false,
+    }
+}
+
 /// Checks that a constructor initializes the layout before user code can see it,
 /// and reports whether the initialized instance escapes to a callback.
 fn check_initializer(
@@ -1989,6 +2037,19 @@ fn check_initializer(
                     writes,
                 },
             );
+            continue;
+        }
+        let mut hook_calls = Vec::new();
+        if !exception_layout
+            && statement.is_if_stmt()
+            && local_branch(statement, receiver, &initialized, &mut hook_calls)
+            && hook_calls
+                .iter()
+                .all(|name| matches!(lookup(name), Some(Ok(writes)) if writes.is_empty()))
+        {
+            for name in hook_calls {
+                hooks.entry(name.to_owned()).or_default();
+            }
             continue;
         }
         let (written_targets, value) = match statement {

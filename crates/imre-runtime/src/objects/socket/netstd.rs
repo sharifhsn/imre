@@ -304,7 +304,10 @@ fn connect_first(
         })();
         match attempt {
             Ok(socket) => return Ok(socket),
-            Err(error) => last = Some(error),
+            // Only a failed connection moves on to the next address. A
+            // KeyboardInterrupt raised during an attempt ends the call.
+            Err(error) if error.is_os_error() => last = Some(error),
+            Err(error) => return Err(error),
         }
     }
     Err(last.unwrap_or_else(|| Error::new(Kind::OSError, "getaddrinfo returns an empty list")))

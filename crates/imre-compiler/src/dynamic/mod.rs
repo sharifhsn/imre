@@ -2532,7 +2532,7 @@ pub(crate) fn compile(
                                 == Ok(Path::new(filename))
                                 && let Some(file) = CheckedFile::select(graph, id)
                             {
-                                parser = Some(&*module.parsed);
+                                parser = Some(&**module.parsed);
                                 // Emission uses the SDK member's original source offsets.
                                 if std::ptr::eq(original, module.source.as_str()) {
                                     registrations

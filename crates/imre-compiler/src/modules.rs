@@ -35,6 +35,8 @@ mod declarations;
 pub(crate) mod doctest;
 mod empty_keywords;
 mod entry_profile;
+pub(crate) mod folding;
+pub(crate) use folding::ModuleSyntax;
 #[cfg(test)]
 mod module_entry_tests;
 mod namedtuple_fields;
@@ -2803,7 +2805,8 @@ pub(crate) struct SourceModule {
     pub(crate) unread_imports: HashSet<TextRange>,
     /// The fixed interface can use one declaration from a complete shipped module.
     checked_declaration: Option<usize>,
-    pub(crate) parsed: ParsedModuleRef,
+    /// ty's parse with closed-world guards folded into their selected statements.
+    pub(crate) parsed: ModuleSyntax,
     pub(crate) bindings: HashMap<String, Binding>,
     type_bindings: HashMap<String, Binding>,
     /// First checked import site for each selected intrinsic child.
@@ -3954,6 +3957,11 @@ impl SourceGraph {
             diagnostics.sort_unstable_by_key(|note| note.sort_key());
             diagnostics.dedup();
             let module = &self.modules[id];
+            let dropped = module.parsed.dropped_ranges();
+            if !dropped.is_empty() {
+                skipped.get_or_insert_with(|| vec![Vec::new(); self.modules.len()])[id]
+                    .extend(dropped);
+            }
             if let Some(selected) = module.checked_declaration {
                 let suite = module.parsed.suite();
                 let ranges =
@@ -5250,7 +5258,7 @@ impl<'a> Loader<'a> {
             initializer_only: false,
             unread_imports: HashSet::new(),
             checked_declaration,
-            parsed,
+            parsed: parsed.into(),
             is_package,
             search_roots: SearchRoots::Single(0),
             entry_ownership: None,
@@ -5460,6 +5468,7 @@ impl<'a> Loader<'a> {
     }
 
     fn scan(&mut self, id: ModuleId) -> Result<(), String> {
+        self.fold_guards(id);
         if self.modules[id].bundled {
             // Activate adapter requests when their fixed definitions are first needed.
             // token initializes its tables and quopri selects a codec from live module globals.
@@ -5669,8 +5678,27 @@ impl<'a> Loader<'a> {
                                     && module_value(stmt).is_some_and(literal_export))
                         });
                         let nested_source = module.name.contains('.') && !module.bundled;
+                        // A value that reads only earlier module bindings and builtins cannot
+                        // observe a name the import binds. Running it first is its source order.
+                        let closed = |stmt: &ast::Stmt| {
+                            value_name(stmt).is_some()
+                                && module.rebound_target(id, stmt).is_none()
+                                && module_value(stmt).is_some_and(|value| {
+                                    literal_export(value)
+                                        || closed_value(value, |name| {
+                                            module.bindings.contains_key(name)
+                                        })
+                                })
+                        };
+                        // A closed program reads package values through their initialized
+                        // storage, so the preceding segment publishes them before the child runs.
+                        let closed_package = crate::NATIVE_ONLY
+                            && module.is_package
+                            && self.partial_source(id)
+                            && prefix.clone().all(closed);
                         let ordered = (!module.is_package
-                            || nested_source && module.is_program_source())
+                            || nested_source && module.is_program_source()
+                            || closed_package)
                             && module.archive.is_none()
                             && prefix.clone().all(|stmt| {
                                 module_name_guard(stmt)
@@ -5680,6 +5708,7 @@ impl<'a> Loader<'a> {
                                                 || literal_export(value)
                                                     && module.rebound_target(id, stmt).is_none()
                                         })
+                                    || crate::NATIVE_ONLY && self.partial_source(id) && closed(stmt)
                                     || self.partial_source(id) && matches!(stmt, ast::Stmt::Expr(_))
                             });
                         if is_entry || !simple && !ordered {
@@ -5698,7 +5727,7 @@ impl<'a> Loader<'a> {
                                 "imports must precede executable module statements",
                             ));
                         }
-                        if module.is_package && !simple {
+                        if module.is_package && !simple && !closed_package {
                             // A live package can observe the fromlist and its partially populated namespace.
                             self.modules[id]
                                 .registered_imports
@@ -5918,7 +5947,10 @@ impl<'a> Loader<'a> {
                 let spaces = " ".repeat(range.len());
                 source.replace_range(range, &spaces);
             }
-            module.parsed = self.session.replace_source(id, source)?;
+            let parsed = self.session.replace_source(id, source)?;
+            self.modules[id].parsed.replace(parsed);
+            let folded = self.modules[id].parsed.folded_module();
+            self.session.set_folded(id, folded);
         }
         self.loading.remove(&id);
         self.initialization.push((id, segment..selected.end));
@@ -7970,6 +8002,48 @@ fn module_name_guard(statement: &ast::Stmt) -> bool {
     crate::frontend::exception_kind(exception.id.as_str()).is_some()
 }
 
+/// An expression whose free names are bound earlier in the module or are builtins.
+/// It has no nested scope or assignment expression that could bind a name itself.
+fn closed_value(expression: &ast::Expr, bound: impl Fn(&str) -> bool) -> bool {
+    use ast::visitor::{Visitor, walk_expr};
+    struct Closed<F> {
+        bound: F,
+        closed: bool,
+    }
+    impl<'a, F: Fn(&str) -> bool> Visitor<'a> for Closed<F> {
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            match expr {
+                ast::Expr::Name(name) => {
+                    let id = name.id.as_str();
+                    self.closed &= name.ctx == ast::ExprContext::Load
+                        && ((self.bound)(id)
+                            || ruff_python_stdlib::builtins::is_python_builtin(
+                                id,
+                                crate::version::LANGUAGE.minor,
+                                false,
+                            ));
+                }
+                ast::Expr::Lambda(_)
+                | ast::Expr::ListComp(_)
+                | ast::Expr::SetComp(_)
+                | ast::Expr::DictComp(_)
+                | ast::Expr::Generator(_)
+                | ast::Expr::Named(_)
+                | ast::Expr::Await(_)
+                | ast::Expr::Yield(_)
+                | ast::Expr::YieldFrom(_) => self.closed = false,
+                _ => walk_expr(self, expr),
+            }
+        }
+    }
+    let mut visitor = Closed {
+        bound,
+        closed: true,
+    };
+    visitor.visit_expr(expression);
+    visitor.closed
+}
+
 /// A closed literal tree cannot read a name introduced by a later import.
 fn literal_export(expression: &ast::Expr) -> bool {
     match expression {
@@ -8197,6 +8271,36 @@ except ImportError:
 
         let entry = directory.path().join("main.py");
         fs::write(&entry, "from settings import _label, parts, previous\n").unwrap();
+        if crate::NATIVE_ONLY {
+            // The closed program resolves .values, so the protected suite runs and its
+            // import rebinds the module value exactly as CPython would.
+            let error = SourceGraph::load(&entry, Some(directory.path()), &[])
+                .err()
+                .unwrap();
+            assert!(error.contains("__init__.py:7:25"), "{error}");
+            assert!(error.contains("static binding \"previous\" cannot be rebound"), "{error}");
+            // Without the rebinding, the selected suite binds plain module values.
+            let source = fs::read_to_string(package.join("__init__.py")).unwrap();
+            fs::write(
+                package.join("__init__.py"),
+                source.replace("    from .values import extra as previous\n", ""),
+            )
+            .unwrap();
+            let graph = SourceGraph::load(&entry, Some(directory.path()), &[]).unwrap();
+            let module = graph
+                .modules
+                .iter()
+                .find(|module| module.name == "settings")
+                .unwrap();
+            for name in ["_label", "parts"] {
+                assert!(
+                    matches!(module.export(name), Some(super::Binding::Value(_))),
+                    "{name}"
+                );
+            }
+            assert_eq!(module.export("missing"), None);
+            return;
+        }
         let graph = SourceGraph::load(&entry, Some(directory.path()), &[]).unwrap();
         let module = graph
             .modules
@@ -8245,13 +8349,28 @@ else:
         let entry = root.join("main.py");
         fs::write(&entry, "from provider import selected, choice\n").unwrap();
         let graph = SourceGraph::load(&entry, Some(root), &[]).unwrap();
-        for name in ["selected", "choice"] {
+        // The closed program resolves primary, so the protected suite and its else
+        // clause run. A test of __name__ still has two exits.
+        let (conditional, missing): (&[&str], &[&str]) = if crate::NATIVE_ONLY {
+            let selected = graph.modules[graph.entry].export("selected");
+            assert!(
+                matches!(selected, Some(super::Binding::Module(id))
+                    if graph.modules[id].name == "primary"),
+                "{selected:?}"
+            );
+            fs::write(&entry, "from provider import success_only\n").unwrap();
+            SourceGraph::load(&entry, Some(root), &[]).unwrap();
+            (&["choice"], &["one_side"])
+        } else {
+            (&["selected", "choice"], &["success_only", "one_side"])
+        };
+        for &name in conditional {
             assert_eq!(
                 graph.modules[graph.entry].export(name),
                 Some(super::Binding::ConditionalValue)
             );
         }
-        for name in ["success_only", "one_side"] {
+        for &name in missing {
             fs::write(&entry, format!("from provider import {name}\n")).unwrap();
             let error = SourceGraph::load(&entry, Some(root), &[]).err().unwrap();
             assert!(

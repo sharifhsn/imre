@@ -27,6 +27,35 @@ impl Emitter<'_, '_> {
                 small_integer: true,
             };
         }
+        if op == GetAddrInfo {
+            let row = self.module.types.element(returns).unwrap();
+            let row_layout = self.output.record_layout(row);
+            let address = self.module.types.fields(row).unwrap()[4];
+            let address_layout = self.output.record_layout(address);
+            let [host, port, family, ty, proto, flags] =
+                [0, 1, 2, 3, 4, 5].map(|i| args[i].value.operand.clone());
+            let operand = self.checked_instruction(format!(
+                "call ptr @imre_socket_getaddrinfo(ptr {host}, i64 {port}, i64 {family}, i64 {ty}, \
+                 i64 {proto}, i64 {flags}, ptr @{row_layout}, ptr @{address_layout})"
+            ));
+            return self.owned(Value {
+                ty: returns,
+                operand,
+                small_integer: false,
+            });
+        }
+        if let CreateConnection { timed } = op {
+            let pair = &args[0].value.operand;
+            let seconds = &args[1].value.operand;
+            let operand = self.checked_instruction(format!(
+                "call ptr @imre_socket_create_connection(ptr {pair}, double {seconds}, i1 {timed})"
+            ));
+            return self.owned(Value {
+                ty: returns,
+                operand,
+                small_integer: false,
+            });
+        }
         if matches!(op, SockName | Accept) {
             let layout = self.output.record_layout(returns);
             let socket = &args[0].value.operand;
@@ -47,6 +76,9 @@ impl Emitter<'_, '_> {
         }
         let name = match op {
             GetFqdn => "imre_socket_getfqdn",
+            GetHostByName => "imre_socket_gethostbyname",
+            SetTimeout => "imre_socket_settimeout",
+            ClearTimeout => "imre_socket_cleartimeout",
             New => "imre_socket_new",
             Bind => "imre_socket_bind",
             Listen => "imre_socket_listen",
@@ -65,7 +97,8 @@ impl Emitter<'_, '_> {
             SetSockOpt if args[3].value.ty == Type::Bytes => "imre_socket_setsockopt_bytes",
             SetSockOpt => "imre_socket_setsockopt",
             GetSockOpt => "imre_socket_getsockopt",
-            Constant(_) | ControlSize { .. } | Accept | SockName => unreachable!(),
+            Constant(_) | ControlSize { .. } | Accept | SockName | GetAddrInfo
+            | CreateConnection { .. } => unreachable!(),
         };
         let args: Vec<_> = args.iter().map(|a| &a.value).collect();
         if returns == Type::None {

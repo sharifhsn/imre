@@ -290,6 +290,13 @@ pub(crate) enum SocketOp {
     Constant(&'static str),
     ControlSize { padded: bool },
     GetFqdn,
+    GetHostByName,
+    /// `(host, port)` rows; the result is `list[tuple[int, int, int, str, tuple[str, int]]]`.
+    GetAddrInfo,
+    /// `timed`: a timeout operand follows the address; otherwise it stays blocking.
+    CreateConnection { timed: bool },
+    SetTimeout,
+    ClearTimeout,
     New,
     Bind,
     Listen,

@@ -424,7 +424,7 @@ pub unsafe extern "C" fn imre_select_wait(
     x: *const List,
     tag: u32,
     word: Word,
-    out: *mut *const List,
+    out: *mut crate::Word,
 ) {
     finish(
         (|| {
@@ -463,7 +463,7 @@ pub unsafe extern "C" fn imre_select_wait(
                 // SAFETY: transfer the fresh list to its owned field; the caller also
                 // releases partially initialized output if a later allocation fails.
                 unsafe {
-                    out.add(i).write(crate::new_list(result));
+                    out.add(i).cast::<*const List>().write(crate::new_list(result));
                 }
             }
             Ok(())

@@ -131,8 +131,8 @@ pub unsafe extern "C" fn imre_tee(
         for i in 0..length {
             let fork = adapter(Adapter::Tee(first.copy()));
             tuple
-                .cast::<*const Object>()
                 .add(i)
+                .cast::<*const Object>()
                 .write(crate::ObjectOwner::into_raw(fork));
         }
         tuple

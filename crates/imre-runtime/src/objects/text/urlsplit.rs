@@ -540,7 +540,7 @@ pub(crate) mod join;
 /// The rooted record has five fields of the same string/bytes layout.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_url_geturl(
-    result: *const *const c_void,
+    result: *const crate::Word,
     is_bytes: i32,
 ) -> *const c_void {
     let is_bytes = is_bytes != 0;
@@ -549,7 +549,7 @@ pub unsafe extern "C" fn imre_url_geturl(
             let mut fields = [""; 5];
             for (i, field) in fields.iter_mut().enumerate() {
                 // SAFETY: The source has five live same-layout fields throughout reconstruction.
-                *field = unsafe { decoded(*result.add(i), is_bytes)? };
+                *field = unsafe { decoded(*result.add(i).cast::<*const c_void>(), is_bytes)? };
             }
             let text = join_fields(fields, uses_netloc(fields[0]))?;
             Ok(owned(&text, is_bytes)? as *const c_void)

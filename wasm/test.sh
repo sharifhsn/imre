@@ -9,7 +9,8 @@ cd "$(dirname "$0")/.."
 targets=${*:-wasm32-wasip1 wasm32-wasip2}
 work=$(mktemp -d "${TMPDIR:-$PWD/target}/imre-wasm-test.XXXXXX")
 trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
-mkdir -p "$work/www" && echo '<h1>imre wasm test</h1>' >"$work/www/index.html"
+mkdir -p "$work/www/sub" && echo '<h1>imre wasm test</h1>' >"$work/www/index.html"
+echo hello >"$work/www/sub/index.html"
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 python3 -m http.server "$port" --bind 127.0.0.1 --directory "$work/www" >/dev/null 2>&1 &
 server=$!
@@ -33,6 +34,8 @@ for name in hello fibers records union_bytes text_parts; do
 done
 python3 wasm/examples/net_tcp.py >"$work/net_tcp.expected"
 printf 'HTTP/1.0 200 OK\n' >"$work/net_http.expected"
+python3 wasm/examples/net_api.py 127.0.0.1 "$port" /sub/ >"$work/net_api.expected"
+python3 wasm/examples/net_urllib.py 127.0.0.1 "$port" >"$work/net_urllib.expected"
 
 for target in $targets; do
   for backend in wasmfx asyncify; do
@@ -47,6 +50,10 @@ for target in $targets; do
         head -1 >"$work/http.out"
       if diff -q "$work/net_http.expected" "$work/http.out" >/dev/null; then echo "PASS $target $backend net_http"; else
         echo "FAIL $target $backend net_http: $(cat "$work/http.out")"; failures=$((failures + 1)); fi
+      check "$target $backend net_api" "$work/net_api.expected" "$target" "$backend" \
+        wasm/examples/net_api.py 127.0.0.1 "$port" /sub/
+      check "$target $backend net_urllib" "$work/net_urllib.expected" "$target" "$backend" \
+        wasm/examples/net_urllib.py 127.0.0.1 "$port"
     fi
   done
 done

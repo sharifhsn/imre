@@ -486,7 +486,13 @@ pub(crate) fn bundled_runtime_source(name: &str) -> Option<(&'static str, &'stat
         "email.quoprimime" => bundled_source!("email/quoprimime.py"),
         "email.utils" => bundled_source!("email/utils.py", from "email"),
         "http" => bundled_source!("http/__init__.py"),
-        "http.client" => bundled_source!("http/client.py", from "http"),
+        // CPython's http.client needs the object runtime (HTTPResponse is an
+        // io.BufferedIOBase and its headers come from email); native builds
+        // use a checked HTTP/1.1 client with the same public protocol.
+        "http.client" => Some((
+            "http/client.py",
+            include_str!("../stdlib/http/client_typed.py"),
+        )),
         "http.cookiejar" => Some((
             "http/cookiejar.py",
             include_str!(
@@ -944,6 +950,9 @@ pub(crate) enum Intrinsic {
     GaiError,
     HError,
     SocketGetFqdn,
+    SocketGetHostByName,
+    SocketGetAddrInfo,
+    SocketCreateConnection,
     SocketControlSize {
         padded: bool,
     },
@@ -2211,6 +2220,9 @@ impl IntrinsicModule {
                 }
             }
             (Self::Socket, "getfqdn") => Intrinsic::SocketGetFqdn,
+            (Self::Socket, "gethostbyname") => Intrinsic::SocketGetHostByName,
+            (Self::Socket, "getaddrinfo") => Intrinsic::SocketGetAddrInfo,
+            (Self::Socket, "create_connection") => Intrinsic::SocketCreateConnection,
             (Self::Socket, "socket") => Intrinsic::Socket,
             (Self::Socket, "gaierror") => Intrinsic::GaiError,
             (Self::Socket, name) => Intrinsic::SocketConstant(match name {
@@ -2686,9 +2698,6 @@ impl IntrinsicModule {
             (Self::UrllibRequest, "pathname2url") => {
                 Intrinsic::ScopedObjectExport("urllib.request.pathname2url")
             }
-            (Self::UrllibRequest, "urlopen") => {
-                Intrinsic::ScopedObjectExport("urllib.request.urlopen")
-            }
             (Self::UrllibRequest, "urlretrieve") => {
                 Intrinsic::ScopedObjectExport("urllib.request.urlretrieve")
             }
@@ -3028,6 +3037,7 @@ impl SourceModule {
     pub(crate) fn closes_context(&self, class: &str) -> bool {
         (self.is_bundled("selectors") && class == "PollSelector")
             || (self.is_bundled(TEMPFILE_SPOOL) && class == "SpooledTemporaryFile")
+            || (self.is_bundled("http.client") && class == "HTTPResponse")
     }
 
     /// These annotation-only declarations receive immutable data from the checked resolver.
@@ -4874,6 +4884,19 @@ const LOGGING_HANDLER_CLASSES: &str = "__imre_logging_handler_classes__";
 const METADATA_VERSION: &str = "__imre_metadata_version__";
 const INSPECT_FUNCTIONS: &str = "__imre_inspect_functions__";
 const TEMPFILE_SPOOL: &str = "__imre_tempfile_spool__";
+const URLLIB_OPEN: &str = "__imre_urllib_open__";
+
+/// urllib names the checked urlopen module (stdlib/urllib/urlopen_typed.py) owns.
+fn urllib_implementation(module: IntrinsicModule, name: &str) -> bool {
+    matches!(
+        (module, name),
+        (IntrinsicModule::UrllibRequest, "urlopen")
+            | (
+                IntrinsicModule::UrllibError,
+                "URLError" | "HTTPError" | "ContentTooShortError"
+            )
+    )
+}
 const TEXTWRAP_FUNCTIONS: &str = "__imre_textwrap_functions__";
 pub(crate) const FRACTION_CLASS: &str = "__imre_fraction_class__";
 pub(crate) const CALENDAR_CLASSES: &str = "__imre_calendar_classes__";
@@ -4926,6 +4949,7 @@ fn stdlib_symbol(
     let implementation = match module {
         IntrinsicModule::ImportlibMetadata if name == "version" => METADATA_VERSION,
         IntrinsicModule::Tempfile if name == "SpooledTemporaryFile" => TEMPFILE_SPOOL,
+        module if urllib_implementation(module, name) => URLLIB_OPEN,
         IntrinsicModule::Logging => (!name.starts_with('_'))
             .then_some(LOGGING_CLASSES)
             .ok_or(StdlibMiss::Sealed)?,
@@ -4950,6 +4974,8 @@ fn stdlib_symbol(
                     (IntrinsicModule::Calendar | IntrinsicModule::Fractions, ast::Stmt::ClassDef(_))
                     | (IntrinsicModule::ImportlibMetadata, ast::Stmt::FunctionDef(_))
                     | (IntrinsicModule::Tempfile, ast::Stmt::ClassDef(_))
+                    | (IntrinsicModule::UrllibRequest, ast::Stmt::FunctionDef(_))
+                    | (IntrinsicModule::UrllibError, ast::Stmt::ClassDef(_))
                     | (IntrinsicModule::Logging, ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_))
                     | (IntrinsicModule::LoggingHandlers, ast::Stmt::ClassDef(_))
                     | (IntrinsicModule::Textwrap, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_))))
@@ -5461,7 +5487,6 @@ impl<'a> Loader<'a> {
                     | "unittest.signals"
                     | "html"
                     | "wave"
-                    | "http.client"
                     | "fractions"
                     | "quopri"
                     | "xml"
@@ -6513,8 +6538,7 @@ impl<'a> Loader<'a> {
                         Binding::ConditionalValue
                     } else if self.modules[target].is_package {
                         self.package_child(target, alias.name.as_str(), false)?
-                    } else if self.modules[target].is_bundled("http.client")
-                        || self.modules[target].is_bundled("dis")
+                    } else if self.modules[target].is_bundled("dis")
                         || self.modules[target].is_bundled("xml.etree.ElementTree")
                         || self.modules[target].is_bundled("xml.etree.ElementPath")
                     {
@@ -6706,6 +6730,17 @@ impl<'a> Loader<'a> {
                         .any(|a| a.name.as_str() == "SpooledTemporaryFile")
                 }))
             .then_some((TEMPFILE_SPOOL, include_str!("../stdlib/tempfile/spool.py"))),
+            (module.is_some_and(|module| {
+                imports.is_none_or(|names| {
+                    names
+                        .iter()
+                        .any(|a| urllib_implementation(module, a.name.as_str()))
+                }) && matches!(
+                    module,
+                    IntrinsicModule::UrllibRequest | IntrinsicModule::UrllibError
+                )
+            }))
+            .then_some((URLLIB_OPEN, include_str!("../stdlib/urllib/urlopen_typed.py"))),
             (name.split('.').next() == Some("logging") && module.is_some()).then_some((
                 LOGGING_CLASSES,
                 concat!(
@@ -6950,6 +6985,9 @@ impl<'a> Loader<'a> {
         }
         if name == TEMPFILE_SPOOL {
             return Err("the private tempfile implementation is not an importable module".into());
+        }
+        if name == URLLIB_OPEN {
+            return Err("the private urllib implementation is not an importable module".into());
         }
         if name == INSPECT_FUNCTIONS {
             return Err("the private inspect implementation is not an importable module".into());

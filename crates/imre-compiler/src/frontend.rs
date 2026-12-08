@@ -14232,6 +14232,15 @@ impl<'a> Checker<'a> {
                 ));
             }
             Some(Binding::Intrinsic(Intrinsic::Socket)) => return self.socket_constructor(call),
+            Some(Binding::Intrinsic(Intrinsic::SocketGetHostByName)) => {
+                return self.socket_gethostbyname(call);
+            }
+            Some(Binding::Intrinsic(Intrinsic::SocketGetAddrInfo)) => {
+                return self.socket_getaddrinfo(call);
+            }
+            Some(Binding::Intrinsic(Intrinsic::SocketCreateConnection)) => {
+                return self.socket_create_connection(call);
+            }
             Some(Binding::Intrinsic(Intrinsic::CodecGetWriter)) => {
                 return self.codec_getwriter(call);
             }

@@ -9816,8 +9816,7 @@ impl Emitter<'_, '_> {
     /// Each fixed tuple field occupies one word. Both callers have checked the offset.
     fn indexed_tuple_field(&mut self, receiver: &Value, offset: &str, ty: Type) -> Value {
         let pointer = self.instruction(format!(
-            "getelementptr inbounds {}, ptr {}, i64 {offset}",
-            storage_type(ty),
+            "getelementptr inbounds i64, ptr {}, i64 {offset}",
             receiver.operand
         ));
         self.field_value(&pointer, ty)
@@ -10171,11 +10170,11 @@ fn record_layouts(
             Type::Callable(_) => continue, // Callable adapters define this shared layout.
             _ => unreachable!("only fixed records have named LLVM types"),
         };
-        let storage = fields
-            .iter()
-            .map(|&ty| storage_type(ty))
-            .collect::<Vec<_>>()
-            .join(", ");
+        // Every field is one 64-bit runtime Word. Pointer fields are loaded and
+        // stored as `ptr` through this slot, but the layout type stays `i64` so
+        // 32-bit targets (wasm32) keep the runtime's 8-byte stride instead of
+        // packing consecutive 4-byte pointers.
+        let storage = vec!["i64"; fields.len()].join(", ");
         writeln!(output.common(), "%{name} = type {{ {storage} }}").unwrap();
         if !descriptor {
             continue;
@@ -10665,6 +10664,11 @@ declare void @imre_socket_shutdown(ptr, i64)
 declare ptr @imre_socket_accept(ptr, ptr, ptr)
 declare void @imre_socket_connect(ptr, ptr)
 declare ptr @imre_socket_getfqdn(ptr)
+declare ptr @imre_socket_gethostbyname(ptr)
+declare ptr @imre_socket_getaddrinfo(ptr, i64, i64, i64, i64, i64, ptr, ptr)
+declare ptr @imre_socket_create_connection(ptr, double, i1)
+declare void @imre_socket_settimeout(ptr, double)
+declare void @imre_socket_cleartimeout(ptr)
 declare i64 @imre_socket_control_size(i64, i1)
 declare ptr @imre_socket_sockname(ptr, ptr)
 declare ptr @imre_socket_recv(ptr, i64, i64)

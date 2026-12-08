@@ -197,7 +197,7 @@ pub(crate) fn extension_start(spelling: &[u8]) -> usize {
 /// # Safety
 /// Root a str or bytes handle and a fresh zeroed two-field tuple of the corresponding type.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_posix_splitext(path: *const (), bytes: u32, out: *mut *const ()) {
+pub unsafe extern "C" fn imre_posix_splitext(path: *const (), bytes: u32, out: *mut crate::Word) {
     // SAFETY: the caller roots the argument with its exact string or bytes tag.
     let path = unsafe { Spelling::borrow(path, bytes) };
     let spelling = path.bytes();
@@ -208,10 +208,10 @@ pub unsafe extern "C" fn imre_posix_splitext(path: *const (), bytes: u32, out: *
         Some((root, ext))
     });
     if let Some((root, ext)) = parts {
-        // SAFETY: the fresh tuple has two pointer-width slots and takes both owners.
+        // SAFETY: the fresh zeroed tuple has two word slots and takes both owners.
         unsafe {
-            out.write(root.into_raw());
-            out.add(1).write(ext.into_raw());
+            out.cast::<*const ()>().write(root.into_raw());
+            out.add(1).cast::<*const ()>().write(ext.into_raw());
         }
     } else {
         sequence_allocation_failed();

@@ -279,7 +279,7 @@ pub unsafe extern "C" fn imre_fnmatch_parts(
     pat: *const Str,
     star: *const Str,
     question: *const Str,
-    out: *mut *const (),
+    out: *mut crate::Word,
 ) {
     // SAFETY: the compiler keeps all three exact string handles alive.
     let (parts, stars) =
@@ -293,7 +293,8 @@ pub unsafe extern "C" fn imre_fnmatch_parts(
     let indices = crate::new_list(stars.into_iter().map(crate::Int::from_usize).collect());
     // SAFETY: both slots in the fresh tuple now receive their independent owners.
     unsafe {
-        out.write(crate::ObjectOwner::into_raw(words.into_object()).cast());
-        out.add(1).write(indices.cast());
+        out.cast::<*const ()>()
+            .write(crate::ObjectOwner::into_raw(words.into_object()).cast());
+        out.add(1).cast::<*const ()>().write(indices.cast());
     }
 }

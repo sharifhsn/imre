@@ -284,7 +284,7 @@ mod tests {
         .unwrap();
         assert!(
             ir.lines()
-                .any(|line| line.starts_with("%tuple_") && line.ends_with(" = type { i64, ptr }"))
+                .any(|line| line.starts_with("%tuple_") && line.ends_with(" = type { i64, i64 }"))
         );
         assert!(!ir.contains("@layout_tuple_"));
         assert!(!ir.contains("@layout_completed_process ="));

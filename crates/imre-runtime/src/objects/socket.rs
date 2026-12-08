@@ -2777,3 +2777,137 @@ mod tests {
         assert!(!is_reverse_owner(v6, "router.ip6.arpa"));
     }
 }
+
+/// Encode a host name as CPython's socket functions do (IDNA, no NUL).
+fn host_bytes(host: &str, function: &str) -> Result<Vec<u8>> {
+    let host = super::Codec::encode_str(host, "idna", "strict")?;
+    if host.contains(&0) {
+        return Err(Error::new(
+            Kind::TypeError,
+            format!("{function}() argument 1 must be encoded string without null bytes, not str"),
+        ));
+    }
+    Ok(host)
+}
+
+/// socket.gethostbyname: the IPv4 address of a host, as a dotted quad.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_socket_gethostbyname(host: &Str) -> *const Str {
+    let result = host_bytes(host, "gethostbyname").and_then(|host| hostbyname(&host));
+    finish(
+        result.map(|ip| crate::StrOwner::into_raw(crate::StrOwner::new(Str::from(ip.to_string())))),
+        ptr::null(),
+    )
+}
+
+/// A timeout in seconds, validated as socket.settimeout does.
+fn timeout_seconds(seconds: f64) -> Result<Duration> {
+    if seconds.is_nan() {
+        return Err(Error::new(Kind::ValueError, "Invalid value NaN (not a number)"));
+    }
+    if seconds < 0.0 {
+        return Err(Error::new(Kind::ValueError, "Timeout value out of range"));
+    }
+    Duration::try_from_secs_f64(seconds).map_err(|_| {
+        Error::new(Kind::OverflowError, "timestamp too large to convert to C PyTime_t")
+    })
+}
+
+/// socket.settimeout(seconds) for a number of seconds.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_socket_settimeout(s: &Object, seconds: f64) {
+    finish(timeout_seconds(seconds).and_then(|t| set_timeout(s, Some(t))), ());
+}
+
+/// socket.settimeout(None).
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_socket_cleartimeout(s: &Object) {
+    finish(set_timeout(s, None), ());
+}
+
+/// socket.create_connection((host, port)[, timeout]) over IPv4. `timed` is
+/// false when the timeout was omitted or None: the socket stays blocking.
+///
+/// # Safety
+/// The operand is a rooted exact (str, int) address tuple.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_socket_create_connection(
+    pair: *const Word,
+    seconds: f64,
+    timed: bool,
+) -> *const Object {
+    let result = (|| {
+        // SAFETY: the call retains the exact address tuple.
+        let addr = unsafe { unpack(pair, "create_connection") }?;
+        let timeout = if timed { Some(timeout_seconds(seconds)?) } else { None };
+        let socket = open(libc::AF_INET, libc::SOCK_STREAM, 0)?;
+        if timeout.is_some() {
+            set_timeout(&socket, timeout)?;
+        }
+        connect_address(&socket, &SocketAddress::Internet(InternetAddress::V4(addr)))?;
+        Ok(socket)
+    })();
+    finish(result.map(crate::ObjectOwner::into_raw), ptr::null())
+}
+
+/// socket.getaddrinfo(host, port, family, type, proto, flags) with IPv4
+/// results; rows are (family, type, proto, canonname, (host, port)). Family
+/// AF_UNSPEC resolves IPv4 only, since typed addresses are (str, int).
+///
+/// # Safety
+/// `row` describes (int, int, int, str, (str, int)) and `address` (str, int).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_socket_getaddrinfo(
+    host: &Str,
+    port: Word,
+    family: Word,
+    ty: Word,
+    proto: Word,
+    flags: Word,
+    row: *const RecordDescriptor,
+    address: *const RecordDescriptor,
+) -> *const Object {
+    let result = (|| {
+        let host = host_bytes(host, "getaddrinfo")?;
+        let family = c_int(family)?;
+        if !matches!(family, libc::AF_UNSPEC | libc::AF_INET) {
+            return Err(Error::new(
+                Kind::NotImplementedError,
+                "typed getaddrinfo results require AF_INET",
+            ));
+        }
+        let service = c_int(port)?.to_string();
+        let rows = getaddrinfo_raw(
+            Some(&host),
+            Some(service.as_bytes()),
+            libc::AF_INET,
+            c_int(ty)?,
+            c_int(proto)?,
+            c_int(flags)?,
+        )
+        .map_err(ResolverFailure::into_error)?;
+        let mut list = super::Words::new(6);
+        for info in rows {
+            let InternetAddress::V4(addr) = info.addr else {
+                continue;
+            };
+            list.values
+                .try_reserve(1)
+                .map_err(|_| Error::new(Kind::MemoryError, "sequence allocation failed"))?;
+            // SAFETY: the descriptors match these fields; every owner is transferred.
+            let record = unsafe {
+                let record = imre_record_new(row);
+                record.write(word(libc::AF_INET));
+                record.add(1).write(word(info.ty));
+                record.add(2).write(word(info.protocol));
+                let canonical = crate::StrOwner::new(Str::from(info.canonical));
+                record.add(3).write(crate::StrOwner::into_raw(canonical) as Word);
+                record.add(4).write(addr_tuple(address, addr) as Word);
+                record
+            };
+            list.values.push(record as Word);
+        }
+        Ok(list.into_object())
+    })();
+    finish(result.map(crate::ObjectOwner::into_raw), ptr::null())
+}

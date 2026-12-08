@@ -1350,7 +1350,7 @@ pub(crate) fn partition_text<'a>(
 pub unsafe extern "C" fn imre_str_partition(
     value: *const Str,
     separator: *const Str,
-    output: *mut *const Str,
+    output: *mut crate::Word,
 ) {
     // SAFETY: immutable input strings remain rooted through every output write.
     let (source, separator_value) = unsafe { (&*value, &*separator) };
@@ -1379,8 +1379,9 @@ pub unsafe extern "C" fn imre_str_partition(
         }
     };
     for (index, part) in parts.into_iter().enumerate() {
-        // SAFETY: output has three fresh pointer-typed slots, owned by the caller.
-        unsafe { output.add(index).write(part) };
+        // SAFETY: output has three fresh zeroed word slots, owned by the caller.
+        // Each pointer goes in its own 64-bit word, including on wasm32.
+        unsafe { output.add(index).cast::<*const Str>().write(part) };
     }
 }
 

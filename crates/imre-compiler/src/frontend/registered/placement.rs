@@ -1602,7 +1602,7 @@ print(numbers(url_from(request)))
     fn imported_exception_handler_keeps_the_checked_arithmetic_body() {
         let text = concat!(
             "def scale(n: int) -> int:\n    return n * 3 + 1\n",
-            "from urllib.error import URLError as NetworkError\n",
+            "from lzma import LZMAError as NetworkError\n",
             "try:\n    int('bad')\n",
             "except NetworkError:\n    pass\n",
             "except ValueError:\n    print(scale(7))\n",

@@ -910,6 +910,7 @@ fn namespace_class(
         method_origins: Vec::new(),
         storage_base: None,
         bases: Vec::new(),
+        combined: false,
         abstract_methods: Default::default(),
         toml_hash: false,
         abc: false,
@@ -999,6 +1000,10 @@ impl Parsers {
 
     pub(super) fn namespace(&self, class: usize) -> bool {
         self.namespaces.contains(&class)
+    }
+
+    pub(super) fn namespace_classes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.namespaces.iter().copied()
     }
 
     pub(super) fn child_of(&self, child: usize, parent: usize) -> bool {

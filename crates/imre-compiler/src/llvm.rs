@@ -28,6 +28,7 @@ mod callables;
 mod character_filters;
 mod conditionals;
 mod contextvars;
+mod dyn_values;
 mod finally;
 mod int_buffers;
 mod integer_regions;
@@ -42,6 +43,7 @@ mod processes;
 mod records;
 pub(crate) mod registered;
 mod runtime;
+mod netstd;
 mod socket;
 mod stdlib;
 mod string_enums;
@@ -118,6 +120,8 @@ enum WordKind {
     ForwardRef = 12,
     AnnotationValue = 13,
     Function = 14,
+    /// The universal word; its low bits select the concrete kind.
+    Dyn = 15,
     Nullable = 256,
 }
 
@@ -140,8 +144,10 @@ impl Type {
             Self::IntEnum(_) | Self::StrEnum(_) | Self::Enum(_) => WordKind::Enum,
             Self::Bytes => WordKind::Bytes,
             Self::Union(_) | Self::StringIterable => WordKind::Union,
+            Self::Dyn => WordKind::Dyn,
             Self::ListInt => WordKind::IntList,
             Self::Class(_)
+            | Self::RecordUnion(_)
             | Self::VarTuple(_)
             | Self::Tuple(_)
             | Self::CmpKey(..)
@@ -204,6 +210,7 @@ impl Type {
             | Self::CodecInfo
             | Self::Poll
             | Self::Socket
+            | Self::Native(_)
             | Self::CodecWriterClass
             | Self::CodecWriter
             | Self::TextOutput
@@ -238,7 +245,11 @@ impl Type {
             WordKind::None => LlvmType::I8,
             WordKind::Bool => LlvmType::I1,
             WordKind::Float => LlvmType::Double,
-            WordKind::Int | WordKind::Enum | WordKind::Nullable | WordKind::Union => LlvmType::I64,
+            WordKind::Int
+            | WordKind::Enum
+            | WordKind::Nullable
+            | WordKind::Union
+            | WordKind::Dyn => LlvmType::I64,
             WordKind::Str
             | WordKind::IntList
             | WordKind::Object
@@ -1078,6 +1089,7 @@ impl Emitter<'_, '_> {
                 }
                 return;
             }
+            WordKind::Dyn => return self.dyn_reference(value, operation),
             WordKind::Int => "int",
             WordKind::Union => "union",
             WordKind::Str | WordKind::BuiltinClass => "str",
@@ -3874,6 +3886,21 @@ impl Emitter<'_, '_> {
                     ));
                     self.instruction(format!("icmp {predicate} i32 {order}, 0"))
                 }
+                // The runtime reads each record's own equality semantics: generated
+                // dataclass equality within one class, identity for everything else.
+                Type::RecordUnion(_) => {
+                    let equal = self.instruction(format!(
+                        "call i32 @imre_record_equal(ptr {}, ptr {})",
+                        left.operand, right.operand
+                    ));
+                    self.check_error();
+                    let predicate = if matches!(op, Compare::Equal) {
+                        "ne"
+                    } else {
+                        "eq"
+                    };
+                    self.instruction(format!("icmp {predicate} i32 {equal}, 0"))
+                }
                 Type::Class(class)
                     if self
                         .module
@@ -3929,6 +3956,7 @@ impl Emitter<'_, '_> {
                 | Type::CodecInfo
                 | Type::Poll
                 | Type::Socket
+                | Type::Native(_)
                 | Type::CodecWriterClass
                 | Type::CodecWriter
                 | Type::TextOutput
@@ -3946,6 +3974,7 @@ impl Emitter<'_, '_> {
                 | Type::Exception
                 | Type::NamedException(_)
                 | Type::ObjectValue
+                | Type::Dyn
                 | Type::ReadOnlyObjectMapping
                 | Type::ImportException
                 | Type::TimeoutExpired
@@ -5767,6 +5796,51 @@ impl Emitter<'_, '_> {
                 let value = self.own_operand(args.into_iter().next().unwrap());
                 return self.union_project(value, returns);
             }
+            Builtin::IntoDyn => {
+                let value = self.own_operand(args.into_iter().next().unwrap());
+                return self.into_dyn(value);
+            }
+            Builtin::DynCast { classes, expected } => {
+                let value = self.own_operand(args.into_iter().next().unwrap());
+                return self.dyn_cast(value, returns, classes, expected);
+            }
+            Builtin::DynAttributeError(name)
+            | Builtin::DynAbsent(name)
+            | Builtin::DynStoreError(name)
+            | Builtin::DynUndecided(name) => {
+                let computed = args.len() == 2;
+                let entry = match (builtin, computed) {
+                    (Builtin::DynAbsent(_), false) => "imre_dyn_absent",
+                    (Builtin::DynAbsent(_), true) => "imre_dyn_absent_named",
+                    (Builtin::DynStoreError(_), false) => "imre_dyn_store_error",
+                    (Builtin::DynStoreError(_), true) => "imre_dyn_store_error_named",
+                    (Builtin::DynUndecided(_), _) => "imre_dyn_undecided",
+                    (_, false) => "imre_dyn_attribute_error",
+                    (_, true) => "imre_dyn_attribute_error_named",
+                };
+                self.dyn_runtime(entry);
+                let call = if computed {
+                    // The program computed the name; the runtime reads the string.
+                    format!(
+                        "call void @{entry}(i64 {}, ptr {})",
+                        args[0].value.operand, args[1].value.operand
+                    )
+                } else {
+                    let text = self.byte_array(name.as_bytes().to_vec());
+                    format!(
+                        "call void @{entry}(i64 {}, ptr @{text}, i64 {})",
+                        args[0].value.operand,
+                        name.len()
+                    )
+                };
+                self.checked_line(call);
+                // A failed lookup transfers control to the exception handler.
+                Value {
+                    ty: returns,
+                    operand: returns.initial().to_owned(),
+                    small_integer: false,
+                }
+            }
             Builtin::AnnotationRef => self.call(
                 "imre_annotation_ref",
                 returns,
@@ -6653,6 +6727,7 @@ impl Emitter<'_, '_> {
                 &[&args[0].value, &args[1].value, &args[2].value],
             ),
             Builtin::Socket(op) => self.socket_operation(*op, &args, returns),
+            Builtin::Native(symbol) => self.native_runtime_call(symbol, &args, returns),
             Builtin::HmacCompareDigest { text } => self.call(
                 if *text {
                     "imre_hmac_compare_digest_str"
@@ -10150,6 +10225,32 @@ fn storage_type(ty: Type) -> &'static str {
     }
 }
 
+/// The runtime's `RecordDescriptor`: field count, field kinds, value semantics and
+/// the class id, which generated code loads at byte offset 24.
+const RECORD_LAYOUT: &str = "{ i64, ptr, ptr, i32 }";
+
+/// Reads the class id of a rooted record. The header word after the reference
+/// count is the descriptor itself unless its low bits tag a batch block, a weak
+/// anchor or an owned tuple layout; only those forms call the runtime.
+const CLASS_ID_HELPER: &str = "
+define internal i32 @imre_class_id(ptr %record) alwaysinline nounwind memory(read) {
+entry:
+  %slot = getelementptr inbounds i8, ptr %record, i64 -8
+  %layout = load ptr, ptr %slot
+  %bits = ptrtoint ptr %layout to i64
+  %tag = and i64 %bits, 7
+  %plain = icmp eq i64 %tag, 0
+  br i1 %plain, label %direct, label %tagged
+direct:
+  %field = getelementptr inbounds i8, ptr %layout, i64 24
+  %id = load i32, ptr %field
+  ret i32 %id
+tagged:
+  %slow = tail call i32 @imre_record_class_id(ptr %record)
+  ret i32 %slow
+}
+";
+
 /// Emits concrete field layouts and static destruction descriptors. No per-field
 /// runtime tag or presence bitmap is needed: owning fields reserve zero until
 /// initialization, and their exact kinds are shared by every instance.
@@ -10216,14 +10317,19 @@ fn record_layouts(
             resource_types,
             repr_methods,
         );
+        // Only a fixed-layout class has an identity that generated type tests compare.
+        let class_id = match ty {
+            Type::Class(id) => module.types.class_id(id),
+            _ => 0,
+        };
         writeln!(
             output.global(
                 output.entry,
                 &format!("layout_{name}"),
                 "constant",
-                "{ i64, ptr, ptr }"
+                RECORD_LAYOUT
             ),
-            "{{ i64 {count}, ptr @kinds_{name}, ptr {semantics} }}"
+            "{{ i64 {count}, ptr @kinds_{name}, ptr {semantics}, i32 {class_id} }}"
         )
         .unwrap();
     }
@@ -10265,6 +10371,7 @@ fn write_declarations(output: &mut String, uses_format_field: bool) {
         output.push_str("declare ptr @imre_format_scalar(i32, i64, ptr)\n");
         output.push_str("declare ptr @imre_format_object(i32, i64, ptr)\n");
     }
+    crate::netstd::write_declarations(output);
     output.push_str(
         r#"
 declare ptr @imre_run_config(ptr, i32, i64, i64, i32, i32, i1, ptr)
@@ -10774,7 +10881,7 @@ declare i32 @imre_error_matches(i32)
 declare void @imre_error_set(ptr)
 declare void @imre_report_unhandled(ptr)
 declare i32 @imre_finish_unhandled(ptr)
-declare i32 @imre_record_has_type(ptr, ptr) nounwind memory(read)
+declare i32 @imre_record_class_id(ptr) nounwind memory(read)
 declare ptr @imre_source_module(ptr, ptr)
 declare ptr @imre_source_module_name(ptr)
 declare ptr @imre_source_module_filename(ptr)
@@ -11053,6 +11160,7 @@ declare ptr @imre_str_expandtabs(ptr, i64)
 declare ptr @imre_str_zfill(ptr, i64, i32)
 declare i64 @imre_unicode_combining(ptr)
 declare ptr @imre_unicode_east_asian_width(ptr)
+declare ptr @imre_unicode_name(ptr)
 declare ptr @imre_unicode_bidirectional(ptr)
 declare ptr @imre_unicode_bidirectional_of_ordinal(i64)
 declare ptr @imre_unicode_category(ptr)

@@ -179,7 +179,9 @@ impl Checker<'_> {
             if checker.classes.methods[class].contains_key("__bool__") {
                 let site = checker.truth_call_site(site);
                 checker.record_slot_at(class, receiver, "__bool__", &[], at, site)
-            } else if checker.classes.declarations.definitions[class].mapping {
+            } else if checker.classes.declarations.definitions[class].mapping
+                || checker.classes.methods[class].contains_key("__len__")
+            {
                 let size = checker.record_slot(class, receiver, "__len__", &[], at)?;
                 let origin = checker.fixed_origin(at.range(), None);
                 Ok(Expr {

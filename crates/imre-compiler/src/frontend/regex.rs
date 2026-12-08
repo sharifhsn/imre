@@ -402,20 +402,20 @@ impl Checker<'_> {
         };
         let bytes_pattern = ty == Type::RegexBytesPattern;
         let parsed = imre_regex::translate_literal(&spelling, verbose, alphabet, multiline)
-        .map_err(|message| {
-            if message == crate::fixed_regex::NEEDS_CLASS_WARNING {
-                return self.object_builtin_error("regex class warning", pattern);
-            }
-            if alphabet == imre_regex::Alphabet::Bytes
-                && imre_regex::validation_source(&spelling, verbose, alphabet, false).is_ok()
-            {
-                return self.scoped_builtin_error("re.compile", pattern);
-            }
-            if !bytes_pattern && !multiline && boxed_lookahead(&spelling, verbose, ascii) {
-                return self.object_builtin_error("regex lookahead", pattern);
-            }
-            error(self.source, pattern, &message)
-        })?;
+            .map_err(|message| {
+                if message == crate::fixed_regex::NEEDS_CLASS_WARNING {
+                    return self.object_builtin_error("regex class warning", pattern);
+                }
+                if alphabet == imre_regex::Alphabet::Bytes
+                    && imre_regex::validation_source(&spelling, verbose, alphabet, false).is_ok()
+                {
+                    return self.scoped_builtin_error("re.compile", pattern);
+                }
+                if !bytes_pattern && !multiline && boxed_lookahead(&spelling, verbose, ascii) {
+                    return self.object_builtin_error("regex lookahead", pattern);
+                }
+                error(self.source, pattern, &message)
+            })?;
         if ascii && !bytes_pattern && spelling.contains("(?u:") {
             return Err(self.scoped_builtin_error("re.compile", pattern));
         }

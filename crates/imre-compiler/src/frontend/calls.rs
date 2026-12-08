@@ -381,6 +381,13 @@ pub(super) fn scalar_default(
     if expected == Type::ObjectValue && ty == Type::None {
         return Ok(value.into_object_value());
     }
+    if expected == Type::Dyn {
+        // Every scalar literal has a universal word.
+        return Ok(Expr {
+            ty: expected,
+            kind: ExprKind::Builtin(Builtin::IntoDyn, vec![value]),
+        });
+    }
     if literals::accepts(types, concrete, &value) {
         value = literals::view(value, concrete);
     }

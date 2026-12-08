@@ -171,6 +171,7 @@ fn expression(value: &Expr, functions: &[bool], targets: Context<'_>) -> bool {
                 matches!(
                     pair[0].ty,
                     Type::Class(_)
+                        | Type::RecordUnion(_)
                         | Type::Tuple(_)
                         | Type::List(_)
                         | Type::Dict(_)

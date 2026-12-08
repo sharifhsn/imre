@@ -5,7 +5,7 @@ mod urlencode;
 use super::calls::parameter;
 use super::*;
 use crate::ir::{TextOperation, UrlProperty};
-use crate::types::{SPLIT_RESULT, SPLIT_RESULT_BYTES};
+use crate::types::{PARSE_RESULT, PARSE_RESULT_BYTES, SPLIT_RESULT, SPLIT_RESULT_BYTES};
 
 fn slot(name: &str, default: Option<Expr>) -> Parameter {
     parameter(name, Type::None, default)
@@ -198,6 +198,75 @@ impl Checker<'_> {
         ))
     }
 
+    /// urlparse binds like urlsplit and adds the parameters of the last path segment.
+    pub(super) fn url_parse(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let params = [
+            slot("url", None),
+            slot("scheme", Some(unpacking::string(""))),
+            slot("allow_fragments", Some(Expr::boolean(true))),
+        ];
+        let mut args = self.arguments_with(call, &params, None, |checker, _, node| {
+            checker.expr(node).map(Self::enum_text)
+        })?;
+        for index in args.order[..2].iter().copied() {
+            let ty = args.values[index].ty;
+            if !matches!(ty, Type::Str | Type::StrLiteral(_) | Type::Bytes) {
+                return Err(error(
+                    self.source,
+                    call,
+                    "urlparse requires str or bytes URL and scheme",
+                ));
+            }
+        }
+        let bytes = args.values[args.order[0]].ty == Type::Bytes;
+        let flag = args.order[2];
+        args.values[flag] = self.truth_value(args.values[flag].clone());
+        Ok(self.ordered_builtin(
+            Builtin::Native("imre_net_url_parse"),
+            self.types.url_parse_result(bytes),
+            args,
+        ))
+    }
+
+    /// urldefrag returns the URL without its fragment and the fragment itself.
+    pub(super) fn url_defrag(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let args = self.arguments_with(call, &[slot("url", None)], None, |checker, _, node| {
+            checker.expr(node).map(Self::enum_text)
+        })?;
+        let ty = args.values[0].ty;
+        if !matches!(ty, Type::Str | Type::StrLiteral(_) | Type::Bytes) {
+            return Err(error(self.source, call, "urldefrag requires a str or bytes URL"));
+        }
+        Ok(self.ordered_builtin(
+            Builtin::Native("imre_net_url_defrag"),
+            self.types.url_defrag_result(ty == Type::Bytes),
+            args,
+        ))
+    }
+
+    /// A ParseResult and a six-field tuple share the same native record layout.
+    pub(super) fn url_unparse(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let args = self.arguments_with(
+            call,
+            &[slot("components", None)],
+            None,
+            |checker, _, node| checker.expr(node),
+        )?;
+        let fields = self.types.fields(args.values[0].ty).unwrap_or_default();
+        let ty = if fields.len() == 6 && fields.iter().all(|ty| *ty == Type::Str) {
+            Type::Str
+        } else if fields.len() == 6 && fields.iter().all(|ty| *ty == Type::Bytes) {
+            Type::Bytes
+        } else {
+            return Err(error(
+                self.source,
+                call,
+                "urlunparse requires six str fields or six bytes fields",
+            ));
+        };
+        Ok(self.ordered_builtin(Builtin::Native("imre_net_url_unparse"), ty, args))
+    }
+
     /// A SplitResult and a five-field tuple share the same native record layout.
     pub(super) fn url_unsplit(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
         let mut args = self.arguments_with(
@@ -252,8 +321,8 @@ impl Checker<'_> {
 
     pub(super) fn url_property(&self, receiver: &Expr, name: &str) -> Option<Expr> {
         let ty = match self.types.tuple_origin(receiver.ty)? {
-            SPLIT_RESULT => Type::Str,
-            SPLIT_RESULT_BYTES => Type::Bytes,
+            SPLIT_RESULT | PARSE_RESULT => Type::Str,
+            SPLIT_RESULT_BYTES | PARSE_RESULT_BYTES => Type::Bytes,
             _ => return None,
         };
         let property = match name {
@@ -291,6 +360,23 @@ impl Checker<'_> {
         let ty = match self.types.tuple_origin(receiver.ty) {
             Some(SPLIT_RESULT) => Type::Str,
             Some(SPLIT_RESULT_BYTES) => Type::Bytes,
+            Some(origin @ (PARSE_RESULT | PARSE_RESULT_BYTES)) if name == "geturl" => {
+                if !call.arguments.is_empty() {
+                    return Err(error(self.source, call, "geturl takes no arguments"));
+                }
+                let ty = if origin == PARSE_RESULT {
+                    Type::Str
+                } else {
+                    Type::Bytes
+                };
+                return Ok(Some(Expr {
+                    ty,
+                    kind: ExprKind::Builtin(
+                        Builtin::Native("imre_net_url_unparse"),
+                        vec![receiver.clone()],
+                    ),
+                }));
+            }
             _ => return Ok(None),
         };
         if (ty == Type::Str && name == "encode") || (ty == Type::Bytes && name == "decode") {

@@ -53,6 +53,7 @@ mod deque;
 mod digit_sums;
 pub(crate) use deque::Ring as DequeRing;
 mod difflib;
+mod dyn_word;
 #[cfg(target_os = "linux")]
 pub(crate) mod epoll;
 mod errno;
@@ -122,6 +123,7 @@ mod regexes;
 mod sequences;
 pub(crate) use sequences::string_integer_values;
 mod shutil;
+mod netstd;
 pub(crate) mod socket;
 mod sorted_split_fields;
 mod source_modules;
@@ -228,6 +230,8 @@ enum Storage {
     ContextToken(Rc<contextvars::Token>),
     TokenMissing,
     Socket(allocator_api2::boxed::Box<socket::Socket>),
+    /// Networking objects with fixed methods: readers, decompressors and TLS contexts.
+    Net(Box<netstd::State>),
     StrDescriptor(u32),
     Sequence(Words),
     JoinBuffer(allocator_api2::boxed::Box<join_buffer::JoinBuffer>),
@@ -2693,6 +2697,7 @@ mod tests {
 
         let kinds = [3];
         let descriptor = RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),
@@ -2727,6 +2732,7 @@ mod tests {
         use records::{RecordDescriptor, imre_record_new, imre_record_release};
         let kinds = [2, 3];
         let descriptor = RecordDescriptor {
+            class_id: 0,
             length: 2,
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),

@@ -219,6 +219,25 @@ pub unsafe extern "C" fn imre_unicode_combining(text: *const Str) -> usize {
     finish(result, 0)
 }
 
+/// `unicodedata.name` without a default. Unicode 16.0 names, as in CPython 3.14.
+///
+/// # Safety
+/// The caller retains the input string until the result is returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_unicode_name(text: *const Str) -> *const Str {
+    // SAFETY: the checked caller provides a rooted UTF-8 string.
+    let text = unsafe { &*text };
+    let result = ucd_character("name", text.chars().map(u32::from))
+        .and_then(|point| {
+            char::from_u32(point)
+                .and_then(unicode_names2::name)
+                .ok_or_else(|| Error::new(Kind::ValueError, "no such name"))
+        })
+        .and_then(|name| try_owned_string(&name.to_string()))
+        .map(StrOwner::into_raw);
+    finish(result, std::ptr::null())
+}
+
 /// # Safety
 /// The caller retains the input string until the result is returned.
 #[unsafe(no_mangle)]

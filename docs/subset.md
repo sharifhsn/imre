@@ -329,7 +329,7 @@ items = decode('[{"name": "query", "amount": 3}]', list[Item])
 print(encode(items, indent=2, ensure_ascii=False))
 ```
 
-Field annotations define the JSON schema. Supported values are `int`, `float`, `bool`, `str`, `None`, nullable forms, exact lists, string-keyed dictionaries, and nested records with acyclic field types. Dataclass-generated constructors satisfy the structural initialization requirement, including keyword-only and frozen records. An explicit constructor must match every field by name and assign `self.field = field`; it may also replace a defaulted optional list parameter with `[] if field is None else field`. Computed or side-effecting initializers are rejected for decoded classes. Classes used only by `encode` retain their ordinary constructor rules: encoding reads their declared fields without running initialization code. The decoder applies the proved writes directly rather than running arbitrary initialization code. Inside a class method, `decode(text, cls)` uses that method's statically bound class.
+Field annotations define the JSON schema. Supported values are `int`, `float`, `bool`, `str`, `None`, nullable forms, exact lists, string-keyed dictionaries, and nested records. A record may refer back to its own class; values nest at most 128 containers deep, so a longer chain or a cyclic value raises `ValueError`. Dataclass-generated constructors satisfy the structural initialization requirement, including keyword-only and frozen records. An explicit constructor must match every field by name and assign `self.field = field`; it may also replace a defaulted optional list parameter with `[] if field is None else field`. Computed or side-effecting initializers are rejected for decoded classes. Classes used only by `encode` retain their ordinary constructor rules: encoding reads their declared fields without running initialization code. The decoder applies the proved writes directly rather than running arbitrary initialization code. Inside a class method, `decode(text, cls)` uses that method's statically bound class.
 
 A field without a parameter default is required. Scalar parameter defaults apply only to missing keys. Dataclass `field(default_factory=list)` and the explicit fresh-list idiom create separate empty lists for missing fields; explicit JSON `null` still fails a nonnullable list annotation. An optional list with a factory receives `[]` when missing and `None` for explicit `null`. Explicit initializer defaults remain authoritative even when the dataclass field separately declares a default or factory. Missing optional fields are not automatically optional: they need a default to permit absence. Unknown fields are syntax-checked and ignored. Repeated known fields are rejected, including escaped spellings of the same key; repeated unknown fields and duplicates inside ignored objects are ignored.
 
@@ -1243,9 +1243,46 @@ Fixed classes and dataclasses can define `__str__(self) -> str`. `str(record)`, 
 
 Generated dataclass repr includes field names and values in declaration order, omitting `field(repr=False)`. `repr(record)`, `f"{record!r}"`, and representations of records inside containers use this repr even when the record defines `__str__`. With `repr=False`, the class uses the ordinary object repr, which includes its address. Resource fields require `repr=False` on the field or class.
 
-Fixed classes reserve field names beginning with `__`. A fixed class can extend one concrete base and inherit its fields and methods. Its instances keep a statically known field layout. The compiler rejects multiple concrete bases, metaclasses and dynamically added fields. Class-field ownership types must form an acyclic graph, following list elements, dictionary values, tuple positions, and optional payloads. For example, fields `children: list["Node"]`, `named: dict[str, "Node"]`, and `parent: "Node | None"` inside class `Node` are rejected even when unused or initialized empty. Methods may accept or return their own class because those signatures do not create stored references.
+Fixed classes reserve field names beginning with `__`. A fixed class can extend one concrete base and inherit its fields and methods. Its instances keep a statically known field layout. The compiler rejects metaclasses and dynamically added fields. A class may also list several fixed classes as bases. Methods are found in Python's method resolution order. The first listed base that has fields gives the start of the layout; the fields of each further base follow the class's own. A `super()` call continues in the order of the instance's class, as in Python, so a chain of cooperative `__init__` methods runs each base once. Every further base that brings fields must be started: `__init__` either calls `Base.__init__(self, ...)` for it once, or reaches it through `super().__init__()`, with each `__init__` on the way calling `super().__init__()` exactly once as a statement of its own. Before those calls, `__init__` may only store values into fields. A value annotated with such a base can hold the combined class; `isinstance` tests every base. Unsupported for now: `Base.method(self)` on a further base other than `__init__`, a class whose `super()` call finds no method among its own bases, and dataclasses, enums, abstract classes or exceptions as further bases. Class fields may refer back to their own class, directly or through list elements, dictionary values, tuple positions, and optional payloads: `children: list["Node"]`, `named: dict[str, "Node"]`, and `parent: "Node | None"` inside class `Node` are all accepted. Storage is reference counted and there is no cycle collector, so records that keep each other alive through such fields are never released; a structure without a cycle, such as a singly linked list of any length, is released iteratively when its last owner goes away. A generated dataclass `repr` prints `...` where it meets a record it is already printing, as CPython does. Generated equality compares two distinct cyclic values field by field and returns the result where CPython raises `RecursionError`. A field or variable annotated as a union of fixed classes, such as `Circle | Square` or `Circle | Square | None`, holds either class; method calls and attribute reads select the class at run time and `isinstance` narrows it, and an attribute store goes to the class the value has. An augmented assignment to a property still needs a narrowed receiver.
 
 Plain fixed classes may initialize unannotated scalar, list, set or dictionary attributes in their bodies. A class executes these assignments in order, once, at its definition. An initializer can call a typed helper and refer to an earlier assignment in the same class; an unqualified name does not search base classes. Instances inherit the same value, so mutating a shared container affects every unshadowed reader. Assigning to an instance creates an override; deleting it reveals the current class value. Assigning through a subclass name creates a subclass binding. Assignments retain the inferred data type. Literal strings and fixed tuples of strings keep their existing read-only class binding rules. These rules cover ordinary data attributes; arbitrary descriptors, class-body control flow, and deletion of class bindings are unsupported.
+
+### User-defined special methods
+
+A fixed-layout class can define the rich comparisons, `__hash__`, the
+binary arithmetic and bitwise operators with their reflected and in-place
+forms, `__neg__`, `__pos__`, `__invert__`, `__abs__`, `__round__`,
+`__int__`, `__float__`, `__bytes__`, `__format__`, `__len__`,
+`__contains__`, `__delitem__` and `__reversed__`. Every use is resolved
+when the program is compiled: the receiver's exact class selects the
+method, and a base-typed operand is dispatched over its concrete classes.
+The compiler follows CPython's order. A proper subclass on the right is
+asked first, the reflected method follows a declined call, `!=` negates
+`__eq__` when `__ne__` is absent, an in-place operator falls back to the
+binary one, and `functools.total_ordering` derives the missing orderings.
+`==` and `!=` end in identity; other operators raise CPython's `TypeError`.
+
+A comparison, arithmetic or `__contains__` method is compiled once per
+operand type. `isinstance(other, T)`, `type(other) is type(self)` and
+`other is None` tests on the operand are decided from that type, so one
+method can accept several operand types and `return NotImplemented` for the
+rest. The operand's annotation is not a contract. `NotImplemented` can only
+be returned directly from such a method; a method that mentions it returns
+on every path, and a comparison returns `bool`. Calling the method by name
+yields `None` where CPython yields `NotImplemented`.
+
+`sorted`, `list.sort`, `min` and `max` use `__lt__` or `__gt__`; `in` on a
+list of records uses identity and then `__eq__`; `bool` falls back from
+`__bool__` to `__len__`; `hash`, `len`, `int`, `float`, `bytes`, `abs`,
+`round`, `reversed`, `format` and f-string format specifications call the
+method. `hash` of a fixed tuple of integers, booleans, strings and bytes is
+stable for equal tuples but is not CPython's value. An operator with no
+applicable method for the operand types is a compile-time diagnostic, not a
+runtime `TypeError`. Records with a user-defined `__eq__` or `__hash__` are
+not dictionary keys or set members, `list.index` and container equality do
+not call `__eq__`, an in-place operator needs a plain name as its target,
+and `__next__`, slice keys, `__missing__`, attribute hooks, descriptors and
+`__new__` are refused with a diagnostic that names the method.
 
 ### Immutable value structs
 

@@ -785,6 +785,8 @@ impl Reachable {
                                         | "__iter__"
                                         | "__str__"
                                 )
+                                // An operator selects these without naming them.
+                                || crate::frontend::special_methods::admitted(name)
                                 || (matches!(name, "__getitem__" | "__len__" | "__contains__")
                                     && has_base(graph, id, |module, base| {
                                         crate::classes::mapping_base(graph, module, base)

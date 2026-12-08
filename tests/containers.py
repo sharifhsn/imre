@@ -23,6 +23,64 @@ class Item:
 # Projection-only tuple locals may be scalarized. These cases protect snapshot
 # ownership, evaluation order, control-flow rebinding, and boxed escape paths.
 ACCEPTED = {
+    # Class fields may refer back to their own class through any container.
+    "dict_class_cycle": (
+        'class Node:\n'
+        '    edges: dict[str, "Node"]\n'
+        '    def __init__(self, edges: dict[str, "Node"]) -> None:\n'
+        '        self.edges = edges\n'
+        'leaf = Node({})\n'
+        'root = Node({"leaf": leaf})\n'
+        'print(len(root.edges), len(root.edges["leaf"].edges), root.edges["leaf"] is leaf)\n'
+    ),
+    "dict_optional_class_cycle": (
+        'class Node:\n'
+        '    edges: dict[int, "Node | None"]\n'
+        '    def __init__(self, edges: dict[int, "Node | None"]) -> None:\n'
+        '        self.edges = edges\n'
+        'root = Node({1: Node({}), 2: None})\n'
+        'print(len(root.edges), root.edges[2] is None, root.edges[1] is None)\n'
+    ),
+    "list_class_cycle": (
+        'class Node:\n'
+        '    children: list["Node"]\n'
+        '    def __init__(self, children: list["Node"]) -> None:\n'
+        '        self.children = children\n'
+        'root = Node([Node([]), Node([Node([])])])\n'
+        'print(len(root.children), len(root.children[1].children), len(root.children[1].children[0].children))\n'
+    ),
+    "tuple_class_cycle": (
+        'class Node:\n'
+        '    edge: tuple["Node | None", int]\n'
+        '    def __init__(self, edge: tuple["Node | None", int]) -> None:\n'
+        '        self.edge = edge\n'
+        'root = Node((Node((None, 2)), 1))\n'
+        'inner = root.edge[0]\n'
+        'print(root.edge[1], inner is None)\n'
+        'if inner is not None:\n'
+        '    print(inner.edge[1], inner.edge[0] is None)\n'
+    ),
+    "optional_class_cycle": (
+        'class Node:\n'
+        '    edge: "Node | None"\n'
+        '    def __init__(self, edge: "Node | None") -> None:\n'
+        '        self.edge = edge\n'
+        'node = Node(Node(Node(None)))\n'
+        'depth = 0\n'
+        'cursor: Node | None = node\n'
+        'while cursor is not None:\n'
+        '    depth += 1\n'
+        '    cursor = cursor.edge\n'
+        'print(depth)\n'
+    ),
+    "nested_container_class_cycle": (
+        'class Node:\n'
+        '    edges: list[tuple[list["Node"], int]]\n'
+        '    def __init__(self, edges: list[tuple[list["Node"], int]]) -> None:\n'
+        '        self.edges = edges\n'
+        'root = Node([([Node([])], 7)])\n'
+        'print(len(root.edges), root.edges[0][1], len(root.edges[0][0]), len(root.edges[0][0][0].edges))\n'
+    ),
     "mixed_elements": 'values = ["text", 1]\nprint(values)\n',
     "deque_ordering": (
         "from collections import deque\n"
@@ -520,18 +578,6 @@ take({1})
         values: dict[str, int] = {"one": 1}
         use(values)
     """,
-    "dict_class_cycle": """
-        class Node:
-            edges: dict[str, "Node"]
-            def __init__(self, edges: dict[str, "Node"]) -> None:
-                self.edges = edges
-    """,
-    "dict_optional_class_cycle": """
-        class Node:
-            edges: dict[int, "Node | None"]
-            def __init__(self, edges: dict[int, "Node | None"]) -> None:
-                self.edges = edges
-    """,
     "iteration_maybe_unbound_target": """
         def last(values: list[int]) -> int:
             for item in values:
@@ -735,30 +781,6 @@ show(Item("x"))
                 return values[0]
             return 0
         use([1])
-    """,
-    "list_class_cycle": """
-        class Node:
-            children: list["Node"]
-            def __init__(self, children: list["Node"]) -> None:
-                self.children = children
-    """,
-    "tuple_class_cycle": """
-        class Node:
-            edge: tuple["Node", int]
-            def __init__(self, edge: tuple["Node", int]) -> None:
-                self.edge = edge
-    """,
-    "optional_class_cycle": """
-        class Node:
-            edge: "Node | None"
-            def __init__(self, edge: "Node | None") -> None:
-                self.edge = edge
-    """,
-    "nested_container_class_cycle": """
-        class Node:
-            edges: list[tuple[list["Node"], int]]
-            def __init__(self, edges: list[tuple[list["Node"], int]]) -> None:
-                self.edges = edges
     """,
 }
 
@@ -1108,8 +1130,6 @@ def main() -> None:
             path.write_text(dedent(source), encoding="utf-8")
             checked = run([compiler, "check", str(path)])
             assert checked.returncode > 0 and checked.stderr, (name, checked)
-            if name.endswith("class_cycle"):
-                assert "cyclic heap types" in checked.stderr, (name, checked.stderr)
             if name == "counter_schema":
                 assert "JSON schemas require ordinary dictionaries" in checked.stderr, checked.stderr
             passed += 1

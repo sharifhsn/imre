@@ -398,6 +398,7 @@ impl BuildOptions {
                 && flag != "--site-packages"
                 && flag != "--include-module"
                 && flag != "--reachable-only"
+                && flag != "--strict"
                 && flag != "--entry-profile"
             {
                 return Err(USAGE.to_owned());
@@ -427,6 +428,7 @@ impl BuildOptions {
                     self.compile.reachable_only = true;
                 }
                 Some("--reachable-only") => self.compile.reachable_only = true,
+                Some("--strict") => self.compile.strict = true,
                 Some("--module-root") => self.module_root = Some(value()?.into()),
                 Some("--extension-path") => {
                     let path: PathBuf = value()?.into();

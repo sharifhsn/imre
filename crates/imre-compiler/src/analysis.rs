@@ -188,6 +188,8 @@ pub(crate) struct Session {
     pub(crate) root: PathBuf,
     extension_roots: Vec<PathBuf>,
     hint_reads: Cell<usize>,
+    /// Module bodies with closed-world guards folded, as Imre addresses their statements.
+    folded: Vec<Option<Arc<ruff_python_ast::ModModule>>>,
     /// Explicit checks can report conversions that executables perform at runtime.
     pub(crate) explicit_check: bool,
 }
@@ -536,7 +538,8 @@ impl<'session> OperandTypes<'session> {
             .focus_range(&session.db)?;
         let module = session.files.iter().position(|&file| file == name.file())?;
         let parsed = session.parsed(name.file());
-        let body = parsed.suite();
+        // Imre's statement indices address the folded module body.
+        let body = session.module_suite(module, &parsed);
         let statement = body.partition_point(|stmt| stmt.end() <= name.range().start());
         let declared = match (ty, body.get(statement)?) {
             (Type::NominalInstance(_), Stmt::ClassDef(c)) => &c.name,
@@ -691,8 +694,8 @@ impl<'session> OperandTypes<'session> {
             .program(&session.db)
             .program_file(&session.db, session.files[callee.module]);
         let target = session.parsed_program_file(file);
-        let parameter = target
-            .suite()
+        let parameter = session
+            .module_suite(callee.module, &target)
             .get(callee.statement)
             .and_then(|stmt| stmt.as_function_def_stmt())
             .and_then(|def| def.parameters.iter_non_variadic_params().nth(index))
@@ -1289,6 +1292,16 @@ fn deferred_global(
 }
 
 impl Session {
+    /// The ty file of a compiled module, for `class_facts`.
+    pub(crate) fn class_file(&self, module: usize) -> Option<File> {
+        self.files.get(module).copied()
+    }
+
+    /// ty's view of any file of this program, for `class_facts`.
+    pub(crate) fn class_model(&self, file: File) -> SemanticModel<'_> {
+        SemanticModel::new(&self.db, self.db.program_file(file))
+    }
+
     /// A parser option can use the module's binding when its own source scope leaves the name free.
     pub(crate) fn reads_module_binding(&self, module: usize, expression: &Expr) -> bool {
         let Some(name) = expression.as_name_expr() else {
@@ -2424,6 +2437,7 @@ impl Session {
             root: PathBuf::from(root),
             extension_roots: extension_roots.to_vec(),
             hint_reads: Cell::new(0),
+            folded: Vec::new(),
             explicit_check: false,
         })
     }
@@ -2752,6 +2766,26 @@ impl Session {
     }
 
     /// Refresh the semantic AST after a source rewrite that preserves byte offsets.
+    /// Record the folded body of a module whose statements Imre addresses by index.
+    pub(crate) fn set_folded(&mut self, module: usize, body: Option<Arc<ruff_python_ast::ModModule>>) {
+        if self.folded.len() <= module {
+            self.folded.resize(module + 1, None);
+        }
+        self.folded[module] = body;
+    }
+
+    /// The module-level statements Imre's statement indices address.
+    pub(crate) fn module_suite<'a>(
+        &'a self,
+        module: usize,
+        parsed: &'a ParsedModuleRef,
+    ) -> &'a [Stmt] {
+        match self.folded.get(module) {
+            Some(Some(folded)) => &folded.body,
+            _ => parsed.suite(),
+        }
+    }
+
     pub(crate) fn replace_source(
         &mut self,
         module: usize,
@@ -2918,7 +2952,8 @@ impl Session {
             return None;
         };
         let parsed = self.parsed(file);
-        if !std::ptr::eq(owner.node(&parsed), function) {
+        // A folded module's function is a clone of ty's node with the same range.
+        if owner.node(&parsed).range() != function.range() {
             return None;
         }
         for (_, definition, _) in index.use_def_map(scope).definitions_with_usage() {
@@ -3251,10 +3286,14 @@ impl Session {
         expression.as_name_expr()?;
         let def = self.reaching_binding(class.module, expression)?;
         let owner = def.scope(&self.db).node(&self.db).as_class()?.node(parsed);
-        if !std::ptr::eq(
-            owner,
-            parsed.suite().get(class.statement)?.as_class_def_stmt()?,
-        ) {
+        // A folded module addresses a clone of the class statement with the same range.
+        if owner.range()
+            != self
+                .module_suite(class.module, parsed)
+                .get(class.statement)?
+                .as_class_def_stmt()?
+                .range()
+        {
             return None;
         }
         let ty_python_core::definition::DefinitionKind::Assignment(assign) = def.kind(&self.db)
@@ -3363,6 +3402,15 @@ impl Session {
             return None;
         };
         Some(owner.module(&self.db).name(&self.db).as_str())
+    }
+
+    /// The typeshed stub source ty resolves for a standard-library module imported by `module`.
+    pub(crate) fn stdlib_stub(&self, module: usize, name: &str) -> Option<String> {
+        let model = SemanticModel::new(&self.db, self.db.program_file(self.files[module]));
+        let file = model.resolve_module(Some(name), 0)?.file(&self.db)?;
+        file.path(&self.db)
+            .is_vendored_path()
+            .then(|| ruff_db::source::source_text(&self.db, file).as_str().to_owned())
     }
 
     pub(crate) fn is_stdlib_module(&self, module: usize, expression: &Expr, name: &str) -> bool {
@@ -3624,9 +3672,12 @@ impl Session {
         )?;
         let file = self.files[function_module];
         let parsed = self.parsed(file);
+        // The graph's index addresses its folded body; this session parses the source.
+        let site = graph.modules[owner.module].parsed.suite().get(owner.statement)?.range();
         let function = parsed
             .suite()
-            .get(owner.statement)?
+            .iter()
+            .find(|statement| statement.range() == site)?
             .as_function_def_stmt()?;
         if !matches!(
             self.annotation_class(function_module, function.returns.as_deref()?),
@@ -5202,6 +5253,10 @@ fn dormant_returns(
                 return None;
             }
             let value = ret.value.as_deref();
+            // A special method may decline an operand its annotation already excludes.
+            if matches!(value, Some(Expr::Name(name)) if name.id.as_str() == "NotImplemented") {
+                return None;
+            }
             let operand = value.map_or(site, Ranged::range);
             let actual = match value {
                 Some(value) => value.inferred_type(&model)?,
@@ -6485,8 +6540,10 @@ impl AnalysisCache {
             hints.update(&graph.session, &graph.inputs)?;
             // Imre stored statement indices while resolving the fresh source graph.
             // Lower the identical normalized sources using the ASTs owned by this ty database.
-            for (module, &file) in graph.modules.iter_mut().zip(&hints.session.files) {
-                module.parsed = hints.session.parsed(file);
+            for (id, module) in graph.modules.iter_mut().enumerate() {
+                let file = hints.session.files[id];
+                module.parsed.replace(hints.session.parsed(file));
+                hints.session.set_folded(id, module.parsed.folded_module());
             }
             graph.session = hints.session.clone();
             self.hints = Some(hints);

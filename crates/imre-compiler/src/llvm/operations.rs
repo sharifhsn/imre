@@ -1610,13 +1610,14 @@ impl Emitter<'_, '_> {
             }
         } else if matches!(
             self.module.types.payload(storage).unwrap_or(storage),
-            Type::Union(_)
+            Type::Union(_) | Type::RecordUnion(_)
         ) && matches!(
             self.module.types.payload(value.ty).unwrap_or(value.ty),
             Type::Str
                 | Type::Bytes
                 | Type::List(_)
                 | Type::Class(_)
+                | Type::RecordUnion(_)
                 | Type::Exception
                 | Type::NamedException(_)
         ) {

@@ -149,6 +149,7 @@ pub(super) fn repr_supported(ty: Type, types: &Types) -> bool {
         | Type::CodecInfo
         | Type::Poll
         | Type::Socket
+        | Type::Native(_)
         | Type::CodecWriterClass
         | Type::CodecWriter
         | Type::TextOutput
@@ -296,6 +297,7 @@ fn contains_opaque(ty: Type, types: &Types) -> bool {
             | Type::CodecInfo
             | Type::Poll
             | Type::Socket
+            | Type::Native(_)
             | Type::CodecWriterClass
             | Type::CodecWriter
             | Type::TextOutput

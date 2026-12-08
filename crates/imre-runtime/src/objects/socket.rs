@@ -1,6 +1,9 @@
 //! A socket closes its descriptor on explicit close or drop, unless detached.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod message;
+mod netstd;
+mod tls;
+pub(crate) use netstd::{release_io_ref, stream_recv};
 
 use super::exceptions::{Error, Kind, Result, finish};
 use super::records::{RecordDescriptor, imre_record_new};
@@ -27,6 +30,16 @@ pub(super) struct Socket {
     timeout_ns: i64,
     // A Python subtype may take responsibility for the fd in its finalizer.
     close_on_drop: bool,
+    // Readers made by makefile() keep the descriptor open across close().
+    io_refs: u32,
+    close_deferred: bool,
+    // The TLS state of a socket made by a compiled program's SSLContext.wrap_socket.
+    session: Option<Box<crate::dynamic::native_tls::NativeSession>>,
+    // True for the object wrap_socket returned, for the rest of its life.
+    tls_object: bool,
+    // The session is lent to a running TLS operation. Until it returns, other
+    // operations on this socket fail instead of taking the cleartext path.
+    tls_busy: bool,
 }
 
 impl Socket {
@@ -112,6 +125,9 @@ pub(crate) fn close_fd(fd: RawFd) -> io::Result<()> {
 
 impl Drop for Socket {
     fn drop(&mut self) {
+        // Free the TLS state while its descriptor is still open. The session
+        // only borrows this socket, so dropping it releases no reference.
+        drop(self.session.take());
         if self.close_on_drop {
             let _ = self.close_fd();
         }
@@ -227,11 +243,34 @@ impl TlsRegistration {
     }
 }
 
-#[derive(Clone)]
 pub(crate) struct TlsEndpoint {
-    socket: crate::ObjectOwner,
+    socket: std::mem::ManuallyDrop<crate::ObjectOwner>,
+    // False once the endpoint is stored inside the socket it names: an owned
+    // reference there would be a cycle that keeps the descriptor open forever.
+    owns_socket: bool,
     registration: Weak<TlsRegistration>,
     pending_client: bool,
+}
+
+impl Clone for TlsEndpoint {
+    /// A copy always owns its socket, including the copy of a borrowing endpoint.
+    fn clone(&self) -> Self {
+        Self {
+            socket: std::mem::ManuallyDrop::new(crate::ObjectOwner::clone(&self.socket)),
+            owns_socket: true,
+            registration: self.registration.clone(),
+            pending_client: self.pending_client,
+        }
+    }
+}
+
+impl Drop for TlsEndpoint {
+    fn drop(&mut self) {
+        if self.owns_socket {
+            // SAFETY: an owning endpoint holds one reference, released exactly once here.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.socket) };
+        }
+    }
 }
 
 impl TlsEndpoint {
@@ -244,10 +283,24 @@ impl TlsEndpoint {
             Ok::<_, io::Error>(Rc::downgrade(reg))
         })?;
         Ok(Self {
-            socket,
+            socket: std::mem::ManuallyDrop::new(socket),
+            owns_socket: true,
             registration,
             pending_client,
         })
+    }
+
+    /// Give up this endpoint's reference to its socket and keep only a borrow.
+    ///
+    /// # Safety
+    /// From this call until the endpoint is dropped, something else must keep
+    /// the socket alive: the endpoint is stored inside that socket, or it is
+    /// used by a caller that holds the socket.
+    pub(crate) unsafe fn borrow_socket(&mut self) {
+        if std::mem::take(&mut self.owns_socket) {
+            // SAFETY: the owned reference is released once; the caller keeps the socket alive.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.socket) };
+        }
     }
 
     /// Report the peer state of a client wrapped before TCP connect.
@@ -667,6 +720,11 @@ pub(crate) fn uninitialized() -> Result<crate::ObjectOwner> {
         proto: 0,
         timeout_ns: -1,
         close_on_drop: true,
+        io_refs: 0,
+        close_deferred: false,
+        session: None,
+        tls_object: false,
+        tls_busy: false,
     }
     .into_owner()
 }
@@ -799,13 +857,15 @@ pub extern "C" fn imre_socket_new(family: usize, ty: usize, proto: usize) -> *co
     finish(
         (|| {
             let family = c_int(family)?;
-            if matches!(family, libc::AF_INET6 | libc::AF_UNIX) {
+            if family == libc::AF_UNIX {
                 return Err(Error::new(
                     Kind::NotImplementedError,
-                    "typed socket addresses require AF_INET",
+                    "typed socket addresses require AF_INET or AF_INET6",
                 ));
             }
-            open(family, c_int(ty)?, c_int(proto)?)
+            let socket = open(family, c_int(ty)?, c_int(proto)?)?;
+            netstd::apply_default_timeout(&socket)?;
+            Ok(socket)
         })()
         .map(crate::ObjectOwner::into_raw),
         ptr::null(),
@@ -1589,16 +1649,6 @@ impl InternetAddress {
         }
     }
 
-    fn ipv4(self) -> Result<libc::sockaddr_in> {
-        match self {
-            Self::V4(addr) => Ok(addr),
-            Self::V6(_) => Err(Error::new(
-                Kind::NotImplementedError,
-                "typed socket addresses require AF_INET",
-            )),
-        }
-    }
-
     fn raw_parts(&self) -> (*const libc::sockaddr, libc::socklen_t) {
         match self {
             Self::V4(v) => ((v as *const libc::sockaddr_in).cast(), size_of_val(v) as _),
@@ -1841,8 +1891,7 @@ pub(crate) fn bind(s: &Object, addr: &SocketAddress) -> Result<()> {
 pub unsafe extern "C" fn imre_socket_bind(s: &Object, pair: *const usize) {
     // SAFETY: unpack borrows the declared fields.
     finish(
-        unsafe { unpack(pair, "bind") }
-            .and_then(|addr| bind(s, &SocketAddress::Internet(InternetAddress::V4(addr)))),
+        unsafe { netstd::unpack_family(family(s), pair, "bind") }.and_then(|addr| bind(s, &addr)),
         (),
     );
 }
@@ -1860,6 +1909,8 @@ pub extern "C" fn imre_socket_listen(s: &Object, backlog: usize) {
 }
 
 pub(crate) fn shutdown(s: &Object, how: i32) -> Result<()> {
+    // As in CPython, shutdown() abandons the TLS session without a closing handshake.
+    tls::discard(s);
     shutdown_fd(fd(s), how)
 }
 
@@ -1979,9 +2030,8 @@ fn connect_result(raw: RawFd) -> io::Result<()> {
 pub unsafe extern "C" fn imre_socket_connect(s: &Object, pair: *const usize) {
     // SAFETY: the call retains the exact address tuple.
     finish(
-        unsafe { unpack(pair, "connect") }.and_then(|addr| {
-            connect_address(s, &SocketAddress::Internet(InternetAddress::V4(addr)))
-        }),
+        unsafe { netstd::unpack_family(family(s), pair, "connect") }
+            .and_then(|addr| connect_address(s, &addr)),
         (),
     );
 }
@@ -2028,10 +2078,10 @@ pub(crate) enum SocketName {
 }
 
 impl SocketName {
-    fn ipv4(self) -> Result<libc::sockaddr_in> {
+    fn internet(self) -> Result<InternetAddress> {
         match self {
-            Self::Internet(addr) => addr.ipv4(),
-            _ => Err(Error::new(Kind::TypeError, "expected IPv4 address")),
+            Self::Internet(addr) => Ok(addr),
+            _ => Err(Error::new(Kind::TypeError, "expected an Internet address")),
         }
     }
 }
@@ -2094,8 +2144,8 @@ pub unsafe extern "C" fn imre_socket_sockname(
     // SAFETY: the caller supplied the exact tuple layout.
     finish(
         socket_name(s, false)
-            .and_then(SocketName::ipv4)
-            .map(|addr| unsafe { addr_tuple(layout, addr) }),
+            .and_then(SocketName::internet)
+            .and_then(|addr| unsafe { netstd::internet_tuple(layout, addr) }),
         ptr::null_mut(),
     )
 }
@@ -2167,15 +2217,15 @@ pub unsafe extern "C" fn imre_socket_accept(
     addr_layout: *const RecordDescriptor,
 ) -> *mut usize {
     let result = accept(s, super::stdlib::check_interrupt).and_then(|(child, a)| {
-        let a = a.ipv4()?;
+        let a = a.internet()?;
+        netstd::apply_default_timeout(&child)?;
         // SAFETY: both descriptors match these transferred owners. No fallible syscall remains.
         unsafe {
+            let address = netstd::internet_tuple(addr_layout, a)?;
             let pair = imre_record_new(layout);
             pair.cast::<*const Object>()
                 .write(crate::ObjectOwner::into_raw(child));
-            pair.add(1)
-                .cast::<*mut usize>()
-                .write(addr_tuple(addr_layout, a));
+            pair.add(1).cast::<*mut usize>().write(address);
             Ok(pair)
         }
     });
@@ -2213,6 +2263,9 @@ pub unsafe extern "C" fn imre_socket_recv(s: &Object, size: usize, flags: usize)
 pub(crate) use crate::zeroed_io_buffer as zeroed_receive_buffer;
 
 pub(crate) fn recv(s: &Object, size: usize, flags: i32) -> Result<Vec<u8>> {
+    if let Some(result) = tls::recv(s, size, flags) {
+        return result;
+    }
     recv_bytes(size, flags, |read| {
         local_read(s, super::stdlib::check_interrupt, read)
     })
@@ -2334,6 +2387,9 @@ pub(crate) unsafe fn receive_once(
 }
 
 pub(crate) fn send(socket: &Object, bytes: &[u8], flags: i32) -> Result<usize> {
+    if let Some(result) = tls::send(socket, bytes, flags) {
+        return result;
+    }
     let until = deadline(socket);
     retry(until, || send_until(fd(socket), bytes, flags, until)).map_err(errno_error)
 }
@@ -2386,6 +2442,9 @@ pub extern "C" fn imre_socket_send(s: &Object, data: &Bytes, flags: usize) -> us
 pub extern "C" fn imre_socket_sendall(s: &Object, data: &Bytes, flags: usize) {
     finish(
         c_int(flags).and_then(|flags| {
+            if let Some(result) = tls::sendall(s, data, flags) {
+                return result;
+            }
             SendAll::run(s, flags, |send| {
                 let done = send.step(data)?;
                 super::stdlib::check_interrupt()?;
@@ -2460,7 +2519,16 @@ pub extern "C" fn imre_socket_close(s: &Object) {
 }
 
 pub(crate) fn close(s: &Object) -> Result<()> {
-    state(s, Socket::close_fd).map_err(errno_error)
+    // As in CPython, the descriptor outlives close() while a makefile() reader uses it.
+    let deferred = state(s, |s| {
+        s.close_deferred = s.io_refs > 0;
+        s.close_deferred
+    });
+    if deferred {
+        return Ok(());
+    }
+    tls::discard(s);
+    state(s, |s| s.close_fd()).map_err(errno_error)
 }
 
 fn set_blocking(raw: RawFd, blocking: bool) -> io::Result<()> {
@@ -2578,6 +2646,13 @@ pub(crate) fn with_send_fd<T>(
 
 /// Duplicate the descriptor and copy the socket's timeout onto the new owner.
 pub(crate) fn dup(s: &Object) -> Result<crate::ObjectOwner> {
+    // A copy would be a cleartext handle on a TLS connection.
+    if state(s, |s| s.tls_object) {
+        return Err(Error::new(
+            Kind::NotImplementedError,
+            "Can't dup() SSLSocket instances",
+        ));
+    }
     let (raw, family, kind, proto) = state(s, |s| (s.transport_fd(), s.family, s.kind, s.proto));
     let timeout = get_timeout(s);
     let copy = duplicate_fd(raw).map_err(errno_error)?.into_raw_fd();

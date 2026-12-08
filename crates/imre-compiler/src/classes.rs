@@ -1517,6 +1517,23 @@ fn collect_class<'syntax>(
             }
         }
     }
+    // A store to a property calls its setter, so it declares no field.
+    let accessor = |(method, kind): (&ClassMethod, &MethodKind)| {
+        matches!(kind, MethodKind::Property | MethodKind::PropertySetter)
+            .then(|| method.name.to_string())
+    };
+    let properties = methods
+        .iter()
+        .zip(&method_kinds)
+        .filter_map(accessor)
+        .chain(
+            parents
+                .iter()
+                .flatten()
+                .flat_map(|(_, parent)| parent.methods.iter().zip(&parent.method_kinds))
+                .filter_map(accessor),
+        )
+        .collect::<HashSet<_>>();
     let mut open_parameter_field = false;
     let constructor_fields = !is_enum && dataclass.is_none();
     if constructor_fields && let Some(init) = initializer {
@@ -1532,6 +1549,9 @@ fn collect_class<'syntax>(
                     static_bindings.get(&f.name),
                     Some(ClassValue::Runtime { .. })
                 )
+            });
+            fields.retain(|f| {
+                !properties.contains(&f.name) || inherited_fields.iter().any(|i| i.name == f.name)
             });
         }
     }
@@ -1692,6 +1712,7 @@ fn collect_class<'syntax>(
             InitializerFields {
                 constructor_fields,
                 declared: &fields,
+                properties: &properties,
                 bindings: &static_bindings,
                 inherited: if generated_initializer {
                     &[]
@@ -1918,6 +1939,7 @@ pub(crate) fn initializer_assignment<'s>(
 
 struct InitializerFields<'a> {
     constructor_fields: bool,
+    properties: &'a HashSet<String>,
     declared: &'a [Field],
     exposes_self: bool,
     inherited: &'a [Field],
@@ -2040,6 +2062,8 @@ fn assigned_fields<'a>(
     body: &'a [ast::Stmt],
     receiver: &'a str,
     declared: &HashSet<&str>,
+    properties: &HashSet<String>,
+    exposes: &mut bool,
     initialized: &HashSet<&'a str>,
 ) -> Option<Option<HashSet<&'a str>>> {
     let mut available = initialized.clone();
@@ -2064,6 +2088,14 @@ fn assigned_fields<'a>(
                 for target in targets {
                     match target {
                         ast::Expr::Name(name) if name.id.as_str() != receiver => {}
+                        // A setter is user code: it needs the whole layout.
+                        ast::Expr::Attribute(field)
+                            if matches!(&*field.value, ast::Expr::Name(name) if name.id == receiver)
+                                && properties.contains(field.attr.as_str())
+                                && declared.is_subset(&available) =>
+                        {
+                            *exposes = true;
+                        }
                         ast::Expr::Attribute(field)
                             if matches!(&*field.value, ast::Expr::Name(name) if name.id == receiver)
                                 && declared.contains(field.attr.as_str())
@@ -2092,7 +2124,9 @@ fn assigned_fields<'a>(
                 for block in std::iter::once(&branch.body)
                     .chain(branch.elif_else_clauses.iter().map(|clause| &clause.body))
                 {
-                    paths.extend(assigned_fields(block, receiver, declared, &available)?);
+                    paths.extend(assigned_fields(
+                        block, receiver, declared, properties, exposes, &available,
+                    )?);
                 }
                 if !exhaustive {
                     paths.push(HashSet::new());
@@ -2143,6 +2177,7 @@ fn check_initializer(
 ) -> Result<bool, String> {
     let InitializerFields {
         constructor_fields,
+        properties,
         declared: fields,
         exposes_self: base_exposes_self,
         inherited,
@@ -2167,6 +2202,7 @@ fn check_initializer(
         .collect();
     let mut called_super = false;
     let mut called_exception_base = false;
+    let mut setter_called = false;
     for (index, statement) in initializer.body.iter().enumerate() {
         // A fully initialized receiver can run ordinary methods and conditional calls.
         // Keep receiver writes and explicit initialization under the layout checks below.
@@ -2277,6 +2313,8 @@ fn check_initializer(
                 std::slice::from_ref(statement),
                 receiver,
                 &declared,
+                properties,
+                &mut setter_called,
                 &initialized,
             )
         {
@@ -2405,6 +2443,16 @@ fn check_initializer(
                 return Err(module.error(target, "__init__ must assign a declared self.field"));
             }
             let name = attribute.attr.as_str();
+            if properties.contains(name) && !declared.contains(name) {
+                if !declared.is_subset(&initialized) {
+                    return Err(module.error(
+                        target,
+                        "initialize all instance fields before calling a property setter",
+                    ));
+                }
+                setter_called = true;
+                continue;
+            }
             if matches!(bindings.get(name), Some(ClassValue::Runtime { .. })) {
                 continue;
             }
@@ -2443,7 +2491,7 @@ fn check_initializer(
             ),
         ));
     }
-    Ok(false)
+    Ok(setter_called)
 }
 
 /// Chained and nested assignments must still initialize only declared fields.
@@ -2550,6 +2598,43 @@ print(Coordinate(1.0, 2.0).x)
         ] {
             let graph = SourceGraph::single(source).unwrap();
             assert!(Classes::collect(&graph).is_err(), "{source}");
+        }
+    }
+}
+
+/// Programs from the review of `__init__` rules. Each runs under CPython; the
+/// refused ones would otherwise hand a half-built object to user code.
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    fn collects(source: &str) -> bool {
+        Classes::collect(&SourceGraph::single(source).unwrap()).is_ok()
+    }
+
+    macro_rules! fixture {
+        ($name:literal) => {
+            include_str!(concat!("../../../tests/fixtures/class_review/", $name))
+        };
+    }
+
+    #[test]
+    fn property_setters_wait_for_the_whole_layout() {
+        for source in [
+            fixture!("u01_setter_before_fields_literal.py"),
+            fixture!("u02_setter_before_fields_params.py"),
+            fixture!("u03_setter_reads_unassigned_int.py"),
+            fixture!("u04_setter_in_branch.py"),
+            fixture!("u05_base_setter_before_super.py"),
+            fixture!("u06_getter_before_fields.py"),
+        ] {
+            assert!(!collects(source), "{source}");
+        }
+        for source in [
+            fixture!("a08_property_setter_in_branch.py"),
+            fixture!("a09_inherited_property_setter_in_init.py"),
+        ] {
+            assert!(collects(source), "{source}");
         }
     }
 }

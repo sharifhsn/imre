@@ -58,6 +58,25 @@ pub(super) fn slice_equality(
 
 /// Constructs a fixed signature slot for the shared argument binder.
 impl Checker<'_> {
+    pub(super) fn unicode_combining(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        let ([arg], []) = (
+            call.arguments.args.as_ref(),
+            call.arguments.keywords.as_ref(),
+        ) else {
+            return self.one_positional_error(call, "unicodedata.combining", "chr", Type::Int);
+        };
+        let value = Self::string_value(self.evaluated_argument(arg)?);
+        if !matches!(value.ty, Type::Str | Type::StrLiteral(_)) {
+            return Err(self.scoped_builtin_error("unicodedata.combining", call));
+        }
+        self.graph.checked_overload(self.module, call.range());
+        Ok(Expr {
+            ty: Type::Int,
+            kind: ExprKind::Builtin(Builtin::Text(TextOperation::UnicodeCombining), vec![value]),
+        })
+    }
+
     pub(super) fn unicode_character_property(
         &mut self,
         call: &ast::ExprCall,

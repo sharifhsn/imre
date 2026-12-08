@@ -211,6 +211,17 @@ pub(crate) fn ucd_character(name: &str, mut points: impl Iterator<Item = u32>) -
 /// # Safety
 /// The caller retains the input string until the result is returned.
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_unicode_combining(text: *const Str) -> usize {
+    // SAFETY: the checked caller provides a rooted UTF-8 string.
+    let text = unsafe { &*text };
+    let result = ucd_character("combining", text.chars().map(u32::from))
+        .map(|point| Int::from_usize(usize::from(legacy::combining(point))).into_raw());
+    finish(result, 0)
+}
+
+/// # Safety
+/// The caller retains the input string until the result is returned.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_unicode_east_asian_width(text: *const Str) -> *const Str {
     // SAFETY: the checked caller provides a rooted UTF-8 string.
     unicode_property(unsafe { &*text }, "east_asian_width", east_asian_width)

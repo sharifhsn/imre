@@ -14311,6 +14311,9 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::UnicodeProperty(property))) => {
                 return self.unicode_character_property(call, property);
             }
+            Some(Binding::Intrinsic(Intrinsic::UnicodeCombining)) => {
+                return self.unicode_combining(call);
+            }
             Some(Binding::Intrinsic(Intrinsic::UnicodeNormalize { check })) => {
                 return self.unicode_normalize(call, check);
             }

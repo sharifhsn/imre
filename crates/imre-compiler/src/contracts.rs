@@ -194,6 +194,7 @@ impl Builtin {
                     | TextOperation::ExpandTabs
                     | TextOperation::ZFill { .. }
                     | TextOperation::UnicodeProperty(_)
+                    | TextOperation::UnicodeCombining
                     | TextOperation::Normalize
                     | TextOperation::Lower
                     | TextOperation::Upper

@@ -202,6 +202,9 @@ impl Emitter<'_, '_> {
                 "call ptr @imre_unicode_{}(ptr {source})",
                 property.name()
             )),
+            TextOperation::UnicodeCombining => {
+                self.checked_instruction(format!("call i64 @imre_unicode_combining(ptr {source})"))
+            }
             TextOperation::Normalize => self.checked_instruction(format!(
                 "call ptr @imre_unicode_normalize(ptr {source}, ptr {})",
                 args[1].value.operand,

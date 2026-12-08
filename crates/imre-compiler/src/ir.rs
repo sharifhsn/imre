@@ -3240,6 +3240,7 @@ pub(crate) enum TextOperation {
         copy: bool,
     },
     UnicodeProperty(UnicodeProperty),
+    UnicodeCombining,
     Normalize,
     Lower,
     Upper,

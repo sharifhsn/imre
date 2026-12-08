@@ -954,6 +954,7 @@ pub(crate) enum Intrinsic {
     Sha256,
     NamedHash(&'static str),
     UnicodeProperty(UnicodeProperty),
+    UnicodeCombining,
     UnicodeNormalize {
         check: bool,
     },
@@ -2081,6 +2082,7 @@ impl IntrinsicModule {
             (Self::UnicodeData, "bidirectional") => {
                 Intrinsic::UnicodeProperty(UnicodeProperty::Bidirectional)
             }
+            (Self::UnicodeData, "combining") => Intrinsic::UnicodeCombining,
             (Self::UnicodeData, "category") => {
                 Intrinsic::UnicodeProperty(UnicodeProperty::Category)
             }

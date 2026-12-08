@@ -1061,4 +1061,15 @@ version = 'x'
         assert!(!immutable_literal(&parse("(1, [])")));
         assert!(!immutable_literal(&parse("f()")));
     }
+
+    #[test]
+    fn closed_values_read_only_earlier_bindings_and_builtins() {
+        let parse = |s: &str| ruff_python_parser::parse_expression(s).unwrap().into_expr();
+        let bound = |name: &str| matches!(name, "version_info" | "major");
+        assert!(super::super::closed_value(&parse("version_info(3, major)"), bound));
+        assert!(super::super::closed_value(&parse("str(len('abc'))"), bound));
+        assert!(!super::super::closed_value(&parse("later_import.x"), bound));
+        assert!(!super::super::closed_value(&parse("[x for x in major]"), bound));
+        assert!(!super::super::closed_value(&parse("(y := 1)"), bound));
+    }
 }

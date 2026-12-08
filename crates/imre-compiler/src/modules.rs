@@ -5678,8 +5678,27 @@ impl<'a> Loader<'a> {
                                     && module_value(stmt).is_some_and(literal_export))
                         });
                         let nested_source = module.name.contains('.') && !module.bundled;
+                        // A value that reads only earlier module bindings and builtins cannot
+                        // observe a name the import binds. Running it first is its source order.
+                        let closed = |stmt: &ast::Stmt| {
+                            value_name(stmt).is_some()
+                                && module.rebound_target(id, stmt).is_none()
+                                && module_value(stmt).is_some_and(|value| {
+                                    literal_export(value)
+                                        || closed_value(value, |name| {
+                                            module.bindings.contains_key(name)
+                                        })
+                                })
+                        };
+                        // A closed program reads package values through their initialized
+                        // storage, so the preceding segment publishes them before the child runs.
+                        let closed_package = crate::NATIVE_ONLY
+                            && module.is_package
+                            && self.partial_source(id)
+                            && prefix.clone().all(closed);
                         let ordered = (!module.is_package
-                            || nested_source && module.is_program_source())
+                            || nested_source && module.is_program_source()
+                            || closed_package)
                             && module.archive.is_none()
                             && prefix.clone().all(|stmt| {
                                 module_name_guard(stmt)
@@ -5689,6 +5708,7 @@ impl<'a> Loader<'a> {
                                                 || literal_export(value)
                                                     && module.rebound_target(id, stmt).is_none()
                                         })
+                                    || crate::NATIVE_ONLY && self.partial_source(id) && closed(stmt)
                                     || self.partial_source(id) && matches!(stmt, ast::Stmt::Expr(_))
                             });
                         if is_entry || !simple && !ordered {
@@ -5707,7 +5727,7 @@ impl<'a> Loader<'a> {
                                 "imports must precede executable module statements",
                             ));
                         }
-                        if module.is_package && !simple {
+                        if module.is_package && !simple && !closed_package {
                             // A live package can observe the fromlist and its partially populated namespace.
                             self.modules[id]
                                 .registered_imports
@@ -7980,6 +8000,48 @@ fn module_name_guard(statement: &ast::Stmt) -> bool {
         _ => return false,
     };
     crate::frontend::exception_kind(exception.id.as_str()).is_some()
+}
+
+/// An expression whose free names are bound earlier in the module or are builtins.
+/// It has no nested scope or assignment expression that could bind a name itself.
+fn closed_value(expression: &ast::Expr, bound: impl Fn(&str) -> bool) -> bool {
+    use ast::visitor::{Visitor, walk_expr};
+    struct Closed<F> {
+        bound: F,
+        closed: bool,
+    }
+    impl<'a, F: Fn(&str) -> bool> Visitor<'a> for Closed<F> {
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            match expr {
+                ast::Expr::Name(name) => {
+                    let id = name.id.as_str();
+                    self.closed &= name.ctx == ast::ExprContext::Load
+                        && ((self.bound)(id)
+                            || ruff_python_stdlib::builtins::is_python_builtin(
+                                id,
+                                crate::version::LANGUAGE.minor,
+                                false,
+                            ));
+                }
+                ast::Expr::Lambda(_)
+                | ast::Expr::ListComp(_)
+                | ast::Expr::SetComp(_)
+                | ast::Expr::DictComp(_)
+                | ast::Expr::Generator(_)
+                | ast::Expr::Named(_)
+                | ast::Expr::Await(_)
+                | ast::Expr::Yield(_)
+                | ast::Expr::YieldFrom(_) => self.closed = false,
+                _ => walk_expr(self, expr),
+            }
+        }
+    }
+    let mut visitor = Closed {
+        bound,
+        closed: true,
+    };
+    visitor.visit_expr(expression);
+    visitor.closed
 }
 
 /// A closed literal tree cannot read a name introduced by a later import.

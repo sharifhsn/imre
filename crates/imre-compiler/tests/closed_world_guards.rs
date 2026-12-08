@@ -65,14 +65,43 @@ else:
         "pkg/_version.py",
         "version: str\nversion_tuple: tuple[int, int]\n\nversion = '1.2'\nversion_tuple = (1, 2)\n",
     ),
+    // A package computes values from earlier bindings before importing a child
+    // that reads one of them while it initializes.
+    (
+        "meta/__init__.py",
+        r#"def version_text(major: int, minor: int) -> str:
+    return f"{major}.{minor}"
+
+
+__version_info__ = (3, 2)
+__version__ = version_text(__version_info__[0], __version_info__[1])
+__author__ = "someone"
+
+from .helpers import shout
+"#,
+    ),
+    (
+        "meta/helpers.py",
+        r#"from . import __version__ as parent_version
+
+LOADED_WITH = f"helpers saw {parent_version}"
+
+
+def shout(text: str) -> str:
+    return text.upper()
+"#,
+    ),
     (
         "main.py",
         r#"from pkg import codecs, compat
 from pkg import _version
+import meta
+from meta import helpers
 
 print(codecs.describe())
 print(compat.kind(), compat.POSIX, compat.sqrt(36.0))
 print(_version.version, _version.version_tuple)
+print(meta.__version__, meta.shout("ok"), meta.__author__, helpers.LOADED_WITH)
 "#,
     ),
 ];
@@ -109,7 +138,10 @@ fn folded_module_guards_build_natively_and_match_cpython() {
         .unwrap();
     assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
     let native = String::from_utf8(native.stdout).unwrap();
-    assert_eq!(native, "True False 42\nnew True 6.0\n1.2 (1, 2)\n");
+    assert_eq!(
+        native,
+        "True False 42\nnew True 6.0\n1.2 (1, 2)\n3.2 OK someone helpers saw 3.2\n"
+    );
     // CPython is the reference where it is installed.
     if let Ok(reference) = Command::new("python3")
         .current_dir(root.path())

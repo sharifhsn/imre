@@ -1,0 +1,663 @@
+//! Bind scalar standard-library calls to their native runtime entry points.
+
+use super::*;
+use crate::netstd::{NativeClass, Operand, Param, Preset, Receiver, native_fn};
+
+impl Checker<'_> {
+    /// Evaluate the supplied operands in source order, then call the runtime function.
+    pub(super) fn native_call(
+        &mut self,
+        call: &ast::ExprCall,
+        key: &'static str,
+    ) -> Result<Expr, String> {
+        let function = native_fn(key);
+        let params = self.native_parameters(function.params, function.positional_only);
+        let args = self.arguments_with(call, &params, None, |checker, index, node| {
+            checker.native_operand(node, function.params[index].operand, key)
+        })?;
+        Ok(self.ordered_builtin(Builtin::Native(function.symbol), function.returns, args))
+    }
+
+    fn native_operand(
+        &mut self,
+        node: &ast::Expr,
+        operand: Operand,
+        key: &str,
+    ) -> Result<Expr, String> {
+        match operand {
+            Operand::Float => {
+                let value = self.expr(node)?;
+                match value.ty {
+                    Type::Float => Ok(value),
+                    Type::Int | Type::Bool => Ok(Expr {
+                        ty: Type::Float,
+                        kind: ExprKind::Builtin(Builtin::Float(None), vec![value]),
+                    }),
+                    _ => Err(error(
+                        self.source,
+                        node,
+                        &format!("{key} requires an integer or float"),
+                    )),
+                }
+            }
+            Operand::Path => {
+                let value = self.expr(node)?;
+                let value = Self::enum_text(value);
+                if matches!(value.ty, Type::StrLiteral(_)) {
+                    return self.coerce(value, Type::Str, node);
+                }
+                self.path_text(value, node)
+            }
+            Operand::StrList => {
+                let names = self.types.list(Type::Str);
+                self.direct_argument(node, names, false)
+            }
+            Operand::Int | Operand::Str | Operand::Bytes | Operand::ByteArray => {
+                self.direct_argument(node, operand.ty(), false)
+            }
+        }
+    }
+
+    /// calendar.timegm reads the first six fields of an exact integer time tuple.
+    pub(super) fn calendar_timegm(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        self.reject_builtin_keywords(call)?;
+        let [node] = call.arguments.args.as_ref() else {
+            return Err(error(self.source, call, "timegm takes one time tuple"));
+        };
+        let value = self.expr(node)?;
+        let fields = self
+            .types
+            .fields(value.ty)
+            .filter(|fields| fields.len() >= 6 && fields[..6].iter().all(|ty| *ty == Type::Int));
+        if fields.is_none() {
+            return Err(error(
+                self.source,
+                node,
+                "timegm requires a tuple or struct_time with at least six integer fields",
+            ));
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let tuple = scope.hold(self, value);
+        let parts = (0..6)
+            .map(|index| Expr {
+                ty: Type::Int,
+                kind: ExprKind::Field(Box::new(tuple.clone()), index),
+            })
+            .collect();
+        Ok(scope.finish(Expr {
+            ty: Type::Int,
+            kind: ExprKind::Builtin(Builtin::Native("imre_net_timegm"), parts),
+        }))
+    }
+
+    /// The builtin warning class a category expression names, with the name to display.
+    fn warning_category(&self, node: &ast::Expr) -> Option<(usize, String)> {
+        use imre_ast::exceptions::{Kind, WARNING_CATEGORIES};
+        let raw = self.exception_category(node)?;
+        let declarations = self.types.exception_declarations();
+        let declared = declarations.iter().find(|declared| declared.id == raw);
+        let (candidates, name): (Vec<u32>, String) = match declared {
+            Some(declared) => (
+                std::iter::once(declared.base)
+                    .chain(declared.ancestors.iter().copied())
+                    .collect(),
+                declared.name.clone(),
+            ),
+            None => (vec![raw], Kind::try_from_raw(raw)?.name().to_owned()),
+        };
+        let positions: Vec<usize> = candidates
+            .into_iter()
+            .filter_map(Kind::try_from_raw)
+            .filter_map(|kind| WARNING_CATEGORIES.iter().position(|known| *known == kind))
+            .collect();
+        // A subclass of a specific category is filtered as that category.
+        let position = positions
+            .iter()
+            .copied()
+            .find(|&position| position != 0)
+            .or_else(|| positions.first().copied())?;
+        Some((position, name))
+    }
+
+    /// warnings.warn(message, category=UserWarning, stacklevel=1, source=None).
+    ///
+    /// The category must name a warning class. The warning is attributed to this
+    /// call site whatever the stack level.
+    pub(super) fn warnings_warn(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let mut category = (3, "UserWarning".to_owned());
+        if let Some(node) = call.arguments.find_argument_value("category", 1)
+            && !node.is_none_literal_expr()
+        {
+            category = self.warning_category(node).ok_or_else(|| {
+                error(
+                    self.source,
+                    node,
+                    "warnings.warn requires a warning class as its category",
+                )
+            })?;
+        }
+        let origin = self.fixed_origin(call.range(), None);
+        let (_, line_start) =
+            self.graph
+                .session
+                .source_line_start(self.module, self.source, call.range().start());
+        let text = self.source[line_start.to_usize()..]
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let module = if self.module == self.graph.entry {
+            "__main__".to_owned()
+        } else {
+            self.graph.modules[self.module].name.to_string()
+        };
+        let constant = |name: &str, value: Expr| {
+            ParameterKind::KeywordOnly.parameter(name, value.ty, Some(value))
+        };
+        let params = [
+            ParameterKind::PositionalOrKeyword.parameter("message", Type::Str, None),
+            ParameterKind::PositionalOrKeyword.parameter(
+                "category",
+                Type::Int,
+                Some(Expr::integer(category.0)),
+            ),
+            ParameterKind::PositionalOrKeyword.parameter(
+                "stacklevel",
+                Type::Int,
+                Some(Expr::integer(1)),
+            ),
+            ParameterKind::PositionalOrKeyword.parameter("source", Type::Int, Some(Expr::integer(0))),
+            // Compiler-supplied operands; these names cannot be written as keywords.
+            constant(".name", unpacking::string(category.1)),
+            constant(".module", unpacking::string(module)),
+            constant(".filename", unpacking::string(origin.frame.filename.clone())),
+            constant(".line", Expr::integer(origin.line)),
+            constant(".text", unpacking::string(text)),
+        ];
+        let position = category.0;
+        let args = self.arguments_with(call, &params, None, |checker, index, node| match index {
+            0 => checker.direct_argument(node, Type::Str, false),
+            1 => Ok(Expr::integer(position)),
+            2 => checker.direct_argument(node, Type::Int, false),
+            _ if node.is_none_literal_expr() => Ok(Expr::integer(0)),
+            _ => Err(error(
+                checker.source,
+                node,
+                "warnings.warn supports only source=None",
+            )),
+        })?;
+        Ok(self.ordered_builtin(Builtin::Native("imre_net_warn"), Type::None, args))
+    }
+
+    fn native_parameters(&self, params: &[Param], positional_only: usize) -> Vec<Parameter> {
+        let names = self.types.list(Type::Str);
+        params
+            .iter()
+            .enumerate()
+            .map(|(index, param)| {
+                let kind = if index < positional_only {
+                    ParameterKind::PositionalOnly
+                } else {
+                    ParameterKind::PositionalOrKeyword
+                };
+                let preset = param.preset.map(|preset| match preset {
+                    Preset::Int(value) => Expr::integer(value),
+                });
+                let ty = if param.operand == Operand::StrList {
+                    names
+                } else {
+                    param.operand.ty()
+                };
+                kind.parameter(param.name, ty, preset)
+            })
+            .collect()
+    }
+
+    /// Call a table-described method of a socket or of an opaque runtime object.
+    pub(super) fn native_method(
+        &mut self,
+        kind: Receiver,
+        receiver: Expr,
+        attr: &ast::ExprAttribute,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        match (kind, attr.attr.as_str()) {
+            (Receiver::Class(NativeClass::SslContext), "wrap_socket") => {
+                return self.tls_wrap_socket(receiver, call);
+            }
+            (Receiver::Socket, "selected_alpn_protocol") => {
+                return self.tls_selected_alpn(receiver, call);
+            }
+            _ => {}
+        }
+        let Some(method) = crate::netstd::native_method(kind, attr.attr.as_str()) else {
+            let class = match kind {
+                Receiver::Socket => "socket",
+                Receiver::Class(class) => class.name(),
+            };
+            return Err(error(
+                self.source,
+                call,
+                &format!("unsupported {class} method {}", attr.attr),
+            ));
+        };
+        let params = self.native_parameters(method.params, 0);
+        let args = self.arguments_with(call, &params, Some(receiver), |checker, index, node| {
+            checker.native_operand(node, method.params[index].operand, method.name)
+        })?;
+        Ok(self.ordered_builtin(Builtin::Native(method.symbol), method.returns, args))
+    }
+
+    /// Read a data attribute of an opaque runtime object.
+    pub(super) fn native_attribute(
+        &mut self,
+        class: NativeClass,
+        receiver: Expr,
+        attribute: &ast::ExprAttribute,
+    ) -> Result<Expr, String> {
+        let Some(property) = crate::netstd::native_property(class, attribute.attr.as_str()) else {
+            return Err(error(
+                self.source,
+                attribute,
+                &format!("unsupported {} attribute {}", class.name(), attribute.attr),
+            ));
+        };
+        Ok(Expr {
+            ty: property.ty,
+            kind: ExprKind::Builtin(Builtin::Native(property.getter), vec![receiver]),
+        })
+    }
+
+    /// A socket timeout as (seconds, is None). The seconds are zero for None.
+    fn timeout_operands(
+        &mut self,
+        scope: &mut calls::ArgumentScope,
+        node: &ast::Expr,
+        what: &str,
+    ) -> Result<(Expr, Expr), String> {
+        let float = |value: Expr| {
+            if value.ty == Type::Float {
+                value
+            } else {
+                Expr {
+                    ty: Type::Float,
+                    kind: ExprKind::Builtin(Builtin::Float(None), vec![value]),
+                }
+            }
+        };
+        let zero = Expr {
+            ty: Type::Float,
+            kind: ExprKind::Float(0.0),
+        };
+        if node.is_none_literal_expr() {
+            return Ok((zero, Expr::boolean(true)));
+        }
+        let value = self.expr(node)?;
+        match value.ty {
+            Type::None => {
+                scope.hold(self, value);
+                Ok((zero, Expr::boolean(true)))
+            }
+            Type::Int | Type::Float | Type::Bool => Ok((float(value), Expr::boolean(false))),
+            ty => {
+                let Some(payload @ (Type::Int | Type::Float)) = self.types.payload(ty) else {
+                    return Err(error(
+                        self.source,
+                        node,
+                        &format!("{what} takes a number of seconds or None"),
+                    ));
+                };
+                let held = scope.hold(self, value);
+                let absent = Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Builtin(Builtin::IsNone, vec![held.clone()]),
+                };
+                let present = float(Expr {
+                    ty: payload,
+                    kind: ExprKind::Unwrap(Box::new(held)),
+                });
+                let seconds = Expr {
+                    ty: Type::Float,
+                    kind: ExprKind::Conditional(
+                        Box::new(absent.clone()),
+                        Box::new(zero),
+                        Box::new(present),
+                    ),
+                };
+                Ok((seconds, absent))
+            }
+        }
+    }
+
+    /// socket.settimeout(value) for a number of seconds or None.
+    pub(super) fn socket_settimeout(
+        &mut self,
+        receiver: Expr,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        self.reject_builtin_keywords(call)?;
+        let [value] = call.arguments.args.as_ref() else {
+            return Err(error(
+                self.source,
+                call,
+                "settimeout() takes exactly one argument",
+            ));
+        };
+        let mut scope = calls::ArgumentScope::default();
+        let receiver = scope.hold(self, receiver);
+        let (seconds, blocking) = self.timeout_operands(&mut scope, value, "settimeout()")?;
+        Ok(scope.finish(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(
+                Builtin::Native("imre_net_sock_settimeout"),
+                vec![receiver, seconds, blocking],
+            ),
+        }))
+    }
+
+    /// socket.gettimeout(): the timeout in seconds, or None for a blocking socket.
+    pub(super) fn socket_gettimeout(
+        &mut self,
+        receiver: Expr,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        if !call.arguments.is_empty() {
+            return Err(error(self.source, call, "gettimeout() takes no arguments"));
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let receiver = scope.hold(self, receiver);
+        let optional = self.types.optional(Type::Float);
+        let blocking = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(
+                Builtin::Native("imre_net_sock_blocking"),
+                vec![receiver.clone()],
+            ),
+        };
+        let seconds = Expr {
+            ty: Type::Float,
+            kind: ExprKind::Builtin(Builtin::Native("imre_net_sock_timeout"), vec![receiver]),
+        };
+        Ok(scope.finish(Expr {
+            ty: optional,
+            kind: ExprKind::Conditional(
+                Box::new(blocking),
+                Box::new(Expr::absent(optional)),
+                Box::new(Expr {
+                    ty: optional,
+                    kind: ExprKind::Present(Box::new(seconds)),
+                }),
+            ),
+        }))
+    }
+
+    /// socket.makefile("rb"): the buffered binary reader over a stream socket.
+    pub(super) fn socket_makefile(
+        &mut self,
+        receiver: Expr,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        let binary = call
+            .arguments
+            .find_argument_value("mode", 0)
+            .is_some_and(|mode| {
+                matches!(mode, ast::Expr::StringLiteral(text) if text.value.to_str() == "rb")
+            });
+        if !binary || call.arguments.len() != 1 {
+            return Err(error(
+                self.source,
+                call,
+                "socket.makefile supports only the buffered binary reader makefile(\"rb\")",
+            ));
+        }
+        Ok(Expr {
+            ty: Type::Native(NativeClass::SocketFile),
+            kind: ExprKind::Builtin(Builtin::Native("imre_net_sock_makefile"), vec![receiver]),
+        })
+    }
+
+    /// socket.getaddrinfo(host, port, family=0, type=0, proto=0, flags=0).
+    ///
+    /// Rows are (family, type, proto, canonname, (host, port)) with integer family,
+    /// type and protocol; an IPv6 address omits its flow information and scope.
+    pub(super) fn socket_getaddrinfo(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let zero = || Some(Expr::integer(0));
+        let params = [
+            ("host", Type::Str, None),
+            ("port", Type::Int, None),
+            ("family", Type::Int, zero()),
+            ("type", Type::Int, zero()),
+            ("proto", Type::Int, zero()),
+            ("flags", Type::Int, zero()),
+        ]
+        .map(|(name, ty, default)| ParameterKind::PositionalOrKeyword.parameter(name, ty, default));
+        let args = self.arguments(call, &params, None)?;
+        let address = self.types.tuple(vec![Type::Str, Type::Int]);
+        let row = self
+            .types
+            .tuple(vec![Type::Int, Type::Int, Type::Int, Type::Str, address]);
+        let rows = self.types.list(row);
+        Ok(self.ordered_builtin(Builtin::Native("imre_net_getaddrinfo"), rows, args))
+    }
+
+    /// socket.create_connection(address, timeout, source_address) over either family.
+    pub(super) fn socket_create_connection(
+        &mut self,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        let known = call.arguments.keywords.iter().all(|keyword| {
+            matches!(
+                keyword.arg.as_deref(),
+                Some("address" | "timeout" | "source_address")
+            )
+        });
+        let supplied = |name: &str, index: usize| call.arguments.find_argument_value(name, index);
+        let Some(address) = supplied("address", 0).filter(|_| known && call.arguments.args.len() <= 3)
+        else {
+            return Err(error(
+                self.source,
+                call,
+                "socket.create_connection takes address, timeout and source_address",
+            ));
+        };
+        let pair = self.types.tuple(vec![Type::Str, Type::Int]);
+        let mut scope = calls::ArgumentScope::default();
+        let address = self.expr_expected(address, pair)?;
+        let address = scope.hold(self, address);
+        let (seconds, blocking, timed) = match supplied("timeout", 1) {
+            Some(node) => {
+                let (seconds, blocking) =
+                    self.timeout_operands(&mut scope, node, "create_connection() timeout")?;
+                (seconds, blocking, true)
+            }
+            None => (
+                Expr {
+                    ty: Type::Float,
+                    kind: ExprKind::Float(0.0),
+                },
+                Expr::boolean(true),
+                false,
+            ),
+        };
+        let mut operands = vec![address, seconds, blocking, Expr::boolean(timed)];
+        if let Some(node) = supplied("source_address", 2).filter(|node| !node.is_none_literal_expr())
+        {
+            let source = self.expr_expected(node, pair)?;
+            operands.push(scope.hold(self, source));
+        }
+        Ok(scope.finish(Expr {
+            ty: Type::Socket,
+            kind: ExprKind::Builtin(Builtin::Native("imre_net_create_connection"), operands),
+        }))
+    }
+
+    /// socket.getdefaulttimeout(): no default timeout can be installed natively.
+    pub(super) fn socket_getdefaulttimeout(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        if !call.arguments.is_empty() {
+            return Err(error(
+                self.source,
+                call,
+                "getdefaulttimeout() takes no arguments",
+            ));
+        }
+        Ok(Expr::none())
+    }
+
+    /// Assign a writable data attribute of an opaque runtime object.
+    pub(super) fn native_store(
+        &mut self,
+        class: NativeClass,
+        receiver: Expr,
+        attribute: &ast::ExprAttribute,
+        value: Expr,
+    ) -> Result<Statement, String> {
+        let property = crate::netstd::native_property(class, attribute.attr.as_str());
+        let Some((setter, ty)) =
+            property.and_then(|property| Some((property.setter?, property.ty)))
+        else {
+            return Err(error(
+                self.source,
+                attribute,
+                &format!(
+                    "{} attribute {} cannot be assigned",
+                    class.name(),
+                    attribute.attr
+                ),
+            ));
+        };
+        let value = self.coerce(value, ty, attribute)?;
+        // Python evaluates the assigned value before the receiver.
+        Ok(Statement::Expr(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(Builtin::Native(setter), vec![value, receiver]),
+        }))
+    }
+
+    /// SSLContext.wrap_socket(sock, server_hostname=None, do_handshake_on_connect=True)
+    /// for a connected client socket. The result is the same socket, now speaking TLS.
+    fn tls_wrap_socket(&mut self, receiver: Expr, call: &ast::ExprCall) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        let known = call.arguments.keywords.iter().all(|keyword| {
+            matches!(
+                keyword.arg.as_deref(),
+                Some("sock" | "server_hostname" | "do_handshake_on_connect")
+            )
+        });
+        let supplied = |name: &str, index: usize| call.arguments.find_argument_value(name, index);
+        let Some(sock) = supplied("sock", 0).filter(|_| known && call.arguments.args.len() <= 1)
+        else {
+            return Err(error(
+                self.source,
+                call,
+                "SSLContext.wrap_socket takes sock, server_hostname and \
+                 do_handshake_on_connect for a client connection",
+            ));
+        };
+        let empty = || Expr {
+            ty: Type::Str,
+            kind: ExprKind::Str(String::new()),
+        };
+        let mut scope = calls::ArgumentScope::default();
+        let receiver = scope.hold(self, receiver);
+        let sock = self.expr_expected(sock, Type::Socket)?;
+        let sock = scope.hold(self, sock);
+        let (host, named) = match supplied("server_hostname", 4) {
+            Some(node) if !node.is_none_literal_expr() => {
+                let value = self.expr(node)?;
+                match value.ty {
+                    Type::None => {
+                        scope.hold(self, value);
+                        (empty(), Expr::boolean(false))
+                    }
+                    Type::Str | Type::StrLiteral(_) => {
+                        let value = self.coerce(value, Type::Str, node)?;
+                        (scope.hold(self, value), Expr::boolean(true))
+                    }
+                    ty if self.types.payload(ty) == Some(Type::Str) => {
+                        let held = scope.hold(self, value);
+                        let absent = Expr {
+                            ty: Type::Bool,
+                            kind: ExprKind::Builtin(Builtin::IsNone, vec![held.clone()]),
+                        };
+                        let host = Expr {
+                            ty: Type::Str,
+                            kind: ExprKind::Conditional(
+                                Box::new(absent.clone()),
+                                Box::new(empty()),
+                                Box::new(Expr {
+                                    ty: Type::Str,
+                                    kind: ExprKind::Unwrap(Box::new(held)),
+                                }),
+                            ),
+                        };
+                        (host, Expr::not(absent))
+                    }
+                    _ => {
+                        return Err(error(
+                            self.source,
+                            node,
+                            "server_hostname must be a str or None",
+                        ));
+                    }
+                }
+            }
+            _ => (empty(), Expr::boolean(false)),
+        };
+        let handshake = match supplied("do_handshake_on_connect", 2) {
+            Some(node) => self.expr_expected(node, Type::Bool)?,
+            None => Expr::boolean(true),
+        };
+        Ok(scope.finish(Expr {
+            ty: Type::Socket,
+            kind: ExprKind::Builtin(
+                Builtin::Native("imre_net_tls_wrap"),
+                vec![receiver, sock, host, named, handshake],
+            ),
+        }))
+    }
+
+    /// SSLSocket.selected_alpn_protocol(): the negotiated protocol, or None.
+    pub(super) fn tls_selected_alpn(
+        &mut self,
+        receiver: Expr,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        if !call.arguments.is_empty() {
+            return Err(error(
+                self.source,
+                call,
+                "selected_alpn_protocol() takes no arguments",
+            ));
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let receiver = scope.hold(self, receiver);
+        let optional = self.types.optional(Type::Str);
+        let selected = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(
+                Builtin::Native("imre_net_tls_has_alpn"),
+                vec![receiver.clone()],
+            ),
+        };
+        let protocol = Expr {
+            ty: Type::Str,
+            kind: ExprKind::Builtin(Builtin::Native("imre_net_tls_alpn"), vec![receiver]),
+        };
+        Ok(scope.finish(Expr {
+            ty: optional,
+            kind: ExprKind::Conditional(
+                Box::new(selected),
+                Box::new(Expr {
+                    ty: optional,
+                    kind: ExprKind::Present(Box::new(protocol)),
+                }),
+                Box::new(Expr::absent(optional)),
+            ),
+        }))
+    }
+}

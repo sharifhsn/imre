@@ -173,6 +173,8 @@ pub(crate) enum Type {
     CodecInfo,
     /// A POSIX IPv4 stream socket with shared descriptor ownership.
     Socket,
+    /// An opaque runtime object of one networking standard-library class.
+    Native(crate::netstd::NativeClass),
     CodecWriterClass,
     CodecWriter,
     TextOutput,
@@ -467,6 +469,7 @@ impl std::fmt::Display for Type {
             Self::CodecInfo => "codecs.CodecInfo",
             Self::Poll => "select.poll",
             Self::Socket => "socket.socket",
+            Self::Native(class) => class.name(),
             Self::CodecWriterClass => "type[codecs.StreamWriter]",
             Self::CodecWriter => "codecs.StreamWriter",
             Self::TextOutput => "writable text stream",
@@ -2478,6 +2481,8 @@ pub(crate) enum Builtin {
     Base64Translate,
     BinasciiAsciiInput,
     Adler32,
+    /// A direct call to the named `imre_net_*` runtime function with fixed scalar operands.
+    Native(&'static str),
     BinasciiDecode,
     BinasciiEncode,
     BinasciiUnhexlify,

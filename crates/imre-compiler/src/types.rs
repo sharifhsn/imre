@@ -116,6 +116,17 @@ pub(crate) const SPLIT_RESULT: TupleOrigin =
 pub(crate) const SPLIT_RESULT_BYTES: TupleOrigin =
     TupleOrigin::LibraryNamedTuple("SplitResultBytes", URL_FIELDS);
 
+const URL_PARSE_FIELDS: &[&str] = &["scheme", "netloc", "path", "params", "query", "fragment"];
+pub(crate) const PARSE_RESULT: TupleOrigin =
+    TupleOrigin::LibraryNamedTuple("ParseResult", URL_PARSE_FIELDS);
+pub(crate) const PARSE_RESULT_BYTES: TupleOrigin =
+    TupleOrigin::LibraryNamedTuple("ParseResultBytes", URL_PARSE_FIELDS);
+const URL_DEFRAG_FIELDS: &[&str] = &["url", "fragment"];
+pub(crate) const DEFRAG_RESULT: TupleOrigin =
+    TupleOrigin::LibraryNamedTuple("DefragResult", URL_DEFRAG_FIELDS);
+pub(crate) const DEFRAG_RESULT_BYTES: TupleOrigin =
+    TupleOrigin::LibraryNamedTuple("DefragResultBytes", URL_DEFRAG_FIELDS);
+
 pub(crate) const CACHE_INFO: TupleOrigin =
     TupleOrigin::LibraryNamedTuple("CacheInfo", &["hits", "misses", "maxsize", "currsize"]);
 
@@ -406,6 +417,7 @@ impl Types {
             | Type::CodecInfo
             | Type::Poll
             | Type::Socket
+            | Type::Native(_)
             | Type::CodecWriterClass
             | Type::CodecWriter
             | Type::TextOutput
@@ -996,6 +1008,7 @@ impl Types {
             | Type::CodecInfo
             | Type::Poll
             | Type::Socket
+            | Type::Native(_)
             | Type::CodecWriterClass
             | Type::CodecWriter
             | Type::TextOutput
@@ -1313,6 +1326,26 @@ impl Types {
             (SPLIT_RESULT, Type::Str)
         };
         self.namedtuple_layout(origin, vec![field; URL_FIELDS.len()])
+    }
+
+    /// The six-field result of urllib.parse.urlparse.
+    pub(crate) fn url_parse_result(&self, bytes: bool) -> Type {
+        let (origin, field) = if bytes {
+            (PARSE_RESULT_BYTES, Type::Bytes)
+        } else {
+            (PARSE_RESULT, Type::Str)
+        };
+        self.namedtuple_layout(origin, vec![field; URL_PARSE_FIELDS.len()])
+    }
+
+    /// The (url, fragment) result of urllib.parse.urldefrag.
+    pub(crate) fn url_defrag_result(&self, bytes: bool) -> Type {
+        let (origin, field) = if bytes {
+            (DEFRAG_RESULT_BYTES, Type::Bytes)
+        } else {
+            (DEFRAG_RESULT, Type::Str)
+        };
+        self.namedtuple_layout(origin, vec![field; URL_DEFRAG_FIELDS.len()])
     }
 
     pub(crate) fn is_url_split_result(&self, ty: Type) -> bool {
@@ -2015,6 +2048,7 @@ impl Types {
                 | Type::CsvReader
                 | Type::ZipFile
                 | Type::Socket
+                | Type::Native(_)
                 | Type::Popen(..)
                 | Type::ActivePopen
                 | Type::AsyncProcess(_)

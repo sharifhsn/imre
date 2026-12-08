@@ -22,6 +22,7 @@ mod llvm;
 mod loop_fusion;
 mod modules;
 mod narrowing;
+mod netstd;
 #[cfg(test)]
 mod native_only_tests;
 mod pair_tables;

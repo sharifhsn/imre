@@ -1,6 +1,9 @@
 //! A socket closes its descriptor on explicit close or drop, unless detached.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod message;
+mod netstd;
+mod tls;
+pub(crate) use netstd::{release_io_ref, stream_recv};
 
 use super::exceptions::{Error, Kind, Result, finish};
 use super::records::{RecordDescriptor, imre_record_new};
@@ -27,6 +30,11 @@ pub(super) struct Socket {
     timeout_ns: i64,
     // A Python subtype may take responsibility for the fd in its finalizer.
     close_on_drop: bool,
+    // Readers made by makefile() keep the descriptor open across close().
+    io_refs: u32,
+    close_deferred: bool,
+    // The TLS state of a socket wrapped by a compiled program's SSLContext.
+    session: Option<Box<crate::dynamic::native_tls::NativeSession>>,
 }
 
 impl Socket {
@@ -667,6 +675,9 @@ pub(crate) fn uninitialized() -> Result<crate::ObjectOwner> {
         proto: 0,
         timeout_ns: -1,
         close_on_drop: true,
+        io_refs: 0,
+        close_deferred: false,
+        session: None,
     }
     .into_owner()
 }
@@ -799,10 +810,10 @@ pub extern "C" fn imre_socket_new(family: usize, ty: usize, proto: usize) -> *co
     finish(
         (|| {
             let family = c_int(family)?;
-            if matches!(family, libc::AF_INET6 | libc::AF_UNIX) {
+            if family == libc::AF_UNIX {
                 return Err(Error::new(
                     Kind::NotImplementedError,
-                    "typed socket addresses require AF_INET",
+                    "typed socket addresses require AF_INET or AF_INET6",
                 ));
             }
             open(family, c_int(ty)?, c_int(proto)?)
@@ -1589,16 +1600,6 @@ impl InternetAddress {
         }
     }
 
-    fn ipv4(self) -> Result<libc::sockaddr_in> {
-        match self {
-            Self::V4(addr) => Ok(addr),
-            Self::V6(_) => Err(Error::new(
-                Kind::NotImplementedError,
-                "typed socket addresses require AF_INET",
-            )),
-        }
-    }
-
     fn raw_parts(&self) -> (*const libc::sockaddr, libc::socklen_t) {
         match self {
             Self::V4(v) => ((v as *const libc::sockaddr_in).cast(), size_of_val(v) as _),
@@ -1841,8 +1842,7 @@ pub(crate) fn bind(s: &Object, addr: &SocketAddress) -> Result<()> {
 pub unsafe extern "C" fn imre_socket_bind(s: &Object, pair: *const usize) {
     // SAFETY: unpack borrows the declared fields.
     finish(
-        unsafe { unpack(pair, "bind") }
-            .and_then(|addr| bind(s, &SocketAddress::Internet(InternetAddress::V4(addr)))),
+        unsafe { netstd::unpack_family(family(s), pair, "bind") }.and_then(|addr| bind(s, &addr)),
         (),
     );
 }
@@ -1860,6 +1860,8 @@ pub extern "C" fn imre_socket_listen(s: &Object, backlog: usize) {
 }
 
 pub(crate) fn shutdown(s: &Object, how: i32) -> Result<()> {
+    // As in CPython, shutdown() abandons the TLS session without a closing handshake.
+    tls::discard(s);
     shutdown_fd(fd(s), how)
 }
 
@@ -1979,9 +1981,8 @@ fn connect_result(raw: RawFd) -> io::Result<()> {
 pub unsafe extern "C" fn imre_socket_connect(s: &Object, pair: *const usize) {
     // SAFETY: the call retains the exact address tuple.
     finish(
-        unsafe { unpack(pair, "connect") }.and_then(|addr| {
-            connect_address(s, &SocketAddress::Internet(InternetAddress::V4(addr)))
-        }),
+        unsafe { netstd::unpack_family(family(s), pair, "connect") }
+            .and_then(|addr| connect_address(s, &addr)),
         (),
     );
 }
@@ -2028,10 +2029,10 @@ pub(crate) enum SocketName {
 }
 
 impl SocketName {
-    fn ipv4(self) -> Result<libc::sockaddr_in> {
+    fn internet(self) -> Result<InternetAddress> {
         match self {
-            Self::Internet(addr) => addr.ipv4(),
-            _ => Err(Error::new(Kind::TypeError, "expected IPv4 address")),
+            Self::Internet(addr) => Ok(addr),
+            _ => Err(Error::new(Kind::TypeError, "expected an Internet address")),
         }
     }
 }
@@ -2094,8 +2095,8 @@ pub unsafe extern "C" fn imre_socket_sockname(
     // SAFETY: the caller supplied the exact tuple layout.
     finish(
         socket_name(s, false)
-            .and_then(SocketName::ipv4)
-            .map(|addr| unsafe { addr_tuple(layout, addr) }),
+            .and_then(SocketName::internet)
+            .and_then(|addr| unsafe { netstd::internet_tuple(layout, addr) }),
         ptr::null_mut(),
     )
 }
@@ -2167,15 +2168,14 @@ pub unsafe extern "C" fn imre_socket_accept(
     addr_layout: *const RecordDescriptor,
 ) -> *mut usize {
     let result = accept(s, super::stdlib::check_interrupt).and_then(|(child, a)| {
-        let a = a.ipv4()?;
+        let a = a.internet()?;
         // SAFETY: both descriptors match these transferred owners. No fallible syscall remains.
         unsafe {
+            let address = netstd::internet_tuple(addr_layout, a)?;
             let pair = imre_record_new(layout);
             pair.cast::<*const Object>()
                 .write(crate::ObjectOwner::into_raw(child));
-            pair.add(1)
-                .cast::<*mut usize>()
-                .write(addr_tuple(addr_layout, a));
+            pair.add(1).cast::<*mut usize>().write(address);
             Ok(pair)
         }
     });
@@ -2213,6 +2213,9 @@ pub unsafe extern "C" fn imre_socket_recv(s: &Object, size: usize, flags: usize)
 pub(crate) use crate::zeroed_io_buffer as zeroed_receive_buffer;
 
 pub(crate) fn recv(s: &Object, size: usize, flags: i32) -> Result<Vec<u8>> {
+    if let Some(result) = tls::recv(s, size, flags) {
+        return result;
+    }
     recv_bytes(size, flags, |read| {
         local_read(s, super::stdlib::check_interrupt, read)
     })
@@ -2334,6 +2337,9 @@ pub(crate) unsafe fn receive_once(
 }
 
 pub(crate) fn send(socket: &Object, bytes: &[u8], flags: i32) -> Result<usize> {
+    if let Some(result) = tls::send(socket, bytes, flags) {
+        return result;
+    }
     let until = deadline(socket);
     retry(until, || send_until(fd(socket), bytes, flags, until)).map_err(errno_error)
 }
@@ -2386,6 +2392,9 @@ pub extern "C" fn imre_socket_send(s: &Object, data: &Bytes, flags: usize) -> us
 pub extern "C" fn imre_socket_sendall(s: &Object, data: &Bytes, flags: usize) {
     finish(
         c_int(flags).and_then(|flags| {
+            if let Some(result) = tls::sendall(s, data, flags) {
+                return result;
+            }
             SendAll::run(s, flags, |send| {
                 let done = send.step(data)?;
                 super::stdlib::check_interrupt()?;
@@ -2460,7 +2469,16 @@ pub extern "C" fn imre_socket_close(s: &Object) {
 }
 
 pub(crate) fn close(s: &Object) -> Result<()> {
-    state(s, Socket::close_fd).map_err(errno_error)
+    // As in CPython, the descriptor outlives close() while a makefile() reader uses it.
+    let deferred = state(s, |s| {
+        s.close_deferred = s.io_refs > 0;
+        s.close_deferred
+    });
+    if deferred {
+        return Ok(());
+    }
+    tls::discard(s);
+    state(s, |s| s.close_fd()).map_err(errno_error)
 }
 
 fn set_blocking(raw: RawFd, blocking: bool) -> io::Result<()> {

@@ -131,6 +131,15 @@ impl Checker<'_> {
                     ("value", int, None),
                 ],
             ),
+            "settimeout" => return self.socket_settimeout(receiver, call),
+            "gettimeout" => return self.socket_gettimeout(receiver, call),
+            "makefile" => return self.socket_makefile(receiver, call),
+            "selected_alpn_protocol" => return self.tls_selected_alpn(receiver, call),
+            name if crate::netstd::native_method(crate::netstd::Receiver::Socket, name)
+                .is_some() =>
+            {
+                return self.native_method(crate::netstd::Receiver::Socket, receiver, attr, call);
+            }
             "connect_ex" => return Err(self.scoped_builtin_error("socket.connect_ex", call)),
             "sendfile" => {
                 let mut args = vec![receiver];

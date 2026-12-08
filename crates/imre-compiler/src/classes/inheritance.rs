@@ -593,14 +593,61 @@ pub(super) fn annotated_fields(
     }
 }
 
-/// Returns whether an unannotated argument supplies an instance field.
+/// The refusal an undeclared field produced before it could hold the universal word.
+pub(crate) const UNDECLARED_FIELD: &str = "field is not declared in the class";
+
+/// An annotation written with builtin names, placed at `range`, or `None` when the
+/// module gives one of those names another meaning.
+fn builtin_annotation(
+    graph: &SourceGraph,
+    module: usize,
+    spelling: &str,
+    range: ruff_text_size::TextRange,
+) -> Option<ast::Expr> {
+    let mut annotation = ruff_python_parser::parse_expression(spelling)
+        .expect("static annotation")
+        .expr()
+        .clone();
+    ruff_python_ast::relocate::relocate_expr(&mut annotation, range);
+    let shadowed = ruff_python_ast::helpers::any_over_expr(&annotation, |expression| {
+        expression.is_name_expr() && graph.resolve(module, expression).is_some()
+    });
+    (!shadowed).then_some(annotation)
+}
+
+/// The mapping a `**name` parameter binds: string keys and the annotated value, with
+/// an absent or `Any` annotation read as `object`, the type its values are held in.
+fn keyword_mapping(
+    graph: &SourceGraph,
+    module: usize,
+    parameter: &ast::Parameter,
+    range: ruff_text_size::TextRange,
+) -> Option<ast::Expr> {
+    let mut mapping = builtin_annotation(graph, module, "dict[str, object]", range)?;
+    if let Some(value) = parameter.annotation.as_deref()
+        && !matches!(value, ast::Expr::Name(name) if name.id.as_str() == "Any")
+        && !matches!(value, ast::Expr::Attribute(name) if name.attr.as_str() == "Any")
+        && let ast::Expr::Subscript(subscript) = &mut mapping
+        && let ast::Expr::Tuple(items) = &mut *subscript.slice
+    {
+        items.elts[1] = value.clone();
+    }
+    Some(mapping)
+}
+
+/// Adds the fields an initializer assigns without declaring them, typed from the
+/// assigned value. With `dynamic`, a field whose value has no exact type is declared
+/// `object`, which holds the universal word. Returns whether an unannotated argument
+/// supplies an instance field, and the names of the fields declared `object` here.
 pub(super) fn infer_fields(
     graph: &SourceGraph,
     module: usize,
     init: &ast::StmtFunctionDef,
     fields: &mut Vec<Field>,
-) -> bool {
+    dynamic: bool,
+) -> (bool, Vec<String>) {
     let mut open_parameter_field = false;
+    let mut universal = Vec::new();
     let params = init
         .parameters
         .iter_non_variadic_params()
@@ -626,64 +673,83 @@ pub(super) fn infer_fields(
         {
             continue;
         }
-        let ann = match &*assign.value {
-            ast::Expr::Name(name) if let Some(annotation) = params.get(name.id.as_str()) => {
-                open_parameter_field |= annotation.is_none();
-                annotation.cloned()
-            }
-            value if let Some(annotation) = scalar_field_annotation(graph, module, value) => {
-                Some(annotation)
-            }
-            value if let Some(annotation) = declared_result(graph, module, value) => {
-                Some(annotation)
-            }
-            ast::Expr::Call(call)
-                if matches!(&*call.func, ast::Expr::Name(name) if name.id == "list")
-                    && graph.resolve(module, &call.func).is_none()
-                    && call.arguments.keywords.is_empty() =>
-            {
-                let [ast::Expr::Name(input)] = call.arguments.args.as_ref() else {
-                    continue;
-                };
-                let Some(ast::Expr::Subscript(annotated)) =
-                    params.get(input.id.as_str()).copied().flatten()
-                else {
-                    continue;
-                };
-                let mut list = annotated.clone();
-                list.value.clone_from(&call.func);
-                Some(ast::Expr::Subscript(list))
-            }
-            ast::Expr::ListComp(comp) => {
-                let [generator] = comp.generators.as_slice() else {
-                    continue;
-                };
-                let (ast::Expr::Attribute(input), ast::Expr::Name(item)) =
-                    (&generator.iter, &generator.target)
-                else {
-                    continue;
-                };
-                if !matches!(&*input.value, ast::Expr::Name(name) if name.id == "self") {
-                    continue;
+        let ann = 'annotation: {
+            match &*assign.value {
+                ast::Expr::Name(name) if let Some(annotation) = params.get(name.id.as_str()) => {
+                    open_parameter_field |= annotation.is_none();
+                    annotation.cloned()
                 }
-                let Some(field) = fields
-                    .iter()
-                    .find(|field| field.name == input.attr.as_str())
-                else {
-                    continue;
-                };
-                let ast::Expr::Subscript(list) = &field.annotation else {
-                    continue;
-                };
-                let preserving = matches!(&*comp.elt, ast::Expr::Name(name) if name.id == item.id)
-                    || matches!(&*comp.elt, ast::Expr::Subscript(slice) if matches!(&*slice.slice, ast::Expr::Slice(_))
+                ast::Expr::Name(name)
+                    if let Some(parameter) = init.parameters.kwarg.as_deref()
+                        && parameter.name.as_str() == name.id.as_str() =>
+                {
+                    keyword_mapping(graph, module, parameter, assign.value.range())
+                }
+                value if let Some(annotation) = scalar_field_annotation(graph, module, value) => {
+                    Some(annotation)
+                }
+                value if let Some(annotation) = declared_result(graph, module, value) => {
+                    Some(annotation)
+                }
+                ast::Expr::Call(call)
+                    if matches!(&*call.func, ast::Expr::Name(name) if name.id == "list")
+                        && graph.resolve(module, &call.func).is_none()
+                        && call.arguments.keywords.is_empty() =>
+                {
+                    let [ast::Expr::Name(input)] = call.arguments.args.as_ref() else {
+                        break 'annotation None;
+                    };
+                    let Some(ast::Expr::Subscript(annotated)) =
+                        params.get(input.id.as_str()).copied().flatten()
+                    else {
+                        break 'annotation None;
+                    };
+                    let mut list = annotated.clone();
+                    list.value.clone_from(&call.func);
+                    Some(ast::Expr::Subscript(list))
+                }
+                ast::Expr::ListComp(comp) => {
+                    let [generator] = comp.generators.as_slice() else {
+                        break 'annotation None;
+                    };
+                    let (ast::Expr::Attribute(input), ast::Expr::Name(item)) =
+                        (&generator.iter, &generator.target)
+                    else {
+                        break 'annotation None;
+                    };
+                    if !matches!(&*input.value, ast::Expr::Name(name) if name.id == "self") {
+                        break 'annotation None;
+                    }
+                    let Some(field) = fields
+                        .iter()
+                        .find(|field| field.name == input.attr.as_str())
+                    else {
+                        break 'annotation None;
+                    };
+                    let ast::Expr::Subscript(list) = &field.annotation else {
+                        break 'annotation None;
+                    };
+                    let preserving = matches!(&*comp.elt, ast::Expr::Name(name) if name.id == item.id)
+                        || matches!(&*comp.elt, ast::Expr::Subscript(slice) if matches!(&*slice.slice, ast::Expr::Slice(_))
                         && matches!(&*slice.value, ast::Expr::Name(name) if name.id == item.id)
                         && matches!(&*list.slice, ast::Expr::Name(ty) if matches!(ty.id.as_str(), "str" | "bytes")));
-                preserving.then(|| field.annotation.clone())
+                    preserving.then(|| field.annotation.clone())
+                }
+                value => {
+                    crate::class_facts::value_annotation(&graph.session, module, value.range())
+                        .filter(|annotation| builtin_names(graph, module, annotation))
+                }
             }
-            value => crate::class_facts::value_annotation(&graph.session, module, value.range())
-                .filter(|annotation| builtin_names(graph, module, annotation)),
         };
+        let ann = ann.or_else(|| {
+            // No exact type: the field holds the universal word, and the store checks
+            // that the word can carry the value.
+            let annotation = dynamic
+                .then(|| builtin_annotation(graph, module, "object", assign.value.range()))??;
+            universal.push(target.attr.to_string());
+            graph.admit_dynamic_site(module, target, UNDECLARED_FIELD);
+            Some(annotation)
+        });
         if let Some(annotation) = ann {
             fields.push(Field {
                 module,
@@ -697,7 +763,7 @@ pub(super) fn infer_fields(
             });
         }
     }
-    open_parameter_field
+    (open_parameter_field, universal)
 }
 
 #[cfg(test)]

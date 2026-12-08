@@ -1634,18 +1634,44 @@ fn collect_class<'syntax>(
         inheritance::annotated_fields(graph, definition.module, &methods[init], &mut fields);
         if infer {
             init_mappings::infer(graph, definition.module, init, &mut methods, &mut fields);
-            open_parameter_field =
-                inheritance::infer_fields(graph, definition.module, &methods[init], &mut fields);
-            // A write to inherited or local class data creates an instance shadow.
-            fields.retain(|f| {
-                !matches!(
+        }
+        // A class-level annotation declares one field. It does not close the layout:
+        // the initializer may still assign others.
+        let declared = if infer { 0 } else { fields.len() };
+        let (open, universal) = inheritance::infer_fields(
+            graph,
+            definition.module,
+            &methods[init],
+            &mut fields,
+            !graph.strict(),
+        );
+        open_parameter_field = infer && open;
+        // A write to inherited or local class data creates an instance shadow.
+        let mut index = 0;
+        fields.retain(|f| {
+            index += 1;
+            index <= declared
+                || !matches!(
                     static_bindings.get(&f.name),
                     Some(ClassValue::Runtime { .. })
                 )
-            });
-            fields.retain(|f| {
-                !properties.contains(&f.name) || inherited_fields.iter().any(|i| i.name == f.name)
-            });
+        });
+        // A property assigned in __init__ runs its setter; it is a field only when inherited as one.
+        let mut index = 0;
+        fields.retain(|f| {
+            index += 1;
+            index <= declared
+                || !properties.contains(&f.name)
+                || inherited_fields.iter().any(|i| i.name == f.name)
+        });
+        if open_parameter_field
+            && base.is_none()
+            && !exception_layout
+            && fields.iter().all(|field| universal.contains(&field.name))
+        {
+            // A class whose only state is untyped constructor arguments keeps the
+            // object representation it had before the universal word.
+            fields.clear();
         }
     }
     if let Some(slots) = &fixed_slots

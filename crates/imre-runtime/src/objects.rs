@@ -2693,6 +2693,7 @@ mod tests {
 
         let kinds = [3];
         let descriptor = RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),
@@ -2727,6 +2728,7 @@ mod tests {
         use records::{RecordDescriptor, imre_record_new, imre_record_release};
         let kinds = [2, 3];
         let descriptor = RecordDescriptor {
+            class_id: 0,
             length: 2,
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),

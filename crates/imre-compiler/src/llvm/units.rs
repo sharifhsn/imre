@@ -601,7 +601,7 @@ mod tests {
         assert!(units["leaf"].contains("define internal ptr @callable_m"));
         assert!(!units["main"].contains("@callable_m"));
         assert!(
-            units["leaf"].contains("@layout_callable = external hidden constant { i64, ptr, ptr }")
+            units["leaf"].contains("@layout_callable = external hidden constant { i64, ptr, ptr, i32 }")
         );
         assert!(units["main"].contains("@layout_callable = hidden constant"));
         assert!(units["main"].contains(" = external hidden constant [5 x i8]"));

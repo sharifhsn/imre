@@ -54,6 +54,10 @@ FORMAT_INIT = '''class Formatted:
 '''
 
 
+# These build reference cycles and drop them; reference counting leaks them.
+LEAKED_CYCLES = ("cyclic_tree.py", "linked_list.py", "recursive_dataclass.py")
+
+
 INVALID_OBJECT_BASES = {
     "non_type_object": 'object = 7\nclass Child(object): pass\nprint("done")\n',
     "duplicate_object": 'class Child(object, object): pass\nprint("done")\n',
@@ -201,8 +205,6 @@ Cell(1).copy({"unknown": 2})
     "same_shape_different_nominal_type": CELL
         + CELL.replace("Cell", "Other")
         + "def consume(value: Cell) -> int:\n    return value.value\nconsume(Other(1))\n",
-    "direct_field_cycle": 'class Node:\n    next: "Node"\n    def __init__(self, next: "Node") -> None:\n        self.next = next\n',
-    "mutual_field_cycle": 'class Left:\n    right: "Right"\n    def __init__(self, right: "Right") -> None:\n        self.right = right\n\nclass Right:\n    left: Left\n    def __init__(self, left: Left) -> None:\n        self.left = left\n',
 }
 
 
@@ -216,6 +218,9 @@ CHECKED = {
     "constructor_factory_recursion": CELL.replace("self.value = value", "self.value = construct_value(value)")
         + "def construct_value(value: int) -> int:\n    return Cell(value).value\n",
     "recursive_str": CELL + '    def __str__(self) -> str:\n        return str(self)\n',
+    # Fields may refer back to their own class; such cycles are never released.
+    "direct_field_cycle": 'class Node:\n    next: "Node"\n    def __init__(self, next: "Node") -> None:\n        self.next = next\n',
+    "mutual_field_cycle": 'class Left:\n    right: "Right"\n    def __init__(self, right: "Right") -> None:\n        self.right = right\n\nclass Right:\n    left: Left\n    def __init__(self, left: Left) -> None:\n        self.left = left\n',
 }
 
 IMPORTED_REJECTIONS = {
@@ -337,7 +342,10 @@ def main() -> None:
         verify_upstream_definitions()
         class_sources = write_class_data_sources(project, PROJECT / "benchmarks/cpython_stdlib/full")
         runtime_type_errors = ("inherited_copy_reduction.py", "copy_custom_getstate.py", "abc_meta_with_keywords.py")
-        for relative in ["ownership.py", "record_reuse.py", "record_reuse_list.py", "imported/main.py", "string_literals.py", "constant_strings.py", "reassigned_class_string.py", "class_namespace.py", "factory_identity.py", "factory_default.py", "mutable_class_tuple.py", "nested_class_body.py", "class_data_setup.py", "class_scope_default.py", "string_enum_members.py", "string_enum_storage.py", "ordinary_enums.py", "enum_exhaustion.py", "conditional_lists.py", "conditional_methods/main.py", "uv_variant.py", "fixed_lineage.py", "object_base.py", "super_subclass.py", "local_super_subclass.py", "published_local_class.py", "instance_layout.py", "subclass_guard_fields.py", "property_setters.py", "initializer_hook.py", "constructor_fields.py", "constructor_locals.py", "direct_base_initializer.py", "weak_proxy.py", "shallow_copy_protocol.py", "implicit_copy.py", "plain_shallow_copy.py", *runtime_type_errors, "abstract_context_manager.py", "contextlib_exitstack.py", "abc_metaclass.py", "mapping_abc.py", "mapping_alias.py", "mapping_class_values.py", "collections_storage_bases.py", "local_collections_storage.py", "nested_class_with_type_params.py", "generic_parameter_tuple.py", *class_sources]:
+        for relative in ["ownership.py", "record_reuse.py", "record_reuse_list.py", "imported/main.py", "string_literals.py", "constant_strings.py", "reassigned_class_string.py", "class_namespace.py", "factory_identity.py", "factory_default.py", "mutable_class_tuple.py", "nested_class_body.py", "class_data_setup.py", "class_scope_default.py", "string_enum_members.py", "string_enum_storage.py", "ordinary_enums.py", "enum_exhaustion.py", "conditional_lists.py", "conditional_methods/main.py", "uv_variant.py", "fixed_lineage.py", "class_ids.py", "class_id_mixins.py", "class_unions.py", "class_union_values.py", *LEAKED_CYCLES, "object_base.py", "super_subclass.py", "local_super_subclass.py", "published_local_class.py", "instance_layout.py", "subclass_guard_fields.py", "property_setters.py", "initializer_hook.py", "constructor_fields.py", "constructor_locals.py", "direct_base_initializer.py", "weak_proxy.py", "shallow_copy_protocol.py", "implicit_copy.py", "plain_shallow_copy.py", *runtime_type_errors, "abstract_context_manager.py", "contextlib_exitstack.py", "abc_metaclass.py", "mapping_abc.py", "mapping_alias.py", "mapping_class_values.py", "collections_storage_bases.py", "local_collections_storage.py", "nested_class_with_type_params.py", "generic_parameter_tuple.py", *class_sources]:
+            if args.sanitize and relative in LEAKED_CYCLES:
+                # LeakSanitizer reports the cycles these programs deliberately abandon.
+                continue
             source = project / relative
             reference = run([python, "-E", str(source)], temporary)
             if relative in runtime_type_errors:
@@ -381,8 +389,6 @@ def main() -> None:
                 reachable = run([compiler, "check", str(case / "main.py"), "--reachable-only"], temporary)
                 for rejection in (result, reachable):
                     assert rejection.returncode and "the base must be a known fixed-layout class" in rejection.stderr, (name, rejection.stderr)
-            if name in {"direct_field_cycle", "mutual_field_cycle"}:
-                assert "cyclic heap types are unsupported" in result.stderr, (name, result.stderr)
             checks += 1
     print(f"Passed {checks} class checks ({len(REJECTED) + len(IMPORTED_REJECTIONS)} rejections; optimization levels {args.opt_levels}; ASan={args.sanitize})")
 

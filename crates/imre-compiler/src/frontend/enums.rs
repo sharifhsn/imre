@@ -810,6 +810,7 @@ impl Checker<'_> {
                         | Type::FrozenStrings
                         | Type::Deque(_)
                         | Type::Class(_)
+                        | Type::RecordUnion(_)
                         | Type::ModuleSpec(_)
                 )
             })

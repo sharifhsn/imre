@@ -533,8 +533,9 @@ impl Cache {
         // A unit's full IR captures entry-specific codegen decisions. Identical
         // IR can share an object across invocations using the same native tools.
         // Pre-policy objects and executables may contain registered code.
+        // Version 3: record descriptors gained a class id that type tests read inline.
         let object_inputs = serde_json::to_vec(&(
-            2,
+            3,
             (env::consts::ARCH, env::consts::OS),
             opt.to_str()?,
             path.to_str()?,

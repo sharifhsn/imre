@@ -536,7 +536,7 @@ impl Checker<'_> {
                 return require_object_receiver(receiver, payload, attr.attr.as_str());
             }
             Type::Str if attr.attr.as_str() == "encode" => {}
-            Type::Class(_)
+            Type::Class(_) | Type::RecordUnion(_)
                 if matches!(&*attr.value, ast::Expr::Attribute(_))
                     && self
                         .graph
@@ -888,6 +888,11 @@ impl Checker<'_> {
         at: &impl Ranged,
         method: &'static str,
     ) -> Result<Expr, String> {
+        if self.types.is_record_union(value.ty) {
+            return self.dispatch_union(value, at, |checker, member| {
+                checker.record_display(member, at, method)
+            });
+        }
         if let Type::Class(class) = value.ty
             && self.classes.has_concrete_subclasses(class)
         {

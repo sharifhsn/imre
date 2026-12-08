@@ -117,21 +117,25 @@ mod tests {
         };
         let kinds = [0, 6, 6, 0, 0];
         let function = RecordDescriptor {
+            class_id: 0,
             length: 2,
             kinds: kinds.as_ptr(),
             semantics: &info,
         };
         let cache = RecordDescriptor {
+            class_id: 0,
             length: 5,
             ..function
         };
         let module_spec = RecordSemantics { kind: 2, ..info };
         assert!(!is_function(&RecordDescriptor {
+            class_id: 0,
             semantics: &module_spec,
             ..function
         }));
         let leaf_kinds = [3];
         let leaf = RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: leaf_kinds.as_ptr(),
             semantics: std::ptr::null(),
@@ -184,11 +188,13 @@ mod tests {
         };
         let cache_kinds = [0, 6, 6, 0, 0];
         let cache_layout = RecordDescriptor {
+            class_id: 0,
             length: 5,
             kinds: cache_kinds.as_ptr(),
             semantics: &info,
         };
         let function_layout = RecordDescriptor {
+            class_id: 0,
             length: 2,
             ..cache_layout
         };

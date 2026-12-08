@@ -1211,6 +1211,7 @@ impl Checker<'_> {
         if matches!(
             ty,
             Type::Class(_)
+                | Type::RecordUnion(_)
                 | Type::Hash
                 | Type::SysImplementation
                 | Type::CompletedProcess(..)
@@ -1408,11 +1409,16 @@ impl Checker<'_> {
             return Ok(calendar::format_builtin(name, vec![value]));
         }
         if conversion != ast::ConversionFlag::Repr
-            && matches!(value.ty, Type::Class(_) | Type::CompletedProcess(..))
+            && matches!(
+                value.ty,
+                Type::Class(_) | Type::RecordUnion(_) | Type::CompletedProcess(..)
+            )
         {
             return self.record_text(value, field);
         }
-        if conversion == ast::ConversionFlag::Repr && matches!(value.ty, Type::Class(_)) {
+        if conversion == ast::ConversionFlag::Repr
+            && matches!(value.ty, Type::Class(_) | Type::RecordUnion(_))
+        {
             return self.record_repr(value, field);
         }
         if conversion == ast::ConversionFlag::Repr && value.ty == Type::ObjectValue {

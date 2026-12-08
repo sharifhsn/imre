@@ -399,6 +399,20 @@ pub(crate) fn direct_base_init(
 }
 
 /// Infer scalar field storage without changing how the constructor evaluates its value.
+/// Statements in source order, including those inside `if` branches.
+fn flatten_branches<'a>(body: &'a [ast::Stmt], statements: &mut Vec<&'a ast::Stmt>) {
+    for statement in body {
+        if let ast::Stmt::If(branch) = statement {
+            flatten_branches(&branch.body, statements);
+            for clause in &branch.elif_else_clauses {
+                flatten_branches(&clause.body, statements);
+            }
+        } else {
+            statements.push(statement);
+        }
+    }
+}
+
 /// The written result of a plain function defined in the class's own module,
 /// where its annotation names keep their meaning.
 fn declared_result(graph: &SourceGraph, module: usize, value: &ast::Expr) -> Option<ast::Expr> {
@@ -532,7 +546,9 @@ pub(super) fn infer_fields(
         .iter_non_variadic_params()
         .map(|p| (p.name().as_str(), p.annotation()))
         .collect::<HashMap<_, _>>();
-    for stmt in &init.body {
+    let mut statements = Vec::new();
+    flatten_branches(&init.body, &mut statements);
+    for stmt in statements {
         let ast::Stmt::Assign(assign) = stmt else {
             continue;
         };

@@ -2012,6 +2012,105 @@ fn local_branch<'a>(
     }
 }
 
+/// The fields a block assigns on every path that falls off its end, or `None`
+/// inside when every path raises or returns. A bare return needs the whole
+/// layout assigned. The outer `None` means the block needs more than definite
+/// assignment: another statement, an early use of `self`, or a field that only
+/// some paths assign.
+fn assigned_fields<'a>(
+    body: &'a [ast::Stmt],
+    receiver: &'a str,
+    declared: &HashSet<&str>,
+    initialized: &HashSet<&'a str>,
+) -> Option<Option<HashSet<&'a str>>> {
+    let mut available = initialized.clone();
+    let hidden = |expression: &'a ast::Expr, available: &HashSet<&'a str>| {
+        let mut self_use = SelfUse(receiver, None, available);
+        self_use.visit_expr(expression);
+        self_use.1.is_none()
+    };
+    for statement in body {
+        match statement {
+            ast::Stmt::Assign(_) | ast::Stmt::AnnAssign(_) => {
+                let (targets, value) = match statement {
+                    ast::Stmt::Assign(assign) => (assign.targets.iter().collect(), &*assign.value),
+                    ast::Stmt::AnnAssign(assign) => {
+                        (vec![&*assign.target], assign.value.as_deref()?)
+                    }
+                    _ => unreachable!(),
+                };
+                if !hidden(value, &available) {
+                    return None;
+                }
+                for target in targets {
+                    match target {
+                        ast::Expr::Name(name) if name.id.as_str() != receiver => {}
+                        ast::Expr::Attribute(field)
+                            if matches!(&*field.value, ast::Expr::Name(name) if name.id == receiver)
+                                && declared.contains(field.attr.as_str())
+                                && available.insert(field.attr.as_str()) => {}
+                        _ => return None,
+                    }
+                }
+            }
+            ast::Stmt::If(branch) => {
+                let exhaustive = branch
+                    .elif_else_clauses
+                    .last()
+                    .is_some_and(|clause| clause.test.is_none());
+                let tests = std::iter::once(&*branch.test).chain(
+                    branch
+                        .elif_else_clauses
+                        .iter()
+                        .filter_map(|clause| clause.test.as_ref()),
+                );
+                for test in tests {
+                    if !hidden(test, &available) {
+                        return None;
+                    }
+                }
+                let mut paths = Vec::new();
+                for block in std::iter::once(&branch.body)
+                    .chain(branch.elif_else_clauses.iter().map(|clause| &clause.body))
+                {
+                    paths.extend(assigned_fields(block, receiver, declared, &available)?);
+                }
+                if !exhaustive {
+                    paths.push(HashSet::new());
+                }
+                let Some(first) = paths.first() else {
+                    return Some(None);
+                };
+                if paths.iter().any(|path| path != first) {
+                    return None;
+                }
+                available.extend(first.iter().copied());
+            }
+            ast::Stmt::Return(value) => {
+                return (value
+                    .value
+                    .as_deref()
+                    .is_none_or(ast::Expr::is_none_literal_expr)
+                    && declared.is_subset(&available))
+                .then_some(None);
+            }
+            ast::Stmt::Raise(raise) => {
+                let silent = raise
+                    .exc
+                    .as_deref()
+                    .into_iter()
+                    .chain(raise.cause.as_deref())
+                    .all(|expression| hidden(expression, &available));
+                return silent.then_some(None);
+            }
+            ast::Stmt::Expr(value) if value.value.is_string_literal_expr() => {}
+            ast::Stmt::Pass(_) => {}
+            _ => return None,
+        }
+    }
+    Some(Some(available.difference(initialized).copied().collect()))
+}
+
 /// Checks that a constructor initializes the layout before user code can see it,
 /// and reports whether the initialized instance escapes to a callback.
 fn check_initializer(
@@ -2151,6 +2250,18 @@ fn check_initializer(
             for name in hook_calls {
                 hooks.entry(name.to_owned()).or_default();
             }
+            continue;
+        }
+        if !exception_layout
+            && statement.is_if_stmt()
+            && let Some(Some(written)) = assigned_fields(
+                std::slice::from_ref(statement),
+                receiver,
+                &declared,
+                &initialized,
+            )
+        {
+            initialized.extend(written);
             continue;
         }
         let (written_targets, value) = match statement {

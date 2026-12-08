@@ -2203,9 +2203,7 @@ impl IntrinsicModule {
                 Intrinsic::ScopedObjectExport("_socket.setdefaulttimeout")
             }
             (Self::Socket, "getdefaulttimeout") => Intrinsic::Native("socket.getdefaulttimeout"),
-            (Self::Socket, "setdefaulttimeout") => {
-                Intrinsic::ScopedObjectExport("socket.setdefaulttimeout")
-            }
+            (Self::Socket, "setdefaulttimeout") => Intrinsic::Native("socket.setdefaulttimeout"),
             (Self::Socket, "_GLOBAL_DEFAULT_TIMEOUT") => {
                 Intrinsic::ScopedObjectExport("socket._GLOBAL_DEFAULT_TIMEOUT")
             }
@@ -2538,17 +2536,15 @@ impl IntrinsicModule {
             (Self::Ssl, "create_default_context") => {
                 Intrinsic::Native("ssl.create_default_context")
             }
-            (
-                Self::Ssl,
-                "SSLError"
-                | "SSLCertVerificationError"
-                | "CertificateError"
-                | "SSLZeroReturnError"
-                | "SSLWantReadError"
-                | "SSLWantWriteError"
-                | "SSLSyscallError"
-                | "SSLEOFError",
-            ) => Intrinsic::Native("ssl.SSLError"),
+            (Self::Ssl, "SSLError") => Intrinsic::Native("ssl.SSLError"),
+            (Self::Ssl, "SSLCertVerificationError" | "CertificateError") => {
+                Intrinsic::Native("ssl.SSLCertVerificationError")
+            }
+            (Self::Ssl, "SSLZeroReturnError") => Intrinsic::Native("ssl.SSLZeroReturnError"),
+            (Self::Ssl, "SSLWantReadError") => Intrinsic::Native("ssl.SSLWantReadError"),
+            (Self::Ssl, "SSLWantWriteError") => Intrinsic::Native("ssl.SSLWantWriteError"),
+            (Self::Ssl, "SSLSyscallError") => Intrinsic::Native("ssl.SSLSyscallError"),
+            (Self::Ssl, "SSLEOFError") => Intrinsic::Native("ssl.SSLEOFError"),
             (
                 Self::Ssl,
                 "HAS_SNI" | "HAS_ALPN" | "HAS_NEVER_CHECK_COMMON_NAME" | "HAS_TLSv1_2"

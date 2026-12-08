@@ -559,8 +559,8 @@ pub unsafe extern "C" fn imre_url_geturl(
 
 /// Schemes whose last path segment may carry `;parameters`.
 const USES_PARAMS: &[&str] = &[
-    "", "ftp", "hdl", "prospero", "http", "imap", "https", "shttp", "rtsp", "rtspu", "sip", "sips",
-    "mms", "sftp", "tel",
+    "", "ftp", "hdl", "prospero", "http", "imap", "https", "shttp", "rtsp", "rtsps", "rtspu", "sip",
+    "sips", "mms", "sftp", "tel",
 ];
 
 /// Separate the parameters of the last path segment, as urllib.parse._splitparams does.
@@ -670,14 +670,12 @@ pub unsafe extern "C" fn imre_net_url_defrag(url: *const c_void, is_bytes: i32, 
             // SAFETY: The generated caller roots the URL through the allocation of its result.
             let url = unsafe { decoded(url, is_bytes)? };
             let (defragmented, fragment) = if url.contains('#') {
-                with_parse_fields(url, "", true, |fields| {
-                    let [scheme, netloc, path, params, query, fragment] = fields;
-                    let text = join_parse_fields(
-                        [scheme, netloc, path, params, query, ""],
-                        uses_netloc(scheme),
-                    )?;
-                    Ok((text, copy_text(fragment)?))
-                })?
+                // Like urlsplit and _urlunsplit: an empty authority, query or
+                // parameter that is present in the URL stays in the result.
+                let url = clean(url, false)?;
+                let parts = split(&url, "", true)?;
+                let text = unsplit(&parts.scheme, parts.netloc, parts.path, parts.query, None)?;
+                (text, copy_text(parts.fragment.unwrap_or_default())?)
             } else {
                 (copy_text(url)?, String::new())
             };

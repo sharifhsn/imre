@@ -215,23 +215,21 @@ fn literal_fixed_slots(value: &ClassValue) -> Option<&[String]> {
     else {
         return None;
     };
-    if values.is_empty() {
-        return None;
-    }
+    slot_names(values).then_some(values)
+}
+
+fn slot_names(values: &[String]) -> bool {
     let mut seen = HashSet::new();
-    for name in values.iter() {
-        let mut bytes = name.bytes();
-        if name.starts_with("__")
-            || !bytes
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-            || !bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            || !seen.insert(name.as_str())
-        {
-            return None;
-        }
-    }
-    Some(values)
+    !values.is_empty()
+        && values.iter().all(|name| {
+            let mut bytes = name.bytes();
+            !name.starts_with("__")
+                && bytes
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+                && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                && seen.insert(name.as_str())
+        })
 }
 
 impl<'syntax> Classes<'syntax> {
@@ -1338,14 +1336,35 @@ fn collect_class<'syntax>(
             {
                 let member = name.id.as_str();
                 let protocol = context_method(member);
-                let literal_slots = (member == "__slots__"
-                    && slot_root
-                    && matches!(&*assign.value, ast::Expr::Tuple(_)))
-                .then(|| literal_fixed_slots(&binding))
-                .flatten();
+                let literal_slots = (member == "__slots__" && slot_root)
+                    .then(|| match &*assign.value {
+                        ast::Expr::Tuple(_) => literal_fixed_slots(&binding).map(<[_]>::to_vec),
+                        // A list is ordinary mutable class data, so read its spelling.
+                        ast::Expr::List(list) => list
+                            .elts
+                            .iter()
+                            .map(|name| {
+                                let name = name.as_string_literal_expr()?;
+                                Some(name.value.to_str().to_owned())
+                            })
+                            .collect::<Option<Vec<_>>>()
+                            .filter(|names| slot_names(names)),
+                        _ => None,
+                    })
+                    .flatten();
                 let slots = empty_slots(member, &assign.value) || literal_slots.is_some();
+                // Positional class patterns are refused, so this is only data.
+                // A dataclass would otherwise generate its own.
+                let match_args = member == "__match_args__"
+                    && dataclass.is_none()
+                    && matches!(&*assign.value, ast::Expr::Tuple(tuple)
+                        if tuple.elts.iter().all(ast::Expr::is_string_literal_expr));
                 if !names.insert(member.to_owned())
-                    || (member.starts_with("__") && member != "__doc__" && !protocol && !slots)
+                    || (member.starts_with("__")
+                        && member != "__doc__"
+                        && !protocol
+                        && !slots
+                        && !match_args)
                     || base.is_some_and(|(_, b)| {
                         b.fields.iter().any(|f| f.name == member)
                             || (!protocol && b.methods.iter().any(|m| m.name.as_str() == member))
@@ -1357,7 +1376,7 @@ fn collect_class<'syntax>(
                     );
                 }
                 if let Some(values) = literal_slots {
-                    fixed_slots = Some(values.to_vec());
+                    fixed_slots = Some(values);
                 }
                 class_bindings.insert(member.to_owned());
                 static_bindings.insert(name.id.to_string(), binding);

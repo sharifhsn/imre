@@ -749,6 +749,8 @@ pub(crate) enum Intrinsic {
     BooleanOptionalAction,
     RawDescriptionHelpFormatter,
     FutureAnnotations,
+    /// A feature which has been mandatory since Python 3.7 or earlier; importing it has no effect.
+    FutureFeature,
     ShallowCopy,
     DeepCopy,
     TypeChecking,
@@ -1595,6 +1597,11 @@ impl IntrinsicModule {
             (Self::ImportlibUtil, "cache_from_source") => Intrinsic::CachePath { reverse: false },
             (Self::ImportlibUtil, "source_from_cache") => Intrinsic::CachePath { reverse: true },
             (Self::Future, "annotations") => Intrinsic::FutureAnnotations,
+            (
+                Self::Future,
+                "nested_scopes" | "generators" | "division" | "absolute_import" | "with_statement"
+                | "print_function" | "unicode_literals" | "generator_stop",
+            ) => Intrinsic::FutureFeature,
             (Self::Logging, "Formatter") => Intrinsic::LogFormatter,
             (Self::Time, "strptime") => Intrinsic::ScopedObjectExport("time.strptime"),
             (Self::Time, "_STRUCT_TM_ITEMS") => {

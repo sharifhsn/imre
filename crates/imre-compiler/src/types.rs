@@ -162,9 +162,17 @@ struct Storage {
     hashable_records: HashSet<usize>,
     value_structs: HashSet<usize>,
     custom_truth: HashSet<usize>,
+    /// Synthetic layouts with their own join rule; they never enter a union of classes.
+    sealed_records: HashSet<usize>,
     pathlike_records: HashSet<usize>,
     fallible_keys: HashSet<usize>,
     concrete_subclasses: HashMap<usize, Vec<Type>>,
+    /// Dense runtime identity per class, indexed like `class_fields`.
+    class_ids: Vec<u32>,
+    /// Every ancestor of each class in method lookup order, including mixins.
+    class_ancestors: Vec<Vec<usize>>,
+    /// For each class, the ancestors whose layout is a prefix of its own.
+    class_views: Vec<Vec<usize>>,
 }
 
 /// Only an unannotated allocation with exclusively string appends needs a
@@ -330,6 +338,10 @@ impl Types {
             ),
             Type::Optional(id) => matches!(storage.shapes.get(id), Some(Shape::Optional(_))),
             Type::Union(id) => matches!(storage.shapes.get(id), Some(Shape::Union(_))),
+            Type::RecordUnion(id) => {
+                matches!(storage.shapes.get(id), Some(Shape::Union(members))
+                    if members.len() > 1 && members.iter().all(|member| matches!(member, Type::Class(_))))
+            }
             Type::Class(id)
             | Type::WeakProxy(id)
             | Type::NamedException(id)
@@ -502,6 +514,7 @@ impl Types {
                 | Type::ContextVar(child_id)
                 | Type::ContextToken(child_id)
                 | Type::Popen(_, _, child_id)
+                | Type::RecordUnion(child_id)
                 | Type::Union(child_id) = child
                     && child_id >= id
                 {
@@ -599,6 +612,12 @@ impl Types {
         self.0.borrow_mut().custom_truth = records;
     }
 
+    /// Parser namespaces widen to their parent namespace, which is not a base
+    /// class. Joining two of them must fail here so that rule still applies.
+    pub(crate) fn set_sealed_records(&self, records: HashSet<usize>) {
+        self.0.borrow_mut().sealed_records = records;
+    }
+
     pub(crate) fn concrete_subclasses(&self, class: usize) -> Ref<'_, [Type]> {
         Ref::map(self.0.borrow(), |storage| {
             storage
@@ -606,6 +625,119 @@ impl Types {
                 .get(&class)
                 .map_or(&[][..], Vec::as_slice)
         })
+    }
+
+    /// Numbers every class in preorder over the storage hierarchy, children in
+    /// declaration order. A class and the classes that extend its field layout
+    /// then occupy one contiguous range. Zero is reserved for records without a class.
+    pub(crate) fn set_class_hierarchy(
+        &self,
+        storage_bases: &[Option<usize>],
+        ancestors: Vec<Vec<usize>>,
+        views: Vec<Vec<usize>>,
+    ) {
+        debug_assert_eq!(storage_bases.len(), ancestors.len());
+        let count = storage_bases.len();
+        let mut children = vec![Vec::new(); count];
+        let mut roots = Vec::new();
+        for (class, base) in storage_bases.iter().enumerate() {
+            match *base {
+                Some(base) => children[base].push(class),
+                None => roots.push(class),
+            }
+        }
+        let mut ids = vec![0; count];
+        let mut next = 1;
+        // Reversed pushes pop in declaration order without recursing over a deep lineage.
+        let mut pending: Vec<usize> = roots.into_iter().rev().collect();
+        while let Some(class) = pending.pop() {
+            ids[class] = next;
+            next += 1;
+            pending.extend(children[class].iter().rev());
+        }
+        debug_assert!(ids.iter().all(|&id| id != 0));
+        let mut storage = self.0.borrow_mut();
+        storage.class_ids = ids;
+        storage.class_ancestors = ancestors;
+        storage.class_views = views;
+    }
+
+    /// The identity stored in the class descriptor and compared by type tests.
+    /// A module assembled without a hierarchy numbers its classes in table order.
+    pub(crate) fn class_id(&self, class: usize) -> u32 {
+        self.0
+            .borrow()
+            .class_ids
+            .get(class)
+            .copied()
+            .unwrap_or_else(|| u32::try_from(class + 1).expect("class table fits the id space"))
+    }
+
+    /// Half-open id ranges covering exactly the given classes, in ascending order.
+    /// A class together with its storage subclasses always collapses to one range.
+    pub(crate) fn class_id_ranges(
+        &self,
+        classes: impl IntoIterator<Item = usize>,
+    ) -> Vec<(u32, u32)> {
+        let mut ids: Vec<u32> = classes
+            .into_iter()
+            .map(|class| self.class_id(class))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        for id in ids {
+            match ranges.last_mut() {
+                Some((_, end)) if *end == id => *end = id + 1,
+                _ => ranges.push((id, id + 1)),
+            }
+        }
+        ranges
+    }
+
+    /// Whether `child` is `parent` or inherits from it, through storage or a mixin.
+    pub(crate) fn is_subclass(&self, child: usize, parent: usize) -> bool {
+        child == parent
+            || self
+                .0
+                .borrow()
+                .class_ancestors
+                .get(child)
+                .is_some_and(|ancestors| ancestors.contains(&parent))
+    }
+
+    /// Whether an instance of `child` is stored as a value of type `parent`. A
+    /// further base that brings its own fields is an ancestor, but not a view.
+    pub(crate) fn views_as(&self, child: usize, parent: usize) -> bool {
+        child == parent
+            || self
+                .0
+                .borrow()
+                .class_views
+                .get(child)
+                .is_some_and(|views| views.contains(&parent))
+    }
+
+    /// The type of a value annotated with `class`. A class that inherits it as a
+    /// further storage base keeps its own layout, so it is a separate member of
+    /// a union of classes rather than a view of `class`.
+    pub(crate) fn declared_class(&self, class: usize) -> Type {
+        let mut members = vec![class];
+        {
+            let storage = self.0.borrow();
+            members.extend((0..storage.class_ancestors.len()).filter(|&heir| {
+                storage.class_ancestors[heir].contains(&class)
+                    && !storage
+                        .class_views
+                        .get(heir)
+                        .is_some_and(|views| views.contains(&class))
+            }));
+        }
+        if members.len() == 1 {
+            Type::Class(class)
+        } else {
+            self.record_union(&members)
+        }
     }
 
     pub(crate) fn add_concrete_subclass(&self, class: usize, bases: &[usize]) {
@@ -868,6 +1000,22 @@ impl Types {
                     .collect();
                 Type::Union(self.intern(Shape::Union(ordered)))
             }
+            // Every record carries its class in its header, so any set of
+            // fixed-layout classes shares one untagged pointer representation.
+            choices @ [_, _, ..]
+                if choices.iter().all(|ty| {
+                    matches!(ty, Type::Class(id) if !self.0.borrow().sealed_records.contains(id))
+                }) =>
+            {
+                let classes: Vec<usize> = choices
+                    .iter()
+                    .map(|ty| match ty {
+                        Type::Class(class) => *class,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                self.record_union(&classes)
+            }
             _ => return None,
         };
         Some(if nullable { self.optional(ty) } else { ty })
@@ -915,8 +1063,67 @@ impl Types {
         (self.element(list) == Some(item)).then_some(item)
     }
 
+    /// Whether this is a closed union of fixed-layout classes, stored as a record pointer.
+    pub(crate) fn is_record_union(&self, ty: Type) -> bool {
+        matches!(ty, Type::RecordUnion(_))
+    }
+
+    /// The classes of a record union, in class table order.
+    pub(crate) fn record_union_classes(&self, ty: Type) -> Option<Vec<usize>> {
+        let Type::RecordUnion(_) = ty else {
+            return None;
+        };
+        Some(
+            self.members(ty)?
+                .into_iter()
+                .map(|member| match member {
+                    Type::Class(class) => class,
+                    _ => unreachable!("record unions contain only classes"),
+                })
+                .collect(),
+        )
+    }
+
+    /// Canonicalizes a union of classes: a class absorbs its subclasses, members
+    /// follow class table order, and a single remaining class needs no union.
+    fn record_union(&self, classes: &[usize]) -> Type {
+        let mut members: Vec<usize> = classes
+            .iter()
+            .copied()
+            .filter(|&class| {
+                !classes
+                    .iter()
+                    .any(|&other| other != class && self.views_as(class, other))
+            })
+            .collect();
+        members.sort_unstable();
+        members.dedup();
+        match members.as_slice() {
+            [class] => Type::Class(*class),
+            _ => Type::RecordUnion(
+                self.intern(Shape::Union(members.into_iter().map(Type::Class).collect())),
+            ),
+        }
+    }
+
+    /// Whether a value of `source` is always one of the records `target` admits.
+    pub(crate) fn record_subtype(&self, source: Type, target: Type) -> bool {
+        let classes = |ty| match ty {
+            Type::Class(class) => Some(vec![class]),
+            _ => self.record_union_classes(ty),
+        };
+        let (Some(source), Some(target)) = (classes(source), classes(target)) else {
+            return false;
+        };
+        source
+            .iter()
+            .all(|&class| target.iter().any(|&parent| self.views_as(class, parent)))
+    }
+
     pub(crate) fn members(&self, ty: Type) -> Option<Vec<Type>> {
-        let Type::Union(id) = ty else { return None };
+        let (Type::Union(id) | Type::RecordUnion(id)) = ty else {
+            return None;
+        };
         match &self.0.borrow().shapes[id] {
             Shape::Union(members) => Some(members.clone()),
             _ => unreachable!("union type identity has a union shape"),
@@ -947,6 +1154,14 @@ impl Types {
             Type::Calendar(crate::ir::CalendarType::Delta) => None,
             Type::Tuple(_) => Some(!self.fields(ty).unwrap().is_empty()),
             Type::Class(id) if self.0.borrow().custom_truth.contains(&id) => None,
+            Type::RecordUnion(_) => {
+                let custom = self
+                    .record_union_classes(ty)
+                    .unwrap()
+                    .iter()
+                    .any(|class| self.0.borrow().custom_truth.contains(class));
+                (!custom).then_some(true)
+            }
             Type::SimpleNamespace(_) | Type::ModuleSpec(_) => Some(true),
             Type::Class(_)
             | Type::Callable(_)
@@ -2150,6 +2365,7 @@ impl TypeDescription<'_> {
             | Type::Deque(id)
             | Type::Set(id)
             | Type::Optional(id)
+            | Type::RecordUnion(id)
             | Type::Union(id) => id,
             Type::Class(id)
             | Type::NamedException(id)
@@ -2299,6 +2515,96 @@ mod tests {
             assert!(types.may_own_file(types.tuple(vec![resource]), &[], false));
         }
         assert!(!types.may_own_file(types.tuple(vec![Type::Path]), &[], false));
+    }
+
+    #[test]
+    fn class_ids_number_storage_subtrees_contiguously() {
+        let types = Types::default();
+        // An unnumbered table falls back to table order, leaving zero for non-classes.
+        assert_eq!((types.class_id(0), types.class_id(3)), (1, 4));
+        // 0: Shape; 1: Square(Shape); 2: Round(Shape); 3: Circle(Round);
+        // 4: Named, a method-only mixin; 5: Badge(Round, Named); 6: Other.
+        let storage = [None, Some(0), Some(0), Some(2), None, Some(2), None];
+        let ancestors = vec![
+            vec![],
+            vec![0],
+            vec![0],
+            vec![2, 0],
+            vec![],
+            vec![2, 0, 4],
+            vec![],
+        ];
+        types.set_class_hierarchy(&storage, ancestors.clone(), ancestors);
+        let ids: Vec<u32> = (0..7).map(|class| types.class_id(class)).collect();
+        // Preorder with children in declaration order: Shape, Square, Round, Circle, Badge.
+        assert_eq!(ids, [1, 2, 3, 4, 6, 5, 7]);
+        let types = &types;
+        let subclasses =
+            |parent: usize| (0..7).filter(move |&child| types.is_subclass(child, parent));
+        assert_eq!(types.class_id_ranges(subclasses(0)), [(1, 6)]);
+        assert_eq!(types.class_id_ranges(subclasses(2)), [(3, 6)]);
+        assert_eq!(types.class_id_ranges(subclasses(3)), [(4, 5)]);
+        // The mixin's instances are its own range and the storage subtree of its heir.
+        assert_eq!(types.class_id_ranges(subclasses(4)), [(5, 7)]);
+        assert_eq!(types.class_id_ranges([1, 3, 6]), [(2, 3), (4, 5), (7, 8)]);
+        assert!(types.class_id_ranges([]).is_empty());
+        assert!(types.is_subclass(5, 4) && !types.is_subclass(3, 4) && !types.is_subclass(0, 2));
+    }
+
+    #[test]
+    fn unions_of_classes_are_canonical_record_pointers() {
+        let types = Types::default();
+        // 0: Shape; 1: Square(Shape); 2: Tag; 3: Label;
+        // 4: Tagged(Shape, Tag), which appends Tag's fields to Shape's layout.
+        types.set_class_hierarchy(
+            &[None, Some(0), None, None, Some(0)],
+            vec![vec![], vec![0], vec![], vec![], vec![0, 2]],
+            vec![vec![], vec![0], vec![], vec![], vec![0]],
+        );
+        let class = Type::Class;
+        let pair = types.union(&[class(2), class(0)]).unwrap();
+        assert!(types.is_record_union(pair));
+        assert_eq!(types.record_union_classes(pair), Some(vec![0, 2]));
+        // Member order and repetition do not change the type.
+        assert_eq!(types.union(&[class(0), class(2), class(0)]), Some(pair));
+        // A base class absorbs its subclasses.
+        assert_eq!(types.union(&[class(1), class(0)]), Some(class(0)));
+        assert_eq!(types.union(&[class(1), class(2), class(0)]), Some(pair));
+        // None selects the nullable form of the same union, and unions flatten.
+        let nullable = types.union(&[class(0), Type::None, class(2)]).unwrap();
+        assert_eq!(types.payload(nullable), Some(pair));
+        let triple = types.union(&[pair, class(3)]).unwrap();
+        assert_eq!(types.record_union_classes(triple), Some(vec![0, 2, 3]));
+        assert_eq!(
+            types.union(&[nullable, class(3)]),
+            Some(types.optional(triple))
+        );
+        assert!(types.record_subtype(class(1), pair));
+        assert!(types.record_subtype(pair, triple));
+        assert!(!types.record_subtype(triple, pair));
+        assert!(!types.record_subtype(class(3), pair));
+        assert_eq!(
+            types.join(class(2), class(3)),
+            types.union(&[class(3), class(2)])
+        );
+        assert_eq!(types.truthiness(pair), Some(true));
+        // A class is absorbed only by a base whose layout it extends.
+        assert_eq!(types.union(&[class(4), class(0)]), Some(class(0)));
+        let separate = types.union(&[class(4), class(2)]).unwrap();
+        assert_eq!(types.record_union_classes(separate), Some(vec![2, 4]));
+        assert!(types.is_subclass(4, 2) && !types.views_as(4, 2) && types.views_as(4, 0));
+        assert!(!types.record_subtype(class(4), class(2)));
+        assert!(types.record_subtype(class(4), pair));
+        // An annotation naming Tag admits Tagged as a member of its own.
+        assert_eq!(types.declared_class(2), separate);
+        assert_eq!(types.declared_class(0), class(0));
+        // Other member kinds keep their tagged or rejected forms.
+        assert_eq!(types.union(&[class(0), Type::Int]), None);
+        assert_eq!(types.union(&[pair, Type::Str]), None);
+        assert!(matches!(
+            types.union(&[class(0), Type::Exception]),
+            Some(Type::Union(_))
+        ));
     }
 
     #[test]

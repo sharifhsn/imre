@@ -15,6 +15,7 @@ struct AttributeLayout(RecordDescriptor);
 unsafe impl Sync for AttributeLayout {}
 static KINDS: [u32; 6] = [3, 3, 3, 3, 0, 0];
 static ATTRIBUTES: AttributeLayout = AttributeLayout(RecordDescriptor {
+    class_id: 0,
     length: KINDS.len(),
     kinds: KINDS.as_ptr(),
     semantics: std::ptr::null(),

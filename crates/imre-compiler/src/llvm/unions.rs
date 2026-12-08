@@ -23,6 +23,9 @@ impl Emitter<'_, '_> {
     /// The low bits select the concrete member. A nullable
     /// source preserves its absent zero word when transitioning into a union.
     pub(super) fn union_inject(&mut self, value: Value, returns: Type) -> Value {
+        if let Some(view) = self.record_union_view(&value, returns) {
+            return view;
+        }
         let source = self.module.types.payload(value.ty).unwrap_or(value.ty);
         // Words 1 and 2 are not tagged live addresses. Reuse optional bool's
         // encoding so widening bool | None preserves absence as well.
@@ -87,6 +90,9 @@ impl Emitter<'_, '_> {
     /// Local flow proves the member before projection. An integer may need to
     /// recover its immediate representation; other owners transfer unchanged.
     pub(super) fn union_project(&mut self, value: Value, returns: Type) -> Value {
+        if let Some(view) = self.record_union_view(&value, returns) {
+            return view;
+        }
         if returns == Type::Bool || self.module.types.payload(returns) == Some(Type::Bool) {
             self.forget(&value);
             let operand = if returns == Type::Bool {
@@ -158,14 +164,78 @@ impl Emitter<'_, '_> {
         self.decode_word(word, returns)
     }
 
-    /// A record's header retains its actual descriptor through base-class views.
-    pub(super) fn exact_record_test(&mut self, value: &Value, class: usize) -> String {
-        let layout = self.output.record_layout(Type::Class(class));
-        let matched = self.instruction(format!(
-            "call i32 @imre_record_has_type(ptr {}, ptr @{layout})",
-            value.operand
+    /// A union of classes is the record pointer itself, and its nullable form is
+    /// the same word with zero for None. Entering or leaving the union therefore
+    /// only changes the static type; the owner transfers unchanged.
+    fn record_union_view(&mut self, value: &Value, returns: Type) -> Option<Value> {
+        let types = &self.module.types;
+        let record = |ty: Type| {
+            let ty = types.payload(ty).unwrap_or(ty);
+            types.is_record_union(ty).then_some(ty)
+        };
+        if record(value.ty).is_none() && record(returns).is_none() {
+            return None;
+        }
+        debug_assert!(matches!(
+            types.payload(value.ty).unwrap_or(value.ty),
+            Type::Class(_) | Type::RecordUnion(_)
         ));
-        self.instruction(format!("icmp ne i32 {matched}, 0"))
+        debug_assert!(matches!(
+            types.payload(returns).unwrap_or(returns),
+            Type::Class(_) | Type::RecordUnion(_)
+        ));
+        let nullable = |ty: Type| types.payload(ty).is_some();
+        let operand = match (nullable(value.ty), nullable(returns)) {
+            (false, true) => self.instruction(format!("ptrtoint ptr {} to i64", value.operand)),
+            (true, false) => self.instruction(format!("inttoptr i64 {} to ptr", value.operand)),
+            _ => value.operand.clone(),
+        };
+        // Like every other member transfer, the result takes over the operand's owner.
+        self.forget(value);
+        Some(Value {
+            ty: returns,
+            operand,
+            small_integer: false,
+        })
+    }
+
+    /// A record's header retains its actual descriptor through base-class views.
+    /// The descriptor carries the class id, so no runtime call compares layouts.
+    pub(super) fn record_class_id(&mut self, value: &Value) -> String {
+        self.output
+            .local_helper("imre_class_id", super::CLASS_ID_HELPER);
+        self.instruction(format!("call i32 @imre_class_id(ptr {})", value.operand))
+    }
+
+    pub(super) fn exact_record_test(&mut self, value: &Value, class: usize) -> String {
+        let id = self.record_class_id(value);
+        let expected = self.module.types.class_id(class);
+        self.instruction(format!("icmp eq i32 {id}, {expected}"))
+    }
+
+    /// Tests membership in a set of classes with one load. Ids are numbered in
+    /// preorder, so a class listed with all of its storage subclasses is a single
+    /// unsigned range compare; a class reached through a mixin adds one more range.
+    pub(super) fn record_class_test(&mut self, value: &Value, classes: &[usize]) -> String {
+        let ranges = self.module.types.class_id_ranges(classes.iter().copied());
+        if ranges.is_empty() {
+            return "false".to_owned();
+        }
+        let id = self.record_class_id(value);
+        let mut result = None;
+        for (start, end) in ranges {
+            let current = if end - start == 1 {
+                self.instruction(format!("icmp eq i32 {id}, {start}"))
+            } else {
+                let offset = self.instruction(format!("sub i32 {id}, {start}"));
+                self.instruction(format!("icmp ult i32 {offset}, {}", end - start))
+            };
+            result = Some(match result {
+                None => current,
+                Some(previous) => self.instruction(format!("or i1 {previous}, {current}")),
+            });
+        }
+        result.unwrap()
     }
 
     /// Borrow the payload only if this erased value retains the exact record.
@@ -304,8 +374,30 @@ impl Emitter<'_, '_> {
             return matched.unwrap_or_else(|| "false".into());
         }
         let mut result = "false".to_owned();
+        // Every class named for a record view is tested together against its header id.
+        let record_classes: Vec<usize> =
+            if matches!(value.ty, Type::Class(_) | Type::RecordUnion(_)) {
+                classes
+                    .iter()
+                    .filter_map(|class| match class {
+                        InstanceType::Exact(Type::Class(class)) => Some(*class),
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        if !record_classes.is_empty() {
+            result = self.record_class_test(value, &record_classes);
+        }
         for &class in classes {
-            let current = if value.ty == Type::StringIterable {
+            if !record_classes.is_empty() && matches!(class, InstanceType::Exact(Type::Class(_))) {
+                continue;
+            }
+            let current = if matches!(value.ty, Type::RecordUnion(_)) {
+                // Only classes inhabit this union; any other kind of test is false.
+                "false".into()
+            } else if value.ty == Type::StringIterable {
                 match class {
                     InstanceType::Tuple | InstanceType::List => {
                         let tag = if matches!(class, InstanceType::List) {
@@ -414,5 +506,115 @@ impl Emitter<'_, '_> {
             result = self.instruction(format!("or i1 {result}, {current}"));
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CompileOptions, compile};
+
+    const SHAPES: &str = "\
+class Shape:
+    def __init__(self) -> None:
+        pass
+    def name(self) -> str:
+        return 'shape'
+class Round(Shape):
+    def name(self) -> str:
+        return 'round'
+class Circle(Round):
+    def name(self) -> str:
+        return 'circle'
+class Square(Shape):
+    def name(self) -> str:
+        return 'square'
+def pick(n: int) -> Shape:
+    if n == 0:
+        return Shape()
+    if n == 1:
+        return Round()
+    if n == 2:
+        return Circle()
+    return Square()
+def is_round(shape: Shape) -> bool:
+    return isinstance(shape, Round)
+def is_circle(shape: Shape) -> bool:
+    return isinstance(shape, Circle)
+def describe(shape: Shape) -> str:
+    return shape.name()
+import sys
+shape = pick(len(sys.argv))
+print(is_round(shape), is_circle(shape), describe(shape))
+";
+
+    fn function<'a>(ir: &'a str, needle: &str) -> &'a str {
+        ir.split("\ndefine ")
+            .find(|body| body.contains(needle))
+            .unwrap_or_else(|| panic!("no function contains {needle}"))
+    }
+
+    #[test]
+    fn class_tests_compare_header_ids_without_runtime_calls() {
+        let ir = compile(SHAPES, &CompileOptions::default()).unwrap();
+        assert!(!ir.contains("imre_record_has_type"));
+        assert!(ir.contains("define internal i32 @imre_class_id(ptr %record) alwaysinline"));
+        // Preorder: Shape 1, Round 2, Circle 3, Square 4.
+        for id in 1..=4 {
+            assert!(
+                ir.contains(&format!(", i32 {id} }}\n")),
+                "missing layout id {id}"
+            );
+        }
+        // Round and its subclass Circle are the range [2, 4): one subtraction and compare.
+        let round = function(&ir, "icmp ult i32");
+        assert_eq!(round.matches("call i32 @imre_class_id(").count(), 1);
+        assert!(round.contains(", 2\n") && round.contains("sub i32"));
+        assert!(!round.contains("icmp eq i32"));
+        // A leaf class is a single equality.
+        assert!(ir.split("\ndefine ").any(|body| {
+            body.contains("icmp eq i32") && body.contains("call i32 @imre_class_id(")
+        }));
+    }
+
+    const UNION: &str = "\
+class Circle:
+    def __init__(self, radius: int) -> None:
+        self.radius = radius
+    def area(self) -> int:
+        return 3 * self.radius * self.radius
+class Square:
+    def __init__(self, side: int) -> None:
+        self.side = side
+    def area(self) -> int:
+        return self.side * self.side
+def measure(shape: Circle | Square) -> int:
+    if isinstance(shape, Circle):
+        return shape.radius
+    return shape.side
+def area(shape: Circle | Square | None) -> int:
+    if shape is None:
+        return 0
+    return shape.area()
+def pick(flag: bool) -> Circle | Square:
+    if flag:
+        return Circle(2)
+    return Square(3)
+shapes: list[Circle | Square] = [pick(True), pick(False)]
+print(measure(shapes[0]), measure(shapes[1]), area(shapes[1]), area(None))
+";
+
+    #[test]
+    fn unions_of_classes_are_pointers_selected_by_the_header_id() {
+        let llvm = compile(UNION, &CompileOptions::default()).unwrap();
+        // The union is the record pointer itself: nothing tags, untags or boxes it.
+        for line in llvm.lines() {
+            assert!(
+                !(line.contains("call") && line.contains("@imre_union_")),
+                "{line}"
+            );
+        }
+        assert!(!llvm.contains("imre_record_has_type"));
+        // Narrowing and the method call both read the class id.
+        assert!(llvm.matches("call i32 @imre_class_id(").count() >= 2);
     }
 }

@@ -195,6 +195,7 @@ mod tests {
     #[test]
     fn proxy_cache_is_weak_in_both_directions() {
         let layout = RecordDescriptor {
+            class_id: 0,
             length: 0,
             kinds: std::ptr::null(),
             semantics: std::ptr::null(),
@@ -224,8 +225,43 @@ mod tests {
     }
 
     #[test]
+    fn class_id_reads_through_plain_block_and_anchor_headers() {
+        use crate::objects::records::imre_record_class_id;
+        let layout = RecordDescriptor {
+            class_id: 41,
+            length: 0,
+            kinds: std::ptr::null(),
+            semantics: std::ptr::null(),
+        };
+        for packed in [false, true] {
+            let mut batch = RecordBatch::new(&layout).unwrap();
+            // SAFETY: the zero-field layout outlives its owners; each owner is released once.
+            unsafe {
+                let record = if packed {
+                    batch.allocate()
+                } else {
+                    imre_record_new(&layout)
+                };
+                // Generated code reads this word inline only when its low three bits are clear.
+                let word = record.cast::<usize>().sub(1).read();
+                assert_eq!(word & 7 != 0, packed);
+                if !packed {
+                    assert_eq!((word as *const u8).add(24).cast::<u32>().read(), 41);
+                }
+                assert_eq!(imre_record_class_id(record), 41);
+                let observer = WeakRecord::new(record);
+                assert_ne!(record.cast::<usize>().sub(1).read() & 7, 0);
+                assert_eq!(imre_record_class_id(record), 41);
+                imre_record_release(record);
+                assert!(!observer.is_live());
+            }
+        }
+    }
+
+    #[test]
     fn observers_track_identity_through_retain_cache_and_final_release() {
         let layout = RecordDescriptor {
+            class_id: 0,
             length: 0,
             kinds: std::ptr::null(),
             semantics: std::ptr::null(),

@@ -23,12 +23,16 @@ mod exceptions;
 mod inheritance;
 mod init_hooks;
 mod init_mappings;
+mod multiple_bases;
 mod record_hash;
 pub(crate) use constants::ClassValue;
 pub(crate) use dataclasses::{ContainerFactory, DataclassOptions, FieldDefault};
 pub(crate) use exception_forwarders::{ForwardingInitializer, mangle_fields, private_field};
 pub(crate) use exceptions::explicit_message_initializer;
 pub(crate) use inheritance::{direct_base_init, super_init, super_method};
+pub(crate) use multiple_bases::{
+    BaseMethod, base_initializer, is_base_initializer, runs_as_base, super_copy, super_target,
+};
 
 pub(crate) const EXCEPTION_ARGS_SLOT: &str = "<exception arguments>";
 
@@ -143,6 +147,9 @@ pub(crate) struct Class<'syntax> {
     pub(crate) storage_base: Option<usize>,
     /// Ancestors in Python method lookup order.
     pub(crate) bases: Vec<usize>,
+    /// This class or one it extends lists several bases beyond a storage base and
+    /// one mixin, so `super()` follows `bases` from the calling method's class.
+    pub(crate) combined: bool,
     pub(crate) abstract_methods: HashSet<String>,
     pub(crate) abc: bool,
     /// This layout inherits the collections.abc.Mapping primitives and mixins.
@@ -1842,6 +1849,7 @@ fn collect_class<'syntax>(
         method_origins,
         storage_base: base.map(|(id, _)| id),
         bases,
+        combined: parents.iter().flatten().any(|(_, parent)| parent.combined),
         abstract_methods,
         abc,
         mapping,

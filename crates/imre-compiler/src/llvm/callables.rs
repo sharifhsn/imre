@@ -92,9 +92,9 @@ pub(super) fn adapters(emitter: &mut Emitter<'_, '_>) {
                 output.entry,
                 &format!("layout_{name}"),
                 "constant",
-                "{ i64, ptr, ptr }"
+                RECORD_LAYOUT
             ),
-            "{{ i64 {length}, ptr @kinds_{name}, ptr {semantics} }}"
+            "{{ i64 {length}, ptr @kinds_{name}, ptr {semantics}, i32 0 }}"
         )
         .unwrap();
     }

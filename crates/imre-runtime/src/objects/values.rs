@@ -193,18 +193,30 @@ unsafe fn integer_equal(left: usize, right: usize) -> bool {
 /// excludes float-containing containers whose boxed identity would be observable.
 ///
 /// # Safety
-/// Each word is rooted and uses `kind`. All descendant ownership graphs are
-/// acyclic and remain immutable throughout this nonreentrant traversal.
+/// Each word is rooted and uses `kind`. All descendant ownership graphs
+/// remain immutable throughout this nonreentrant traversal.
 pub(super) unsafe fn equal(left: usize, right: usize, kind: WordKind) -> bool {
     // SAFETY: both words remain rooted under the shared descriptor.
     unsafe { try_equal(left, right, kind) }.unwrap_or_else(|error| error.returning(false))
 }
 
+/// Distinct record or container pairs entered before the traversal starts to
+/// remember them. Ordinary values finish far below this, so they pay one counter.
+const CYCLE_WATCH_AFTER: usize = 1 << 16;
+
+/// Class fields may refer back to their own class, so two distinct values can
+/// lead to the same pair of nodes again. A pair met a second time has either
+/// already compared equal or is still being compared; in both cases the answer
+/// rests on the remaining fields, so it is not entered again. CPython raises
+/// RecursionError for the second case; this returns the fieldwise answer.
+///
 /// # Safety
 /// The words must remain rooted and match the same concrete or nullable kind.
 pub(super) unsafe fn try_equal(left: usize, right: usize, kind: WordKind) -> Result<bool, Error> {
     let mut pending = Vec::new();
     let mut current = (left, right, kind, 0);
+    let mut entered = 0_usize;
+    let mut watched: Option<std::collections::HashSet<(usize, usize)>> = None;
     loop {
         let (left, right, kind, position) = current;
         let raw = kind.raw();
@@ -272,6 +284,24 @@ pub(super) unsafe fn try_equal(left: usize, right: usize, kind: WordKind) -> Res
                 if let Some(position) = resume {
                     pending.try_reserve(1).map_err(|_| Error::memory_error())?;
                     pending.push((left, right, kind, position));
+                }
+                if matches!(child_kind.raw() & !NULLABLE, 5 | 6)
+                    && child_left != child_right
+                    && child_left != 0
+                    && child_right != 0
+                {
+                    entered += 1;
+                    if entered > CYCLE_WATCH_AFTER {
+                        let seen = watched.get_or_insert_with(Default::default);
+                        seen.try_reserve(1).map_err(|_| Error::memory_error())?;
+                        if !seen.insert((child_left, child_right)) {
+                            match pending.pop() {
+                                Some(next) => current = next,
+                                None => return Ok(true),
+                            }
+                            continue;
+                        }
+                    }
                 }
                 current = (child_left, child_right, child_kind, 0);
             }
@@ -1252,11 +1282,13 @@ mod tests {
         let leaf_kinds = [2];
         let pair_kinds = [6, 2];
         let leaf_layout = RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: leaf_kinds.as_ptr(),
             semantics: &semantics,
         };
         let pair_layout = RecordDescriptor {
+            class_id: 0,
             length: 2,
             kinds: pair_kinds.as_ptr(),
             semantics: &semantics,
@@ -1335,6 +1367,7 @@ mod tests {
         };
         let kinds = [7];
         let layout = RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: kinds.as_ptr(),
             semantics: &semantics,
@@ -1354,6 +1387,80 @@ mod tests {
             assert_eq!(imre_record_equal(left, right), 1);
             imre_record_release(left);
             imre_record_release(right);
+        }
+    }
+
+    #[test]
+    fn equality_of_distinct_cyclic_records_terminates() {
+        let name = b"Ring";
+        let names = [b"value".as_slice(), b"next".as_slice()];
+        let fields = names.map(|name| RecordField {
+            name: name.as_ptr(),
+            name_len: name.len(),
+            flags: GENERATED_EQ | GENERATED_REPR,
+        });
+        let semantics = RecordSemantics {
+            kind: 0,
+            flags: GENERATED_EQ | GENERATED_REPR,
+            name: name.as_ptr(),
+            name_len: name.len(),
+            qualified_name: name.as_ptr(),
+            qualified_name_len: name.len(),
+            fields: fields.as_ptr(),
+        };
+        // A small integer and a nullable reference to the same class.
+        let kinds = [2, 6 | NULLABLE];
+        let layout = RecordDescriptor {
+            class_id: 0,
+            length: 2,
+            kinds: kinds.as_ptr(),
+            semantics: &semantics,
+        };
+        // SAFETY: the stack descriptor outlives the records. Each ring is opened
+        // again before its nodes are released, so every owner is returned once.
+        unsafe {
+            let ring = |length: usize, last: usize| {
+                let nodes: Vec<*mut usize> = (0..length)
+                    .map(|index| {
+                        let node = imre_record_new(&layout);
+                        let value = if index + 1 == length { last } else { index };
+                        node.write(crate::Int::small(value as i64).unwrap().0);
+                        node
+                    })
+                    .collect();
+                for (index, &node) in nodes.iter().enumerate() {
+                    let next = nodes[(index + 1) % length];
+                    crate::objects::records::imre_record_retain(next);
+                    node.add(1).write(next as usize);
+                }
+                nodes
+            };
+            let free = |nodes: Vec<*mut usize>| {
+                for &node in &nodes {
+                    imre_record_release(node.add(1).read() as *const usize);
+                    node.add(1).write(0);
+                }
+                for node in nodes {
+                    imre_record_release(node);
+                }
+            };
+            let (left, same, other) = (ring(3, 2), ring(3, 2), ring(3, 9));
+            assert_eq!(imre_record_equal(left[0], left[0]), 1);
+            assert_eq!(imre_record_equal(left[0], same[0]), 1);
+            assert_eq!(imre_record_equal(left[0], other[0]), 0);
+            // Rings of different lengths with equal values unfold to the same sequence.
+            let (two, four) = (ring(2, 1), ring(4, 3));
+            four[2].write(crate::Int::small(0).unwrap().0);
+            four[3].write(crate::Int::small(1).unwrap().0);
+            assert_eq!(imre_record_equal(two[0], four[0]), 1);
+            let rendered = StrOwner::from_raw(imre_value_repr(two[0] as usize, 6));
+            assert_eq!(
+                rendered.as_str(),
+                "Ring(value=0, next=Ring(value=1, next=...))"
+            );
+            for nodes in [left, same, other, two, four] {
+                free(nodes);
+            }
         }
     }
 

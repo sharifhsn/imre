@@ -86,6 +86,9 @@ pub(crate) enum Type {
     Optional(usize),
     /// A closed str/bytes union with one owned tagged-pointer word.
     Union(usize),
+    /// A closed union of fixed-layout classes. The word is the record pointer
+    /// itself: the class id in the record's descriptor selects the member.
+    RecordUnion(usize),
     /// An owned tagged reference to a string list or a fixed tuple of strings.
     StringIterable,
     /// Immutable start, stop and step. Each iteration gets its own cursor.
@@ -500,7 +503,8 @@ impl std::fmt::Display for Type {
             | Self::VarTuple(_)
             | Self::Callable(_)
             | Self::Optional(_)
-            | Self::Union(_) => {
+            | Self::Union(_)
+            | Self::RecordUnion(_) => {
                 unreachable!()
             }
         })

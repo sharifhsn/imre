@@ -149,6 +149,7 @@ mod tests {
     #[test]
     fn final_release_only_deletes_the_current_weak_binding() {
         let layout = RecordDescriptor {
+            class_id: 0,
             length: 0,
             kinds: std::ptr::null(),
             semantics: std::ptr::null(),

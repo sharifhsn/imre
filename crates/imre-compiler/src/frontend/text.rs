@@ -223,7 +223,7 @@ impl Checker<'_> {
             ty: payload,
             kind: ExprKind::Unwrap(Box::new(local)),
         };
-        let present = if matches!(payload, Type::Class(_)) {
+        let present = if matches!(payload, Type::Class(_) | Type::RecordUnion(_)) {
             self.record_text(present, at)?
         } else {
             present

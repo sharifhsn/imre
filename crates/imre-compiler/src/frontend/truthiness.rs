@@ -82,6 +82,16 @@ impl Checker<'_> {
                 .unwrap()
                 .into_iter()
                 .any(|member| self.needs_truth_dispatch(member)),
+            // The pointer alone cannot say which member's truth protocol applies.
+            Type::RecordUnion(_) => {
+                self.types.truthiness(ty).is_none()
+                    || self
+                        .types
+                        .members(ty)
+                        .unwrap()
+                        .into_iter()
+                        .any(|member| self.needs_truth_dispatch(member))
+            }
             _ => false,
         }
     }
@@ -117,8 +127,13 @@ impl Checker<'_> {
             return self.record_truth(class, value, at, site);
         }
         // An optional or tagged value holds the receiver until the chosen arm finishes.
-        let (slot, tag, first, second) = self
-            .protocol_alternatives(value.ty)
+        // A union of classes peels one member per test; the rest stay a narrower union.
+        let alternatives = if self.types.is_record_union(value.ty) {
+            self.split_protocol_union(value.ty)
+        } else {
+            self.protocol_alternatives(value.ty)
+        };
+        let (slot, tag, first, second) = alternatives
             .ok_or_else(|| error(self.source, at, "unsupported record union in a truth test"))?;
         let yes = self.test_truth_at(first, at, site)?;
         let no = self.test_truth_at(second, at, site)?;

@@ -4,6 +4,7 @@
 //! path asks `dynamic_fallback`, which under `--strict` answers no, so the site
 //! reports the refusal it produced before the fallback existed.
 
+use ruff_python_ast as ast;
 use ruff_text_size::Ranged;
 
 use super::Checker;
@@ -209,6 +210,64 @@ impl Checker<'_> {
         })
     }
 
+    /// Whether an instance of this class, or of any subclass, behaves in the boxed
+    /// view as it does in Python. The view knows a record by its identity and its text
+    /// hooks. Until the universal word consults the other protocol hooks, a class that
+    /// defines one, inherits one or has a subclass with one stays outside the word.
+    pub(super) fn dyn_plain_family(&self, class: usize) -> bool {
+        let all = &self.classes.declarations.definitions;
+        let special = |name: &str| name.starts_with("__") && name.ends_with("__");
+        let plain = |index: usize| {
+            let decl = &all[index];
+            decl.dataclass.is_none()
+                && decl.enum_members.is_none()
+                && !decl.mapping
+                && !decl.toml_hash
+                // Exception storage has hidden slots the view reads as its own.
+                && !decl
+                    .fields
+                    .iter()
+                    .any(|field| special(&field.name) || field.name.starts_with('<'))
+                && !decl.static_bindings.keys().any(|name| special(name))
+                && decl.node.body.iter().all(|statement| {
+                    !matches!(statement, ast::Stmt::FunctionDef(function)
+                        if special(&function.name)
+                            && !matches!(
+                                function.name.as_str(),
+                                "__init__" | "__repr__" | "__str__"
+                            ))
+                })
+        };
+        all.iter().enumerate().all(|(index, decl)| {
+            let related = index == class || decl.bases.contains(&class);
+            !related || (plain(index) && decl.bases.iter().all(|&base| plain(base)))
+        })
+    }
+
+    /// Whether a value of this type may enter the universal word. Every read of the
+    /// word is a boxed view an older operation may consume, so the word admits what
+    /// the boxed view carries, and the class families the view is faithful for.
+    pub(super) fn dyn_admits(&self, ty: Type) -> bool {
+        match ty {
+            Type::Dyn | Type::ObjectValue => true,
+            Type::Class(class) => self.object_value_supported(ty) || self.dyn_plain_family(class),
+            Type::List(_)
+            | Type::Set(_)
+            | Type::Dict(_)
+            | Type::Tuple(_)
+            | Type::Optional(_)
+            | Type::Union(_) => {
+                self.object_value_supported(ty)
+                    || self
+                        .types
+                        .children(ty)
+                        .into_iter()
+                        .all(|child| self.dyn_admits(child))
+            }
+            _ => self.object_value_supported(ty),
+        }
+    }
+
     /// Converts a value to the type a slot, parameter or result expects. Every value
     /// converts to the universal word. A universal word converts to a concrete type
     /// through a checked cast, and only after the fixed conversions decline it.
@@ -225,6 +284,11 @@ impl Checker<'_> {
                 return self.coerce_static(value, expected, node);
             }
             self.keep_module_list_layout(&value);
+            if !self.dyn_admits(value.ty) {
+                // The boxed view decides, and reports, what it cannot carry.
+                let boxed = self.coerce_static(value, Type::ObjectValue, node)?;
+                return Ok(Self::into_dyn(boxed));
+            }
             return Ok(Self::into_dyn(value));
         }
         if value.ty == Type::Dyn {
@@ -243,8 +307,9 @@ impl Checker<'_> {
             return self.coerce_static(value, expected, node).or(Ok(cast));
         }
         if expected == Type::ObjectValue
-            && matches!(value.ty, Type::Class(_))
+            && let Type::Class(class) = value.ty
             && !self.object_value_supported(value.ty)
+            && self.dyn_plain_family(class)
             && self.dynamic_fallback(node, OBJECT_OPERAND)
         {
             // The boxed view of a universal word carries an instance of any class.

@@ -265,6 +265,68 @@ print(absent())
     ),
 }
 
+# name -> (source, refusal that remains without --strict). The boxed view of a word
+# does not consult these hooks, so their classes stay outside it.
+REFUSED: dict[str, tuple[str, str]] = {
+    "truth_hook_in_a_subclass": (
+        """class Base:
+    n: int
+
+    def __init__(self) -> None:
+        self.n = 1
+
+
+class Empty(Base):
+    def __bool__(self) -> bool:
+        return False
+
+
+def truth(value: object) -> bool:
+    return bool(value)
+
+
+print(truth(Base()))
+""",
+        "operand requires a Python object",
+    ),
+    "truth_hook_of_a_dataclass": (
+        """from dataclasses import dataclass
+
+
+@dataclass(slots=True)
+class Item:
+    value: int
+
+    def __bool__(self) -> bool:
+        return False
+
+
+def hold(value: object) -> object:
+    return value
+
+
+print(bool(hold(Item(2))))
+""",
+        "operand requires a Python object",
+    ),
+    "call_hook_in_an_object_list": (
+        """class Twice:
+    n: int
+
+    def __init__(self) -> None:
+        self.n = 2
+
+    def __call__(self, value: int) -> int:
+        return value * self.n
+
+
+values: list[object] = [Twice()]
+print(len(values))
+""",
+        "operand requires a Python object",
+    ),
+}
+
 
 def run(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -336,6 +398,14 @@ def main() -> None:
             result = run([compiler, "check", str(path), "--strict"], temporary)
             assert result.returncode == 1 and refusal in result.stderr, (name, result)
             require_success(run([compiler, "check", str(path)], temporary))
+            checks += 1
+
+        for name, (source, refusal) in REFUSED.items():
+            path = temporary / "refused" / f"{name}.py"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source, encoding="utf-8")
+            result = run([compiler, "check", str(path)], temporary)
+            assert result.returncode == 1 and refusal in result.stderr, (name, result)
             checks += 1
 
         for source in sorted(FIXTURES.glob("*.py")):

@@ -406,10 +406,10 @@ pub unsafe extern "C" fn imre_dyn_into_object(word: usize) -> *const Object {
     unsafe {
         if word & 1 == 0 && word & DYN_TAG_MASK == DYN_TAG_OBJECT {
             let pointer = (word & !DYN_TAG_MASK) as *const Object;
-            if object(pointer)
-                .0
-                .with(|storage| super::exceptions::projected_word(storage).is_some())
-            {
+            // A metadata member has no scalar projection but keeps its own identity.
+            if object(pointer).0.with(|storage| {
+                matches!(storage, Storage::ObjectValue(_) | Storage::ModuleMember(_))
+            }) {
                 return pointer;
             }
         }

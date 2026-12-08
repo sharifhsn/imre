@@ -81,3 +81,41 @@ Recommendation: do steps 1 and 2. They are cheap and tell us how much
 there is to gain and whether Imre's output can be made valid. Start step 3
 only if step 1 shows thread start or per-instance memory matters for real
 programs. Keep imre-host's spawn behind one call either way.
+
+## Plan after the component-model research (2026-12-08)
+
+The research note (`research/imre-component-model-20261208/NOTE.md`, outside
+this repo) recommends the component model as the base, Imre's additions as
+stubbable `imre:host` WIT that mirrors the draft builtins, and WASI only
+underneath. Its web-sourced facts, checked locally:
+
+- **Confirmed:** wasmtime 48 has `-W component-model-threading` (🧵).
+  wasi-sdk 34 ships `share/wasi-sysroot/experimental-coop-threads` (wasm32-wasip3),
+  and its clang is 23.1. That libc's `pthread_create` imports
+  `wasip3_thread_new_indirect`, `suspend`, `yield` and `resume_later`.
+  `wasm/coop/check.sh` builds a C program with four pthreads, a mutex and
+  joins, and runs it on stock wasmtime 48: `counter 4000`. Without the flag,
+  validation fails (`context.set` immediate must be zero).
+- **Gap:** the note says Imre's runtime only needs a build change.
+  Ohm lists `wasm32-wasip3`, but ships no standard library for it, so the
+  runtime needs `-Zbuild-std` (Ohm is a dev toolchain with rust-src).
+  That is a full std and runtime build, and needs a quiet window on Aster.
+- **Not checked:** WASI 0.3 release dates, the subgroup vote, and other
+  runtimes' status (web only).
+
+Order, after the futex lock (84a955c1c):
+
+1. Cooperative threads in a component: the runtime on wasm32-wasip3 with the
+   coop-threads sysroot and `-Zbuild-std`, `std::thread` unchanged. The
+   interpreter lock's waits become 🧵 yields through libc. Test with
+   `threads.py`, `futures.py` and `lock_pingpong.py` against CPython under
+   stock wasmtime 48 with `-W component-model-threading`.
+2. Keep the wasip1-threads build and imre-host as the parallel fallback.
+   Don't extend it.
+3. Step 1 of the prototype plan above (thread start cost, hyperfine), then the
+   parallel polyfill behind `imre:host/threads`.
+4. `imre:host/process` 0.2 on P3 `stream`/`future`, keeping 0.1 for p2.
+5. Step 2 above (the shared-everything validity rewriter), with the result
+   reported upstream.
+6. No wasmtime fork unless step 3's numbers and a runtime without the
+   interpreter lock both call for it.

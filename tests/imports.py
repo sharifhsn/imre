@@ -328,7 +328,7 @@ REJECTED = {
             "class Right:\n    def __init__(self, y: int): self.right = y\n"
             "class Both(Left, Right): pass\n"
         ),
-    }, "multiple independent base classes"),
+    }, "several storage bases needs an __init__"),
     "math_lcm_preserves_typed_call": ({
         "main.py": (
             "from math import lcm\n"

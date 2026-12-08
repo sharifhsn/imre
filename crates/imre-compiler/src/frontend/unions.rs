@@ -173,7 +173,7 @@ impl Checker<'_> {
             && ty == Type::Calendar(CalendarType::DateTime)
             || matches!((storage, ty), (Type::Class(parent), Type::Class(child))
                 if self.classes.parsers.child_of(child, parent)
-                    || self.classes.declarations.definitions[child].bases.contains(&parent))
+                    || (child != parent && self.classes.declarations.views_as(child, parent)))
         {
             let record = if storage == value.ty {
                 value
@@ -1018,6 +1018,29 @@ impl Checker<'_> {
         })
     }
 
+    /// The tested classes that are `base` or derive from it, without those that
+    /// derive from another one of them. A class reached only through a second
+    /// base is found here too: every instance that passed the test is one of these.
+    fn tested_heirs(&self, base: usize, classes: &[InstanceType]) -> Vec<Type> {
+        let records = &self.classes.declarations;
+        let heirs: Vec<usize> = classes
+            .iter()
+            .filter_map(|class| match *class {
+                InstanceType::Exact(Type::Class(id)) if records.subclass(id, base) => Some(id),
+                _ => None,
+            })
+            .collect();
+        heirs
+            .iter()
+            .filter(|&&id| {
+                !heirs
+                    .iter()
+                    .any(|&other| other != id && records.subclass(id, other))
+            })
+            .map(|&id| Type::Class(id))
+            .collect()
+    }
+
     pub(super) fn apply_instance_facts(&mut self, test: &ast::Expr, truth: bool) {
         for (name, constraints) in self.instance_facts(test, truth) {
             let Some(&slot) = self.names.get(&name) else {
@@ -1082,24 +1105,30 @@ impl Checker<'_> {
                 continue;
             }
             let mut members = self.instance_members(current);
+            // The storage decides: an earlier test may already have narrowed the
+            // local to one member of its union.
             let record_union = self
                 .types
-                .is_record_union(self.types.payload(current).unwrap_or(current));
+                .is_record_union(self.types.payload(storage).unwrap_or(storage));
             for (classes, truth) in &constraints {
                 members.retain(|&ty| {
                     self.instance_member_matches(ty, classes)
                         .is_none_or(|matches| matches == *truth)
                 });
                 if *truth && record_union {
-                    // A successful test for a subclass of a member proves that layout.
-                    for member in &mut members {
-                        if let Type::Class(base) = *member
-                            && self.instance_member_matches(*member, classes).is_none()
-                            && let Some(child) = self.tested_subclass(base, classes)
-                        {
-                            *member = Type::Class(child);
-                        }
-                    }
+                    // A successful test that only some instances of a member pass
+                    // proves the tested classes below that member.
+                    members = members
+                        .into_iter()
+                        .flat_map(|member| match member {
+                            Type::Class(base)
+                                if self.instance_member_matches(member, classes).is_none() =>
+                            {
+                                self.tested_heirs(base, classes)
+                            }
+                            _ => vec![member],
+                        })
+                        .collect();
                 }
                 if *truth
                     && matches!(

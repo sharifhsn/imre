@@ -622,6 +622,7 @@ impl Checker<'_> {
             let origin = classes.definitions[context.class].method_origins[context.index];
             classes.ids[&origin]
         });
+        self.method_owner = lexical_owner;
         self.super_method_owner = context
             .filter(|context| {
                 let classes = &self.classes.declarations;
@@ -642,7 +643,8 @@ impl Checker<'_> {
         });
         self.super_initializer = context.and_then(|context| {
             let record = &self.classes.declarations.definitions[context.class];
-            if record.methods[context.index].name.as_str() != "__init__" {
+            let name = record.methods[context.index].name.as_str();
+            if name != "__init__" && !crate::classes::is_base_initializer(name) {
                 return None;
             }
             let storage = lexical_owner
@@ -1641,8 +1643,7 @@ impl Checker<'_> {
             return Err(self.object_builtin_error("Fraction constructor callback", at));
         }
         let declared = &self.classes.declarations.definitions[class];
-        if (class != base && !declared.bases.contains(&base))
-            || !declared.abstract_methods.is_empty()
+        if !self.classes.declarations.views_as(class, base) || !declared.abstract_methods.is_empty()
         {
             return Err(error(
                 self.source,
@@ -2046,6 +2047,95 @@ impl Checker<'_> {
         Ok(None)
     }
 
+    /// In a class with several bases, `super()` continues after the calling
+    /// method's class in the order of the class the method was compiled for.
+    pub(super) fn combined_super(
+        &self,
+        name: &str,
+    ) -> Option<Option<(usize, crate::classes::BaseMethod)>> {
+        let declarations = self.classes.declarations;
+        let record = &declarations.definitions[self.class?];
+        if !record.combined {
+            return None;
+        }
+        if name == "__init__" {
+            self.super_initializer?;
+        } else {
+            self.super_method_owner?;
+        }
+        let owner = declarations.definitions[self.method_owner?].definition;
+        Some(crate::classes::super_target(
+            record,
+            &|id| &declarations.definitions[id],
+            owner,
+            name,
+        ))
+    }
+
+    pub(super) fn call_combined_super(
+        &mut self,
+        call: &ast::ExprCall,
+        method: &ast::ExprAttribute,
+        target: Option<(usize, crate::classes::BaseMethod)>,
+    ) -> Result<Expr, String> {
+        use crate::classes::BaseMethod;
+        let name = method.attr.as_str();
+        let class = self.class.expect("a combined class method");
+        let Some((base, bound)) = target else {
+            // No later class declares the method; only object.__init__ remains.
+            if name == "__init__" && call.arguments.is_empty() {
+                return Ok(Expr::none());
+            }
+            return Err(error(
+                self.source,
+                method,
+                "super() requires a known base instance method",
+            ));
+        };
+        if name == "__init__" {
+            let Some(&receiver) = self.names.get("self") else {
+                return Err(error(
+                    self.source,
+                    call,
+                    "super().__init__ requires an explicit subclass initializer",
+                ));
+            };
+            return self.call_record_base_initializer(base, call, receiver);
+        }
+        if bound == BaseMethod::View {
+            return self.call_super_method(call, method, base);
+        }
+        let key = match bound {
+            BaseMethod::Entry => name.to_owned(),
+            _ => crate::classes::super_copy(
+                self.classes.declarations.definitions[base].definition,
+                name,
+            ),
+        };
+        let signature = self.classes.methods[class]
+            .get(key.as_str())
+            .filter(|signature| {
+                signature.method.unwrap().kind(self.classes.declarations) == MethodKind::Instance
+            })
+            .ok_or_else(|| {
+                error(
+                    self.source,
+                    method,
+                    "super() requires a known base instance method",
+                )
+            })?
+            .clone();
+        if !self.assigned.contains(&0) {
+            return Err(error(
+                self.source,
+                method,
+                "super() requires a bound first argument",
+            ));
+        }
+        let receiver = self.local(0);
+        self.source_call(call, &signature, Some(receiver), 1)
+    }
+
     /// Start lookup after the declaring class and bind that implementation to the same object.
     pub(super) fn call_super_method(
         &mut self,
@@ -2090,15 +2180,27 @@ impl Checker<'_> {
         let declarations = &self.classes.declarations.definitions;
         let owner = &declarations[class];
         let init = &owner.methods[owner.initializer.expect("initializer context")];
-        if !crate::classes::direct_base_init(
+        let base = if crate::classes::direct_base_init(
             self.graph,
             self.module,
             declarations[base].definition,
             init,
             call,
         ) {
+            base
+        } else if let ast::Expr::Attribute(method) = &*call.func
+            && let Some(Binding::Definition(definition)) =
+                self.graph.resolve(self.module, &method.value)
+            && let Some(&further) = self.classes.declarations.ids.get(&definition)
+            && owner.bases.contains(&further)
+            && !self.classes.declarations.views_as(class, further)
+            && crate::classes::direct_base_init(self.graph, self.module, definition, init, call)
+        {
+            // A further storage base starts through its initializer compiled for this layout.
+            further
+        } else {
             return Ok(None);
-        }
+        };
         let mut bound = call.clone();
         bound.arguments.args = call.arguments.args.iter().skip(1).cloned().collect();
         let receiver = call.arguments.args[0]
@@ -2180,7 +2282,43 @@ impl Checker<'_> {
         receiver: usize,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let signature = self.classes.methods[base]["__init__"].clone();
+        let declarations = self.classes.declarations;
+        let (signature, receiver) = if let Some(class) = self.class
+            && (!declarations.views_as(class, base)
+                || (declarations.definitions[class].combined
+                    && declarations.definitions[class]
+                        .bases
+                        .iter()
+                        .position(|&id| id == base)
+                        .is_some_and(|position| {
+                            !crate::classes::runs_as_base(
+                                &declarations.definitions[class],
+                                &|id| &declarations.definitions[id],
+                                position,
+                            )
+                        }))) {
+            // The instance is not laid out as this base. Its initializer was compiled
+            // again for the instance's own class under a private name.
+            let parent = &declarations.definitions[base];
+            let copy = parent
+                .initializer
+                .map(|index| crate::classes::base_initializer(parent.method_origins[index]))
+                .and_then(|name| self.classes.methods[class].get(&name));
+            let Some(signature) = copy else {
+                return Err(error(
+                    self.source,
+                    call,
+                    "this base initializer needs the layout of a further storage base",
+                ));
+            };
+            (signature.clone(), self.local(receiver))
+        } else {
+            let view = Expr {
+                ty: Type::Class(base),
+                kind: ExprKind::Builtin(Builtin::RecordView, vec![self.local(receiver)]),
+            };
+            (self.classes.methods[base]["__init__"].clone(), view)
+        };
         if self.classes.declarations.definitions[base].generated_initializer
             && self.classes.methods[base].contains_key("__post_init__")
         {
@@ -2190,10 +2328,6 @@ impl Checker<'_> {
                 "a base initializer with a dynamic post-init hook is unsupported",
             ));
         }
-        let receiver = Expr {
-            ty: Type::Class(base),
-            kind: ExprKind::Builtin(Builtin::RecordView, vec![self.local(receiver)]),
-        };
         let mut scope = calls::ArgumentScope::default();
         let args = if self.inference.is_some() {
             self.bind_source(call, &signature, Some(receiver), 1, None)?

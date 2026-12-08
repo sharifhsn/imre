@@ -9,9 +9,25 @@ impl Classes<'_> {
             .iter()
             .enumerate()
             .filter(move |(id, class)| {
-                (*id == base || class.bases.contains(&base)) && class.abstract_methods.is_empty()
+                self.views_as(*id, base) && class.abstract_methods.is_empty()
             })
             .map(|(id, _)| id)
+    }
+
+    /// Whether an instance of `child` can be read through the layout of `parent`:
+    /// `parent` is the class itself, lies on its storage lineage, or is an ancestor
+    /// without fields. A further base that brings fields is an ancestor only.
+    pub(super) fn views_as(&self, child: usize, parent: usize) -> bool {
+        if child == parent {
+            return true;
+        }
+        let class = &self.definitions[child];
+        class.bases.contains(&parent)
+            && (self.definitions[parent].fields.is_empty()
+                || std::iter::successors(class.storage_base, |&id| {
+                    self.definitions[id].storage_base
+                })
+                .any(|id| id == parent))
     }
 }
 
@@ -288,6 +304,15 @@ impl Checker<'_> {
             .collect()
     }
 
+    /// The classes whose instances are stored as a value of type `class`.
+    fn record_layout_instances(&self, class: usize) -> Vec<ir::InstanceType> {
+        let records = &self.classes.declarations;
+        (0..records.definitions.len())
+            .filter(|&id| records.views_as(id, class))
+            .map(|id| ir::InstanceType::Exact(Type::Class(id)))
+            .collect()
+    }
+
     /// Evaluates a receiver typed as a union of classes once, selects the member
     /// from the class id in its header and lowers the operation for that member.
     /// A member with subclasses then dispatches among them as any base view does.
@@ -327,7 +352,7 @@ impl Checker<'_> {
             let test = Expr {
                 ty: Type::Bool,
                 kind: ExprKind::Builtin(
-                    Builtin::IsInstance(self.record_instances(class)),
+                    Builtin::IsInstance(self.record_layout_instances(class)),
                     vec![self.local(slot)],
                 ),
             };

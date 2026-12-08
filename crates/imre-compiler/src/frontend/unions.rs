@@ -173,7 +173,7 @@ impl Checker<'_> {
             && ty == Type::Calendar(CalendarType::DateTime)
             || matches!((storage, ty), (Type::Class(parent), Type::Class(child))
                 if self.classes.parsers.child_of(child, parent)
-                    || self.classes.declarations.definitions[child].bases.contains(&parent))
+                    || (child != parent && self.classes.declarations.views_as(child, parent)))
         {
             let record = if storage == value.ty {
                 value

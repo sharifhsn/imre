@@ -66,6 +66,202 @@ INVALID_OBJECT_BASES = {
 
 
 REJECTED = {
+    "further_base_initializer_missing": """
+class A:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 1
+
+
+class B:
+    y: int
+
+    def __init__(self) -> None:
+        self.y = 2
+
+
+class C(A, B):
+    def __init__(self) -> None:
+        A.__init__(self)
+
+
+print(C().x)
+""",
+    "further_base_without_initializer": """
+class A:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 1
+
+
+class B:
+    y: int
+
+    def __init__(self) -> None:
+        self.y = 2
+
+
+class C(A, B):
+    pass
+
+
+print(C().x)
+""",
+    "cooperative_chain_stops_early": """
+class Left:
+    left: int
+
+    def __init__(self) -> None:
+        self.left = 1
+
+
+class Right:
+    right: str
+
+    def __init__(self) -> None:
+        self.right = "r"
+
+
+class Both(Left, Right):
+    def __init__(self) -> None:
+        super().__init__()
+
+
+print(Both().right)
+""",
+    "cooperative_chain_broken": """
+class Base:
+    def __init__(self) -> None:
+        pass
+
+
+class Left(Base):
+    left: int
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.left = 1
+
+
+class Right(Base):
+    right: int
+
+    def __init__(self) -> None:
+        self.right = 2
+
+
+class Diamond(Left, Right):
+    pass
+
+
+print(Diamond().left)
+""",
+    "inconsistent_base_order": """
+class A:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 1
+
+
+class B:
+    y: int
+
+    def __init__(self) -> None:
+        self.y = 2
+
+
+class D(A):
+    pass
+
+
+class C(A, D):
+    pass
+
+
+print(C().x)
+""",
+    "further_base_initializer_late": """
+class A:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 1
+
+
+class B:
+    y: int
+
+    def __init__(self) -> None:
+        self.y = 2
+
+
+class C(A, B):
+    z: int
+
+    def __init__(self) -> None:
+        A.__init__(self)
+        self.z = self.x
+        B.__init__(self)
+
+
+print(C().z)
+""",
+    "further_base_initializer_uses_instance": """
+class A:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 1
+
+
+class B:
+    y: int
+
+    def __init__(self) -> None:
+        self.y = 2
+        self.report()
+
+    def report(self) -> None:
+        print(self.y)
+
+
+class C(A, B):
+    def __init__(self) -> None:
+        A.__init__(self)
+        B.__init__(self)
+
+    def report(self) -> None:
+        print(self.x, self.y)
+
+
+C()
+""",
+    "further_base_field_types_differ": """
+class A:
+    x: int
+
+    def __init__(self) -> None:
+        self.x = 1
+
+
+class B:
+    x: str
+
+    def __init__(self) -> None:
+        self.x = "b"
+
+
+class C(A, B):
+    def __init__(self) -> None:
+        A.__init__(self)
+        B.__init__(self)
+
+
+print(C().x)
+""",
     "union_member_result_layouts": """
 class Cat:
     sound: str
@@ -368,7 +564,7 @@ def main() -> None:
         verify_upstream_definitions()
         class_sources = write_class_data_sources(project, PROJECT / "benchmarks/cpython_stdlib/full")
         runtime_type_errors = ("inherited_copy_reduction.py", "copy_custom_getstate.py", "abc_meta_with_keywords.py")
-        for relative in ["ownership.py", "record_reuse.py", "record_reuse_list.py", "imported/main.py", "string_literals.py", "constant_strings.py", "reassigned_class_string.py", "class_namespace.py", "factory_identity.py", "factory_default.py", "mutable_class_tuple.py", "nested_class_body.py", "class_data_setup.py", "class_scope_default.py", "string_enum_members.py", "string_enum_storage.py", "ordinary_enums.py", "enum_exhaustion.py", "conditional_lists.py", "conditional_methods/main.py", "uv_variant.py", "fixed_lineage.py", "class_ids.py", "class_id_mixins.py", "class_unions.py", "class_union_values.py", "class_union_stores.py", "class_union_nested_tests.py", "class_union_mixin_tests.py", "class_union_reprs.py", "class_union_equality.py", *LEAKED_CYCLES, "object_base.py", "super_subclass.py", "local_super_subclass.py", "published_local_class.py", "instance_layout.py", "subclass_guard_fields.py", "property_setters.py", "initializer_hook.py", "constructor_fields.py", "constructor_locals.py", "direct_base_initializer.py", "weak_proxy.py", "shallow_copy_protocol.py", "implicit_copy.py", "plain_shallow_copy.py", *runtime_type_errors, "abstract_context_manager.py", "contextlib_exitstack.py", "abc_metaclass.py", "mapping_abc.py", "mapping_alias.py", "mapping_class_values.py", "collections_storage_bases.py", "local_collections_storage.py", "nested_class_with_type_params.py", "generic_parameter_tuple.py", *class_sources]:
+        for relative in ["ownership.py", "record_reuse.py", "record_reuse_list.py", "imported/main.py", "string_literals.py", "constant_strings.py", "reassigned_class_string.py", "class_namespace.py", "factory_identity.py", "factory_default.py", "mutable_class_tuple.py", "nested_class_body.py", "class_data_setup.py", "class_scope_default.py", "string_enum_members.py", "string_enum_storage.py", "ordinary_enums.py", "enum_exhaustion.py", "conditional_lists.py", "conditional_methods/main.py", "uv_variant.py", "fixed_lineage.py", "class_ids.py", "class_id_mixins.py", "class_unions.py", "class_union_values.py", "class_union_stores.py", "class_union_nested_tests.py", "class_union_mixin_tests.py", "class_union_reprs.py", "class_union_equality.py", "multiple_storage_bases.py", "cooperative_super.py", *LEAKED_CYCLES, "object_base.py", "super_subclass.py", "local_super_subclass.py", "published_local_class.py", "instance_layout.py", "subclass_guard_fields.py", "property_setters.py", "initializer_hook.py", "constructor_fields.py", "constructor_locals.py", "direct_base_initializer.py", "weak_proxy.py", "shallow_copy_protocol.py", "implicit_copy.py", "plain_shallow_copy.py", *runtime_type_errors, "abstract_context_manager.py", "contextlib_exitstack.py", "abc_metaclass.py", "mapping_abc.py", "mapping_alias.py", "mapping_class_values.py", "collections_storage_bases.py", "local_collections_storage.py", "nested_class_with_type_params.py", "generic_parameter_tuple.py", *class_sources]:
             if args.sanitize and relative in LEAKED_CYCLES:
                 # LeakSanitizer reports the cycles these programs deliberately abandon.
                 continue

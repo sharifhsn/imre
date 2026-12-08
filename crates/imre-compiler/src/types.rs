@@ -171,6 +171,8 @@ struct Storage {
     class_ids: Vec<u32>,
     /// Every ancestor of each class in method lookup order, including mixins.
     class_ancestors: Vec<Vec<usize>>,
+    /// For each class, the ancestors whose layout is a prefix of its own.
+    class_views: Vec<Vec<usize>>,
 }
 
 /// Only an unannotated allocation with exclusively string appends needs a
@@ -632,6 +634,7 @@ impl Types {
         &self,
         storage_bases: &[Option<usize>],
         ancestors: Vec<Vec<usize>>,
+        views: Vec<Vec<usize>>,
     ) {
         debug_assert_eq!(storage_bases.len(), ancestors.len());
         let count = storage_bases.len();
@@ -656,6 +659,7 @@ impl Types {
         let mut storage = self.0.borrow_mut();
         storage.class_ids = ids;
         storage.class_ancestors = ancestors;
+        storage.class_views = views;
     }
 
     /// The identity stored in the class descriptor and compared by type tests.
@@ -700,6 +704,40 @@ impl Types {
                 .class_ancestors
                 .get(child)
                 .is_some_and(|ancestors| ancestors.contains(&parent))
+    }
+
+    /// Whether an instance of `child` is stored as a value of type `parent`. A
+    /// further base that brings its own fields is an ancestor, but not a view.
+    pub(crate) fn views_as(&self, child: usize, parent: usize) -> bool {
+        child == parent
+            || self
+                .0
+                .borrow()
+                .class_views
+                .get(child)
+                .is_some_and(|views| views.contains(&parent))
+    }
+
+    /// The type of a value annotated with `class`. A class that inherits it as a
+    /// further storage base keeps its own layout, so it is a separate member of
+    /// a union of classes rather than a view of `class`.
+    pub(crate) fn declared_class(&self, class: usize) -> Type {
+        let mut members = vec![class];
+        {
+            let storage = self.0.borrow();
+            members.extend((0..storage.class_ancestors.len()).filter(|&heir| {
+                storage.class_ancestors[heir].contains(&class)
+                    && !storage
+                        .class_views
+                        .get(heir)
+                        .is_some_and(|views| views.contains(&class))
+            }));
+        }
+        if members.len() == 1 {
+            Type::Class(class)
+        } else {
+            self.record_union(&members)
+        }
     }
 
     pub(crate) fn add_concrete_subclass(&self, class: usize, bases: &[usize]) {
@@ -1055,7 +1093,7 @@ impl Types {
             .filter(|&class| {
                 !classes
                     .iter()
-                    .any(|&other| other != class && self.is_subclass(class, other))
+                    .any(|&other| other != class && self.views_as(class, other))
             })
             .collect();
         members.sort_unstable();
@@ -1079,7 +1117,7 @@ impl Types {
         };
         source
             .iter()
-            .all(|&class| target.iter().any(|&parent| self.is_subclass(class, parent)))
+            .all(|&class| target.iter().any(|&parent| self.views_as(class, parent)))
     }
 
     pub(crate) fn members(&self, ty: Type) -> Option<Vec<Type>> {
@@ -2496,7 +2534,7 @@ mod tests {
             vec![2, 0, 4],
             vec![],
         ];
-        types.set_class_hierarchy(&storage, ancestors);
+        types.set_class_hierarchy(&storage, ancestors.clone(), ancestors);
         let ids: Vec<u32> = (0..7).map(|class| types.class_id(class)).collect();
         // Preorder with children in declaration order: Shape, Square, Round, Circle, Badge.
         assert_eq!(ids, [1, 2, 3, 4, 6, 5, 7]);
@@ -2516,10 +2554,12 @@ mod tests {
     #[test]
     fn unions_of_classes_are_canonical_record_pointers() {
         let types = Types::default();
-        // 0: Shape; 1: Square(Shape); 2: Tag; 3: Label.
+        // 0: Shape; 1: Square(Shape); 2: Tag; 3: Label;
+        // 4: Tagged(Shape, Tag), which appends Tag's fields to Shape's layout.
         types.set_class_hierarchy(
-            &[None, Some(0), None, None],
-            vec![vec![], vec![0], vec![], vec![]],
+            &[None, Some(0), None, None, Some(0)],
+            vec![vec![], vec![0], vec![], vec![], vec![0, 2]],
+            vec![vec![], vec![0], vec![], vec![], vec![0]],
         );
         let class = Type::Class;
         let pair = types.union(&[class(2), class(0)]).unwrap();
@@ -2548,6 +2588,16 @@ mod tests {
             types.union(&[class(3), class(2)])
         );
         assert_eq!(types.truthiness(pair), Some(true));
+        // A class is absorbed only by a base whose layout it extends.
+        assert_eq!(types.union(&[class(4), class(0)]), Some(class(0)));
+        let separate = types.union(&[class(4), class(2)]).unwrap();
+        assert_eq!(types.record_union_classes(separate), Some(vec![2, 4]));
+        assert!(types.is_subclass(4, 2) && !types.views_as(4, 2) && types.views_as(4, 0));
+        assert!(!types.record_subtype(class(4), class(2)));
+        assert!(types.record_subtype(class(4), pair));
+        // An annotation naming Tag admits Tagged as a member of its own.
+        assert_eq!(types.declared_class(2), separate);
+        assert_eq!(types.declared_class(0), class(0));
         // Other member kinds keep their tagged or rejected forms.
         assert_eq!(types.union(&[class(0), Type::Int]), None);
         assert_eq!(types.union(&[pair, Type::Str]), None);

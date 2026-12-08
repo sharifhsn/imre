@@ -13250,6 +13250,11 @@ impl<'a> Checker<'a> {
                 }
                 if let Type::Class(class) = receiver.ty
                     && (self.classes.methods[class].contains_key(attribute.attr.as_str())
+                        // An abstract property or method is supplied by every concrete layout.
+                        || (self.classes.has_concrete_subclasses(class)
+                            && self.classes.declarations.definitions[class]
+                                .abstract_methods
+                                .contains(attribute.attr.as_str()))
                         || (attribute.attr.as_str() == "__float__" && self.decimal_class(class))
                         || matches!(
                             self.classes.declarations.definitions[class]

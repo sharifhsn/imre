@@ -1012,8 +1012,14 @@ fn collect_class<'syntax>(
                     || http == Some(enums::HttpEnum::Method)
                         && method.name.as_str() == "__repr__" => {}
             ast::Stmt::FunctionDef(method) => {
-                let abstract_method = matches!(method.decorator_list.as_slice(), [decorator]
-                    if graph.resolve(definition.module, &decorator.expression) == Some(Binding::Intrinsic(Intrinsic::AbstractMethod)));
+                let abstract_kind =
+                    abstract_binding(graph, definition.module, method, &class_bindings);
+                // An abstract method with a real body is also compiled, for `super()`.
+                let abstract_method = abstract_kind.is_some();
+                let declaration_only = method.body.iter().all(|stmt| {
+                    matches!(stmt, ast::Stmt::Pass(_))
+                        || matches!(stmt, ast::Stmt::Expr(value) if matches!(&*value.value, ast::Expr::StringLiteral(_) | ast::Expr::EllipsisLiteral(_)))
+                });
                 if !abstract_method && !graph.includes_method(definition.module, method) {
                     abstract_methods.remove(method.name.as_str());
                     continue;
@@ -1049,7 +1055,7 @@ fn collect_class<'syntax>(
                     return Err(module
                         .diagnostic(method, "a method cannot replace an inherited fixed field"));
                 }
-                if abstract_method {
+                if abstract_method && declaration_only {
                     if name.starts_with("__") && !name.ends_with("__") {
                         return Err(module.diagnostic(
                             method,
@@ -1062,8 +1068,7 @@ fn collect_class<'syntax>(
                             "an abstract method default requires executable initialization",
                         ));
                     }
-                    if !abc || !method.body.iter().all(|stmt| matches!(stmt, ast::Stmt::Pass(_))
-                        || matches!(stmt, ast::Stmt::Expr(value) if matches!(&*value.value, ast::Expr::StringLiteral(_) | ast::Expr::EllipsisLiteral(_)))) {
+                    if !abc {
                         return Err(module.diagnostic(method, "an abstract record method must be a declaration on an ABC"));
                     }
                     abstract_methods.insert(name.to_owned());
@@ -1072,6 +1077,14 @@ fn collect_class<'syntax>(
                     }
                     class_bindings.insert(name.to_owned());
                     continue;
+                } else if abstract_method {
+                    if !abc || name.starts_with("__") {
+                        return Err(module.diagnostic(
+                            method,
+                            "an abstract record method with a body must be a public method on an ABC",
+                        ));
+                    }
+                    abstract_methods.insert(name.to_owned());
                 } else {
                     abstract_methods.remove(name);
                 }
@@ -1141,8 +1154,8 @@ fn collect_class<'syntax>(
                     return Err(module
                         .diagnostic(method, "unsupported special method on a fixed-layout class"));
                 }
-                let kind = if abstract_method {
-                    MethodKind::Instance
+                let kind = if let Some(kind) = abstract_kind {
+                    kind
                 } else if let [decorator] = method.decorator_list.as_slice()
                     && unittest_skip_decorator(
                         graph,
@@ -1934,6 +1947,33 @@ fn class_static_binding(
     }
 }
 
+/// How an `@abstractmethod` binds, alone or inside one builtin descriptor.
+fn abstract_binding(
+    graph: &SourceGraph,
+    module: usize,
+    method: &ast::StmtFunctionDef,
+    class_names: &HashSet<String>,
+) -> Option<MethodKind> {
+    let marker = |decorator: &ast::Decorator| {
+        graph.resolve(module, &decorator.expression)
+            == Some(Binding::Intrinsic(Intrinsic::AbstractMethod))
+    };
+    match method.decorator_list.as_slice() {
+        [decorator] => marker(decorator).then_some(MethodKind::Instance),
+        [outer, inner] if marker(inner) && graph.resolve(module, &outer.expression).is_none() => {
+            let name = outer.expression.as_name_expr()?.id.as_str();
+            let kind = match name {
+                "property" => MethodKind::Property,
+                "classmethod" => MethodKind::Class,
+                "staticmethod" => MethodKind::Static,
+                _ => return None,
+            };
+            (!class_names.contains(name)).then_some(kind)
+        }
+        _ => None,
+    }
+}
+
 /// Only these sealed descriptors affect binding; arbitrary decorators still cannot run.
 pub(crate) fn method_kind(
     graph: &SourceGraph,
@@ -2710,6 +2750,13 @@ mod review_tests {
         ] {
             assert!(collects(source), "{source}");
         }
+    }
+
+    #[test]
+    fn abstract_members_may_wrap_descriptors_and_keep_bodies() {
+        assert!(collects(include_str!(
+            "../../../tests/fixtures/class_typing/abstract_bases.py"
+        )));
     }
 
     /// Layouts do not mangle names, so a private name that a base also holds is

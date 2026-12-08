@@ -156,7 +156,7 @@ unsafe fn record_field(left: *const usize, right: *const usize, position: usize)
                 }
                 continue;
             }
-            if !matches!(kind.raw() & !NULLABLE, 5 | 6 | 9) {
+            if !matches!(kind.raw() & !NULLABLE, 5 | 6 | 9 | 15) {
                 if !scalar_equal(left_word, right_word, kind) {
                     return Comparison::Done(false);
                 }
@@ -264,6 +264,8 @@ pub(super) unsafe fn try_equal(left: usize, right: usize, kind: WordKind) -> Res
                             }
                         }
                     }
+                    15 => super::dyn_word::try_equal(left, right)
+                        .map_or_else(Comparison::Error, Comparison::Done),
                     _ => Comparison::Done(scalar_equal(left, right, kind)),
                 }
             }
@@ -384,7 +386,7 @@ unsafe fn object_element(left: *const Object, right: *const Object, position: us
                     if left.kind != right.kind || left.values.len() != right.values.len() {
                         return Comparison::Done(false);
                     }
-                    if !matches!(left.kind.raw() & !NULLABLE, 5 | 6 | 9) {
+                    if !matches!(left.kind.raw() & !NULLABLE, 5 | 6 | 9 | 15) {
                         return Comparison::Done(left.values.iter().zip(&right.values).all(
                             |(&left_word, &right_word)| {
                                 scalar_equal(left_word, right_word, left.kind)
@@ -626,6 +628,16 @@ unsafe fn write_repr_with(
                         let (member, kind) = super::unions::member(word);
                         Some(ReprTask::Word(member, kind))
                     }
+                    15 => {
+                        if let Some(name) = super::dyn_word::constant_name(word) {
+                            output.write_str(name)?;
+                            None
+                        } else {
+                            // A universal word names its concrete kind in its tag.
+                            let (kind, word) = super::dyn_word::decode(word);
+                            Some(ReprTask::Word(word, kind))
+                        }
+                    }
                     _ => {
                         write_scalar(output, word, kind, check_digits)?;
                         None
@@ -775,7 +787,7 @@ unsafe fn write_repr_with(
                                         spaces.push(output.0.len() - 1);
                                     }
                                 }
-                                if value != 0 && matches!(values.kind.raw() & !NULLABLE, 5 | 6 | 9)
+                                if value != 0 && matches!(values.kind.raw() & !NULLABLE, 5 | 6 | 9 | 15)
                                 {
                                     pending.try_reserve(1).map_err(|_| std::fmt::Error)?;
                                     pending.push(ReprTask::Object(owner, index + 1));
@@ -986,7 +998,7 @@ impl ReprTask {
                     object(owner).0.with(|storage| match storage {
                         Storage::Sequence(sequence)
                             if sequence.rows().is_none()
-                                && matches!(sequence.kind.raw() & !NULLABLE, 5 | 6 | 9) =>
+                                && matches!(sequence.kind.raw() & !NULLABLE, 5 | 6 | 9 | 15) =>
                         {
                             Some("[...]")
                         }
@@ -1237,7 +1249,7 @@ unsafe fn fields_repr(
             }
 
             written += 1;
-            if word != 0 && matches!(kind.raw() & !NULLABLE, 5 | 6 | 9) {
+            if word != 0 && matches!(kind.raw() & !NULLABLE, 5 | 6 | 9 | 15) {
                 pending.try_reserve(1).map_err(|_| std::fmt::Error)?;
                 pending.push(ReprTask::Record(payload, index + 1, written));
                 return Ok(Some(ReprTask::Word(word, kind)));

@@ -3389,11 +3389,26 @@ struct RegisteredFunctions {
 pub(crate) type RegisteredSourceErrors =
     HashMap<ModuleId, Vec<crate::analysis::RegisteredSourceError>>;
 
+/// One source site compiled through the dynamic fallback instead of being refused.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct DynamicSite {
+    pub(crate) path: PathBuf,
+    pub(crate) line: usize,
+    pub(crate) column: usize,
+    /// The refusal this site produced before the fallback existed.
+    pub(crate) reason: &'static str,
+}
+
 pub(crate) struct SourceGraph {
     /// Fixed at graph construction, in the checked resolver's search order.
     pub(crate) filesystem_roots: Box<[PathBuf]>,
     /// The launcher has already selected a registered module initializer.
     pub(crate) registered_startup: bool,
+    /// `--strict`: a site that needs the dynamic fallback reports its earlier refusal.
+    pub(crate) strict: bool,
+    /// Sites that left the static path: file, line, selector or operation, and the
+    /// refusal they replace. Read by diagnostics and by the dispatch benchmarks.
+    pub(crate) dynamic_sites: std::cell::RefCell<BTreeSet<DynamicSite>>,
     registered_functions: std::cell::RefCell<RegisteredFunctions>,
     /// Operands available to place after the selected source passes its own checks.
     pub(crate) registered_call_operands:
@@ -3804,6 +3819,11 @@ impl SourceGraph {
 
     pub(crate) fn reachable_only(&self) -> bool {
         self.reachable.is_some()
+    }
+
+    /// Whether `--strict` restores the refusals that the dynamic fallback replaces.
+    pub(crate) fn strict(&self) -> bool {
+        self.strict
     }
 
     /// Object namespaces can publish a function even when the fixed entry has no reference to it.
@@ -5545,6 +5565,8 @@ impl<'a> Loader<'a> {
             registered_call_operands: Default::default(),
             registered_source_errors: Default::default(),
             registered_startup: false,
+            strict: false,
+            dynamic_sites: Default::default(),
             source_contract: None,
             closed_initializer: None,
             check_fallback_calls: Default::default(),

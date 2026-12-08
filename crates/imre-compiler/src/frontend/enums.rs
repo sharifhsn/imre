@@ -407,6 +407,13 @@ impl Checker<'_> {
     }
 
     pub(super) fn identity_is_none(value: Expr, op: ast::CmpOp) -> Expr {
+        if let Some(word) = Self::dyn_operand(&value) {
+            // None is one immediate word.
+            return Self::identity_result(
+                vec![word.clone(), Self::into_dyn(Expr::none())],
+                op == ast::CmpOp::IsNot,
+            );
+        }
         let mut result = Expr {
             ty: Type::Bool,
             kind: match value.kind {
@@ -447,6 +454,16 @@ impl Checker<'_> {
         op: ast::CmpOp,
         node: &impl Ranged,
     ) -> Result<Expr, String> {
+        if (Self::dyn_operand(&left).is_some() || Self::dyn_operand(&right).is_some())
+            && ![left.ty, right.ty].contains(&Type::PythonObject)
+        {
+            // The universal word is the identity of what it holds: a record is its
+            // pointer, and None and the booleans are immediates.
+            return Ok(Self::identity_result(
+                vec![Self::into_dyn(left), Self::into_dyn(right)],
+                op == ast::CmpOp::IsNot,
+            ));
+        }
         if matches!(
             (left.ty, right.ty),
             (Type::WeakProxy(_), Type::WeakProxy(_) | Type::Class(_))
@@ -875,14 +892,19 @@ impl Checker<'_> {
             if types.contains(&Type::PythonObject) {
                 return Err(self.scoped_builtin_error("Python object identity comparison", node));
             }
+            if types.contains(&Type::ObjectValue)
+                && self.dynamic_fallback(node, dyn_values::STABLE_IDENTITY)
+            {
+                // The word inside a boxed value is the identity of what it holds.
+                return Ok(Self::identity_result(
+                    vec![Self::into_dyn(left), Self::into_dyn(right)],
+                    op == ast::CmpOp::IsNot,
+                ));
+            }
             if types.contains(&Type::Float) {
                 return Err(self.scoped_builtin_error("float identity comparison", node));
             }
-            return Err(error(
-                self.source,
-                node,
-                "identity comparisons require supported stable object identities",
-            ));
+            return Err(error(self.source, node, dyn_values::STABLE_IDENTITY));
         }
         Ok(Self::identity_result(
             vec![left, right],

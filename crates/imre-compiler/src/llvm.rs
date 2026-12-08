@@ -28,6 +28,7 @@ mod callables;
 mod character_filters;
 mod conditionals;
 mod contextvars;
+mod dyn_values;
 mod finally;
 mod int_buffers;
 mod integer_regions;
@@ -119,6 +120,8 @@ enum WordKind {
     ForwardRef = 12,
     AnnotationValue = 13,
     Function = 14,
+    /// The universal word; its low bits select the concrete kind.
+    Dyn = 15,
     Nullable = 256,
 }
 
@@ -141,6 +144,7 @@ impl Type {
             Self::IntEnum(_) | Self::StrEnum(_) | Self::Enum(_) => WordKind::Enum,
             Self::Bytes => WordKind::Bytes,
             Self::Union(_) | Self::StringIterable => WordKind::Union,
+            Self::Dyn => WordKind::Dyn,
             Self::ListInt => WordKind::IntList,
             Self::Class(_)
             | Self::RecordUnion(_)
@@ -241,7 +245,11 @@ impl Type {
             WordKind::None => LlvmType::I8,
             WordKind::Bool => LlvmType::I1,
             WordKind::Float => LlvmType::Double,
-            WordKind::Int | WordKind::Enum | WordKind::Nullable | WordKind::Union => LlvmType::I64,
+            WordKind::Int
+            | WordKind::Enum
+            | WordKind::Nullable
+            | WordKind::Union
+            | WordKind::Dyn => LlvmType::I64,
             WordKind::Str
             | WordKind::IntList
             | WordKind::Object
@@ -1081,6 +1089,7 @@ impl Emitter<'_, '_> {
                 }
                 return;
             }
+            WordKind::Dyn => return self.dyn_reference(value, operation),
             WordKind::Int => "int",
             WordKind::Union => "union",
             WordKind::Str | WordKind::BuiltinClass => "str",
@@ -3965,6 +3974,7 @@ impl Emitter<'_, '_> {
                 | Type::Exception
                 | Type::NamedException(_)
                 | Type::ObjectValue
+                | Type::Dyn
                 | Type::ReadOnlyObjectMapping
                 | Type::ImportException
                 | Type::TimeoutExpired
@@ -5785,6 +5795,51 @@ impl Emitter<'_, '_> {
             Builtin::UnionProject => {
                 let value = self.own_operand(args.into_iter().next().unwrap());
                 return self.union_project(value, returns);
+            }
+            Builtin::IntoDyn => {
+                let value = self.own_operand(args.into_iter().next().unwrap());
+                return self.into_dyn(value);
+            }
+            Builtin::DynCast { classes, expected } => {
+                let value = self.own_operand(args.into_iter().next().unwrap());
+                return self.dyn_cast(value, returns, classes, expected);
+            }
+            Builtin::DynAttributeError(name)
+            | Builtin::DynAbsent(name)
+            | Builtin::DynStoreError(name)
+            | Builtin::DynUndecided(name) => {
+                let computed = args.len() == 2;
+                let entry = match (builtin, computed) {
+                    (Builtin::DynAbsent(_), false) => "imre_dyn_absent",
+                    (Builtin::DynAbsent(_), true) => "imre_dyn_absent_named",
+                    (Builtin::DynStoreError(_), false) => "imre_dyn_store_error",
+                    (Builtin::DynStoreError(_), true) => "imre_dyn_store_error_named",
+                    (Builtin::DynUndecided(_), _) => "imre_dyn_undecided",
+                    (_, false) => "imre_dyn_attribute_error",
+                    (_, true) => "imre_dyn_attribute_error_named",
+                };
+                self.dyn_runtime(entry);
+                let call = if computed {
+                    // The program computed the name; the runtime reads the string.
+                    format!(
+                        "call void @{entry}(i64 {}, ptr {})",
+                        args[0].value.operand, args[1].value.operand
+                    )
+                } else {
+                    let text = self.byte_array(name.as_bytes().to_vec());
+                    format!(
+                        "call void @{entry}(i64 {}, ptr @{text}, i64 {})",
+                        args[0].value.operand,
+                        name.len()
+                    )
+                };
+                self.checked_line(call);
+                // A failed lookup transfers control to the exception handler.
+                Value {
+                    ty: returns,
+                    operand: returns.initial().to_owned(),
+                    small_integer: false,
+                }
             }
             Builtin::AnnotationRef => self.call(
                 "imre_annotation_ref",

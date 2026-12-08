@@ -12,6 +12,11 @@ use num_traits::ToPrimitive;
 /// The word is rooted and has the native representation given by its tag.
 pub(super) unsafe fn concrete(kind: WordKind, word: usize) -> (WordKind, usize) {
     if kind.raw() & crate::objects::words::NULLABLE == 0 {
+        if kind.raw() == 15 {
+            // A universal word names its own concrete kind in its tag.
+            // SAFETY: the caller roots the word.
+            return unsafe { super::dyn_word::decode(word) };
+        }
         if kind.raw() == 9 {
             let (mut word, member) = super::unions::member(word);
             if member.raw() == 2 {

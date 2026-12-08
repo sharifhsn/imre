@@ -344,7 +344,9 @@ impl Checker<'_> {
         let object_key = callback.is_some_and(|SortCallback { slot, .. }| {
             self.types
                 .signature(self.locals[slot])
-                .is_some_and(|(parameters, _)| parameters.as_slice() == [Type::ObjectValue])
+                .is_some_and(|(parameters, _)| {
+                    matches!(parameters.as_slice(), [Type::ObjectValue | Type::Dyn])
+                })
         });
         let (storage, keys) = if element == Some(Type::ObjectValue)
             && pulled == Type::Str

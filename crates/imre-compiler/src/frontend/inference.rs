@@ -971,7 +971,7 @@ impl Inference {
             return expected;
         }
         let ty = match expected {
-            Type::ObjectValue => documents::ANY,
+            Type::ObjectValue | Type::Dyn => documents::ANY,
             Type::JsonObject => documents::MAP,
             Type::List(_) => documents::LIST,
             _ => return expected,

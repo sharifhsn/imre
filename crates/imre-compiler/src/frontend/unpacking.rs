@@ -1223,6 +1223,19 @@ impl Checker<'_> {
                         clear: vec![held],
                     };
                 }
+                if let Some(word) = self.dyn_word(&receiver)
+                    && !self.dyn_field_classes(attribute.attr.as_str()).is_empty()
+                    && self.dynamic_fallback(attribute, super::selectors::FIXED_CLASS_FIELD)
+                {
+                    // The class of the receiver selects the field when the program runs.
+                    break 'place self.dyn_store(
+                        word,
+                        attribute.attr.as_str(),
+                        value,
+                        true,
+                        target,
+                    )?;
+                }
                 self.store_record_field(attribute, target, receiver, value)?
             } else {
                 return Err(error(self.source, target, "unsupported assignment target"));

@@ -33,7 +33,7 @@ const PYTHON_HEADER: &str = include_str!("../../imre-runtime/include/Python.h");
 #[cfg(feature = "managed-dotnet")]
 mod dotnet_target;
 
-const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--extension-path DIRECTORY] [--site-packages DIRECTORY] [--include-module MODULE] [--reachable-only] [--entry-profile FILE] [--watch | -w]
+const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--extension-path DIRECTORY] [--site-packages DIRECTORY] [--include-module MODULE] [--reachable-only] [--strict] [--entry-profile FILE] [--watch | -w]
        imre [--include-module MODULE] [-I] [-E] [-P] [-s] [-S] [-B] [-O] [-u] [-W OPTION] [-X frozen_modules[=on|off]] [-X faulthandler] [-X tracemalloc[=NFRAME]] [-X utf8[=0|1]] [-X warn_default_encoding] [-X context_aware_warnings=0|1] (-c CODE | -m MODULE | SCRIPT) [PROGRAM_ARGUMENTS...]
        On Linux, -X cpu_count=N|default sets the number of logical CPUs.
        imre extension-header
@@ -47,6 +47,7 @@ const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--ex
 Build options:
   --module-root DIRECTORY  --runtime LIBRARY.a  --emit-llvm FILE.ll
   --reachable-only         Compile definitions reachable from program entry and module initialization
+  --strict                 Refuse values and calls that need the dynamic fallback instead of compiling them
   --extension-path PATH       Search a directory or ZIP for Python modules, or a directory for Imre extensions (repeatable)
   --site-packages DIRECTORY   Search an installed site and its declarative .pth paths; reject executable .pth code (repeatable)
   --include-module MODULE    Link a source module for runtime import (repeatable)

@@ -273,4 +273,100 @@ impl Checker<'_> {
             vec![slot],
         ))
     }
+
+    /// The `*args` storage of a fixed-layout manager whose `__exit__` returns
+    /// None without reading its exception arguments, here and in each concrete
+    /// subclass. Such an exit cannot suppress, so it runs like a finally suite.
+    pub(super) fn closing_record(&self, class: usize) -> Option<Type> {
+        let subclasses = self.types.concrete_subclasses(class).to_vec();
+        let mut pack = None;
+        for ty in std::iter::once(Type::Class(class)).chain(subclasses) {
+            let Type::Class(class) = ty else {
+                return None;
+            };
+            let methods = &self.classes.methods[class];
+            let (enter, exit) = (methods.get("__enter__")?, methods.get("__exit__")?);
+            let source = exit.method?;
+            let declaration =
+                &self.classes.declarations.definitions[source.class].methods[source.index];
+            let rest = declaration.parameters.vararg.as_deref()?;
+            let [_, storage] = exit.params.as_slice() else {
+                return None;
+            };
+            if enter.params.len() != 1
+                || enter.asynchronous
+                || exit.asynchronous
+                || exit.returns != Type::None
+                || storage.kind != ParameterKind::Variadic
+                || pack.is_some_and(|pack| pack != storage.ty)
+                || reads_name(&declaration.body, rest.name.as_str())
+            {
+                return None;
+            }
+            pack = Some(storage.ty);
+        }
+        pack.filter(|pack| *pack != Type::None)
+    }
+
+    /// Enter before the protected region, bind the entered value inside it, and
+    /// call the argument-blind `__exit__` on every way out.
+    pub(super) fn enter_record_context<'s>(
+        &mut self,
+        out: &'s mut Vec<Statement>,
+        item: &ast::WithItem,
+        pack: Type,
+        manager: Expr,
+    ) -> Result<&'s mut Vec<Statement>, String> {
+        let at = &item.context_expr;
+        let slot = self.hidden(manager.ty);
+        let enter = self.record_primitive(self.local(slot), "__enter__", &[], at)?;
+        let mut statements = vec![Statement::Assign(slot, manager)];
+        let mut protected = Vec::new();
+        let mut clear = vec![slot];
+        if let Some(target) = &item.optional_vars {
+            if !matches!(&**target, ast::Expr::Name(_)) {
+                return Err(error(
+                    self.source,
+                    target.as_ref(),
+                    "with targets must be local names",
+                ));
+            }
+            let entered = self.hidden(enter.ty);
+            statements.push(Statement::Assign(entered, enter));
+            self.assign(target, self.local(entered), Some(&mut protected))?;
+            clear.push(entered);
+        } else {
+            statements.push(Statement::Expr(enter));
+        }
+        let rest = Expr {
+            ty: pack,
+            kind: ExprKind::List(Vec::new()),
+        };
+        let exit = self.record_primitive(self.local(slot), "__exit__", &[rest], at)?;
+        Ok(enter_native(
+            out,
+            statements,
+            protected,
+            Vec::new(),
+            Statement::Expr(exit),
+            clear,
+        ))
+    }
+}
+
+/// Whether a suite mentions this name anywhere, nested scopes included.
+fn reads_name(body: &[ast::Stmt], name: &str) -> bool {
+    use ruff_python_ast::visitor::{Visitor, walk_expr};
+    struct Mentions<'a>(&'a str, bool);
+    impl<'a> Visitor<'a> for Mentions<'_> {
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            if matches!(expr, ast::Expr::Name(n) if n.id.as_str() == self.0) {
+                self.1 = true;
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut mentions = Mentions(name, false);
+    mentions.visit_body(body);
+    mentions.1
 }

@@ -965,6 +965,7 @@ fn lower_graph(
                             module_id,
                             &mut function,
                             classes.declarations,
+                            None,
                         )
                     };
                     let mut signature = match signature(
@@ -9030,6 +9031,13 @@ impl<'a> Checker<'a> {
             && context_methods.is_none()
             && !file
         {
+            if let Type::Class(class) = manager.ty
+                && let Some(pack) = self.closing_record(class)
+            {
+                return Ok(Continue(
+                    self.enter_record_context(out, item, pack, manager)?,
+                ));
+            }
             let failure = error(
                 self.source,
                 &item.context_expr,

@@ -63,6 +63,7 @@ mod deque;
 mod dispatch;
 mod doctest;
 mod documents;
+mod dyn_values;
 mod enums;
 mod errno;
 mod exception_forwarders;

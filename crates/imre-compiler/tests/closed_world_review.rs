@@ -281,3 +281,30 @@ fn a_guard_reading_an_attribute_of_its_own_import_folds() {
     ]);
     native_output(root.path(), "1 /\n");
 }
+
+#[test]
+fn a_literal_flag_set_by_a_folded_guard_selects_its_branch() {
+    // requests/compat.py: the flag the protected suite would set stays False.
+    let root = project(&[
+        (
+            "compat.py",
+            "has_fast = False\ntry:\n    import imre_review_not_installed as fast\n\n    has_fast = True\nexcept ImportError:\n    import json\n\nif has_fast:\n    from imre_review_not_installed import dumps\nelse:\n    from json import dumps\n\nimport os\n\nSEP = os.sep\n",
+        ),
+        ("main.py", "import compat\n\nprint(compat.has_fast, compat.dumps([1]), compat.SEP)\n"),
+    ]);
+    native_output(root.path(), "False [1] /\n");
+}
+
+#[test]
+fn a_flag_a_function_can_rewrite_keeps_its_branch() {
+    let root = project(&[
+        (
+            "compat.py",
+            "has_fast = False\n\n\ndef enable() -> None:\n    global has_fast\n    has_fast = True\n\n\nif has_fast:\n    from imre_review_not_installed import dumps\nelse:\n    from json import dumps\n",
+        ),
+        ("main.py", "import compat\n\nprint(compat.dumps([1]))\n"),
+    ]);
+    // The `if` is not decided, so its imports stay inside a conditional statement.
+    let error = checks(root.path()).unwrap_err();
+    assert!(error.contains("compat.py:10:5"), "{error}");
+}

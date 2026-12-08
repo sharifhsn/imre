@@ -359,6 +359,11 @@ struct StaticNames {
     dotted: HashSet<String>,
     /// `hasattr(module, name)` answers for standard-library modules in this program.
     attributes: HashMap<(String, String), bool>,
+    /// Module names whose current value is a `True`, `False` or `None` literal, as the
+    /// fold walks the module body in execution order.
+    constants: std::cell::RefCell<HashMap<String, bool>>,
+    /// Names a `global` or `del` statement anywhere in the module can rebind or unbind.
+    unstable: HashSet<String>,
 }
 
 impl StaticNames {
@@ -471,6 +476,7 @@ impl StaticNames {
                 .collect(),
             host_target: true,
             dotted: collect.dotted,
+            unstable: unstable_names(body),
             ..Self::default()
         };
         for (local, origins) in collect.imports {
@@ -606,8 +612,73 @@ impl StaticNames {
     }
 
     /// Evaluate a test whose value is fixed for the program.
+    /// Record what a statement the module runs does to the literal constants.
+    fn run(&self, statement: &ast::Stmt) {
+        use ast::visitor::{Visitor, walk_expr};
+        // Assignment expressions bind in the module scope, even in a comprehension.
+        struct Walrus<'n>(Vec<&'n str>);
+        impl<'a> Visitor<'a> for Walrus<'a> {
+            fn visit_stmt(&mut self, _: &'a ast::Stmt) {}
+            fn visit_expr(&mut self, expr: &'a ast::Expr) {
+                if let ast::Expr::Named(named) = expr
+                    && let ast::Expr::Name(name) = &*named.target
+                {
+                    self.0.push(name.id.as_str());
+                }
+                if !matches!(expr, ast::Expr::Lambda(_)) {
+                    walk_expr(self, expr);
+                }
+            }
+        }
+        let mut constants = self.constants.borrow_mut();
+        let simple = match statement {
+            ast::Stmt::Assign(_)
+            | ast::Stmt::AnnAssign(_)
+            | ast::Stmt::AugAssign(_)
+            | ast::Stmt::Expr(_)
+            | ast::Stmt::Import(_)
+            | ast::Stmt::Pass(_)
+            | ast::Stmt::FunctionDef(_)
+            | ast::Stmt::ClassDef(_) => true,
+            ast::Stmt::ImportFrom(import) => {
+                !import.names.iter().any(|alias| alias.name.as_str() == "*")
+            }
+            _ => false,
+        };
+        // A compound statement or a star import can bind names the fold does not track.
+        if !simple {
+            constants.clear();
+            return;
+        }
+        let mut out = Vec::new();
+        bound_names(statement, &mut out);
+        let mut walrus = Walrus(Vec::new());
+        ast::visitor::walk_stmt(&mut walrus, statement);
+        for name in out.into_iter().chain(walrus.0) {
+            constants.remove(name);
+        }
+        if let ast::Stmt::Assign(assign) = statement
+            && let [ast::Expr::Name(name)] = assign.targets.as_slice()
+            && !self.unstable.contains(name.id.as_str())
+        {
+            let value = match &*assign.value {
+                ast::Expr::BooleanLiteral(literal) => Some(literal.value),
+                ast::Expr::NoneLiteral(_) => Some(false),
+                _ => None,
+            };
+            if let Some(value) = value {
+                constants.insert(name.id.to_string(), value);
+            }
+        }
+    }
+
     fn truth(&self, expression: &ast::Expr) -> Option<bool> {
         match expression {
+            ast::Expr::Name(name)
+                if let Some(&value) = self.constants.borrow().get(name.id.as_str()) =>
+            {
+                Some(value)
+            }
             ast::Expr::BoolOp(operation) => {
                 // Operands run left to right until one decides the test. Each operand
                 // the fold evaluates is a constant, so none of them has an effect.
@@ -1166,6 +1237,7 @@ impl Loader<'_> {
                 }
                 _ => {}
             }
+            names.run(statement);
             bound.extend(out.into_iter().map(str::to_owned));
         }
     }
@@ -1180,10 +1252,30 @@ impl Loader<'_> {
         decisions: &Decisions,
         bound: &mut HashSet<String>,
     ) -> Option<Decisions> {
+        // The constants as the `try` starts. Deciding the protected suite walks all of
+        // it; only the statements that run before the failure count.
+        let constants = names.constants.borrow().clone();
+        let decided = self.decide_folded_try(importer, names, guard, decisions, bound, &constants);
+        if decided.is_none() {
+            *names.constants.borrow_mut() = constants;
+        }
+        decided
+    }
+
+    fn decide_folded_try(
+        &mut self,
+        importer: &Importer,
+        names: &StaticNames,
+        guard: &ast::StmtTry,
+        decisions: &Decisions,
+        bound: &mut HashSet<String>,
+        constants: &HashMap<String, bool>,
+    ) -> Option<Decisions> {
         let (handler, catches_attribute) = import_handler(guard, names)?;
         let mut decided = decisions.clone();
         let mut inner = bound.clone();
         self.decide_suite(importer, names, &guard.body, &mut decided, &mut inner);
+        *names.constants.borrow_mut() = constants.clone();
         let mut protected = Vec::new();
         for statement in &guard.body {
             expand(statement, &decided, &mut |statement| protected.push(statement));
@@ -1252,6 +1344,12 @@ impl Loader<'_> {
             }
         }
         let failure = failure.filter(|_| imports)?;
+        // The statements before the failing one run, and the failing import binds
+        // some of its names.
+        let ran = failure.map_or(protected.len(), |(index, _)| index + 1);
+        for statement in &protected[..ran] {
+            names.run(statement);
+        }
         decided.insert(
             guard.range(),
             Decision::Try(failure.map(|(index, _)| index)),
@@ -1791,6 +1889,33 @@ fn guard_tests<'a>(body: &'a [ast::Stmt], tests: &mut Vec<&'a ast::Expr>) {
 
 /// Whether a standard-library stub binds `name` for this program's version and platform.
 /// Typeshed omits some private runtime names, so only a binding found answers for them.
+/// Names a `global` or `del` statement anywhere in the module mentions.
+fn unstable_names(body: &[ast::Stmt]) -> HashSet<String> {
+    use ast::statement_visitor::{StatementVisitor, walk_stmt};
+    struct Unstable(HashSet<String>);
+    impl<'a> StatementVisitor<'a> for Unstable {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            match stmt {
+                ast::Stmt::Global(global) => {
+                    self.0.extend(global.names.iter().map(|name| name.to_string()));
+                }
+                ast::Stmt::Delete(delete) => {
+                    for target in &delete.targets {
+                        if let ast::Expr::Name(name) = target {
+                            self.0.insert(name.id.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            walk_stmt(self, stmt);
+        }
+    }
+    let mut unstable = Unstable(HashSet::new());
+    unstable.visit_body(body);
+    unstable.0
+}
+
 /// Whether a function or class body in this module declares `global name`.
 fn declares_global(body: &[ast::Stmt], name: &str) -> bool {
     use ast::statement_visitor::{StatementVisitor, walk_stmt};

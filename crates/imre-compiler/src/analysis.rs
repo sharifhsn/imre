@@ -538,7 +538,8 @@ impl<'session> OperandTypes<'session> {
             .focus_range(&session.db)?;
         let module = session.files.iter().position(|&file| file == name.file())?;
         let parsed = session.parsed(name.file());
-        let body = parsed.suite();
+        // Imre's statement indices address the folded module body.
+        let body = session.module_suite(module, &parsed);
         let statement = body.partition_point(|stmt| stmt.end() <= name.range().start());
         let declared = match (ty, body.get(statement)?) {
             (Type::NominalInstance(_), Stmt::ClassDef(c)) => &c.name,
@@ -693,8 +694,8 @@ impl<'session> OperandTypes<'session> {
             .program(&session.db)
             .program_file(&session.db, session.files[callee.module]);
         let target = session.parsed_program_file(file);
-        let parameter = target
-            .suite()
+        let parameter = session
+            .module_suite(callee.module, &target)
             .get(callee.statement)
             .and_then(|stmt| stmt.as_function_def_stmt())
             .and_then(|def| def.parameters.iter_non_variadic_params().nth(index))
@@ -3661,9 +3662,12 @@ impl Session {
         )?;
         let file = self.files[function_module];
         let parsed = self.parsed(file);
+        // The graph's index addresses its folded body; this session parses the source.
+        let site = graph.modules[owner.module].parsed.suite().get(owner.statement)?.range();
         let function = parsed
             .suite()
-            .get(owner.statement)?
+            .iter()
+            .find(|statement| statement.range() == site)?
             .as_function_def_stmt()?;
         if !matches!(
             self.annotation_class(function_module, function.returns.as_deref()?),

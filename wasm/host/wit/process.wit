@@ -1,0 +1,79 @@
+// imre:host/process: child processes for Imre programs compiled to WASI 0.2
+// components. imre-host (wasm/host) implements it with real OS processes;
+// on any other host a wac-composed stub satisfies the import and every call
+// fails with `unsupported` (ENOSYS), so programs still instantiate.
+package imre:host@0.1.0;
+
+interface process {
+  use wasi:io/streams@0.2.6.{input-stream, output-stream};
+  use wasi:io/poll@0.2.6.{pollable};
+
+  /// Where a child's standard stream goes.
+  enum stdio {
+    /// Share the host program's stream.
+    inherit,
+    /// A pipe the guest reads or writes through `take-stdin` and friends.
+    pipe,
+    /// /dev/null.
+    null,
+    /// stderr only: the same pipe or stream as stdout (stderr=STDOUT).
+    stdout,
+  }
+
+  record spawn-options {
+    /// argv[0] is the program; the host resolves it on PATH like execvp.
+    argv: list<string>,
+    /// The complete environment, or none to inherit the host's.
+    env: option<list<tuple<string, string>>>,
+    /// Working directory as a host path, or none for the host's.
+    cwd: option<string>,
+    stdin: stdio,
+    stdout: stdio,
+    stderr: stdio,
+  }
+
+  /// errno-like failures; the guest maps them to OSError subclasses.
+  enum error-code {
+    /// ENOSYS: the host provides no processes (the stub).
+    unsupported,
+    /// ENOENT: no such program or working directory.
+    not-found,
+    /// EACCES.
+    permission-denied,
+    /// EINVAL: empty argv, NUL in a string, stderr=stdout without a stdout pipe.
+    invalid,
+    /// ESRCH: the child has already been reaped.
+    no-such-process,
+    /// Any other host error.
+    other,
+  }
+
+  variant exit-status {
+    /// Normal exit with this code.
+    exited(s32),
+    /// Killed by this signal (Popen.returncode is its negation).
+    signaled(s32),
+  }
+
+  resource child {
+    pid: func() -> u32;
+    /// Each pipe end can be taken once; dropping a stream closes it.
+    take-stdin: func() -> option<output-stream>;
+    take-stdout: func() -> option<input-stream>;
+    take-stderr: func() -> option<input-stream>;
+    /// Ready once the child has exited.
+    subscribe: func() -> pollable;
+    /// The exit status if the child has exited, without blocking.
+    try-wait: func() -> result<option<exit-status>, error-code>;
+    /// Block until the child exits.
+    wait: func() -> result<exit-status, error-code>;
+    /// Send a signal (SIGTERM 15, SIGKILL 9); the host may support only these.
+    kill: func(signal: s32) -> result<_, error-code>;
+  }
+
+  spawn: func(options: spawn-options) -> result<child, error-code>;
+}
+
+world host {
+  import process;
+}

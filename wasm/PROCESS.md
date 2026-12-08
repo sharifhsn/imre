@@ -1,0 +1,86 @@
+# Subprocesses on WASI: `imre:host/process`
+
+Item 5 of the WASI port. WASI has no processes, so `subprocess` raises
+`OSError(ENOSYS)` today on every wasm target. This adds a host interface
+that a willing host provides, and a stub for hosts that do not.
+
+Interface: [`host/wit/process.wit`](host/wit/process.wit). It provides
+`spawn(options) -> child`, plus `pid`, `take-stdin`/`take-stdout`/
+`take-stderr` (wasi:io streams), `subscribe` (a wasi:io pollable that is
+ready on exit), `try-wait`, `wait` and `kill`. Errors are errno-like codes
+that the guest maps onto OSError subclasses (`unsupported` becomes ENOSYS).
+
+## Why a component interface
+
+Pipes are `wasi:io` streams, so a child's stdout can be polled with the
+program's sockets in one `wasi:io/poll.poll` call, which is how
+`communicate()` and asyncio subprocesses need to wait. That only exists
+for WASI 0.2 components (wasm32-wasip2). wasm32-wasip1 and
+wasm32-wasip1-threads keep raising ENOSYS.
+
+## Host side (wasm/host)
+
+imre-host runs core modules today, for wasip1 threads. Item 5 adds a
+component path:
+
+- If the input is a component, use `wasmtime::component::Linker` with
+  `wasmtime_wasi::p2::add_to_linker_sync`, plus
+  `bindgen!({ path: "wit", world: "imre:host/host", with: { "wasi:io":
+  wasmtime_wasi::p2::bindings::io } })`. This way `input-stream`,
+  `output-stream` and `pollable` are wasmtime-wasi's own resources.
+- `spawn` uses `tokio::process::Command` inside `wasmtime_wasi::runtime::in_tokio`:
+  - argv, env and cwd map directly; cwd is a host path, deliberately
+    outside the preopen sandbox, because the host chose to grant processes;
+  - `stdio::pipe` becomes `AsyncReadStream::new(child_stdout)` or
+    `AsyncWriteStream::new(budget, child_stdin)`, pushed into the
+    `ResourceTable`;
+  - `stdio::stdout` for stderr is `Stdio::from(stdout_fd)` via a pipe
+    created by the host with `os_pipe` before spawning.
+- `subscribe` puts a `Pollable` resource in the table. Its `ready()` awaits
+  the tokio child's `wait()` and stores the status for later
+  `try-wait`/`wait` calls.
+- `kill` sends `libc::kill(pid, sig)`, and only while the status is
+  unreaped (ESRCH after).
+- Access control: processes are off unless the host is started with
+  `--allow-process`. Without it, `spawn` returns `unsupported`, like the stub.
+
+## Guest side (imre-runtime, wasm32-wasip2)
+
+- `wit-bindgen` generates the import in the runtime, for
+  `cfg(all(target_os = "wasi", target_env = "p2"))` only.
+- `subprocess.run`/`Popen`/`check_output`/`call` in the native runtime
+  (`objects/processes.rs`) get a wasip2 backend over that import:
+  - spawn, then take each pipe;
+  - `communicate()`: write stdin and read stdout/stderr by polling all three
+    pollables with `wasi:io/poll.poll`, then `wait`;
+  - `Popen.wait(timeout)` polls the exit pollable with a
+    `monotonic-clock.subscribe-duration` pollable;
+  - `returncode` is `exited(c)` → c and `signaled(s)` → -s.
+- The interpreter lock is released around `poll` and `wait`, as for sockets.
+
+## Hosts without it: the ENOSYS stub
+
+`wasm/host/stub/` is a tiny component that exports `imre:host/process`,
+with every function returning `error-code::unsupported`. `wasm/hello.sh`
+composes it for p2 builds with
+`wac plug app.wasm --plug imre-process-stub.wasm -o app.portable.wasm`.
+The result runs on plain `wasmtime run`, jco or any WASI 0.2 host, and
+`subprocess` raises `OSError(ENOSYS)` there. Under imre-host the
+unplugged `app.wasm` is used, so the real interface is linked.
+
+## Test
+
+`wasm/examples/subprocess_run.py` runs `subprocess.run(["echo", "hi"],
+capture_output=True)`, then `check_output(["sh", "-c", "cat; exit 3"],
+input=b"data")` (which raises CalledProcessError with returncode 3 and
+output b"data"), then `Popen(["sleep", "5"]).kill()` and `wait()`, which
+gives -9. `wasm/test.sh` compares its output with CPython under imre-host
+`--allow-process`. It also checks that the plugged `.portable.wasm` under
+`wasmtime run` prints the ENOSYS message.
+
+## Order of work
+
+1. WIT (done) and the host component path with `spawn`, pipes, `wait` and
+   `kill`, tested with a hand-written guest.
+2. The stub component and the `wac plug` step in hello.sh.
+3. The runtime's wasip2 subprocess backend and the example in test.sh.

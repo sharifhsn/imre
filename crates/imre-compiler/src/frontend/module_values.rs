@@ -1217,6 +1217,15 @@ impl Initialization {
                         .map(|&target| Statement::start_module(target)),
                 );
             }
+            let graph = checker.graph;
+            if let Some(absent) = graph.absent_import(checker.module, statement) {
+                // The loader ended the module here: its start raises every time.
+                let raise = checker.absent_import_raise(statement, absent)?;
+                if emit {
+                    body.push(raise);
+                }
+                continue;
+            }
             if let Some(site) = module.registered_imports.get(&index) {
                 if module.unread_imports.contains(&statement.range()) {
                     checker.graph.register_import_effects.set(true);

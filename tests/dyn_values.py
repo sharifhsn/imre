@@ -22,6 +22,18 @@ STATIC = ("class_ids.py", "class_unions.py")
 
 # name -> (source, refusal reported under --strict)
 STRICT: dict[str, tuple[str, str]] = {
+    # An import in a function of a module that cannot be found raises where it runs.
+    "local_import_of_a_missing_module": (
+        """def load() -> int:
+    import absent_dependency
+
+    return absent_dependency.VALUE
+
+
+print("loaded")
+""",
+        'cannot resolve first-party module "absent_dependency"',
+    ),
     # An instance of a class with a base was outside the boxed object view.
     "derived_instance_to_object": (
         """class Base:
@@ -334,6 +346,22 @@ print(absent())
     ),
 }
 
+# name -> (source, note that `imre check` prints while it accepts the program)
+NOTED: dict[str, tuple[str, str]] = {
+    "local_import_of_a_missing_module": (
+        """def load() -> int:
+    from absent_package.inner import VALUE
+
+    return VALUE
+
+
+print("loaded")
+""",
+        ":2:5: note: no module named 'absent_package' was found; "
+        "this import raises ModuleNotFoundError if it runs",
+    ),
+}
+
 # name -> (source, refusal that remains without --strict). The boxed view of a word
 # does not consult these hooks, so their classes stay outside it.
 REFUSED: dict[str, tuple[str, str]] = {
@@ -553,6 +581,14 @@ def main() -> None:
             result = run([compiler, "check", str(path), "--strict"], temporary)
             assert result.returncode == 1 and refusal in result.stderr, (name, result)
             require_success(run([compiler, "check", str(path)], temporary))
+            checks += 1
+
+        for name, (source, note) in NOTED.items():
+            path = temporary / "noted" / f"{name}.py"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source, encoding="utf-8")
+            result = run([compiler, "check", str(path)], temporary)
+            assert result.returncode == 0 and note in result.stderr, (name, result)
             checks += 1
 
         for name, (source, refusal) in REFUSED.items():

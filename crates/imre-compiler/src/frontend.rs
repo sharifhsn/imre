@@ -4720,6 +4720,8 @@ struct Checker<'a> {
     /// Fields the enclosing switches select on, each with the local that holds
     /// the field for the arms.
     member_fields: Vec<(TextRange, usize)>,
+    /// Control left the current block at an import of a module that cannot be found.
+    absent_import: bool,
     /// Narrowing keys of the module cells this body has tested or written.
     cell_keys: HashMap<usize, usize>,
     regex_guards: Vec<(usize, regex::CaptureLayout)>,
@@ -4881,6 +4883,7 @@ impl<'a> Checker<'a> {
             narrowed: assignments::Narrowed::new(),
             word_annotations: HashMap::new(),
             member_fields: Vec::new(),
+            absent_import: false,
             cell_keys: HashMap::new(),
             regex_guards: Vec::new(),
             present_subscripts: Vec::new(),
@@ -8408,6 +8411,8 @@ impl<'a> Checker<'a> {
         self.block_depth += 1;
         let mut falls_through = true;
         let reachable = self.reachable;
+        // A sibling suite of the same statement may have ended at such an import.
+        let absent_sibling = std::mem::take(&mut self.absent_import);
         let enclosing_sum = self.zip_sum_rhs;
         let mut previous_sum = false;
         let mut length_guard = None;
@@ -8554,10 +8559,18 @@ impl<'a> Checker<'a> {
                 discarded.clear();
             }
             falls_through &= continues;
+            if continues {
+                self.absent_import = false;
+            } else if self.absent_import {
+                // Control leaves at an import that binds nothing: what follows in this
+                // block never runs, and may read the names the import would have bound.
+                break;
+            }
         }
         self.reachable = reachable;
         self.zip_sum_rhs = enclosing_sum;
         self.block_depth -= 1;
+        self.absent_import |= absent_sibling;
         Ok(falls_through)
     }
 
@@ -8822,6 +8835,14 @@ impl<'a> Checker<'a> {
         if !python_import {
             if !self.globals.registered_initializers {
                 body.extend(starts.iter().map(|&module| Statement::start_module(module)));
+            }
+            let graph = self.graph;
+            if let Some(absent) = graph.absent_import(self.module, statement) {
+                let raise = self.absent_import_raise(statement, absent)?;
+                body.push(raise);
+                // No statement that follows can read a name this import binds.
+                self.absent_import = true;
+                return Ok(false);
             }
             if self.graph.local_static_import(self.module, statement) {
                 return Ok(true);

@@ -250,6 +250,7 @@ pub fn check(source: &str) -> Result<(), String> {
         &CompileOptions::default(),
         None,
         Default::default(),
+        None,
     )
 }
 
@@ -419,6 +420,24 @@ fn check_file_with(
         options,
         cache,
         filesystem,
+        None,
+    )
+}
+
+/// Checks a first-party entry and collects what the check notes without refusing:
+/// each import that cannot be resolved and raises only if it runs.
+pub fn check_file_with_notes(
+    path: &Path,
+    module_root: Option<&Path>,
+    options: &CompileOptions,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
+    check_with(
+        ProgramEntry::File(path, module_root),
+        options,
+        None,
+        Default::default(),
+        Some(notes),
     )
 }
 
@@ -427,6 +446,7 @@ fn check_with(
     options: &CompileOptions,
     cache: Option<&mut IncrementalCompiler>,
     filesystem: watch::FileSystem<'_>,
+    mut notes: Option<&mut Vec<String>>,
 ) -> Result<(), String> {
     object_fallback(
         None,
@@ -435,6 +455,9 @@ fn check_with(
         filesystem,
         cache,
         |graph, cache, call_error| {
+            if let Some(notes) = notes.as_deref_mut() {
+                *notes = graph.absent_import_notes();
+            }
             graph.session.explicit_check = true;
             checked_lower_with(graph, cache, call_error)
         },

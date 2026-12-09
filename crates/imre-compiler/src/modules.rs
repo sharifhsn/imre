@@ -40,6 +40,7 @@ pub(crate) use folding::ModuleSyntax;
 #[cfg(test)]
 mod module_entry_tests;
 mod local_imports;
+pub(crate) use local_imports::AbsentImport;
 mod namedtuple_fields;
 mod ordered_imports;
 mod os;
@@ -2909,6 +2910,10 @@ pub(crate) struct SourceModule {
     local_static_imports: Vec<local_imports::LocalStaticImport>,
     /// Why a function-local import could not be bound, by the end of its statement.
     local_import_errors: HashMap<TextSize, String>,
+    /// Imports that raise ModuleNotFoundError where they run, by the end of their statement.
+    absent_imports: HashMap<TextSize, local_imports::AbsentImport>,
+    /// Set when the module's own start always raises: the import it ends at.
+    absent: Option<local_imports::AbsentImport>,
     pub(crate) aliases: Vec<TypeAlias>,
     /// Decorated declarations register their original function at module initialization.
     pub(crate) overloads: HashSet<usize>,
@@ -5302,7 +5307,19 @@ impl ModuleText<'_> {
     }
 }
 
+/// How the loader reports a module that no search root provides.
+const UNRESOLVED_MODULE: &str = "cannot resolve first-party module ";
+
+/// The module a loader error reports as unresolved. An error raised while another
+/// module was being scanned carries that module's location first and is not one.
+fn unresolved_module(error: &str) -> Option<&str> {
+    let name = error.strip_prefix(UNRESOLVED_MODULE)?.strip_prefix('"')?;
+    name.split_once('"').map(|(name, _)| name)
+}
+
 struct Loader<'a> {
+    /// Modules from this id on are first loaded by a function-local import.
+    lazy_from: Option<ModuleId>,
     local_declarations: BTreeSet<String>,
     options: Option<&'a crate::CompileOptions>,
     module_operand: Option<String>,
@@ -5413,6 +5430,7 @@ impl<'a> Loader<'a> {
             inputs,
             zip_sources,
             zip_files: zip_inputs.files,
+            lazy_from: None,
             checked_builtin_imports: Vec::new(),
             needs_object_imports: false,
             runtime_initializer: None,
@@ -5527,6 +5545,8 @@ impl<'a> Loader<'a> {
             imported_children: HashMap::new(),
             local_static_imports: Vec::new(),
             local_import_errors: HashMap::new(),
+            absent_imports: HashMap::new(),
+            absent: None,
             aliases: Vec::new(),
             overloads: HashSet::new(),
             value_structs: HashSet::new(),
@@ -5797,6 +5817,7 @@ impl<'a> Loader<'a> {
         });
         let mut executable = false;
         let mut segment = selected.start;
+        let mut end = selected.end;
         let mut definition_prefix = false;
         let mut field_separators = Vec::new();
         let mut runtime_classes = Vec::new();
@@ -6074,6 +6095,14 @@ impl<'a> Loader<'a> {
                     let pending = self.pending_reexports.len();
                     let imported = self.import(id, index, statement);
                     self.pending_reexports.truncate(pending);
+                    if let Some(absent) =
+                        self.absent_module_import(id, statement, imported.as_ref().err())
+                    {
+                        // The module's start raises here, every time it runs.
+                        self.cut(id, statement, absent);
+                        end = index + 1;
+                        break;
+                    }
                     imported.map_err(|error| self.modules[id].error(statement, &error))?;
                     if errno_import(statement).is_some() {
                         // The target decides which forward symbols exist. A failed from-import
@@ -6314,7 +6343,7 @@ impl<'a> Loader<'a> {
             self.session.set_folded(id, folded);
         }
         self.loading.remove(&id);
-        self.initialization.push((id, segment..selected.end));
+        self.initialization.push((id, segment..end));
         Ok(())
     }
 
@@ -7605,7 +7634,7 @@ impl<'a> Loader<'a> {
             ""
         };
         Err(format!(
-            "cannot resolve first-party module {name:?} under {}{hint}",
+            "{UNRESOLVED_MODULE}{name:?} under {}{hint}",
             self.root.display()
         ))
     }

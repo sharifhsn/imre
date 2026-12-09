@@ -39,6 +39,15 @@ pub(crate) struct GuardedModules {
     sites: HashMap<(ModuleId, TextSize), Vec<ModuleId>>,
 }
 
+/// An import that raises `ModuleNotFoundError` where it runs: `name` cannot be found,
+/// by this statement or by a module this statement starts.
+#[derive(Clone)]
+pub(crate) struct AbsentImport {
+    pub(crate) name: String,
+    /// What `imre check` says about the statement.
+    pub(crate) note: String,
+}
+
 /// A statement the general rule does not cover keeps the ordinary diagnostic.
 const UNSUPPORTED: &str = "unsupported function-local import";
 
@@ -48,6 +57,8 @@ enum Refusal {
     Statement(String),
     /// A module failed to load.
     Load(String),
+    /// The statement starts these modules, in order, and then raises.
+    Absent(Vec<ModuleId>, String),
 }
 
 /// The import statements of one function, with the body their names are local to.
@@ -112,6 +123,7 @@ impl Loader<'_> {
             first_local: self.modules.len(),
             ..GuardedModules::default()
         };
+        self.lazy_from = Some(guards.first_local);
         let mut next = 0;
         while let Some(&id) = self.scanned.get(next) {
             next += 1;
@@ -151,6 +163,15 @@ impl Loader<'_> {
                         if !started.is_empty() {
                             guards.sites.insert((id, statement.end()), started);
                         }
+                    }
+                    Err(Refusal::Absent(mut started, name)) => {
+                        let mut seen = HashSet::new();
+                        started.retain(|module| seen.insert(*module));
+                        guards.guarded.extend(started.iter().copied());
+                        if !started.is_empty() {
+                            guards.sites.insert((id, statement.end()), started);
+                        }
+                        self.record_absent(id, statement, name);
                     }
                     // A module that failed part of the way through loading cannot be compiled.
                     Err(Refusal::Load(error))
@@ -218,8 +239,9 @@ impl Loader<'_> {
                     if !source_importer {
                         return Err(unsupported());
                     }
-                    self.load_source(name, ImportUse::Definitions)
-                        .map_err(Refusal::Load)?;
+                    let loaded = self.load_source(name, ImportUse::Definitions);
+                    self.absent_start(name, loaded.as_ref().err(), &mut started)?;
+                    loaded.map_err(Refusal::Load)?;
                     let (local, binding) = match &alias.asname {
                         Some(local) => (
                             local.as_str(),
@@ -277,9 +299,9 @@ impl Loader<'_> {
                 if !source_importer {
                     return Err(unsupported());
                 }
-                let target = self
-                    .load_source(&name, ImportUse::Named)
-                    .map_err(Refusal::Load)?;
+                let loaded = self.load_source(&name, ImportUse::Named);
+                self.absent_start(&name, loaded.as_ref().err(), &mut started)?;
+                let target = loaded.map_err(Refusal::Load)?;
                 started.extend(import_chain(&name).filter_map(|part| self.by_name.get(part)));
                 for alias in &import.names {
                     let member = alias.name.as_str();
@@ -298,6 +320,9 @@ impl Loader<'_> {
                         Binding::Module(child) => {
                             self.activate_definitions(child).map_err(Refusal::Load)?;
                             started.push(child);
+                            if let Some(absent) = &self.modules[child].absent {
+                                return Err(Refusal::Absent(started, absent.name.clone()));
+                            }
                         }
                         // The statement copies the value it finds; a rebound value would
                         // need that copy kept in the function.
@@ -331,6 +356,121 @@ impl Loader<'_> {
             _ => return Err(unsupported()),
         }
         Ok((names, started))
+    }
+
+    /// Whether importing `name` raises `ModuleNotFoundError` where it runs: a module on
+    /// the way to it is not found (`error` is what loading it reported), or one that is
+    /// found never finishes starting. The modules that do start are added to `started`.
+    fn absent_start(
+        &self,
+        name: &str,
+        error: Option<&String>,
+        started: &mut Vec<ModuleId>,
+    ) -> Result<(), Refusal> {
+        // `--strict` keeps an unresolved import an error wherever it is written.
+        if self.options.is_some_and(|options| options.strict) {
+            return Ok(());
+        }
+        let mut chain = Vec::new();
+        for part in import_chain(name) {
+            let Some(&module) = self.by_name.get(part) else {
+                let missing = error.and_then(|error| unresolved_module(error));
+                if missing != Some(part) {
+                    return Ok(());
+                }
+                started.extend(chain);
+                return Err(Refusal::Absent(std::mem::take(started), part.to_owned()));
+            };
+            chain.push(module);
+            if let Some(absent) = &self.modules[module].absent {
+                started.extend(chain);
+                return Err(Refusal::Absent(std::mem::take(started), absent.name.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Record that `statement` of `id` raises because `name` cannot be found.
+    fn record_absent(&mut self, id: ModuleId, statement: &ast::Stmt, name: String) -> AbsentImport {
+        // The compiled statement raises what ty reports as unresolved.
+        match statement {
+            ast::Stmt::Import(import) => {
+                for alias in &import.names {
+                    self.checked_builtin_imports.push((id, alias.range()));
+                    self.checked_builtin_imports.push((id, alias.name.range()));
+                }
+            }
+            ast::Stmt::ImportFrom(import) => {
+                self.checked_builtin_imports.push((id, import.range()));
+                if let Some(module) = &import.module {
+                    self.checked_builtin_imports.push((id, module.range()));
+                }
+                for alias in &import.names {
+                    self.checked_builtin_imports.push((id, alias.range()));
+                    self.checked_builtin_imports.push((id, alias.name.range()));
+                }
+            }
+            _ => {}
+        }
+        let module = &mut self.modules[id];
+        let prefix = &module.source[..usize::from(statement.start())];
+        let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
+        let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+        let absent = AbsentImport {
+            note: format!(
+                "{}:{line}:{column}: note: no module named '{name}' was found; this import raises ModuleNotFoundError if it runs",
+                module.path.display()
+            ),
+            name,
+        };
+        module.absent_imports.insert(statement.end(), absent.clone());
+        absent
+    }
+
+    /// Whether a module-level import of a module that starts at a function-local
+    /// import raises where it runs. `error` is what binding the statement reported.
+    pub(super) fn absent_module_import(
+        &self,
+        id: ModuleId,
+        statement: &ast::Stmt,
+        error: Option<&String>,
+    ) -> Option<String> {
+        // A handler of an enclosing `try` could catch the error and continue the module.
+        if self.lazy_from.is_none_or(|first| id < first)
+            || self.modules[id].parsed.protected(statement.range())
+        {
+            return None;
+        }
+        let mut started = Vec::new();
+        let absent = match statement {
+            ast::Stmt::Import(import) => import
+                .names
+                .iter()
+                .try_for_each(|alias| self.absent_start(alias.name.as_str(), error, &mut started)),
+            ast::Stmt::ImportFrom(import) => {
+                let name = self.import_name(id, import).ok()?;
+                self.absent_start(&name, error, &mut started).and_then(|()| {
+                    import.names.iter().try_for_each(|alias| {
+                        self.absent_start(&format!("{name}.{}", alias.name), None, &mut started)
+                    })
+                })
+            }
+            _ => Ok(()),
+        };
+        match absent {
+            Err(Refusal::Absent(_, name)) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// End module `id` at `statement`, which raises where it runs.
+    pub(super) fn cut(&mut self, id: ModuleId, statement: &ast::Stmt, absent: String) {
+        let absent = self.record_absent(id, statement, absent);
+        let module = &mut self.modules[id];
+        module.absent = Some(absent);
+        module.parsed.cut(statement.range());
+        let folded = module.parsed.folded_module();
+        self.session.set_folded(id, folded);
     }
 
     /// A sealed module, resolved as a start-up import would resolve it.
@@ -546,6 +686,24 @@ impl SourceGraph {
             .local_import_errors
             .get(&statement.end())
             .map(String::as_str)
+    }
+
+    /// The import raises `ModuleNotFoundError` where it runs.
+    pub(crate) fn absent_import(&self, module: ModuleId, statement: &ast::Stmt) -> Option<&AbsentImport> {
+        matches!(statement, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_))
+            .then(|| self.modules[module].absent_imports.get(&statement.end()))
+            .flatten()
+    }
+
+    /// What `imre check` notes about each import that raises where it runs.
+    pub(crate) fn absent_import_notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        for module in &self.modules {
+            let mut sites: Vec<_> = module.absent_imports.iter().collect();
+            sites.sort_unstable_by_key(|(at, _)| **at);
+            notes.extend(sites.into_iter().map(|(_, absent)| absent.note.clone()));
+        }
+        notes
     }
 
     /// The guarded modules this import statement starts if they have not started, in order.

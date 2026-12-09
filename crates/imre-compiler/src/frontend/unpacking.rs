@@ -1025,6 +1025,9 @@ impl Checker<'_> {
                     break 'place self.store_class_data(class, attribute, value)?;
                 }
                 let receiver = Self::weak_target(self.expr(&attribute.value)?);
+                if let Type::Native(class) = receiver.ty {
+                    break 'place self.native_store(class, receiver, attribute, value)?;
+                }
                 if self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::PythonObject {
                     break 'place registered::attribute_statement(
                         ir::AttributeAction::Store,
@@ -1219,6 +1222,19 @@ impl Checker<'_> {
                         body: vec![Statement::Assign(held, value), Statement::Expr(store)],
                         clear: vec![held],
                     };
+                }
+                if let Some(word) = self.dyn_word(&receiver)
+                    && !self.dyn_field_classes(attribute.attr.as_str()).is_empty()
+                    && self.dynamic_fallback(attribute, super::selectors::FIXED_CLASS_FIELD)
+                {
+                    // The class of the receiver selects the field when the program runs.
+                    break 'place self.dyn_store(
+                        word,
+                        attribute.attr.as_str(),
+                        value,
+                        true,
+                        target,
+                    )?;
                 }
                 self.store_record_field(attribute, target, receiver, value)?
             } else {

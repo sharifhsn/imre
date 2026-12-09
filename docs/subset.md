@@ -1247,6 +1247,43 @@ Fixed classes reserve field names beginning with `__`. A fixed class can extend 
 
 Plain fixed classes may initialize unannotated scalar, list, set or dictionary attributes in their bodies. A class executes these assignments in order, once, at its definition. An initializer can call a typed helper and refer to an earlier assignment in the same class; an unqualified name does not search base classes. Instances inherit the same value, so mutating a shared container affects every unshadowed reader. Assigning to an instance creates an override; deleting it reveals the current class value. Assigning through a subclass name creates a subclass binding. Assignments retain the inferred data type. Literal strings and fixed tuples of strings keep their existing read-only class binding rules. These rules cover ordinary data attributes; arbitrary descriptors, class-body control flow, and deletion of class bindings are unsupported.
 
+### User-defined special methods
+
+A fixed-layout class can define the rich comparisons, `__hash__`, the
+binary arithmetic and bitwise operators with their reflected and in-place
+forms, `__neg__`, `__pos__`, `__invert__`, `__abs__`, `__round__`,
+`__int__`, `__float__`, `__bytes__`, `__format__`, `__len__`,
+`__contains__`, `__delitem__` and `__reversed__`. Every use is resolved
+when the program is compiled: the receiver's exact class selects the
+method, and a base-typed operand is dispatched over its concrete classes.
+The compiler follows CPython's order. A proper subclass on the right is
+asked first, the reflected method follows a declined call, `!=` negates
+`__eq__` when `__ne__` is absent, an in-place operator falls back to the
+binary one, and `functools.total_ordering` derives the missing orderings.
+`==` and `!=` end in identity; other operators raise CPython's `TypeError`.
+
+A comparison, arithmetic or `__contains__` method is compiled once per
+operand type. `isinstance(other, T)`, `type(other) is type(self)` and
+`other is None` tests on the operand are decided from that type, so one
+method can accept several operand types and `return NotImplemented` for the
+rest. The operand's annotation is not a contract. `NotImplemented` can only
+be returned directly from such a method; a method that mentions it returns
+on every path, and a comparison returns `bool`. Calling the method by name
+yields `None` where CPython yields `NotImplemented`.
+
+`sorted`, `list.sort`, `min` and `max` use `__lt__` or `__gt__`; `in` on a
+list of records uses identity and then `__eq__`; `bool` falls back from
+`__bool__` to `__len__`; `hash`, `len`, `int`, `float`, `bytes`, `abs`,
+`round`, `reversed`, `format` and f-string format specifications call the
+method. `hash` of a fixed tuple of integers, booleans, strings and bytes is
+stable for equal tuples but is not CPython's value. An operator with no
+applicable method for the operand types is a compile-time diagnostic, not a
+runtime `TypeError`. Records with a user-defined `__eq__` or `__hash__` are
+not dictionary keys or set members, `list.index` and container equality do
+not call `__eq__`, an in-place operator needs a plain name as its target,
+and `__next__`, slice keys, `__missing__`, attribute hooks, descriptors and
+`__new__` are refused with a diagnostic that names the method.
+
 ### Immutable value structs
 
 Use the first-party decorator for a small immutable value whose identity is never observed:

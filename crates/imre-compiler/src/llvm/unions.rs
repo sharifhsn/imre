@@ -318,6 +318,9 @@ impl Emitter<'_, '_> {
         {
             return "true".to_owned();
         }
+        if value.ty == Type::Dyn {
+            return self.dyn_instance_test(value, classes);
+        }
         if value.ty == Type::ObjectValue {
             // The view retains its heterogeneous payload. None is not a class
             // accepted by this subset, and bool is also an instance of int.

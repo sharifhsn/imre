@@ -24,6 +24,8 @@ pub(crate) const STAT_SEQUENCE_FIELDS: [&str; 10] = [
 enum Shape {
     StringLiterals(Vec<String>),
     Cursor(Type),
+    /// A suspended source generator. Each pull resumes user code, unlike a runtime cursor.
+    Generator(Type),
     List(Type),
     Dict(Type, Type),
     OrderedDict(Type, Type),
@@ -116,6 +118,17 @@ pub(crate) const SPLIT_RESULT: TupleOrigin =
 pub(crate) const SPLIT_RESULT_BYTES: TupleOrigin =
     TupleOrigin::LibraryNamedTuple("SplitResultBytes", URL_FIELDS);
 
+const URL_PARSE_FIELDS: &[&str] = &["scheme", "netloc", "path", "params", "query", "fragment"];
+pub(crate) const PARSE_RESULT: TupleOrigin =
+    TupleOrigin::LibraryNamedTuple("ParseResult", URL_PARSE_FIELDS);
+pub(crate) const PARSE_RESULT_BYTES: TupleOrigin =
+    TupleOrigin::LibraryNamedTuple("ParseResultBytes", URL_PARSE_FIELDS);
+const URL_DEFRAG_FIELDS: &[&str] = &["url", "fragment"];
+pub(crate) const DEFRAG_RESULT: TupleOrigin =
+    TupleOrigin::LibraryNamedTuple("DefragResult", URL_DEFRAG_FIELDS);
+pub(crate) const DEFRAG_RESULT_BYTES: TupleOrigin =
+    TupleOrigin::LibraryNamedTuple("DefragResultBytes", URL_DEFRAG_FIELDS);
+
 pub(crate) const CACHE_INFO: TupleOrigin =
     TupleOrigin::LibraryNamedTuple("CacheInfo", &["hits", "misses", "maxsize", "currsize"]);
 
@@ -152,6 +165,8 @@ struct Storage {
     module_list_appends: HashMap<DefinitionId, ModuleListAppends>,
     document_list_sites: HashSet<(usize, u32, Option<usize>)>,
     function_sites: HashMap<usize, Rc<FunctionSite>>,
+    /// Lifted local generator functions and the element each one yields.
+    local_producers: HashMap<usize, Type>,
     coroutine_targets: HashMap<usize, CoroutineTarget>,
     plain_callbacks: HashSet<Type>,
     directly_reflected: HashSet<usize>,
@@ -281,7 +296,10 @@ impl Types {
             Type::SimpleNamespace(id) => {
                 matches!(storage.shapes.get(id), Some(Shape::Dict(Type::Str, _)))
             }
-            Type::Cursor(id) => matches!(storage.shapes.get(id), Some(Shape::Cursor(_))),
+            Type::Cursor(id) => matches!(
+                storage.shapes.get(id),
+                Some(Shape::Cursor(_) | Shape::Generator(_))
+            ),
             Type::List(id) => matches!(storage.shapes.get(id), Some(Shape::List(_))),
             Type::CacheState(id) => matches!(storage.shapes.get(id), Some(Shape::Dict(..))),
             Type::Dict(id) => matches!(
@@ -377,6 +395,7 @@ impl Types {
             | Type::TupleBuffer
             | Type::Exception
             | Type::ObjectValue
+            | Type::Dyn
             | Type::ReadOnlyObjectMapping
             | Type::ImportException
             | Type::TimeoutExpired
@@ -418,6 +437,7 @@ impl Types {
             | Type::CodecInfo
             | Type::Poll
             | Type::Socket
+            | Type::Native(_)
             | Type::CodecWriterClass
             | Type::CodecWriter
             | Type::TextOutput
@@ -456,6 +476,7 @@ impl Types {
                 Shape::DisplayTuple(parts) => parts.iter().map(|&(ty, _)| ty).collect(),
                 Shape::VarTuple(ty)
                 | Shape::Cursor(ty)
+                | Shape::Generator(ty)
                 | Shape::List(ty)
                 | Shape::Deque(ty)
                 | Shape::Set(ty)
@@ -559,6 +580,14 @@ impl Types {
     pub(crate) fn function_site(&self, id: usize) -> Option<Rc<FunctionSite>> {
         self.0.borrow().function_sites.get(&id).cloned()
     }
+    pub(crate) fn set_local_producer(&self, id: usize, element: Type) {
+        self.0.borrow_mut().local_producers.insert(id, element);
+    }
+
+    pub(crate) fn local_producer(&self, id: usize) -> Option<Type> {
+        self.0.borrow().local_producers.get(&id).copied()
+    }
+
     pub(crate) fn set_coroutine_target(&self, id: usize, target: CoroutineTarget) {
         self.0.borrow_mut().coroutine_targets.insert(id, target);
     }
@@ -865,6 +894,10 @@ impl Types {
 
     /// Joins values only when one existing concrete or nullable layout can hold both.
     pub(crate) fn join(&self, left: Type, right: Type) -> Option<Type> {
+        if left == Type::Dyn || right == Type::Dyn {
+            // The universal word holds either operand, including None.
+            return Some(Type::Dyn);
+        }
         if let (Some(left), Some(right)) = (self.directory_value(left), self.directory_value(right))
         {
             return self
@@ -1212,6 +1245,7 @@ impl Types {
             | Type::CodecInfo
             | Type::Poll
             | Type::Socket
+            | Type::Native(_)
             | Type::CodecWriterClass
             | Type::CodecWriter
             | Type::TextOutput
@@ -1327,12 +1361,27 @@ impl Types {
         Type::Cursor(self.intern(Shape::Cursor(element)))
     }
 
+    /// Runtime cursors only: a generator is pulled through its own resumable frame.
     pub(crate) fn cursor_element(&self, ty: Type) -> Option<Type> {
         let Type::Cursor(id) = ty else { return None };
-        let Shape::Cursor(element) = self.0.borrow().shapes[id] else {
-            unreachable!()
-        };
-        Some(element)
+        match self.0.borrow().shapes[id] {
+            Shape::Cursor(element) => Some(element),
+            Shape::Generator(_) => None,
+            _ => unreachable!(),
+        }
+    }
+
+    /// The first-class iterator returned by calling a source generator function.
+    pub(crate) fn generator(&self, element: Type) -> Type {
+        Type::Cursor(self.intern(Shape::Generator(element)))
+    }
+
+    pub(crate) fn generator_element(&self, ty: Type) -> Option<Type> {
+        let Type::Cursor(id) = ty else { return None };
+        match self.0.borrow().shapes[id] {
+            Shape::Generator(element) => Some(element),
+            _ => None,
+        }
     }
 
     pub(crate) fn list(&self, element: Type) -> Type {
@@ -1529,6 +1578,26 @@ impl Types {
             (SPLIT_RESULT, Type::Str)
         };
         self.namedtuple_layout(origin, vec![field; URL_FIELDS.len()])
+    }
+
+    /// The six-field result of urllib.parse.urlparse.
+    pub(crate) fn url_parse_result(&self, bytes: bool) -> Type {
+        let (origin, field) = if bytes {
+            (PARSE_RESULT_BYTES, Type::Bytes)
+        } else {
+            (PARSE_RESULT, Type::Str)
+        };
+        self.namedtuple_layout(origin, vec![field; URL_PARSE_FIELDS.len()])
+    }
+
+    /// The (url, fragment) result of urllib.parse.urldefrag.
+    pub(crate) fn url_defrag_result(&self, bytes: bool) -> Type {
+        let (origin, field) = if bytes {
+            (DEFRAG_RESULT_BYTES, Type::Bytes)
+        } else {
+            (DEFRAG_RESULT, Type::Str)
+        };
+        self.namedtuple_layout(origin, vec![field; URL_DEFRAG_FIELDS.len()])
     }
 
     pub(crate) fn is_url_split_result(&self, ty: Type) -> bool {
@@ -2087,7 +2156,8 @@ impl Types {
     }
 
     pub(crate) fn optional(&self, element: Type) -> Type {
-        if matches!(element, Type::None | Type::Optional(_)) {
+        if matches!(element, Type::None | Type::Optional(_) | Type::Dyn) {
+            // None is already a value of the universal word.
             element
         } else {
             Type::Optional(self.intern(Shape::Optional(element)))
@@ -2231,6 +2301,7 @@ impl Types {
                 | Type::CsvReader
                 | Type::ZipFile
                 | Type::Socket
+                | Type::Native(_)
                 | Type::Popen(..)
                 | Type::ActivePopen
                 | Type::AsyncProcess(_)
@@ -2291,6 +2362,7 @@ impl Types {
             .or_else(|| self.set_element(ty))
             .or_else(|| self.deque_element(ty))
             .or_else(|| self.cursor_element(ty))
+            .or_else(|| self.generator_element(ty))
             .or_else(|| self.context_value(ty))
             .or_else(|| self.var_tuple_element(ty))
         {
@@ -2444,7 +2516,7 @@ impl TypeDescription<'_> {
                     }
                 }
             }
-            Shape::Cursor(element) => {
+            Shape::Cursor(element) | Shape::Generator(element) => {
                 self.write_str("Iterator[")?;
                 self.write_type(*element)?;
             }

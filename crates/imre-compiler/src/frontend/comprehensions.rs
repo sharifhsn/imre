@@ -41,6 +41,9 @@ pub(super) struct Helpers {
     /// Lifted functions normally leave scope after checking their enclosing body.
     pub(super) local_annotations:
         RefCell<HashMap<usize, (ModuleId, std::rc::Rc<ast::StmtFunctionDef>)>>,
+    /// Binary special methods checked for (class, method, operand type). An entry
+    /// without a result is still being checked.
+    pub(super) special: RefCell<HashMap<(usize, usize, Type), Option<special_methods::Instance>>>,
 }
 
 impl Helpers {
@@ -50,6 +53,7 @@ impl Helpers {
             reserved: Cell::new(0),
             functions: RefCell::new(Vec::new()),
             local_annotations: RefCell::default(),
+            special: RefCell::default(),
         }
     }
 

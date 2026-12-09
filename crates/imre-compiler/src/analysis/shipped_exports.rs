@@ -29,7 +29,7 @@ impl Session {
     pub(crate) fn class_declaration(&self, id: crate::modules::DefinitionId) -> FileRange {
         let file = self.files[id.module];
         let parsed = self.parsed(file);
-        let class = parsed.suite()[id.statement]
+        let class = self.module_suite(id.module, &parsed)[id.statement]
             .as_class_def_stmt()
             .expect("registered class declaration");
         FileRange::new(file, class.name.range())

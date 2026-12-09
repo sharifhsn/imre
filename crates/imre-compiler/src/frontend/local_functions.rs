@@ -477,6 +477,43 @@ impl Checker<'_> {
         } else {
             implementation.decorator_list.as_slice()
         };
+        // A local generator suspends on its own frame; its captures are taken at the call.
+        let produced = if definition.decorator_list.is_empty() {
+            native_generators::item_type(
+                implementation,
+                self.graph,
+                self.module,
+                self.classes,
+                self.types,
+                None,
+                false,
+            )?
+        } else {
+            None
+        };
+        let producer;
+        let implementation = if produced.is_some() {
+            if site.value_read {
+                return Err(error(
+                    self.source,
+                    definition,
+                    "a local generator function can only be called directly",
+                ));
+            }
+            producer = {
+                let mut def = implementation.clone();
+                native_generators::expand_delegations(&mut def);
+                let range = def.returns.as_ref().unwrap().range();
+                def.returns = Some(Box::new(ast::Expr::NoneLiteral(ast::ExprNoneLiteral {
+                    range,
+                    node_index: ast::AtomicNodeIndex::NONE,
+                })));
+                def
+            };
+            &producer
+        } else {
+            implementation
+        };
         let mut signature = signature(
             implementation,
             decorators,
@@ -493,6 +530,7 @@ impl Checker<'_> {
             implementation,
             signature,
             site.value_read && !overload && definition.decorator_list.is_empty(),
+            produced,
         )?;
         let value = if let Some(config) = wraps {
             let (scope, wrapped) = self.wraps_config(config)?;
@@ -615,7 +653,7 @@ impl Checker<'_> {
             returns: Type::None,
             params,
         };
-        let function = self.lift_local(&definition, signature, false)?;
+        let function = self.lift_local(&definition, signature, false, None)?;
         let value = function.callback(self, node)?;
         self.local_functions
             .get_mut(&name)
@@ -696,7 +734,7 @@ impl Checker<'_> {
                     sign_only: false,
                 }],
             };
-            let function = self.lift_local(definition, signature, false)?;
+            let function = self.lift_local(definition, signature, false, None)?;
             self.local_functions
                 .get_mut(name)
                 .unwrap()
@@ -712,8 +750,12 @@ impl Checker<'_> {
         definition: &ast::StmtFunctionDef,
         mut signature: Signature,
         materialize: bool,
+        produced: Option<Type>,
     ) -> Result<Function, String> {
         signature.id = self.helpers.reserve();
+        if let Some(element) = produced {
+            self.types.set_local_producer(signature.id, element);
+        }
         self.types.bind_function_site(
             self.module,
             definition.name.range().start().to_u32(),
@@ -736,6 +778,7 @@ impl Checker<'_> {
         helper.inferred_returns =
             (definition.returns.is_none() && !annotations::inert_body(definition)).then(Vec::new);
         helper.asynchronous = signature.asynchronous;
+        helper.generator_item = produced;
         let mut params = Vec::new();
         for (index, (parameter, layout)) in closed_calls::parameters(&definition.parameters)
             .zip(&signature.params)
@@ -838,7 +881,7 @@ impl Checker<'_> {
         // A cold coroutine can start after its caller has returned. Capturing a
         // stable binding preserves cell reads without allocating a heap cell.
         // References to mutable objects still observe changes to their contents.
-        if signature.asynchronous
+        if (signature.asynchronous || produced.is_some())
             && let Some(name) = self.local_functions[definition.name.as_str()]
                 .later_writes
                 .iter()
@@ -851,7 +894,11 @@ impl Checker<'_> {
             return Err(error(
                 self.source,
                 definition,
-                &format!("asynchronous capture '{name}' may be rebound before the coroutine runs"),
+                &format!(
+                    "{} capture '{name}' may be rebound before the {} runs",
+                    if produced.is_some() { "generator" } else { "asynchronous" },
+                    if produced.is_some() { "generator" } else { "coroutine" },
+                ),
             ));
         }
         let capture = match captures.as_slice() {

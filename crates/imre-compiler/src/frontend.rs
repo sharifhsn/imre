@@ -63,6 +63,7 @@ mod deque;
 mod dispatch;
 mod doctest;
 mod documents;
+mod dyn_values;
 mod enums;
 mod errno;
 mod exception_forwarders;
@@ -149,12 +150,15 @@ pub(crate) use registered::{LocalBinding, RegisteredClass, RegisteredOperand, Re
 #[cfg(test)]
 pub(crate) use registered::{StatementSites, booleans::OwnedExpression};
 pub(crate) use required_sites::RequiredSite;
+mod selectors;
 mod sequences;
 mod shutil;
 mod sign_parameters;
 pub(crate) use sign_parameters::only_compares_zero;
 mod single_dispatch;
+mod netstd;
 mod socket;
+pub(crate) mod special_methods;
 mod statements;
 use statements::StatementLowering;
 mod stdlib;
@@ -294,6 +298,10 @@ struct ClassInfo<'a> {
     producer_items: HashMap<usize, Type>,
     caller_frame_stores: std::cell::RefCell<HashMap<usize, Box<assignments::Assigned>>>,
     contexts: HashSet<usize>,
+    /// The value a generator context manager yields to its `as` target.
+    context_items: HashMap<usize, Type>,
+    /// Generator context managers that can finish normally after an injected exception.
+    suppressing_contexts: HashSet<usize>,
 }
 
 impl<'a> ClassInfo<'a> {
@@ -341,10 +349,16 @@ impl<'a> ClassInfo<'a> {
                 || class
                     .methods
                     .iter()
-                    .any(|method| method.name.as_str() == "__bool__")
+                    .any(|method| matches!(method.name.as_str(), "__bool__" | "__len__"))
             {
                 custom_truth.insert(id);
-                if class.mapping {
+                // Without __bool__ the truth of a sized record is its length.
+                if class.mapping
+                    || class
+                        .methods
+                        .iter()
+                        .any(|method| method.name.as_str() == "__len__")
+                {
                     truth_dispatch.insert(id);
                 }
                 if class.abstract_methods.is_empty() {
@@ -396,6 +410,36 @@ impl<'a> ClassInfo<'a> {
                             types,
                             Some(class_id),
                         )
+                        .map(|ty| dyn_values::storage(graph, ty))
+                        .or_else(|refusal| {
+                            // A field may hold any value once the universal word exists.
+                            if graph.strict() {
+                                return Err(refusal);
+                            }
+                            if graph.resolve_type(field.module, &field.annotation)
+                                == Some(Binding::Intrinsic(Intrinsic::Any))
+                            {
+                                return Ok(Type::Dyn);
+                            }
+                            // An annotation with no exact type declares a field of a plain
+                            // class as the word. Each store checks that the word can
+                            // carry its value; generated dataclass and enum operations
+                            // keep their exact field types.
+                            match refusal.inexact_annotation() {
+                                Some(reason)
+                                    if class.dataclass.is_none()
+                                        && class.enum_members.is_none() =>
+                                {
+                                    graph.admit_dynamic_site(
+                                        field.module,
+                                        &field.annotation,
+                                        reason,
+                                    );
+                                    Ok(Type::Dyn)
+                                }
+                                _ => Err(refusal),
+                            }
+                        })
                         .and_then(|ty| {
                             if class.dataclass.is_some_and(|d| d.value_struct)
                                 && !matches!(ty, Type::Float | Type::Bool)
@@ -560,6 +604,8 @@ impl<'a> ClassInfo<'a> {
             producer_items: HashMap::new(),
             caller_frame_stores: Default::default(),
             contexts: HashSet::new(),
+            context_items: HashMap::new(),
+            suppressing_contexts: HashSet::new(),
             declarations,
             fields,
         };
@@ -911,13 +957,29 @@ fn lower_graph(
                         graph.runtime_overload(module_id, function.name.range());
                         typing::strip_overload(function.to_mut());
                     }
-                    if cached.is_some() || inspect::marks_function(graph, module_id, &function) {
+                    let context = contexts::decorated(&function, graph, module_id);
+                    if cached.is_some()
+                        || context
+                        || inspect::marks_function(graph, module_id, &function)
+                    {
                         function.to_mut().decorator_list.clear();
                     }
                     let element = native_generators::item_type(
-                        &function, graph, module_id, &classes, &types,
+                        &function, graph, module_id, &classes, &types, None, context,
                     )?;
+                    if context
+                        && let Some(range) = native_generators::yield_expression(&function.body)
+                    {
+                        return Err(module.diagnostic(
+                            &range,
+                            "a context manager yields only in statement position",
+                        ));
+                    }
+                    let suppresses = context && contexts::may_suppress(&function.body);
                     if element.is_some() {
+                        if !context {
+                            native_generators::expand_delegations(function.to_mut());
+                        }
                         if cached.is_some() {
                             return Err(module.diagnostic(
                                 function.as_ref(),
@@ -992,7 +1054,15 @@ fn lower_graph(
                         }
                         classes.cached.insert(signature.id, policy);
                     }
-                    if let Some(element) = element {
+                    if context {
+                        classes.contexts.insert(signature.id);
+                        if suppresses {
+                            classes.suppressing_contexts.insert(signature.id);
+                        }
+                        if let Some(element) = element.filter(|&ty| ty != Type::None) {
+                            classes.context_items.insert(signature.id, element);
+                        }
+                    } else if let Some(element) = element {
                         classes.producer_items.insert(signature.id, element);
                     }
                     if module_id == graph.entry {
@@ -1046,6 +1116,10 @@ fn lower_graph(
             if class.forwarder.is_some() && method.name.as_str() == "__init__" {
                 continue;
             }
+            // A binary special method is checked at each operator site for that operand type.
+            if special_methods::templated(class, index) {
+                continue;
+            }
             let module_id = class.method_origins[index].module;
             let module = &graph.modules[module_id];
             let context = records::MethodContext {
@@ -1077,6 +1151,35 @@ fn lower_graph(
             }
             let (mut method, returns_iterator) =
                 records::executable_method(method, context, classes.declarations, graph, &types)?;
+            // A general generator method suspends on its own frame, like a function.
+            let managed = contexts::decorated(&class.methods[index], graph, module_id);
+            let produced = if returns_iterator
+                || (!managed && !method.decorator_list.is_empty())
+                || kind != crate::classes::MethodKind::Instance
+            {
+                None
+            } else {
+                native_generators::item_type(
+                    &method,
+                    graph,
+                    module_id,
+                    &classes,
+                    &types,
+                    Some(class_id),
+                    managed,
+                )?
+            };
+            if produced.is_some() {
+                let method = method.to_mut();
+                if !managed {
+                    native_generators::expand_delegations(method);
+                }
+                let range = method.returns.as_ref().unwrap().range();
+                method.returns = Some(Box::new(ast::Expr::NoneLiteral(ast::ExprNoneLiteral {
+                    range,
+                    node_index: ast::AtomicNodeIndex::NONE,
+                })));
+            }
             let keyword_copy =
                 record_inputs::copies_keywords(&class.methods[index], graph, module_id);
             if keyword_copy {
@@ -1181,22 +1284,35 @@ fn lower_graph(
                 &mut classes.methods[class_id]
             };
             table.insert(method.name.to_string(), signature.clone());
-            if contexts::decorated(&class.methods[index], graph, module_id) {
-                if !contexts::single_yield(&method) {
-                    return Err(module.diagnostic(method.as_ref(), "a context manager requires one bare yield on each successful path and an optional finally suite"));
+            if managed {
+                if let Some(range) = native_generators::yield_expression(&method.body) {
+                    return Err(module.diagnostic(
+                        &range,
+                        "a context manager yields only in statement position",
+                    ));
                 }
                 if signature.returns != Type::None {
                     return Err(module.diagnostic(
                         method.as_ref(),
-                        "a bare-yield context manager must return None",
+                        "a generator context manager must return None",
                     ));
                 }
                 classes.contexts.insert(signature.id);
+                if contexts::may_suppress(&method.body) {
+                    classes.suppressing_contexts.insert(signature.id);
+                }
+                if let Some(element) = produced.filter(|&ty| ty != Type::None) {
+                    classes.context_items.insert(signature.id, element);
+                }
             }
             if returns_iterator {
                 classes.generators.insert(signature.id);
             } else {
-                signature.physical_frame = physical_entry;
+                // Rewriting a producer takes ownership of its declaration.
+                signature.physical_frame = physical_entry && produced.is_none();
+            }
+            if let Some(element) = produced.filter(|_| !managed) {
+                classes.producer_items.insert(signature.id, element);
             }
             definitions.push((module_id, method, signature));
             callable_definitions.push(class.definition);
@@ -3122,10 +3238,10 @@ fn signature(
                         Ok(if layout == documents::LIST {
                             types.list(Type::ObjectValue)
                         } else {
-                            Type::ObjectValue
+                            dyn_values::storage(graph, Type::ObjectValue)
                         })
                     } else {
-                        annotation_in_class(value, graph, module, classes, types, owner).or_else(|error| {
+                        annotation_in_class(value, graph, module, classes, types, owner).map(|ty| dyn_values::storage(graph, ty)).or_else(|error| {
                             if method.is_some() || origin.is_some() || !crate::analysis::ClosedSource::supplies_declarations(&graph.modules[module])
                                 || !graph.session.has_union_parameter(module, parameter)
                                 || !inference.source_checks.accepts(graph, module, parameter.range())
@@ -3340,9 +3456,10 @@ fn signature(
                 annotation_in_class(&subscript.slice, graph, module, classes, types, owner)
                     .map(|element| types.list(element))
             } else if document_return == Some(documents::ANY) {
-                Ok(Type::ObjectValue)
+                Ok(dyn_values::storage(graph, Type::ObjectValue))
             } else {
                 annotation_in_class(value, graph, module, classes, types, owner)
+                    .map(|ty| dyn_values::storage(graph, ty))
             };
             layout.or_else(|error| {
                 let source = &graph.modules[module];
@@ -3800,6 +3917,13 @@ fn annotation_with_aliases(
         Some(Binding::Intrinsic(Intrinsic::JsonDecoderClass)) => return Ok(Type::JsonDecoder),
         Some(Binding::Intrinsic(Intrinsic::JsonEncoderClass)) => return Ok(Type::JsonEncoder),
         Some(Binding::Intrinsic(Intrinsic::Socket)) => return Ok(Type::Socket),
+        // The only native io.BufferedReader is the reader socket.makefile("rb") returns.
+        Some(Binding::Intrinsic(Intrinsic::ObjectRuntimeExport("io.BufferedReader"))) => {
+            return Ok(Type::Native(crate::netstd::NativeClass::SocketFile));
+        }
+        Some(Binding::Intrinsic(Intrinsic::Native("ssl.SSLContext"))) => {
+            return Ok(Type::Native(crate::netstd::NativeClass::SslContext));
+        }
         Some(Binding::Intrinsic(Intrinsic::ZipFile)) => return Ok(Type::ZipFile),
         Some(Binding::Intrinsic(Intrinsic::ZipInfo)) => return Ok(Type::ZipInfo),
         Some(Binding::Intrinsic(Intrinsic::ContextVar)) => {
@@ -3962,7 +4086,13 @@ fn annotation_with_aliases(
                 Some(Binding::Intrinsic(Intrinsic::Callable))
             ) =>
         {
-            callable_annotation(types, &value.slice, nested, invalid)
+            // A callable's signature uses the storage of the functions it can hold.
+            callable_annotation(
+                types,
+                &value.slice,
+                |part| nested(part).map(|ty| dyn_values::storage(graph, ty)),
+                invalid,
+            )
         }
         ast::Expr::Subscript(value)
             if graph.resolve_type(module, &value.value)
@@ -4003,9 +4133,26 @@ fn annotation_with_aliases(
                     && graph.resolve(module, item) == Some(Binding::Intrinsic(Intrinsic::Iterable))
                 {
                     Ok(Type::StringIterable)
+                } else if graph.resolve(module, item) == Some(Binding::Intrinsic(Intrinsic::Iterator))
+                {
+                    // A one-shot iterator value is a suspended source generator.
+                    Ok(types.generator(element))
                 } else {
                     Ok(types.list(element))
                 }
+            }
+            item if graph.resolve(module, item)
+                == Some(Binding::Intrinsic(Intrinsic::NominalClass(
+                    "collections.abc.Generator",
+                ))) =>
+            {
+                let element = match &*value.slice {
+                    ast::Expr::Tuple(arguments) if !arguments.elts.is_empty() => {
+                        &arguments.elts[0]
+                    }
+                    element => element,
+                };
+                Ok(types.generator(nested(element)?))
             }
             item if graph.resolve_type(module, item)
                 == Some(Binding::Intrinsic(Intrinsic::TYPING_IO)) =>
@@ -4264,6 +4411,8 @@ struct Checker<'a> {
     interactive_names: bool,
     positional_pack: Option<(String, usize)>,
     context_method: bool,
+    /// The state at the entry of each enclosing manager that may suppress an exception.
+    suppressed_exits: Vec<LocalState>,
     fixed_tuple: Option<fixed_tuples::Call>,
     generator_item: Option<Type>,
     asynchronous: bool,
@@ -4424,6 +4573,7 @@ impl<'a> Checker<'a> {
             zip_sum_rhs: None,
             asynchronous: false,
             context_method: false,
+            suppressed_exits: Vec::new(),
             fixed_tuple: None,
             generator_item: None,
             zip_sums: HashMap::new(),
@@ -4565,7 +4715,12 @@ impl<'a> Checker<'a> {
         self.asynchronous = signature.asynchronous;
         self.method_context(signature.method);
         self.context_method = self.classes.contexts.contains(&signature.id);
-        self.generator_item = self.classes.producer_items.get(&signature.id).copied();
+        self.generator_item = self
+            .classes
+            .producer_items
+            .get(&signature.id)
+            .or_else(|| self.classes.context_items.get(&signature.id))
+            .copied();
         self.return_declaration = definition
             .returns
             .as_deref()
@@ -5155,7 +5310,13 @@ impl<'a> Checker<'a> {
     }
 
     /// Optional and finite-union promotions are explicit; containers stay invariant.
-    fn coerce(&self, value: Expr, expected: Type, node: &impl Ranged) -> Result<Expr, String> {
+    /// `coerce` (in `dyn_values`) adds the conversions of the universal word around this.
+    fn coerce_static(
+        &self,
+        value: Expr,
+        expected: Type,
+        node: &impl Ranged,
+    ) -> Result<Expr, String> {
         self.keep_module_list_layout(&value);
         // A consumer of an existing mutable owner may populate it.
         if self.types.is_display_container(expected)
@@ -5679,6 +5840,50 @@ impl<'a> Checker<'a> {
     }
 
     fn expr_in_context_for(
+        &mut self,
+        expression: &ast::Expr,
+        expected: Type,
+        alternative: impl Fn(&Self, Type) -> bool,
+        coerce: impl Fn(&mut Self, Expr, Type, &ast::Expr) -> Result<Expr, String>,
+        declaration: Option<TypeDeclaration>,
+        result: ResultUse<'_>,
+    ) -> Result<Expr, String> {
+        if expected != Type::Dyn {
+            return self.expr_in_context_fixed(
+                expression,
+                expected,
+                alternative,
+                coerce,
+                declaration,
+                result,
+            );
+        }
+        // The operand is lowered in the context an `object` slot always had, so
+        // displays and literals keep their layouts. Every value has a universal
+        // word, including those the boxed view declines, so that conversion waits
+        // for the destination.
+        let value = self.expr_in_context_fixed(
+            expression,
+            Type::ObjectValue,
+            &alternative,
+            |checker: &mut Self, value: Expr, ty: Type, site: &ast::Expr| {
+                if ty == Type::ObjectValue {
+                    Ok(value)
+                } else {
+                    coerce(checker, value, ty, site)
+                }
+            },
+            declaration,
+            result,
+        )?;
+        if value.ty != Type::ObjectValue && alternative(self, value.ty) {
+            return Ok(value);
+        }
+        coerce(self, value, expected, expression)
+            .map_err(|e| e.expected_from(declaration, expression.range()))
+    }
+
+    fn expr_in_context_fixed(
         &mut self,
         expression: &ast::Expr,
         expected: Type,
@@ -7037,6 +7242,11 @@ impl<'a> Checker<'a> {
         if let Some(element) = self.types.cursor_element(iterable.ty) {
             return Ok(Iteration::Prepared(self.prepare_cursor(iterable, element)));
         }
+        if let Some(element) = self.types.generator_element(iterable.ty) {
+            return Ok(Iteration::Prepared(
+                self.prepare_generator(iterable, element),
+            ));
+        }
         if let Some(prepared) = self.record_iteration(&iterable, node)? {
             return Ok(Iteration::Prepared(prepared));
         }
@@ -7340,6 +7550,16 @@ impl<'a> Checker<'a> {
             return self.lower_prepared_iteration(
                 target,
                 cursor,
+                orelse,
+                before_iteration,
+                lower_body,
+            );
+        }
+        if !items && let Some(element) = self.types.generator_element(iterable.ty) {
+            let generator = self.prepare_generator(iterable, element);
+            return self.lower_prepared_iteration(
+                target,
+                generator,
                 orelse,
                 before_iteration,
                 lower_body,
@@ -8257,7 +8477,7 @@ impl<'a> Checker<'a> {
             ast::Stmt::AnnAssign(assign) if let ast::Expr::Name(name) = &*assign.target => {
                 let document = documents::annotation(self.graph, self.module, &assign.annotation);
                 let ty = if document == Some(documents::ANY) {
-                    Type::ObjectValue
+                    dyn_values::storage(self.graph, Type::ObjectValue)
                 } else {
                     match annotation_in_class(
                         &assign.annotation,
@@ -8267,7 +8487,7 @@ impl<'a> Checker<'a> {
                         self.types,
                         self.class,
                     ) {
-                        Ok(ty) => ty,
+                        Ok(ty) => dyn_values::storage(self.graph, ty),
                         // The checked Python function stores the RHS. Its local annotation
                         // has no runtime value and the source checker owns its validity.
                         Err(_) if self.checked_call_contracts => Type::PythonObject,
@@ -8445,6 +8665,20 @@ impl<'a> Checker<'a> {
                         }
                         self.require_registered_operation(statement)?;
                     }
+                    if let Type::Native(class) = receiver.ty {
+                        let slot = self.hidden(receiver.ty);
+                        let old = self.native_attribute(class, self.local(slot), target)?;
+                        let rhs = self.expr(&assign.value)?;
+                        let combined = self.binary_expr(assign.op, old, rhs, statement)?;
+                        let put = self.native_store(class, self.local(slot), target, combined)?;
+                        return Ok((
+                            vec![Statement::Scope {
+                                body: vec![Statement::Assign(slot, receiver), put],
+                                clear: vec![slot],
+                            }],
+                            true,
+                        ));
+                    }
                     if let Some(property @ (class, _)) = self.writable_property(receiver.ty, target)
                     {
                         let slot = self.hidden(receiver.ty);
@@ -8520,6 +8754,13 @@ impl<'a> Checker<'a> {
                         return Ok((suite, true));
                     }
                     let right = self.expr(&assign.value)?;
+                    if let Some(value) =
+                        self.special_binary(assign.op, true, &left, &right, statement)?
+                    {
+                        let mut suite = Vec::with_capacity(1);
+                        self.assign(&assign.target, value, Some(&mut suite))?;
+                        return Ok((suite, true));
+                    }
                     if self.defer_in_place_addition(assign.op, left.ty, right.ty, statement)? {
                         if let Some(&slot) = self.names.get(name.id.as_str()) {
                             self.assigned_value(slot, &Expr::unrepresented());
@@ -8541,6 +8782,11 @@ impl<'a> Checker<'a> {
                             statement,
                             "in-place list operations are unsupported",
                         ));
+                    }
+                    if let Some(first) = self.rebound_global(name, &assign.target) {
+                        // The operator produced a new value, so the update is a plain store
+                        // to the module cell, as for `name = name <op> value`.
+                        return Ok((vec![self.store_global(first, value, statement)?], true));
                     }
                     let mut suite = Vec::with_capacity(1);
                     self.assign(&assign.target, value, Some(&mut suite))?;
@@ -8670,6 +8916,14 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     let receiver = self.expr(&target.value)?;
+                    if self.special_slot(receiver.ty, "__delitem__").is_some()
+                        && !target.slice.is_slice_expr()
+                    {
+                        let key = self.expr(&target.slice)?;
+                        let deleted = self.record_primitive(receiver, "__delitem__", &[key], target)?;
+                        statements.push(Statement::Expr(deleted));
+                        continue;
+                    }
                     if receiver.ty == Type::PythonObject
                         && (self.registered.is_some() || self.is_module_namespace(&receiver))
                     {
@@ -8813,7 +9067,8 @@ impl<'a> Checker<'a> {
         body: &[ast::Stmt],
         keep_body: bool,
     ) -> Result<(Vec<Statement>, bool), String> {
-        contexts::with_items(
+        let enclosing = self.suppressed_exits.len();
+        let lowered = contexts::with_items(
             self,
             items.iter().enumerate(),
             |scope, (index, item), out| {
@@ -8826,7 +9081,34 @@ impl<'a> Checker<'a> {
                 )
             },
             |scope, protected| scope.lower_block(body, keep_body.then_some(protected)),
-        )
+        );
+        let mut suppressed = self.suppressed_exits.split_off(enclosing).into_iter();
+        let (statements, falls) = lowered?;
+        let Some(mut entry) = suppressed.next() else {
+            return Ok((statements, falls));
+        };
+        // A suppressed exception leaves the suite wherever it was raised, like
+        // a handler that completes: later statements see only the entry state
+        // less everything the suite may have rebound or deleted.
+        let mut exit = falls.then(|| self.local_state());
+        let (deleted, _) = narrowing::protected_deletions(body);
+        for name in &deleted {
+            if let Some(slot) = self.names.get(name) {
+                entry.assigned.remove(slot);
+            }
+        }
+        for name in &narrowing::assigned_names(body) {
+            if let Some(slot) = self.names.get(name) {
+                entry.narrowed.remove_mut(slot);
+                entry
+                    .assigned
+                    .set_type_source(*slot, self.declared_slots.get(slot).copied());
+            }
+        }
+        self.restore_state(entry);
+        self.merge_exit(&mut exit);
+        self.restore_state(exit.expect("merged the suppressed exit"));
+        Ok((statements, true))
     }
 
     fn acquire_with<'s>(
@@ -8910,6 +9192,10 @@ impl<'a> Checker<'a> {
         let archive = manager.ty == Type::ZipFile;
         let token = matches!(manager.ty, Type::ContextToken(_));
         let socket = manager.ty == Type::Socket;
+        let native_close = match manager.ty {
+            Type::Native(class) => class.close(),
+            _ => None,
+        };
         let server = match manager.ty {
             Type::Class(class) if self.is_tcpserver(class) => Some(class),
             _ => None,
@@ -8935,6 +9221,7 @@ impl<'a> Checker<'a> {
             && !archive
             && !token
             && !socket
+            && native_close.is_none()
             && server.is_none()
             && !popen
             && context_methods.is_none()
@@ -9015,6 +9302,8 @@ impl<'a> Checker<'a> {
             Builtin::ContextVar(ir::ContextOperation::ExitToken)
         } else if socket {
             Builtin::Socket(ir::SocketOp::Close)
+        } else if let Some(close) = native_close {
+            Builtin::Native(close)
         } else if archive {
             Builtin::ZipClose
         } else {
@@ -9375,6 +9664,11 @@ impl<'a> Checker<'a> {
                 "socket.timeout" | "_socket.timeout",
             ))) => exception_kind("TimeoutError"),
             Some(Binding::Intrinsic(Intrinsic::GaiError)) => Some(68),
+            Some(Binding::Intrinsic(Intrinsic::Native(key)))
+                if crate::netstd::exception_kind(key).is_some() =>
+            {
+                crate::netstd::exception_kind(key)
+            }
             Some(Binding::Intrinsic(Intrinsic::HError)) => Some(72),
             Some(Binding::Intrinsic(Intrinsic::BinasciiError)) => Some(69),
             Some(Binding::Intrinsic(Intrinsic::BinasciiIncomplete)) => Some(70),
@@ -10061,6 +10355,9 @@ impl<'a> Checker<'a> {
         {
             return self.binary_operands(binary, left, right);
         }
+        if let Some(value) = self.special_binary(binary.op, false, &left, &right, binary)? {
+            return Ok(value);
+        }
         let type_union = binary.op == ast::Operator::BitOr
             && matches!(
                 (left.ty, right.ty),
@@ -10474,6 +10771,9 @@ impl<'a> Checker<'a> {
         self.with_expression_site(expression, |checker| {
             match checker.lower_expression(expression, result) {
                 Err(failure) if checker.missing_operation(&failure) => Ok(Expr::unrepresented()),
+                // Fixed operations on an erased value take the boxed view; the
+                // operations that understand the universal word read it back.
+                Ok(value) if value.ty == Type::Dyn => Ok(Self::dyn_object_view(value)),
                 result => result,
             }
         })
@@ -11568,6 +11868,9 @@ impl<'a> Checker<'a> {
                 } else {
                     self.expr(&unary.operand)?
                 };
+                if let Some(result) = self.special_unary(unary.op, &value, expression)? {
+                    return Ok(result);
+                }
                 let value = match unary.op {
                     ast::UnaryOp::Not => value,
                     _ => Self::enum_integer(value),
@@ -11649,6 +11952,13 @@ impl<'a> Checker<'a> {
                     } else {
                         receiver
                     };
+                    if let Some(found) = self.special_membership(&key, &receiver, expression)? {
+                        return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
+                            Expr::not(found)
+                        } else {
+                            found
+                        });
+                    }
                     if self.mapping_class(receiver.ty).is_some() {
                         let found = self.mapping_membership(key, receiver, expression)?;
                         return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
@@ -11768,6 +12078,9 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(exit) = exit {
                     self.restore_state(exit);
+                }
+                if let Some(value) = self.special_comparison(&compare.ops, &values, expression)? {
+                    return Ok(value);
                 }
                 if let Some(first) = self.registered_local_start
                     && let [op] = compare.ops.as_ref()
@@ -12294,6 +12607,7 @@ impl<'a> Checker<'a> {
                         | Type::PathInfo
                         | Type::Poll
                         | Type::Socket
+                        | Type::Native(_)
                         | Type::ProcessSelectorClass
                         | Type::Hash
                         | Type::JsonDecoder
@@ -13118,6 +13432,9 @@ impl<'a> Checker<'a> {
                 if receiver.ty == Type::Hash {
                     return self.hash_attribute(receiver, attribute);
                 }
+                if let Type::Native(class) = receiver.ty {
+                    return self.native_attribute(class, receiver, attribute);
+                }
                 if receiver.ty == Type::JsonDecoder && attribute.attr.as_str() == "memo" {
                     return Ok(Expr {
                         ty: self.types.dict(Type::Str, Type::Str),
@@ -13379,6 +13696,13 @@ impl<'a> Checker<'a> {
                     )
                 {
                     return Err(self.scoped_builtin_error("str method descriptor", attribute));
+                }
+                if let Some(word) = self.dyn_word(&receiver)
+                    && !self.dyn_member_classes(attribute.attr.as_str()).is_empty()
+                    && self.dynamic_fallback(attribute, selectors::FIXED_CLASS_FIELD)
+                {
+                    // The class of the receiver selects the member when the program runs.
+                    return self.dyn_attribute(word, attribute);
                 }
                 let (receiver, field, ty) = self.field_value(attribute, receiver)?;
                 if let Some(name) = attribute.value.as_name_expr()
@@ -14205,6 +14529,10 @@ impl<'a> Checker<'a> {
             if let Some(element) = self.types.cursor_element(source.ty) {
                 let cursor = self.prepare_cursor(source, element);
                 return self.collect_set(cursor, input);
+            }
+            if let Some(element) = self.types.generator_element(source.ty) {
+                let generator = self.prepare_generator(source, element);
+                return self.collect_set(generator, input);
             }
             if let Some(key) = key.or_else(|| {
                 let (key, _) = self.types.mapping(source.ty)?;
@@ -15223,6 +15551,23 @@ impl<'a> Checker<'a> {
                 return self.binascii_unhexlify(call, name);
             }
             Some(Binding::Intrinsic(Intrinsic::Adler32)) => return self.adler32(call),
+            // An exception class is constructed below, like every other category.
+            Some(Binding::Intrinsic(Intrinsic::Native(key)))
+                if crate::netstd::exception_kind(key).is_none() =>
+            {
+                return match key {
+                    "urllib.parse.urlparse" => self.url_parse(call),
+                    "urllib.parse.urlunparse" => self.url_unparse(call),
+                    "urllib.parse.urldefrag" => self.url_defrag(call),
+                    "calendar.timegm" => self.calendar_timegm(call),
+                    "warnings.warn" => self.warnings_warn(call),
+                    "socket.getaddrinfo" => self.socket_getaddrinfo(call),
+                    "socket.create_connection" => self.socket_create_connection(call),
+                    "socket.getdefaulttimeout" => self.socket_getdefaulttimeout(call),
+                    "socket.setdefaulttimeout" => self.socket_setdefaulttimeout(call),
+                    _ => self.native_call(call, key),
+                };
+            }
             Some(Binding::Intrinsic(
                 op @ (Intrinsic::BinasciiDecode | Intrinsic::BinasciiEncode),
             )) => {
@@ -15447,13 +15792,6 @@ impl<'a> Checker<'a> {
                 .functions
                 .get(&definition)
                 .ok_or_else(|| error(self.source, call, "definition is not a callable function"))?;
-            if self.classes.producer_items.contains_key(&signature.id) {
-                return Err(error(
-                    self.source,
-                    call,
-                    "generator functions require direct iteration",
-                ));
-            }
             let mut value = self.source_call(call, signature, None, 0)?;
             if self.module_scope
                 && self.placement_only
@@ -15812,6 +16150,14 @@ impl<'a> Checker<'a> {
             }
             if receiver.ty == Type::Socket {
                 return self.socket_method(receiver, attribute, call);
+            }
+            if let Type::Native(class) = receiver.ty {
+                return self.native_method(
+                    crate::netstd::Receiver::Class(class),
+                    receiver,
+                    attribute,
+                    call,
+                );
             }
             if receiver.ty == Type::CodecWriter {
                 return self.codec_writer_method(receiver, attribute, call);
@@ -16178,6 +16524,17 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(builtin, args),
                 });
             }
+            if self.types.generator_element(receiver.ty).is_some()
+                && attribute.attr.as_str() == "close"
+                && call.arguments.is_empty()
+            {
+                // Closing resumes a suspended frame as an early return.
+                return Ok(contexts::op(
+                    ir::ProcessOperation::GeneratorClose,
+                    Type::None,
+                    vec![receiver],
+                ));
+            }
             if receiver.ty == Type::Bytes
                 && attribute.attr.as_str() == "hex"
                 && call.arguments.is_empty()
@@ -16327,6 +16684,13 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(builtin, vec![receiver, value]),
                 });
             }
+            if let Some(word) = self.dyn_word(&receiver)
+                && !self.dyn_method_classes(attribute.attr.as_str()).is_empty()
+                && self.dynamic_fallback(call, selectors::VALUE_METHODS)
+            {
+                // No fixed operation took this receiver; its class answers at run time.
+                return self.dyn_method_call(word, call, attribute);
+            }
             if receiver.ty == Type::ObjectValue
                 && matches!(
                     attribute.attr.as_str(),
@@ -16403,11 +16767,7 @@ impl<'a> Checker<'a> {
                     }
                     _ => Kind::Ordinary,
                 };
-                return Err(self.classified_error(
-                    kind,
-                    call,
-                    "supported value methods are typed-list append/pop, dict.get, set.add/discard, and str.split()",
-                ));
+                return Err(self.classified_error(kind, call, selectors::VALUE_METHODS));
             };
             let append = if self.joined_lines.writes_buffer(call.range()) {
                 Builtin::JoinBufferAppend
@@ -16579,6 +16939,32 @@ impl<'a> Checker<'a> {
     fn named_builtin_call(&mut self, call: &ast::ExprCall, name: &str) -> Result<Expr, String> {
         const UNSUPPORTED_ARGUMENTS: &str = "unknown function or unsupported builtin arguments";
 
+        // `frozenset({"a", "b"})`: a set display of string literals holds the same
+        // strings as a list of them, which the immutable string set is built from.
+        if name == "frozenset"
+            && call.arguments.keywords.is_empty()
+            && let [ast::Expr::Set(display)] = call.arguments.args.as_ref()
+            && display
+                .elts
+                .iter()
+                .all(|element| matches!(element, ast::Expr::StringLiteral(_)))
+            && self.unshadowed_builtin(&call.func, "frozenset")
+        {
+            let strings = display
+                .elts
+                .iter()
+                .map(|element| self.expr_expected(element, Type::Str))
+                .collect::<Result<Vec<_>, _>>()?;
+            let list = Expr {
+                ty: self.types.list(Type::Str),
+                kind: ExprKind::List(strings),
+            };
+            return Ok(Expr {
+                ty: Type::FrozenStrings,
+                kind: ExprKind::Builtin(Builtin::FreezeStrings, vec![list]),
+            });
+        }
+
         // Passing stderr as a positional value displays the open text stream.
         if matches!(name, "print" | "repr" | "str")
             && call.arguments.keywords.is_empty()
@@ -16718,6 +17104,11 @@ impl<'a> Checker<'a> {
                     ));
                 }
             };
+            if let Some(converted) =
+                self.special_builtin(name, std::slice::from_ref(&value), call)?
+            {
+                return Ok(converted);
+            }
             let value = if self.types.var_tuple_element(value.ty) == Some(Type::Int)
                 || self
                     .types
@@ -16791,6 +17182,9 @@ impl<'a> Checker<'a> {
             args.push(value);
         }
         keywords?;
+        if let Some(value) = self.special_builtin(name, &args, call)? {
+            return Ok(value);
+        }
         if name == "str" && args.len() == 1 {
             return self.checked_string(args.into_iter().next().unwrap(), call, true);
         }
@@ -16837,6 +17231,18 @@ impl<'a> Checker<'a> {
             && let Some(tuple) = self.iterable_tuple(value)
         {
             return Ok(tuple);
+        }
+        if self.unshadowed_builtin(&call.func, "tuple")
+            && let [value] = args.as_slice()
+            && let Some(element) = self.types.generator_element(value.ty)
+        {
+            // A generator has no length: drain it into a list, then freeze that.
+            let input = self.iteration_value(value.clone(), false, call)?;
+            let list = self.collect_list(input, false, Some(element), call)?;
+            return Ok(Expr {
+                ty: self.types.var_tuple(element),
+                kind: ExprKind::Builtin(Builtin::IterableTuple, vec![list]),
+            });
         }
         if name == "tuple"
             && self.unshadowed_builtin(&call.func, "tuple")
@@ -16933,6 +17339,7 @@ impl<'a> Checker<'a> {
                 {
                     Builtin::HashRecord
                 }
+                ty if self.special_hashable_tuple(ty) => Builtin::HashRecord,
                 _ => {
                     return Err(error(
                         self.source,
@@ -17581,6 +17988,9 @@ impl<'a> Checker<'a> {
             }
             Ok(self.registered_builtin_call(call, name, args))
         } else {
+            if let Some(value) = self.dyn_attribute_builtin(call, name, &args)? {
+                return Ok(value);
+            }
             Err(error(
                 self.source,
                 call,

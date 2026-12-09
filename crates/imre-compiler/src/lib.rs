@@ -23,6 +23,7 @@ mod llvm;
 mod loop_fusion;
 mod modules;
 mod narrowing;
+mod netstd;
 #[cfg(test)]
 mod native_only_tests;
 mod pair_tables;
@@ -124,6 +125,9 @@ pub struct CompileOptions {
     pub reachable_only: bool,
     /// Marks generated functions for LLVM's AddressSanitizer pass.
     pub address_sanitizer: bool,
+    /// Refuse every site that would use the dynamic fallback (universal value word,
+    /// selector stubs) and report the diagnostic that site produced before it existed.
+    pub strict: bool,
     /// Optional archive of bundled native provider bodies for this target and LLVM optimization.
     pub bundled_provider_archive: Option<PathBuf>,
     /// Compiler-owned archive for a Python launcher missing its installed companion.
@@ -256,6 +260,7 @@ pub fn compile(source: &str, options: &CompileOptions) -> Result<String, String>
         target_os: options.target_os,
         reachable_only: options.reachable_only,
         address_sanitizer: options.address_sanitizer,
+        strict: options.strict,
         ..Default::default()
     };
     compile_with_layout(
@@ -497,7 +502,7 @@ struct ProgramOutput {
 
 // Fixed lowering is the sole successful program entry for every command.
 // Retain the registered implementation for provider tooling while it is in use.
-const NATIVE_ONLY: bool = true;
+pub(crate) const NATIVE_ONLY: bool = true;
 
 /// Check the entry graph and select how its modules initialize and call compiled functions.
 fn object_fallback(
@@ -550,6 +555,7 @@ fn object_fallback(
     let (mut refusal, graph) = match loaded {
         Ok(Some(mut graph)) => {
             graph.registered_startup = boxed_startup;
+            graph.strict = options.strict;
             if registered_initializer && !incremental {
                 graph.session.use_registered_body_rules();
             }

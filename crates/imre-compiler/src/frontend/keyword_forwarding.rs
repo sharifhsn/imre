@@ -209,9 +209,57 @@ impl<'a> Visitor<'a> for Uses<'a> {
     }
 }
 
+/// Calls in the function's own scope that unpack the keyword pack last.
+struct Sites<'a> {
+    keyword: &'a str,
+    calls: Vec<&'a ast::ExprCall>,
+}
+
+impl<'a> Visitor<'a> for Sites<'a> {
+    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+        if !matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+            ruff_python_ast::visitor::walk_stmt(self, stmt);
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+        if let ast::Expr::Call(call) = expr
+            && let Some(last) = call.arguments.keywords.last()
+            && last.arg.is_none()
+            && matches!(&last.value, ast::Expr::Name(n) if n.id.as_str() == self.keyword)
+        {
+            self.calls.push(call);
+        }
+        if !expr.is_lambda_expr() {
+            walk_expr(self, expr);
+        }
+    }
+}
+
+/// Replaces the pack at the one forwarding call with its named options.
+struct Rewrite {
+    call: ruff_text_size::TextRange,
+    expanded: std::cell::RefCell<Option<Vec<ast::Keyword>>>,
+}
+
+impl ruff_python_ast::visitor::transformer::Transformer for Rewrite {
+    fn visit_expr(&self, expr: &mut ast::Expr) {
+        if let ast::Expr::Call(call) = expr
+            && call.range() == self.call
+            && let Some(expanded) = self.expanded.take()
+        {
+            call.arguments.keywords.pop();
+            call.arguments.keywords.extend(expanded);
+            return;
+        }
+        ruff_python_ast::visitor::transformer::walk_expr(self, expr);
+    }
+}
+
 /// The source of each forwarded default and the single pack use it replaces.
 struct Forwarding<'a> {
-    statement: usize,
+    /// The forwarding call, wherever it is nested in the function's own scope.
+    call: ruff_text_size::TextRange,
     range: ruff_text_size::TextRange,
     origin: ModuleId,
     options: Vec<&'a ast::ParameterWithDefault>,
@@ -240,38 +288,36 @@ fn forwarding<'a>(
         reads: 0,
         safe: true,
     };
-    let mut site = None;
-    for (index, stmt) in function.body.iter().enumerate() {
-        let expr = match stmt {
-            ast::Stmt::Assign(s) if matches!(s.targets.as_slice(), [ast::Expr::Name(_)]) => {
-                Some(&*s.value)
-            }
-            ast::Stmt::Expr(s) => Some(&*s.value),
-            ast::Stmt::Return(s) => s.value.as_deref(),
-            ast::Stmt::Pass(_) => None,
-            _ => return None,
-        };
+    for stmt in &function.body {
         uses.visit_stmt(stmt);
-        if let Some(ast::Expr::Call(call)) = expr
-            && let Some((kw, written)) = call.arguments.keywords.split_last()
-            && written.iter().all(|kw| kw.arg.is_some())
-            && kw.arg.is_none()
-            && matches!(&kw.value, ast::Expr::Name(n) if n.id.as_str() == keyword.name.as_str())
-            && !calls::starred(call)
-            && let ast::Expr::Name(name) = &*call.func
-            && let Some(Binding::Definition(def)) = graph.resolve(module, &call.func)
-        {
-            site = Some((index, def, name.id.as_str(), call, written, kw.range));
-        }
     }
-    let (index, def, name, call, written, range) = site?;
+    // The pack's only use is one call that unpacks it last, anywhere in this scope.
+    let mut sites = Sites {
+        keyword: keyword.name.as_str(),
+        calls: Vec::new(),
+    };
+    sites.visit_body(&function.body);
+    let [call] = sites.calls.as_slice() else {
+        return None;
+    };
+    let (kw, written) = call.arguments.keywords.split_last()?;
+    if !written.iter().all(|kw| kw.arg.is_some()) || calls::starred(call) {
+        return None;
+    }
+    let ast::Expr::Name(name) = &*call.func else {
+        return None;
+    };
+    let Some(Binding::Definition(def)) = graph.resolve(module, &call.func) else {
+        return None;
+    };
+    let (name, range) = (name.id.as_str(), kw.range);
     if uses.reads != 1 || !uses.safe || uses.bound.contains(name) {
         return None;
     }
     let (target, receiver, origin) = match &graph.modules[def.module].parsed.syntax().body
         [def.statement]
     {
-        ast::Stmt::FunctionDef(f) if !constructor_only && written.is_empty() => (f, 0, def.module),
+        ast::Stmt::FunctionDef(f) if !constructor_only => (f, 0, def.module),
         ast::Stmt::ClassDef(_) if graph.modules[module].bundled && module == def.module => {
             let class = &classes.definitions[*classes.ids.get(&def)?];
             // Only an ordinary class call uses the initializer's keyword contract.
@@ -292,7 +338,6 @@ fn forwarding<'a>(
         || target.is_async
         || target.type_params.is_some()
         || callee.vararg.is_some()
-        || (receiver == 0 && supplied != callee.posonlyargs.len() + callee.args.len())
     {
         return None;
     }
@@ -332,7 +377,7 @@ fn forwarding<'a>(
         }
     }
     Some(Forwarding {
-        statement: index,
+        call: call.range(),
         range,
         origin,
         options,
@@ -346,7 +391,7 @@ fn expand(
     classes: &Classes,
 ) -> Option<(usize, ModuleId)> {
     let Forwarding {
-        statement: index,
+        call,
         range,
         origin,
         options,
@@ -375,17 +420,15 @@ fn expand(
         .parameters
         .kwonlyargs
         .extend(options.into_iter().cloned());
-    let value = match &mut function.body[index] {
-        ast::Stmt::Assign(s) => &mut *s.value,
-        ast::Stmt::Expr(s) => &mut *s.value,
-        ast::Stmt::Return(s) => s.value.as_deref_mut().unwrap(),
-        _ => unreachable!(),
+    use ruff_python_ast::visitor::transformer::Transformer as _;
+    let rewrite = Rewrite {
+        call,
+        expanded: std::cell::RefCell::new(Some(expanded)),
     };
-    let ast::Expr::Call(call) = value else {
-        unreachable!()
-    };
-    call.arguments.keywords.pop();
-    call.arguments.keywords.extend(expanded);
+    for stmt in &mut function.body {
+        rewrite.visit_stmt(stmt);
+    }
+    debug_assert!(rewrite.expanded.borrow().is_none());
     Some((first, origin))
 }
 

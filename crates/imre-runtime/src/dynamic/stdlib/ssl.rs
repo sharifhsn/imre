@@ -5,6 +5,7 @@ use std::{cell::RefCell, ffi::CString, io, rc::Rc};
 use super::{Context, Error, FALSE, Id, NONE, Result, Value};
 use crate::objects::{errno_error, socket};
 
+pub(crate) mod native;
 pub(crate) mod provider;
 mod sni;
 pub(in crate::dynamic) use sni::{Owner, Registration};

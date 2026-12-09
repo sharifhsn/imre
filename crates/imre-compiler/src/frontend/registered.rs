@@ -7755,9 +7755,11 @@ print(choose({left}), choose({right}))
             });
             checks
         };
+        // The fold moves `pending: bytes` onto its first initializer, which checks
+        // its annotation; ty still checks that store against the declaration.
         assert_eq!(
             guards(RegisteredScope::Module),
-            ["int", "int", "str", "str", "bytes"]
+            ["int", "int", "str", "str", "bytes", "bytes"]
         );
         assert!(guards(RegisteredScope::Class).is_empty());
     }

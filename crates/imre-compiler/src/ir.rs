@@ -103,6 +103,9 @@ pub(crate) enum Type {
     NamedException(usize),
     /// An owned view of a concrete Python scalar, tuple, or native module attribute.
     ObjectValue,
+    /// The universal value word: any value whose class is only known when the program
+    /// runs. Small integers, records and exact strings are held without a box.
+    Dyn,
     /// A live Python value rooted by the registered activation and identified in its heap.
     PythonObject,
     ReadOnlyObjectMapping,
@@ -176,6 +179,8 @@ pub(crate) enum Type {
     CodecInfo,
     /// A POSIX IPv4 stream socket with shared descriptor ownership.
     Socket,
+    /// An opaque runtime object of one networking standard-library class.
+    Native(crate::netstd::NativeClass),
     CodecWriterClass,
     CodecWriter,
     TextOutput,
@@ -407,6 +412,7 @@ impl std::fmt::Display for Type {
             Self::Iterator => "iterator",
             Self::Exception | Self::NamedException(_) => "Exception",
             Self::ObjectValue => "object value",
+            Self::Dyn => "dynamic value",
             Self::PythonObject => "Python object",
             Self::WeakProxy(_) => "weakref.proxy",
             Self::ReadOnlyObjectMapping => "Mapping[str, object]",
@@ -470,6 +476,7 @@ impl std::fmt::Display for Type {
             Self::CodecInfo => "codecs.CodecInfo",
             Self::Poll => "select.poll",
             Self::Socket => "socket.socket",
+            Self::Native(class) => class.name(),
             Self::CodecWriterClass => "type[codecs.StreamWriter]",
             Self::CodecWriter => "codecs.StreamWriter",
             Self::TextOutput => "writable text stream",
@@ -2309,6 +2316,32 @@ pub(crate) enum Builtin {
     ImportErrorReset,
     ImportErrorRejectReset,
     BoxValue,
+    /// Moves a value of any native representation into the universal word. Only a
+    /// value with no inline form (a float, bytes, a wide integer) allocates.
+    IntoDyn,
+    /// Moves a universal word into the result type after checking what it holds,
+    /// raising `TypeError` naming `expected` otherwise. A record result accepts the
+    /// listed classes. The view as an `object value` accepts everything.
+    DynCast {
+        classes: Vec<usize>,
+        expected: String,
+    },
+    /// Raises `AttributeError: 'T' object has no attribute <name>` for the class of
+    /// the universal word. The arm of a dynamic dispatch no class answers. This and
+    /// the two builtins below take a second operand when the program computed the
+    /// name: that string then replaces the constant.
+    DynAttributeError(String),
+    /// Continues when the universal word certainly has no attribute of this name and
+    /// raises `TypeError` when the lookup cannot decide. No class of the program
+    /// answered for the word.
+    DynAbsent(String),
+    /// Raises for a write to an attribute no class of the program stores for the
+    /// universal word: `AttributeError` for a builtin value, which takes no new
+    /// attribute, and `TypeError` for a value this write cannot decide.
+    DynStoreError(String),
+    /// Raises `TypeError` for an attribute the universal word has but a lookup by
+    /// name cannot produce, such as a method value.
+    DynUndecided(String),
     ObjectRecordProject(usize),
     ObjectStreamProject,
     ObjectTextProject,
@@ -2483,6 +2516,8 @@ pub(crate) enum Builtin {
     Base64Translate,
     BinasciiAsciiInput,
     Adler32,
+    /// A direct call to the named `imre_net_*` runtime function with fixed scalar operands.
+    Native(&'static str),
     BinasciiDecode,
     BinasciiEncode,
     BinasciiUnhexlify,
@@ -3223,6 +3258,7 @@ pub(crate) enum UnicodeProperty {
     Bidirectional,
     Category,
     EastAsianWidth,
+    Name,
 }
 
 impl UnicodeProperty {
@@ -3231,6 +3267,7 @@ impl UnicodeProperty {
             Self::Bidirectional => "bidirectional",
             Self::Category => "category",
             Self::EastAsianWidth => "east_asian_width",
+            Self::Name => "name",
         }
     }
 }
@@ -3689,6 +3726,7 @@ pub(crate) enum ProcessOperation {
     ContextEnter,
     ContextYield,
     GeneratorNext,
+    GeneratorClose,
     GeneratorTake,
     GeneratorYield,
     ContextExit,

@@ -30,6 +30,8 @@ pub(super) struct Manager {
     generator: Cell<bool>,
     closing: Cell<bool>,
     item: RefCell<Option<OwnedWord>>,
+    /// Frames the suspended body still occupies; they count only while it runs.
+    frames: Cell<crate::sys::SuspendedFrames>,
 }
 
 impl Manager {
@@ -38,12 +40,14 @@ impl Manager {
         let owner = OWNER.replace(self);
         let mut saved = self.active.take();
         swap_active(&mut saved);
+        let mark = crate::sys::resume_frames(self.frames.take());
         let result = self
             .fiber
             .borrow_mut()
             .as_mut()
             .expect("live context")
             .resume(signal);
+        self.frames.set(crate::sys::suspend_frames(mark));
         swap_active(&mut saved);
         *self.active.borrow_mut() = saved;
         CURRENT.set(previous);
@@ -63,8 +67,14 @@ impl Drop for Manager {
             let pending = take_pending();
             self.closing.set(true);
             *self.active.borrow_mut() = active_exception();
-            let result = self.resume(None);
-            debug_assert!(matches!(result, CoroutineResult::Return(_)));
+            // A cleanup suite can reach another yield, which closes in turn.
+            while self.fiber.get_mut().is_some() {
+                if let CoroutineResult::Return(_) = self.resume(None) {
+                    break;
+                }
+            }
+            // An error raised while closing is discarded, like an unraisable one.
+            self.item.take();
             replace_pending(pending);
         }
     }
@@ -105,6 +115,7 @@ pub unsafe extern "C" fn imre_context_new(
         generator: Cell::new(false),
         closing: Cell::new(false),
         item: RefCell::default(),
+        frames: Cell::default(),
     });
     crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
         Storage::GeneratorContext(manager),
@@ -205,8 +216,13 @@ pub unsafe extern "C" fn imre_generator_yield(word: usize, kind: u32) -> u32 {
 pub unsafe extern "C" fn imre_generator_next(handle: *const Object) -> u32 {
     // SAFETY: the caller roots this exact manager throughout the pull.
     let owner = unsafe { manager(handle) };
-    if owner.fiber.borrow().is_none() {
-        return 0;
+    match owner.fiber.try_borrow() {
+        Ok(fiber) if fiber.is_none() => return 0,
+        Ok(_) => {}
+        // Only this frame's own running body can hold the fiber.
+        Err(_) => {
+            return Error::new(Kind::ValueError, "generator already executing").returning(0);
+        }
     }
     owner.generator.set(true);
     *owner.active.borrow_mut() = active_exception();
@@ -218,6 +234,42 @@ pub unsafe extern "C" fn imre_generator_next(handle: *const Object) -> u32 {
             0
         }
     }
+}
+
+/// Closes a generator: an unstarted frame is released, and a suspended one
+/// resumes as an early return, so its pending cleanup suites run now.
+///
+/// # Safety
+/// The handle roots a generator for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_generator_close(handle: *const Object) {
+    // SAFETY: the caller roots this exact manager throughout the close.
+    let owner = unsafe { manager(handle) };
+    match owner.fiber.try_borrow() {
+        Ok(fiber) if fiber.is_none() => return,
+        Ok(_) => {}
+        Err(_) => {
+            return Error::new(Kind::ValueError, "generator already executing").returning(());
+        }
+    }
+    if !owner.generator.get() {
+        // The body never ran, so there is nothing to unwind.
+        owner.fiber.take();
+        return;
+    }
+    owner.closing.set(true);
+    *owner.active.borrow_mut() = active_exception();
+    // A cleanup suite can reach another yield, which closes in turn.
+    while owner.fiber.borrow().is_some() {
+        if let CoroutineResult::Return(error) = owner.resume(None) {
+            // Unlike an implicit release, an explicit close reports a cleanup failure.
+            if error.is_some() {
+                replace_pending(error);
+            }
+            break;
+        }
+    }
+    owner.item.take();
 }
 
 /// Transfers the new item to its consumer, without conflating None with exhaustion.

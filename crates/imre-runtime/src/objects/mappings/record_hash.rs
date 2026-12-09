@@ -119,6 +119,16 @@ pub unsafe extern "C" fn imre_projected_hash(record: *const usize) -> usize {
     // SAFETY: a value struct owns only initialized scalar words and static metadata.
     unsafe {
         let layout = descriptor(record);
+        if !layout.is_value_struct() && !layout.has_toml_hash() {
+            // A plain tuple of immutable scalars hashes its fields in order. Equal
+            // tuples of one type agree; the value itself is not CPython's.
+            let mut state = std::collections::hash_map::DefaultHasher::new();
+            return crate::finish(
+                hash_tuple(record, &mut state)
+                    .and_then(|()| try_integer((state.finish() >> 2) as usize)),
+                0,
+            );
+        }
         if layout.is_value_struct() {
             let mut hash = 0xcbf29ce484222325_u64;
             for i in 0..layout.length {

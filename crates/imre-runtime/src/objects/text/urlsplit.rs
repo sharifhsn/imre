@@ -556,3 +556,136 @@ pub unsafe extern "C" fn imre_url_geturl(
         std::ptr::null(),
     )
 }
+
+/// Schemes whose last path segment may carry `;parameters`.
+const USES_PARAMS: &[&str] = &[
+    "", "ftp", "hdl", "prospero", "http", "imap", "https", "shttp", "rtsp", "rtsps", "rtspu", "sip",
+    "sips", "mms", "sftp", "tel",
+];
+
+/// Separate the parameters of the last path segment, as urllib.parse._splitparams does.
+fn split_params<'a>(scheme: &str, path: &'a str) -> (&'a str, &'a str) {
+    if !USES_PARAMS.contains(&scheme) {
+        return (path, "");
+    }
+    let from = path.rfind('/').unwrap_or(0);
+    match path[from..].find(';') {
+        Some(offset) => (&path[..from + offset], &path[from + offset + 1..]),
+        None => (path, ""),
+    }
+}
+
+fn with_parse_fields<T>(
+    url: &str,
+    scheme: &str,
+    fragments: bool,
+    store: impl FnOnce([&str; 6]) -> Result<T>,
+) -> Result<T> {
+    with_split_fields(url, scheme, fragments, |[scheme, netloc, path, query, fragment]| {
+        let (path, params) = split_params(scheme, path);
+        store([scheme, netloc, path, params, query, fragment])
+    })
+}
+
+/// urllib.parse.urlparse into a zero-initialized six-field record.
+///
+/// # Safety
+/// Both input pointers match their flags and stay rooted. The caller owns any
+/// fields written before an error.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_net_url_parse(
+    url: *const c_void,
+    is_bytes: i32,
+    scheme: *const c_void,
+    scheme_bytes: i32,
+    fragments: i32,
+    out: *mut usize,
+) {
+    let (is_bytes, scheme_bytes) = (is_bytes != 0, scheme_bytes != 0);
+    finish(
+        (|| {
+            // SAFETY: The scheme remains rooted with the layout identified by scheme_bytes.
+            if is_bytes != scheme_bytes && !unsafe { data(scheme, scheme_bytes) }.is_empty() {
+                return Err(Error::new(
+                    Kind::TypeError,
+                    "Cannot mix str and non-str arguments",
+                ));
+            }
+            // SAFETY: The generated caller roots the URL through the allocation of its result.
+            let url = unsafe { decoded(url, is_bytes)? };
+            if !is_bytes && scheme_bytes {
+                return Err(Error::new(
+                    Kind::TypeError,
+                    "a bytes-like object is required, not 'str'",
+                ));
+            }
+            // SAFETY: The scheme remains rooted until the fields have been copied.
+            let scheme = unsafe { decoded(scheme, scheme_bytes)? };
+            with_parse_fields(url, scheme, fragments != 0, |fields| {
+                for (i, field) in fields.into_iter().enumerate() {
+                    // SAFETY: each of the six fields is written once to the zeroed record.
+                    unsafe { out.add(i).write(owned(field, is_bytes)?) };
+                }
+                Ok(())
+            })
+        })(),
+        (),
+    );
+}
+
+/// urllib.parse.urlunparse for a record of six same-layout fields.
+///
+/// # Safety
+/// The rooted record has six fields of the string or bytes layout named by the flag.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_net_url_unparse(
+    result: *const *const c_void,
+    is_bytes: i32,
+) -> *const c_void {
+    let is_bytes = is_bytes != 0;
+    finish(
+        (|| {
+            let mut fields = [""; 6];
+            for (i, field) in fields.iter_mut().enumerate() {
+                // SAFETY: The source has six live same-layout fields throughout reconstruction.
+                *field = unsafe { decoded(*result.add(i), is_bytes)? };
+            }
+            let text = join_parse_fields(fields, uses_netloc(fields[0]))?;
+            Ok(owned(&text, is_bytes)? as *const c_void)
+        })(),
+        std::ptr::null(),
+    )
+}
+
+/// urllib.parse.urldefrag into a zero-initialized (url, fragment) record.
+///
+/// # Safety
+/// The input pointer matches its flag and stays rooted. The caller owns any
+/// field written before an error.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_net_url_defrag(url: *const c_void, is_bytes: i32, out: *mut usize) {
+    let is_bytes = is_bytes != 0;
+    finish(
+        (|| {
+            // SAFETY: The generated caller roots the URL through the allocation of its result.
+            let url = unsafe { decoded(url, is_bytes)? };
+            let (defragmented, fragment) = if url.contains('#') {
+                // Like urlsplit and _urlunsplit: an empty authority, query or
+                // parameter that is present in the URL stays in the result.
+                let url = clean(url, false)?;
+                let parts = split(&url, "", true)?;
+                let text = unsplit(&parts.scheme, parts.netloc, parts.path, parts.query, None)?;
+                (text, copy_text(parts.fragment.unwrap_or_default())?)
+            } else {
+                (copy_text(url)?, String::new())
+            };
+            // SAFETY: both fields are written once to the zeroed record.
+            unsafe {
+                out.write(owned(&defragmented, is_bytes)?);
+                out.add(1).write(owned(&fragment, is_bytes)?);
+            }
+            Ok(())
+        })(),
+        (),
+    );
+}

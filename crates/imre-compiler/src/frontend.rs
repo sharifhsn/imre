@@ -11814,38 +11814,51 @@ impl<'a> Checker<'a> {
             return Ok(self.builtin_len());
         }
         let binding = self.resolve(expression);
+        if let Some(done) = self.non_call_binding(expression, base_binding, binding)? {
+            return Ok(done);
+        }
+        self.non_call_value(expression, base_binding, binding)
+    }
+
+    /// The binding-driven cases of [`Self::non_call_expr`]; `None` when none applies.
+    fn non_call_binding(
+        &mut self,
+        expression: &ast::Expr,
+        base_binding: Option<Binding>,
+        binding: Option<Binding>,
+    ) -> Result<Option<Expr>, String> {
         if binding == Some(Binding::Intrinsic(Intrinsic::AttrGetter)) {
             return Err(self.runtime_attrgetter(expression));
         }
         if binding == Some(Binding::Intrinsic(Intrinsic::PopenActive)) {
-            return Ok(Expr {
+            return Ok(Some(Expr {
                 ty: self.types.list(Type::ActivePopen),
                 kind: ExprKind::Builtin(
                     Builtin::process(ir::ProcessOperation::PopenActive),
                     Vec::new(),
                 ),
-            });
+            }));
         }
         if typing::is_dummy(self.graph, binding) {
-            return Ok(typing::dummy());
+            return Ok(Some(typing::dummy()));
         }
 
         if let Some(name) = Self::collection_class_name(binding)
             && !self.local_collection_root(expression)
         {
-            return Ok(annotations::class_value(name));
+            return Ok(Some(annotations::class_value(name)));
         }
         self.check_module_member(expression, binding, |_| base_binding)?;
         if let ast::Expr::Attribute(attr) = expression
             && let Some(Binding::Intrinsic(Intrinsic::AnnotationFormat(number))) = base_binding
         {
             match attr.attr.as_str() {
-                "value" => return Ok(Expr::integer(number)),
+                "value" => return Ok(Some(Expr::integer(number))),
                 "name" => {
-                    return Ok(unpacking::string(
+                    return Ok(Some(unpacking::string(
                         ["VALUE", "VALUE_WITH_FAKE_GLOBALS", "FORWARDREF", "STRING"]
                             [(number - 1) as usize],
-                    ));
+                    )));
                 }
                 _ => {}
             }
@@ -11865,13 +11878,13 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         if let Some(mode) = selector {
-            return Ok(Expr {
+            return Ok(Some(Expr {
                 ty: Type::ProcessSelectorClass,
                 kind: ExprKind::Builtin(
                     Builtin::process(ir::ProcessOperation::SelectorClass(mode)),
                     Vec::new(),
                 ),
-            });
+            }));
         }
         if let Some(Binding::Intrinsic(
             Intrinsic::Declaration(symbol) | Intrinsic::RuntimeImport(symbol),
@@ -11886,7 +11899,7 @@ impl<'a> Checker<'a> {
         if let ast::Expr::Attribute(attr) = expression
             && let Some(value) = self.calendar_class_attribute(attr, base_binding)?
         {
-            return Ok(value);
+            return Ok(Some(value));
         }
         if let Some(target) = binding {
             // Calls to the sealed compile intrinsic have their own checked operands.
@@ -11899,18 +11912,18 @@ impl<'a> Checker<'a> {
                 return Err(self.scoped_builtin_error("the re module binding", expression));
             }
             if target == Binding::Intrinsic(Intrinsic::CalendarUtc) {
-                return Ok(calendar::utc());
+                return Ok(Some(calendar::utc()));
             }
             if matches!(target, Binding::Module(_) | Binding::IntrinsicModule(_))
                 && let Some(module) = self.module_docs(target, expression)?
             {
-                return Ok(module);
+                return Ok(Some(module));
             }
             if let Binding::Module(id) = target {
                 if self.graph.modules[id].is_namespace() {
                     return Err(self.object_runtime_export("a namespace package value", expression));
                 }
-                return Ok(Expr {
+                return Ok(Some(Expr {
                     ty: Type::SourceModule,
                     kind: ExprKind::Builtin(
                         Builtin::SourceModule,
@@ -11919,14 +11932,14 @@ impl<'a> Checker<'a> {
                             unpacking::string(self.graph.module_filename(id).to_string_lossy()),
                         ],
                     ),
-                });
+                }));
             }
             if let Some(value) = self.errno_value(target, expression) {
-                return Ok(value);
+                return Ok(Some(value));
             }
         }
         if let Some(Binding::Intrinsic(Intrinsic::SocketConstant(name))) = binding {
-            return Ok(socket::constant(name));
+            return Ok(Some(socket::constant(name)));
         }
         if let Some(Binding::Intrinsic(
             Intrinsic::LogLevel(level)
@@ -11934,23 +11947,23 @@ impl<'a> Checker<'a> {
             | Intrinsic::AnnotationFormat(level),
         )) = binding
         {
-            return Ok(Expr::integer(level));
+            return Ok(Some(Expr::integer(level)));
         }
         if let Some(field) = expression.as_attribute_expr()
             && let Some(prefix) = cache_paths::config(field, binding, || base_binding)
         {
-            return Ok(cache_paths::op(
+            return Ok(Some(cache_paths::op(
                 ir::CachePathOperation::Get(prefix),
                 self.types.optional(Type::Str),
                 vec![],
-            ));
+            )));
         }
         self.reject_class_receiver_value(expression)?;
         if let Some(name) = expression.as_name_expr()
             && let Some(binding) = self.local_functions.get(name.id.as_str())
         {
             if let Some(slot) = binding.value_slot {
-                return Ok(self.local(slot));
+                return Ok(Some(self.local(slot)));
             }
             if binding.is_bound() {
                 if let Some(reason) = binding.closure_refusal() {
@@ -11960,7 +11973,7 @@ impl<'a> Checker<'a> {
                 // including its particular closure and its Python identity.
                 let failure = self.scoped_builtin_error("a local function value", expression);
                 if self.missing_operation(&failure) {
-                    return Ok(Expr::unrepresented());
+                    return Ok(Some(Expr::unrepresented()));
                 }
                 return Err(failure);
             }
@@ -11981,7 +11994,7 @@ impl<'a> Checker<'a> {
                         .missing_bindings
                         .borrow_mut()
                         .remove(&signature.id);
-                    return Ok(registered::values::name_binding(name.id.clone()));
+                    return Ok(Some(registered::values::name_binding(name.id.clone())));
                 }
                 return Err(self.classified_error(
                     Kind::ScopedObject,
@@ -11989,13 +12002,15 @@ impl<'a> Checker<'a> {
                     "function lookup requires its Python namespace",
                 ));
             }
-            return self.callable_value(signature, None, None, expression);
+            return self
+                .callable_value(signature, None, None, expression)
+                .map(Some);
         }
         if let Some(Binding::Intrinsic(
             op @ (Intrinsic::Copy(_) | Intrinsic::RmTree | Intrinsic::Move | Intrinsic::DestInSrc),
         )) = binding
         {
-            return self.shutil_function_value(op, None, expression);
+            return self.shutil_function_value(op, None, expression).map(Some);
         }
         match binding {
             Some(Binding::Value(mut definition)) => {
@@ -12013,7 +12028,7 @@ impl<'a> Checker<'a> {
                         .reads_deferred_global(expression)
                     {
                         self.require_registered_operation(expression)?;
-                        return Ok(registered::values::name_binding(name.id.clone()));
+                        return Ok(Some(registered::values::name_binding(name.id.clone())));
                     }
                     if definition.statement != 0
                         && self.globals.slot(definition, 0).is_none()
@@ -12046,10 +12061,12 @@ impl<'a> Checker<'a> {
                 {
                     sites.module_read(name, &value);
                 }
-                return Ok(value);
+                return Ok(Some(value));
             }
             Some(Binding::ImportedValue(definition, member)) => {
-                return self.read_module_value(definition, Some(member), expression);
+                return self
+                    .read_module_value(definition, Some(member), expression)
+                    .map(Some);
             }
             _ => {}
         }
@@ -12057,14 +12074,14 @@ impl<'a> Checker<'a> {
             && attr.attr.as_str() == "avoids_symlink_attacks"
             && base_binding == Some(Binding::Intrinsic(Intrinsic::RmTree))
         {
-            return Ok(Expr::boolean(true));
+            return Ok(Some(Expr::boolean(true)));
         }
         if let Some(Binding::Intrinsic(Intrinsic::AccessMode(mode))) = binding {
-            return Ok(Expr::integer(mode));
+            return Ok(Some(Expr::integer(mode)));
         }
         if let Some(Binding::Intrinsic(symbol @ (Intrinsic::Argv | Intrinsic::OrigArgv))) = binding
         {
-            return Ok(Expr {
+            return Ok(Some(Expr {
                 ty: self.types.list(Type::Str),
                 kind: ExprKind::Builtin(
                     if symbol == Intrinsic::Argv {
@@ -12074,7 +12091,7 @@ impl<'a> Checker<'a> {
                     },
                     Vec::new(),
                 ),
-            });
+            }));
         }
         // A module exported by a source module is read from the owner's live namespace.
         let module_member = self.graph.modules[self.module].is_program_source()
@@ -12087,11 +12104,13 @@ impl<'a> Checker<'a> {
         {
             let source = self
                 .registered
-                .unwrap_or_else(|| self.graph.modules[self.module].registered_values(&self.graph.session))
+                .unwrap_or_else(|| {
+                    self.graph.modules[self.module].registered_values(&self.graph.session)
+                })
                 .operands(self.source, self.graph.python_optimization());
             if let Some(value) = registered::values::registered_value(expression, source) {
                 self.require_registered_operation(expression)?;
-                return Ok(value);
+                return Ok(Some(value));
             }
         }
         // The declaration prefix has installed this Python class before the checked FILE tail.
@@ -12102,14 +12121,14 @@ impl<'a> Checker<'a> {
             && self.namespace.is_none()
             && let Some(name) = expression.as_name_expr()
         {
-            return Ok(self.expression_at(
+            return Ok(Some(self.expression_at(
                 name.range(),
                 registered::values::name_binding(name.id.clone()),
-            ));
+            )));
         }
         if binding.is_some_and(Binding::is_registered_object) {
             self.require_registered_operation(expression)?;
-            return Ok(Expr::unrepresented());
+            return Ok(Some(Expr::unrepresented()));
         }
         if binding == Some(Binding::RuntimeClass) {
             return Err(self.object_export_error("a class defined in a module guard", expression));
@@ -12129,7 +12148,7 @@ impl<'a> Checker<'a> {
                     self.require_registered_representation(|| {
                         self.scoped_builtin_error(operation, name)
                     })?;
-                    return Ok(registered::values::located_name(name));
+                    return Ok(Some(registered::values::located_name(name)));
                 }
                 return Err(self.object_export_error(operation, expression));
             }
@@ -12138,9 +12157,11 @@ impl<'a> Checker<'a> {
         if let Some(Binding::Intrinsic(symbol)) = binding {
             if let Some((flags, executable)) = &self.graph.command_startup {
                 match symbol {
-                    Intrinsic::SysExecutable => return Ok(unpacking::string(executable.clone())),
+                    Intrinsic::SysExecutable => {
+                        return Ok(Some(unpacking::string(executable.clone())));
+                    }
                     Intrinsic::SysDontWriteBytecode => {
-                        return Ok(Expr::boolean(flags.dont_write_bytecode));
+                        return Ok(Some(Expr::boolean(flags.dont_write_bytecode)));
                     }
                     _ => {}
                 }
@@ -12232,7 +12253,7 @@ impl<'a> Checker<'a> {
                     return Err(self.object_runtime_export(name, expression));
                 }
                 Intrinsic::Fnmatch(ir::FnmatchOperation::Match { normcase }) => {
-                    return Ok(fnmatch::function(self.types, normcase));
+                    return Ok(Some(fnmatch::function(self.types, normcase)));
                 }
                 Intrinsic::OperatorCall => {
                     return Err(error(
@@ -12251,12 +12272,12 @@ impl<'a> Checker<'a> {
                 Intrinsic::BuiltinsHex => {
                     return Err(self.scoped_builtin_error("builtins.hex", expression));
                 }
-                Intrinsic::BuiltinsLen => return Ok(self.builtin_len()),
+                Intrinsic::BuiltinsLen => return Ok(Some(self.builtin_len())),
                 Intrinsic::CodecBom(bytes) => {
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: Type::Bytes,
                         kind: ExprKind::Bytes(bytes.to_vec()),
-                    });
+                    }));
                 }
                 Intrinsic::CodecNativeBom(little, big) => {
                     let bytes = |mark: &[u8]| {
@@ -12269,10 +12290,10 @@ impl<'a> Checker<'a> {
                         ty: Type::Bool,
                         kind: ExprKind::Builtin(Builtin::TargetLittleEndian, vec![]),
                     };
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: Type::Bytes,
                         kind: ExprKind::Conditional(Box::new(test), bytes(little), bytes(big)),
-                    });
+                    }));
                 }
                 // Specialized lookups and mutations are handled at their call sites.
                 // When the mapping itself escapes, preserve its identity and live views.
@@ -12280,9 +12301,9 @@ impl<'a> Checker<'a> {
                     return Err(self.scoped_builtin_error("environment mapping", expression));
                 }
                 Intrinsic::Stdin => return Err(self.object_runtime_export("sys.stdin", expression)),
-                Intrinsic::Stdout => return Ok(self.stdout_value()),
+                Intrinsic::Stdout => return Ok(Some(self.stdout_value())),
                 Intrinsic::OriginalStdout | Intrinsic::Stderr => {
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: Type::TextIO,
                         kind: ExprKind::Builtin(
                             Builtin::SysOriginalOutput {
@@ -12290,55 +12311,57 @@ impl<'a> Checker<'a> {
                             },
                             vec![],
                         ),
-                    });
+                    }));
                 }
                 Intrinsic::BuiltinsLast => {
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: Type::ObjectValue,
                         kind: ExprKind::Builtin(Builtin::BuiltinsLast, vec![]),
-                    });
+                    }));
                 }
-                Intrinsic::JsonLoads => return self.json_load_callable(None, None, expression),
+                Intrinsic::JsonLoads => {
+                    return self.json_load_callable(None, None, expression).map(Some);
+                }
                 Intrinsic::DescriptorConstant(name) => {
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: Type::Int,
                         kind: ExprKind::Builtin(
                             Builtin::process(ir::ProcessOperation::DescriptorConstant(name)),
                             vec![],
                         ),
-                    });
+                    }));
                 }
                 Intrinsic::HashAlgorithms { guaranteed } => {
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: self.types.set(Type::Str),
                         kind: ExprKind::Builtin(Builtin::HashAlgorithms { guaranteed }, vec![]),
-                    });
+                    }));
                 }
                 Intrinsic::Linecache(ir::LinecacheOperation::Cache) => {
-                    return Ok(self.linecache_mapping());
+                    return Ok(Some(self.linecache_mapping()));
                 }
-                Intrinsic::InspectSentinel => return Ok(inspect::sentinel()),
-                Intrinsic::Placeholder(kind) => return Ok(partials::singleton(kind)),
+                Intrinsic::InspectSentinel => return Ok(Some(inspect::sentinel())),
+                Intrinsic::Placeholder(kind) => return Ok(Some(partials::singleton(kind))),
                 Intrinsic::WrapperAttributes(fields) => {
-                    return Ok(functools::wrapper_attributes(fields, self.types));
+                    return Ok(Some(functools::wrapper_attributes(fields, self.types)));
                 }
-                Intrinsic::OsPathsep { posix: true } => return Ok(unpacking::string(":")),
+                Intrinsic::OsPathsep { posix: true } => return Ok(Some(unpacking::string(":"))),
                 Intrinsic::OsSeparator { alternate, posix } => {
                     if posix {
-                        return Ok(if alternate {
+                        return Ok(Some(if alternate {
                             Expr::none()
                         } else {
                             unpacking::string("/")
-                        });
+                        }));
                     }
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: if alternate {
                             self.types.optional(Type::Str)
                         } else {
                             Type::Str
                         },
                         kind: ExprKind::Builtin(Builtin::OsSeparator { alternate }, vec![]),
-                    });
+                    }));
                 }
                 config @ (Intrinsic::StartupFilesystemRoots | Intrinsic::ModuleSuffixes) => {
                     let values: Vec<Expr> = if config == Intrinsic::ModuleSuffixes {
@@ -12362,56 +12385,58 @@ impl<'a> Checker<'a> {
                         ty: self.types.tuple(vec![Type::Str; values.len()]),
                         kind: ExprKind::Tuple(values),
                     };
-                    return self.coerce(tuple, self.types.var_tuple(Type::Str), expression);
+                    return self
+                        .coerce(tuple, self.types.var_tuple(Type::Str), expression)
+                        .map(Some);
                 }
-                Intrinsic::StringConstant(value) => return Ok(unpacking::string(value)),
-                Intrinsic::BoolConstant(value) => return Ok(Expr::boolean(value)),
+                Intrinsic::StringConstant(value) => return Ok(Some(unpacking::string(value))),
+                Intrinsic::BoolConstant(value) => return Ok(Some(Expr::boolean(value))),
                 Intrinsic::LogRecordFlag(mask) => {
-                    return Ok(logging_records::op(
+                    return Ok(Some(logging_records::op(
                         ir::LogRecordOperation::Flag,
                         Type::Bool,
                         vec![Expr::integer(mask)],
-                    ));
+                    )));
                 }
-                Intrinsic::LogRoot => return Ok(self.root_logger()),
-                Intrinsic::LevelMap { names } => return Ok(self.logging_level_map(names)),
+                Intrinsic::LogRoot => return Ok(Some(self.root_logger())),
+                Intrinsic::LevelMap { names } => return Ok(Some(self.logging_level_map(names))),
                 Intrinsic::SysBuiltinModuleNames if self.has_static_namespace_root(expression) => {
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: self.types.var_tuple(Type::Str),
                         kind: ExprKind::Builtin(Builtin::SysBuiltinModuleNames, vec![]),
-                    });
+                    }));
                 }
                 Intrinsic::SysStdlibModuleNames => {
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: Type::FrozenStrings,
                         kind: ExprKind::Builtin(Builtin::SysStdlibModuleNames, vec![]),
-                    });
+                    }));
                 }
                 Intrinsic::SysImplementation => {
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: Type::SysImplementation,
                         kind: ExprKind::Builtin(Builtin::SysImplementation, vec![]),
-                    });
+                    }));
                 }
                 Intrinsic::SysMaxSize => {
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: Type::Int,
                         kind: ExprKind::Builtin(Builtin::SysMaxSize, Vec::new()),
-                    });
+                    }));
                 }
-                Intrinsic::SysVersionInfo => return Ok(self.sys_version_info(false)),
-                Intrinsic::SysThreadInfo => return Ok(self.sys_thread_info()),
+                Intrinsic::SysVersionInfo => return Ok(Some(self.sys_version_info(false))),
+                Intrinsic::SysThreadInfo => return Ok(Some(self.sys_thread_info())),
                 Intrinsic::SysHexversion => {
-                    return Ok(Expr::integer(crate::version::hex(
+                    return Ok(Some(Expr::integer(crate::version::hex(
                         crate::version::components(false),
-                    )));
+                    ))));
                 }
                 Intrinsic::SysVersion => {
                     let [major, minor, micro] = crate::version::components(false);
-                    return Ok(unpacking::string(format!(
+                    return Ok(Some(unpacking::string(format!(
                         "{major}.{minor}.{micro} (Imre {})",
                         env!("CARGO_PKG_VERSION")
-                    )));
+                    ))));
                 }
                 Intrinsic::SysExecutable
                 | Intrinsic::SysPlatform
@@ -12427,14 +12452,24 @@ impl<'a> Checker<'a> {
                         Intrinsic::OsPathsep { .. } => Builtin::OsPathsep,
                         _ => Builtin::SysPlatform,
                     };
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: Type::Str,
                         kind: ExprKind::Builtin(operation, Vec::new()),
-                    });
+                    }));
                 }
                 _ => {}
             }
         }
+        Ok(None)
+    }
+
+    /// The syntax-driven cases of [`Self::non_call_expr`].
+    fn non_call_value(
+        &mut self,
+        expression: &ast::Expr,
+        base_binding: Option<Binding>,
+        binding: Option<Binding>,
+    ) -> Result<Expr, String> {
         if let Some(literal) = literals::unsigned_scalar(expression, self.source)? {
             return Ok(self.expression_at(expression.range(), literal));
         }
@@ -12712,1045 +12747,12 @@ impl<'a> Checker<'a> {
                 return self.boolean_value(boolean, None);
             }
             ast::Expr::Compare(compare) => {
-                if let Some((left, op, right)) = self.identity_test(expression) {
-                    return self.identity_comparison(left, right, op, expression);
-                }
-                if compare.ops.len() == 1
-                    && matches!(compare.ops[0], ast::CmpOp::In | ast::CmpOp::NotIn)
-                {
-                    let key = self.expr(&compare.operands[0])?;
-                    let receiver = Self::string_value(self.expr(&compare.operands[1])?);
-                    if receiver.ty == Type::Context && !matches!(key.ty, Type::ContextVar(_)) {
-                        return self.context_key_error(
-                            receiver,
-                            key,
-                            None,
-                            true,
-                            Type::Bool,
-                            expression,
-                        );
-                    }
-                    if receiver.ty == Type::Context && matches!(key.ty, Type::ContextVar(_)) {
-                        let found = contextvars::op(
-                            ir::ContextOperation::ContextContains,
-                            Type::Bool,
-                            vec![key, receiver],
-                        );
-                        return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
-                            Expr::not(found)
-                        } else {
-                            found
-                        });
-                    }
-                    let receiver = if matches!(receiver.ty, Type::Document(_)) {
-                        self.document_map(receiver)
-                    } else {
-                        receiver
-                    };
-                    if let Some(found) = self.special_membership(&key, &receiver, expression)? {
-                        return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
-                            Expr::not(found)
-                        } else {
-                            found
-                        });
-                    }
-                    if self.mapping_class(receiver.ty).is_some() {
-                        let found = self.mapping_membership(key, receiver, expression)?;
-                        return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
-                            Expr::not(found)
-                        } else {
-                            found
-                        });
-                    }
-                    if receiver.ty == Type::Bytes {
-                        return self.bytes_membership(key, receiver, compare.ops[0], expression);
-                    }
-                    if let Some(fields) = self.types.fields(receiver.ty) {
-                        let scalar = match key.ty {
-                            Type::StrLiteral(_) => Type::Str,
-                            ty => ty,
-                        };
-                        if !fields.is_empty()
-                            && (!matches!(scalar, Type::Str | Type::Int | Type::Bool | Type::Bytes)
-                                || fields.iter().any(|&field| field != scalar))
-                        {
-                            self.require_registered_operation(compare)?;
-                        }
-                        let value =
-                            registered::values::comparison(compare, vec![key, receiver], None);
-                        return Ok(self.expression_at(compare.range(), value));
-                    }
-                    if self.types.var_tuple_element(receiver.ty) == Some(Type::Str)
-                        && matches!(key.ty, Type::Int | Type::None | Type::Bool | Type::Float)
-                    {
-                        let result = Expr::boolean(compare.ops[0] == ast::CmpOp::NotIn);
-                        let result = self.evaluated_receiver(Some(receiver), result);
-                        return Ok(self.evaluated_receiver(Some(key), result));
-                    }
-                    let receiver = if receiver.ty == Type::ModuleNamespace {
-                        errno::op(ir::ErrnoOperation::Keys, Type::StringKeys, vec![receiver])
-                    } else {
-                        receiver
-                    };
-                    let (key_type, builtin) = if let Some((target_key, _)) =
-                        self.types.mapping(receiver.ty)
-                    {
-                        if target_key == Type::Int && key.ty == Type::ObjectValue {
-                            (key.ty, Builtin::Errno(ir::ErrnoOperation::MemberContains))
-                        } else if matches!(target_key, Type::IntEnum(_)) && key.ty == Type::Int {
-                            (Type::Int, Builtin::DictContains)
-                        } else {
-                            (target_key, Builtin::DictContains)
-                        }
-                    } else if receiver.ty == Type::ReadOnlyObjectMapping {
-                        (Type::Str, Builtin::DictContains)
-                    } else if let Some((key, _)) = self.types.chainmap_entries(receiver.ty) {
-                        (key, Builtin::ChainMapContains)
-                    } else if receiver.ty == Type::Str {
-                        (Type::Str, Builtin::StringContains)
-                    } else if let Some(element @ (Type::Int | Type::Str | Type::Bool)) =
-                        self.types.deque_element(receiver.ty)
-                    {
-                        (element, Builtin::DequeContains)
-                    } else if let Some(element) = self.types.readable_set_element(receiver.ty) {
-                        (element, Builtin::SetContains)
-                    } else if let Some(ty) = self.types.element(receiver.ty)
-                        && self.types.is_value_struct(ty)
-                    {
-                        (ty, Builtin::StructListContains)
-                    } else if receiver.ty == Type::ListInt {
-                        (self.types.optional(Type::Int), Builtin::IntListContains)
-                    } else if self.types.var_tuple_element(receiver.ty) == Some(Type::Str) {
-                        (Type::Str, Builtin::StringTupleContains)
-                    } else if self.types.element(receiver.ty) == Some(Type::Str) {
-                        (Type::Str, Builtin::StringListContains)
-                    } else if self.placement_only
-                        && self.types.element(receiver.ty).is_some_and(|element| {
-                            key.ty == Type::PythonObject || element == Type::PythonObject
-                        })
-                    {
-                        return Ok(registered::values::comparison(
-                            compare,
-                            vec![key, receiver],
-                            None,
-                        ));
-                    } else if receiver.ty == Type::PythonObject
-                        || (key.ty == Type::Float
-                            && self.types.element(receiver.ty) == Some(Type::Float))
-                    {
-                        return Err(self.scoped_builtin_error("membership", expression));
-                    } else {
-                        return Err(error(
-                            self.source,
-                            expression,
-                            "membership requires a concrete dictionary or set",
-                        ));
-                    };
-                    let key = if receiver.ty == Type::ListInt {
-                        self.coerce(key, key_type, expression)?
-                    } else if key_type == Type::Str {
-                        Self::string_value(key)
-                    } else {
-                        key
-                    };
-                    // None equals no element of a container that never holds None, so a
-                    // nullable needle tests its payload. `None in text` raises instead.
-                    let mut operands = calls::ArgumentScope::default();
-                    let (key, receiver, absent) = if self.types.payload(key.ty) == Some(key_type)
-                        && !matches!(builtin, Builtin::StringContains)
-                    {
-                        let mut place = |checker: &mut Self, value: Expr| {
-                            if Self::stored_place(&value) {
-                                value
-                            } else {
-                                operands.hold(checker, value)
-                            }
-                        };
-                        let (key, receiver) = (place(self, key), place(self, receiver));
-                        let absent = Expr {
-                            ty: Type::Bool,
-                            kind: ExprKind::Builtin(Builtin::IsNone, vec![key.clone()]),
-                        };
-                        let key = Expr {
-                            ty: key_type,
-                            kind: ExprKind::Unwrap(Box::new(key)),
-                        };
-                        (key, receiver, Some(absent))
-                    } else {
-                        (key, receiver, None)
-                    };
-                    self.expect(key_type, key.ty, expression)?;
-                    let mut result = Expr {
-                        ty: Type::Bool,
-                        kind: ExprKind::Builtin(builtin, vec![key, receiver]),
-                    };
-                    if let Some(absent) = absent {
-                        result = operands.finish(Expr {
-                            ty: Type::Bool,
-                            kind: ExprKind::Conditional(
-                                Box::new(absent),
-                                Box::new(Expr::boolean(false)),
-                                Box::new(result),
-                            ),
-                        });
-                    }
-                    if compare.ops[0] == ast::CmpOp::NotIn {
-                        result = Expr::not(result);
-                    }
-                    return Ok(result);
-                }
-                let mut values = Vec::new();
-                let mut exit = None;
-                // `type(x) == C` and `x.__class__ is C`: the class name is a class value.
-                let class_test = matches!(
-                    compare.ops.as_ref(),
-                    [ast::CmpOp::Is | ast::CmpOp::IsNot | ast::CmpOp::Eq | ast::CmpOp::NotEq]
-                );
-                for (index, value) in compare.operands.iter().enumerate() {
-                    let named = class_test
-                        && self.class_of_instance(&compare.operands[1 - index])
-                        && self.class_reference(value).is_some();
-                    values.push(if named {
-                        self.expr_expected(value, Type::BuiltinClass)?
-                    } else {
-                        self.expr(value)?
-                    });
-                    if compare.ops.len() > 1 && index != 0 {
-                        self.merge_exit(&mut exit);
-                    }
-                }
-                if let Some(exit) = exit {
-                    self.restore_state(exit);
-                }
-                if let Some(value) = self.special_comparison(&compare.ops, &values, expression)? {
-                    return Ok(value);
-                }
-                if let Some(first) = self.registered_local_start
-                    && let [op] = compare.ops.as_ref()
-                    && ir::Compare::from_operator(*op).is_some()
-                    && let [left, right] = values.as_slice()
-                {
-                    let operand_types = self.graph.session.operand_types(self.module);
-                    let python_comparison = match op {
-                        ast::CmpOp::Eq | ast::CmpOp::NotEq => {
-                            left.ty == Type::PythonObject
-                                || right.ty == Type::PythonObject
-                                || self.types.sets_with_object_keys(left.ty, right.ty)
-                        }
-                        // A Python handle can still have a checked scalar type at this
-                        // source operand. Keep the original objects for rich comparison.
-                        _ => match (left.ty, right.ty) {
-                            (Type::PythonObject, Type::PythonObject) => true,
-                            (Type::PythonObject, ty) => {
-                                operand_types.scalar_type(&compare.operands[0]) == Some(ty)
-                            }
-                            (ty, Type::PythonObject) => {
-                                operand_types.scalar_type(&compare.operands[1]) == Some(ty)
-                            }
-                            _ => false,
-                        },
-                    };
-                    if python_comparison {
-                        return Ok(registered::values::comparison(
-                            compare,
-                            values,
-                            Some(operand_types),
-                        ));
-                    }
-                    if !values.iter().any(|value| {
-                        value.ty.builtin_scalar_name().is_some()
-                            && value.viewed_local().is_some_and(|slot| slot < first)
-                    }) {
-                        self.require_registered_operation(expression)?;
-                    }
-                }
-                // A registered frame compares its caller's original scalar argument. Keep
-                // the ordinary operand checks before choosing the Python result convention.
-                let live_scalar_operands = self.registered_local_start.is_some()
-                    && values
-                        .iter()
-                        .all(|value| value.ty.builtin_scalar_name().is_some());
-                if matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
-                    && values
-                        .iter()
-                        .all(|value| self.types.element(value.ty).is_some())
-                    && values.iter().any(
-                        |value| matches!(&value.kind, ExprKind::List(items) if items.is_empty()),
-                    )
-                {
-                    // With one empty list, equality only compares emptiness. No elements are read.
-                    values = values
-                        .into_iter()
-                        .map(|list| self.truth_value(list))
-                        .collect();
-                }
-                if values.iter().any(|v| matches!(v.ty, Type::WeakProxy(_))) {
-                    return self.weak_proxy_comparison(values, &compare.ops, expression);
-                }
-                if values
-                    .iter()
-                    .any(|v| matches!(v.ty, Type::Class(id) if self.fraction_class(id)))
-                    && compare
-                        .ops
-                        .iter()
-                        .any(|op| !matches!(op, ast::CmpOp::Is | ast::CmpOp::IsNot))
-                {
-                    return Err(self.object_builtin_error_with_checked_calls(
-                        "Fraction numeric comparison",
-                        expression,
-                    ));
-                }
-                let decimal =
-                    |value: &Expr| matches!(value.ty, Type::Class(id) if self.decimal_class(id));
-                if values.iter().any(decimal) {
-                    for (pair, op) in values.windows(2).zip(compare.ops.iter()) {
-                        let unsupported_numeric_op = match op {
-                            ast::CmpOp::Is | ast::CmpOp::IsNot => false,
-                            ast::CmpOp::Eq | ast::CmpOp::NotEq => {
-                                pair.iter().any(|v| v.ty == Type::Float)
-                            }
-                            _ => true,
-                        };
-                        if unsupported_numeric_op
-                            && pair.iter().any(decimal)
-                            && pair.iter().all(|v| {
-                                decimal(v)
-                                    || matches!(
-                                        v.ty,
-                                        Type::Int | Type::Bool | Type::Float | Type::IntEnum(_)
-                                    )
-                            })
-                        {
-                            return Err(error(
-                                self.source,
-                                expression,
-                                "native Decimal numeric comparisons are unsupported",
-                            ));
-                        }
-                    }
-                    return Err(self.object_builtin_error_with_checked_calls(
-                        "Decimal comparison",
-                        expression,
-                    ));
-                }
-                if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
-                    && values
-                        .iter()
-                        .any(|v| self.types.mapping(v.ty) == Some((Type::Str, documents::SCALAR)))
-                    && values.iter().all(|v| {
-                        matches!(
-                            self.types.mapping(v.ty),
-                            Some((Type::Str, documents::ANY | documents::SCALAR))
-                        )
-                    })
-                {
-                    // Both dictionaries store tagged values. One has only exact scalars, so
-                    // two identity-sensitive values (such as NaNs) cannot face each other.
-                    // This view is for the comparison only; mutation retains its value contract.
-                    let ty = self.types.dict(Type::Str, documents::ANY);
-                    let values = values
-                        .into_iter()
-                        .map(|v| {
-                            if v.ty == ty {
-                                v
-                            } else {
-                                Expr {
-                                    ty,
-                                    kind: ExprKind::Builtin(Builtin::RecordView, vec![v]),
-                                }
-                            }
-                        })
-                        .collect();
-                    return Ok(Expr {
-                        ty: Type::Bool,
-                        kind: ExprKind::Compare(values, vec![*op]),
-                    });
-                }
-                if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
-                    && values.iter().all(|v| v.ty == Type::SourceModule)
-                {
-                    return Ok(Self::identity_result(values, *op == ast::CmpOp::NotEq));
-                }
-                if values.iter().all(|v| matches!(v.ty, Type::ForwardRef(_))) {
-                    if !compare
-                        .ops
-                        .iter()
-                        .all(|op| matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq))
-                    {
-                        return Err(error(self.source, expression, "ForwardRef has no ordering"));
-                    }
-                    let ops = compare.ops.to_vec();
-                    return Ok(Expr {
-                        ty: Type::Bool,
-                        kind: ExprKind::Compare(values, ops),
-                    });
-                }
-                let mut values = self.numeric_union_comparison(values);
-                if let ([left, right], [op]) = (values.as_slice(), compare.ops.as_ref())
-                    && let Some(result) = self.unequal_tuple_order(left, right, *op)
-                {
-                    return Ok(result);
-                }
-                if let Some(result) = text::slice_equality(self.types, &mut values, &compare.ops) {
-                    return Ok(result);
-                }
-                if let Some(result) =
-                    calendar::equality(self.types, &mut values, compare.ops.as_ref())
-                {
-                    return Ok(result);
-                }
-                if values
-                    .iter()
-                    .any(|value| matches!(value.ty, Type::CmpKey(..)))
-                {
-                    return self.cmp_key_chain(values, &compare.ops, expression);
-                }
-                if let ([left, right], [op]) = (values.as_slice(), compare.ops.as_ref())
-                    && let Some(result) = inspect::equality(left, right, *op)
-                {
-                    return Ok(result);
-                }
-                if compare
-                    .ops
-                    .iter()
-                    .all(|op| matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq))
-                {
-                    for value in &mut values {
-                        if let Type::Class(class) = value.ty
-                            && self.native_mock(class)
-                        {
-                            *value = self.mock_node(value.clone(), class);
-                        }
-                    }
-                }
-                if values.iter().any(|value| {
-                    matches!(
-                        value.ty,
-                        Type::JsonRoot | Type::JsonValue | Type::JsonObject
-                    )
-                }) {
-                    return json::compare(values, &compare.ops, self.source, expression);
-                }
-                let uuid_and_scalar = |uuid: Type, other: Type| {
-                    matches!(uuid, Type::Class(id) if self.classes.declarations.definitions[id].is_uuid(self.graph))
-                        && self.types.immutable_key_field(uuid)
-                        && matches!(
-                            other,
-                            Type::Int
-                                | Type::Bool
-                                | Type::Float
-                                | Type::Str
-                                | Type::StrLiteral(_)
-                                | Type::Bytes
-                                | Type::None
-                        )
-                };
-                if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
-                    && let [left, right] = values.as_slice()
-                    && (matches!(left.ty, Type::Enum(_) | Type::BuiltinClass)
-                        || matches!(right.ty, Type::Enum(_) | Type::BuiltinClass)
-                        || uuid_and_scalar(left.ty, right.ty)
-                        || uuid_and_scalar(right.ty, left.ty))
-                    && left.ty != right.ty
-                    && [left.ty, right.ty].into_iter().all(|ty| {
-                        self.types.payload(ty).is_none() && self.types.members(ty).is_none()
-                    })
-                {
-                    return Ok(Expr {
-                        ty: Type::Bool,
-                        kind: ExprKind::Scope {
-                            body: values.into_iter().map(Statement::Expr).collect(),
-                            value: Box::new(Expr::boolean(*op == ast::CmpOp::NotEq)),
-                            clear: Vec::new(),
-                        },
-                    });
-                }
-                let scalar = |ty| match self.types.payload(ty).unwrap_or(ty) {
-                    Type::StrLiteral(_) => Type::Str,
-                    ty => ty,
-                };
-                if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
-                    && let [left, right] = values.as_slice()
-                    && (self.types.payload(left.ty).is_some()
-                        || self.types.payload(right.ty).is_some())
-                    && matches!(scalar(left.ty), Type::Str | Type::Int)
-                    && scalar(left.ty) == scalar(right.ty)
-                {
-                    return Ok(Expr {
-                        ty: Type::Bool,
-                        kind: ExprKind::Compare(values, vec![*op]),
-                    });
-                }
-                if let [left, right] = values.as_slice()
-                    && matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
-                    && (self.types.payload(left.ty).is_some()
-                        || self.types.payload(right.ty).is_some())
-                    && let ty @ (Type::IntEnum(_) | Type::StrEnum(_) | Type::Enum(_)) =
-                        self.types.payload(left.ty).unwrap_or(left.ty)
-                    && self.types.payload(right.ty).unwrap_or(right.ty) == ty
-                {
-                    return Ok(Self::identity_result(
-                        values,
-                        compare.ops[0] == ast::CmpOp::NotEq,
-                    ));
-                }
-                if self.registered_local_start.is_none()
-                    && matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
-                    && let [left, right] = values.as_slice()
-                    && left.ty == right.ty
-                    && self.types.is_text_bytes_union(left.ty)
-                {
-                    // Both tags denote exact builtins. The object comparison unwraps the other
-                    // tagged word itself, so only one operand needs an owning view.
-                    values[0] = self.coerce(left.clone(), Type::ObjectValue, expression)?;
-                }
-                if values.iter().any(|value| value.ty == Type::ObjectValue) {
-                    if !matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
-                        || !values.iter().all(|v| {
-                            self.forwarding_value_supported(v.ty)
-                                || self.object_value_supported(v.ty)
-                                || self.types.mapping(v.ty) == Some((Type::Int, Type::Str))
-                        })
-                    {
-                        return Err(error(
-                            self.source,
-                            expression,
-                            "object values support equality with scalars, tuples, typed lists, eligible dataclasses, or integer-to-string dictionaries",
-                        ));
-                    }
-                    let reversed = values[0].ty != Type::ObjectValue;
-                    let eq = Expr {
-                        ty: Type::Bool,
-                        kind: ExprKind::Builtin(Builtin::SystemExitCodeEqual { reversed }, values),
-                    };
-                    return Ok(
-                        if matches!(compare.ops[0], ast::CmpOp::NotEq | ast::CmpOp::IsNot) {
-                            Expr::not(eq)
-                        } else {
-                            eq
-                        },
-                    );
-                }
-                // Python StrEnum compares by its underlying str value, even
-                // against raw str or a member of another enum. A same-class
-                // equality chain can keep canonical native tags throughout.
-                if values.iter().any(|v| matches!(v.ty, Type::StrEnum(_)))
-                    && values
-                        .iter()
-                        .all(|v| matches!(v.ty, Type::Str | Type::StrEnum(_) | Type::StrLiteral(_)))
-                    && !values.iter().all(|v| v.ty == values[0].ty)
-                {
-                    values = values.into_iter().map(Self::string_value).collect();
-                }
-                if values.iter().any(|v| matches!(v.ty, Type::IntEnum(_)))
-                    && values
-                        .iter()
-                        .all(|v| matches!(v.ty, Type::IntEnum(_) | Type::Int | Type::Float))
-                {
-                    values = values.into_iter().map(Self::enum_integer).collect();
-                }
-                for (&op, pair) in compare.ops.iter().zip(values.windows(2)) {
-                    let (ty, right) = (pair[0].ty, pair[1].ty);
-                    if matches!(
-                        op,
-                        ast::CmpOp::Lt | ast::CmpOp::LtE | ast::CmpOp::Gt | ast::CmpOp::GtE
-                    ) && (matches!(ty, Type::Deque(_)) || matches!(right, Type::Deque(_)))
-                    {
-                        return Err(
-                            self.scoped_builtin_error("collections.deque ordering", expression)
-                        );
-                    }
-                    if ty == Type::Context || right == Type::Context {
-                        return Err(error(
-                            self.source,
-                            expression,
-                            "Context mapping equality requires comparing arbitrary bound Python values",
-                        ));
-                    }
-                    if self.types.contains_module_spec(ty) || self.types.contains_module_spec(right)
-                    {
-                        return Err(error(
-                            self.source,
-                            expression,
-                            "ModuleSpec rich comparison requires dynamic attribute protocol support",
-                        ));
-                    }
-                    // Equality can read lists with different element layouts in the Python frame.
-                    if ty != right
-                        && matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
-                        && matches!(
-                            (self.types.element(ty), self.types.element(right)),
-                            (Some(Type::PythonObject), Some(_))
-                                | (Some(_), Some(Type::PythonObject))
-                        )
-                    {
-                        self.require_registered_operation(expression)?;
-                        return Ok(Expr {
-                            ty: Type::Bool,
-                            kind: ExprKind::Compare(values, vec![op]),
-                        });
-                    }
-                    // Counters compare counts even when their key representations differ.
-                    if self.types.is_counter(ty)
-                        && self.types.is_counter(right)
-                        && Compare::from_operator(op).is_some()
-                    {
-                        continue;
-                    }
-                    if (self.types.is_ordered_dict(ty) || self.types.is_ordered_dict(right))
-                        && self.types.mapping(ty) == self.types.mapping(right)
-                        && matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
-                    {
-                        continue;
-                    }
-                    let numeric = matches!(ty, Type::Int | Type::Float)
-                        && matches!(right, Type::Int | Type::Float);
-                    let records = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
-                        && matches!(
-                            (ty, right),
-                            (
-                                Type::Class(_) | Type::RecordUnion(_),
-                                Type::Class(_) | Type::RecordUnion(_)
-                            )
-                        );
-                    let tuples = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
-                        && matches!((ty, right), (Type::Tuple(_), Type::Tuple(_)))
-                        && self.types.fields(ty) == self.types.fields(right);
-                    let paths = ty.is_path() && right.is_path();
-                    let variable_tuple = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
-                        && matches!(
-                            (ty, right),
-                            (Type::VarTuple(_), Type::Tuple(_) | Type::VarTuple(_))
-                                | (Type::Tuple(_), Type::VarTuple(_))
-                        )
-                        && self
-                            .types
-                            .var_tuple_element(ty)
-                            .or_else(|| self.types.var_tuple_element(right))
-                            .is_some_and(|elem| {
-                                self.types.hashable_key(elem)
-                                    && [ty, right].into_iter().all(|t| {
-                                        self.types.var_tuple_element(t) == Some(elem)
-                                            || self
-                                                .types
-                                                .fields(t)
-                                                .is_some_and(|fs| fs.iter().all(|&f| f == elem))
-                                    })
-                            });
-                    let dates = [ty, right].iter().all(|t| {
-                        matches!(
-                            t,
-                            Type::Calendar(ir::CalendarType::Date | ir::CalendarType::DateTime)
-                        )
-                    });
-                    // A set and a frozen set of one member type are equal when their members are.
-                    let sets = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
-                        && self.types.any_set_element(ty).is_some()
-                        && self.types.any_set_element(ty) == self.types.any_set_element(right);
-                    if !numeric
-                        && !records
-                        && !paths
-                        && !tuples
-                        && !variable_tuple
-                        && !dates
-                        && !sets
-                    {
-                        if matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
-                            && ty != right
-                            && self.types.element(ty).is_some()
-                            && self.types.element(right).is_some()
-                        {
-                            // The other list is a comparison operand, not a destination.
-                            return Err(self.scoped_builtin_error("list comparison", expression));
-                        }
-                        self.expect(ty, right, expression)?;
-                    }
-                    let strings = matches!(ty, Type::Str | Type::StrLiteral(_))
-                        && matches!(right, Type::Str | Type::StrLiteral(_));
-                    let ordered = numeric
-                        || strings
-                        || matches!(
-                            ty,
-                            Type::Bytes
-                                | Type::ClockTime
-                                | Type::Calendar(
-                                    ir::CalendarType::Delta
-                                        | ir::CalendarType::Date
-                                        | ir::CalendarType::DateTime
-                                )
-                        )
-                        || matches!(ty, Type::Tuple(_)) && self.types.ordered_key(ty);
-                    if Compare::from_operator(op).is_none()
-                        || !ordered && !matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
-                    {
-                        return Err(self.unsupported_comparison(expression, ty, right));
-                    }
-                    if matches!(ty, Type::Patch(_)) {
-                        return Err(error(
-                            self.source,
-                            expression,
-                            "comparison of unified-diff objects is unsupported",
-                        ));
-                    }
-                    if matches!(
-                        ty,
-                        Type::RegexPattern
-                            | Type::RegexMatch
-                            | Type::RegexBytesPattern
-                            | Type::RegexBytesMatch
-                    ) {
-                        return Err(error(
-                            self.source,
-                            expression,
-                            "regex objects do not support value comparisons in Imre",
-                        ));
-                    }
-                    let comparable_list = self.types.element(ty).is_some_and(|item| {
-                        item == Type::Str
-                            || self.types.is_value_struct(item)
-                            || matches!(item, Type::Tuple(_)) && self.types.hashable_key(item)
-                    });
-                    // Ordinary dictionaries compare their entries independently of insertion order.
-                    // Only enable value kinds whose Python equality has no user callbacks or boxed NaN identity.
-                    let scalar_dict = self.types.mapping(ty).is_some_and(|(_, value)| {
-                        matches!(
-                            value,
-                            Type::None
-                                | Type::Bool
-                                | Type::Int
-                                | Type::Str
-                                | Type::Bytes
-                                | Type::BuiltinClass
-                        )
-                    });
-                    let comparable = match ty {
-                        Type::List(_) => comparable_list,
-                        Type::Dict(_) => self.types.is_counter(ty) || scalar_dict,
-                        Type::Tuple(_) => self.types.hashable_key(ty),
-                        Type::VarTuple(_) => variable_tuple,
-                        Type::ListInt
-                        | Type::ChainMap(_)
-                        | Type::StringKeys
-                        | Type::Optional(_)
-                        | Type::Union(_) => false,
-                        Type::ForwardRef(_)
-                        | Type::AnnotationValue(_)
-                        | Type::Int
-                        | Type::Float
-                        | Type::StrEnum(_)
-                        | Type::Enum(_)
-                        | Type::Str
-                        | Type::StrLiteral(_)
-                        | Type::BuiltinClass
-                        | Type::Path
-                        | Type::PurePath(_)
-                        | Type::FrozenStrings
-                        | Type::Set(_)
-                        | Type::Deque(_)
-                        | Type::SimpleNamespace(_)
-                        | Type::Bytes
-                        | Type::Calendar(_)
-                        | Type::ClockTime
-                        | Type::Class(_)
-                        | Type::RecordUnion(_)
-                        | Type::Bool
-                        | Type::None
-                        | Type::TimedFileHandler
-                        | Type::StrDescriptor(_)
-                        | Type::PlainObject
-                        | Type::PathInfo
-                        | Type::Poll
-                        | Type::Socket
-                        | Type::Native(_)
-                        | Type::ProcessSelectorClass
-                        | Type::Hash
-                        | Type::JsonDecoder
-                        | Type::JsonEncoder
-                        | Type::ZipFile
-                        | Type::ZipInfo
-                        | Type::CsvReader
-                        | Type::Exception
-                        | Type::NamedException(_)
-                        | Type::ObjectValue
-                        | Type::ReadOnlyObjectMapping
-                        | Type::ImportException
-                        | Type::TimeoutExpired
-                        | Type::TextIO
-                        | Type::StringIO
-                        | Type::HandlerLock
-                        | Type::CompletedProcess(..)
-                        | Type::SourceModule
-                        | Type::BytesIO
-                        | Type::BinaryIO => true,
-                        _ => {
-                            return Err(self.unsupported_comparison(expression, ty, right));
-                        }
-                    };
-                    if !comparable {
-                        return Err(error(
-                            self.source,
-                            expression,
-                            "container and optional value comparisons are unsupported",
-                        ));
-                    }
-                }
-                let result = if live_scalar_operands {
-                    Type::PythonObject
-                } else {
-                    Type::Bool
-                };
-                let result = Expr {
-                    ty: result,
-                    kind: ExprKind::Compare(values, compare.ops.to_vec()),
-                };
-                return Ok(self.expression_at(expression.range(), result));
+                let value = self.compare_value(expression, compare)?;
+                (value.ty, value.kind)
             }
             ast::Expr::Subscript(subscript) => {
-                if let Some(ty) = self.environ_item_type(&subscript.value) {
-                    let key = self.expr_expected(&subscript.slice, ty)?;
-                    return Ok(Expr {
-                        ty,
-                        kind: ExprKind::Builtin(
-                            Builtin::process(ir::ProcessOperation::EnvironIndex {
-                                bytes: ty == Type::Bytes,
-                            }),
-                            vec![key],
-                        ),
-                    });
-                }
-                if let Some(member) = self.enum_name_lookup(subscript)? {
-                    return Ok(member);
-                }
-                if let ast::Expr::Attribute(attr) = &*subscript.value
-                    && attr.attr.as_str() == "exceptions"
-                {
-                    let value = self.expr(&attr.value)?;
-                    if value.ty == Type::Exception {
-                        let index = self.expr_expected(&subscript.slice, Type::Int)?;
-                        return Ok(Expr {
-                            ty: Type::Exception,
-                            kind: ExprKind::Builtin(
-                                Builtin::process(ir::ProcessOperation::ExceptionAt),
-                                vec![value, index],
-                            ),
-                        });
-                    }
-                }
-                if self.resolve(&subscript.value) == Some(Binding::Intrinsic(Intrinsic::Callable)) {
-                    return Err(self.object_builtin_error_with_checked_calls(
-                        "a parameterized Callable",
-                        subscript,
-                    ));
-                }
-                let list = Self::enum_text(self.expr(&subscript.value)?);
-                if list.ty == Type::PythonObject {
-                    let key_site = self
-                        .fixed_sites
-                        .as_ref()
-                        .map(fixed_body_source::SourceSites::next_operand);
-                    let key =
-                        registered::values::index_key(&subscript.slice, &mut |key| self.expr(key))?;
-                    let value = registered::values::located(
-                        expression.range(),
-                        expression.start(),
-                        registered::values::subscript(subscript, list, key, self.source),
-                    );
-                    if let (Some(start), Some(sites)) = (key_site, &mut self.fixed_sites) {
-                        sites.subscript(subscript, start, &value);
-                    }
-                    return Ok(value);
-                }
-                if self.dict_or_record(list.ty).is_some() {
-                    return self.dict_or_record_item(list, &subscript.slice, expression);
-                }
-                if self.mapping_class(list.ty).is_some()
-                    || matches!(list.ty, Type::Class(class) if self.classes.methods[class].contains_key("__getitem__"))
-                {
-                    let key = self.expr(&subscript.slice)?;
-                    return self.record_primitive(list, "__getitem__", &[key], expression);
-                }
-                if let Some(element) = self.types.deque_element(list.ty) {
-                    let index = self.integer_index(&subscript.slice)?;
-                    return Ok(Expr {
-                        ty: element,
-                        kind: ExprKind::Builtin(
-                            Builtin::DequeGet { method: false },
-                            vec![list, index],
-                        ),
-                    });
-                }
-                if let Type::Native(class) = list.ty
-                    && matches!(
-                        class,
-                        crate::netstd::NativeClass::IntArray
-                            | crate::netstd::NativeClass::FloatArray
-                    )
-                {
-                    return self.array_item(class, list, &subscript.slice);
-                }
-                if list.ty == Type::BuiltinClass {
-                    // The registered initializer evaluates this subscription and
-                    // can raise NameError after earlier import effects have run.
-                    if self.module_scope && self.graph.modules[self.module].initializer_only {
-                        self.graph
-                            .deferred_names(self.module, subscript.slice.range());
-                    }
-                    return Err(self.object_builtin_error_with_checked_calls(
-                        "a runtime generic alias",
-                        subscript,
-                    ));
-                }
-                if list.ty == Type::Context {
-                    return self.context_subscript(list, &subscript.slice);
-                }
-                if list.ty == Type::ModuleNamespace {
-                    let key = self.expr_expected(&subscript.slice, Type::Str)?;
-                    return Ok(errno::op(
-                        ir::ErrnoOperation::Items,
-                        Type::ObjectValue,
-                        vec![list, key],
-                    ));
-                }
-                if list.ty == Type::ReadOnlyObjectMapping {
-                    let key = self.expr_expected(&subscript.slice, Type::Str)?;
-                    return Ok(Expr {
-                        ty: Type::ObjectValue,
-                        kind: ExprKind::Builtin(Builtin::MappingObjectGet, vec![list, key]),
-                    });
-                }
-                if list.ty == Type::ObjectValue {
-                    let index = self.expr_expected(&subscript.slice, Type::Int)?;
-                    // The runtime dispatches this exact integer access to the value's
-                    // Python protocol and raises TypeError when it cannot be indexed.
-                    self.graph
-                        .checked_index_read(self.module, subscript.range());
-                    return Ok(Expr {
-                        ty: Type::ObjectValue,
-                        kind: ExprKind::Builtin(Builtin::ExceptionFieldIndex, vec![list, index]),
-                    });
-                }
-                let list = match list.ty {
-                    documents::LIST => self.document_list(list),
-                    Type::Document(_) => self.document_map(list),
-                    _ => list,
-                };
-                if matches!(list.ty, Type::JsonRoot | Type::JsonValue | Type::JsonObject) {
-                    let ast::Expr::StringLiteral(key) = subscript.slice.as_ref() else {
-                        let index = self.expr(&subscript.slice)?;
-                        if index.ty == Type::Int {
-                            return Ok(Expr {
-                                ty: Type::JsonValue,
-                                kind: ExprKind::Builtin(Builtin::JsonIndex, vec![list, index]),
-                            });
-                        }
-                        return Err(error(
-                            self.source,
-                            expression,
-                            "readonly JSON lookups require a literal string key",
-                        ));
-                    };
-                    check_string(key, self.source)?;
-                    return Ok(json::select(
-                        list,
-                        Type::JsonValue,
-                        Some(key.value.to_string()),
-                        None,
-                    ));
-                }
-                if let ast::Expr::Slice(slice) = &*subscript.slice {
-                    return self.slice(list, slice, subscript.range());
-                }
-                if matches!(list.ty, Type::Str | Type::Bytes) {
-                    let index = self.expr_expected(&subscript.slice, Type::Int)?;
-                    let (ty, builtin) = if list.ty == Type::Str {
-                        (Type::Str, Builtin::StringGet)
-                    } else {
-                        (Type::Int, Builtin::BytesGet)
-                    };
-                    return Ok(Expr {
-                        ty,
-                        kind: ExprKind::Builtin(builtin, vec![list, index]),
-                    });
-                }
-                if let Some((key, value)) = self.types.chainmap_entries(list.ty) {
-                    let key = self.expr_expected(&subscript.slice, key)?;
-                    return Ok(Expr {
-                        ty: value,
-                        kind: ExprKind::Builtin(Builtin::ChainMapGetItem, vec![list, key]),
-                    });
-                }
-                if let Some((key, value)) = self.types.mapping(list.ty) {
-                    return self.dict_subscript(list, &subscript.slice, key, value);
-                }
-                if let Some(item) = self.types.sequence_union_element(list.ty) {
-                    let index = self.expr_expected(&subscript.slice, Type::Int)?;
-                    let origin =
-                        self.fixed_origin(subscript.range(), Some((subscript.value.end(), b'[')));
-                    let mut scope = calls::ArgumentScope::default();
-                    let source = scope.hold(self, list);
-                    let index = scope.hold(self, index);
-                    let read =
-                        self.sequence_read(&source, item, Some((&index, Some(Box::new(origin)))));
-                    return Ok(scope.finish(read));
-                }
-                if matches!(list.ty, Type::VarTuple(_)) {
-                    let (literal, negative) = match &*subscript.slice {
-                        ast::Expr::UnaryOp(u) if u.op == ast::UnaryOp::USub => (&*u.operand, true),
-                        node => (node, false),
-                    };
-                    let position = match literal {
-                        ast::Expr::NumberLiteral(n) if let ast::Number::Int(v) = &n.value => v
-                            .to_string()
-                            .parse::<i64>()
-                            .ok()
-                            .and_then(|i| if negative { i.checked_neg() } else { Some(i) }),
-                        _ => None,
-                    };
-                    let element = self
-                        .types
-                        .display_tuple_index(list.ty, position)
-                        .ok_or_else(|| {
-                            error(
-                                self.source,
-                                &*subscript.slice,
-                                "this tuple index can select different field types",
-                            )
-                        })?;
-                    let index = self.expr_expected(&subscript.slice, Type::Int)?;
-                    return Ok(Expr {
-                        ty: element,
-                        kind: ExprKind::Builtin(Builtin::TupleIndex, vec![list, index]),
-                    });
-                }
-                if let Some(fields) = self.types.fields(list.ty) {
-                    return self.fixed_tuple_item(list, &fields, &subscript.slice, expression);
-                }
-                let element = self.types.element(list.ty).ok_or_else(|| {
-                    error(
-                        self.source,
-                        expression,
-                        "indexing requires a typed list or fixed tuple",
-                    )
-                })?;
-                let index = self.expr(&subscript.slice)?;
-                self.expect(Type::Int, index.ty, expression)?;
-                if let ExprKind::Field(tuple, _) = &list.kind
-                    && self.types.fields(tuple.ty).is_some()
-                    && self.graph.session.has_tuple_spreads(self.module)
-                {
-                    self.graph
-                        .checked_index_read(self.module, subscript.range());
-                }
-                (
-                    element,
-                    ExprKind::Builtin(
-                        Builtin::ListGet(Some(Box::new(self.fixed_origin(
-                            subscript.range(),
-                            Some((subscript.value.end(), b'[')),
-                        )))),
-                        vec![list, index],
-                    ),
-                )
+                let value = self.subscript_value(expression, subscript)?;
+                (value.ty, value.kind)
             }
             ast::Expr::Await(awaited) => {
                 if !self.asynchronous {
@@ -13774,851 +12776,8 @@ impl<'a> Checker<'a> {
                 return self.task_await(value, false, awaited);
             }
             ast::Expr::Attribute(attribute) => {
-                if attribute.attr.as_str() == "__qualname__"
-                    && self.registered.is_none()
-                    && !self.globals.registered_initializers
-                    && let Some(call) = attribute.value.as_call_expr()
-                    && self.unshadowed_builtin(&call.func, "type")
-                    && let [argument] = call.arguments.args.as_ref()
-                    && call.arguments.keywords.is_empty()
-                    && let Some(slot) = argument
-                        .as_name_expr()
-                        .and_then(|name| self.names.get(name.id.as_str()))
-                    && let Some(class) = self
-                        .caught_exception(*slot)
-                        .and_then(|caught| caught.builtin_class)
-                {
-                    let exception = self.expr(argument)?;
-                    return Ok(partials::after(exception, unpacking::string(class)));
-                }
-                if self.boxed_deque_descriptor(attribute) {
-                    return Err(self.scoped_builtin_error(
-                        &format!("collections.deque.{}", attribute.attr.as_str()),
-                        attribute,
-                    ));
-                }
-                if attribute.attr.as_str() == "MISSING"
-                    && base_binding == Some(Binding::Intrinsic(Intrinsic::ContextToken))
-                {
-                    return Ok(contextvars::op(
-                        ir::ContextOperation::Missing,
-                        Type::ContextMissing,
-                        vec![],
-                    ));
-                }
-                if matches!(attribute.attr.as_str(), "machinery" | "metadata" | "util")
-                    && base_binding
-                        == Some(Binding::IntrinsicModule(
-                            crate::modules::IntrinsicModule::Importlib,
-                        ))
-                    && binding.is_none()
-                {
-                    return Err(error(
-                        self.source,
-                        attribute,
-                        &format!(
-                            "import importlib.{} before reading the {} attribute",
-                            attribute.attr, attribute.attr
-                        ),
-                    ));
-                }
-                if let Some(class) = self.local_class(&attribute.value)? {
-                    let value = match attribute.attr.as_str() {
-                        "__name__" => class.name.as_str(),
-                        "__qualname__" => class.qualname.as_str(),
-                        "__module__" => self.runtime_module_name(self.module),
-                        _ => {
-                            return Err(error(
-                                self.source,
-                                attribute,
-                                "local class attribute requires supported native metadata",
-                            ));
-                        }
-                    };
-                    return Ok(unpacking::string(value));
-                }
-                if base_binding == Some(Binding::Intrinsic(Intrinsic::SysFlags))
-                    && let Some(flag) = self.command_flag(attribute)?
-                {
-                    return Ok(flag);
-                }
-                if let Some(text) = self.testcase_class_text(attribute)? {
-                    return Ok(text);
-                }
-                if base_binding == Some(Binding::Intrinsic(Intrinsic::StructTime)) {
-                    return self.struct_time_class_field(attribute);
-                }
-                if matches!(
-                    (base_binding, attribute.attr.as_str()),
-                    (
-                        Some(Binding::Intrinsic(Intrinsic::SplitResult { bytes: false })),
-                        "_encoded_counterpart"
-                    ) | (
-                        Some(Binding::Intrinsic(Intrinsic::SplitResult { bytes: true })),
-                        "_decoded_counterpart"
-                    )
-                ) {
-                    return Err(
-                        self.scoped_builtin_error("urllib.parse result counterpart", attribute)
-                    );
-                }
-                if let Some((origin, declaration)) = self.namedtuple_factory(base_binding) {
-                    if matches!(origin, crate::types::TupleOrigin::Declaration(_))
-                        && declaration
-                            .fields
-                            .iter()
-                            .any(|field| field == attribute.attr.as_str())
-                    {
-                        return Err(
-                            self.scoped_builtin_error("namedtuple field descriptor", attribute)
-                        );
-                    }
-                    return self.namedtuple_class_attribute(attribute, &declaration);
-                }
-                if let Some(method) = ir::StrDescriptor::named(attribute.attr.as_str())
-                    && matches!(&*attribute.value, ast::Expr::Name(n) if n.id == "str")
-                    && !self.names.contains_key("str")
-                    && base_binding.is_none()
-                {
-                    return Ok(inspect::descriptor(method));
-                }
-                if attribute.attr.as_str() == "join"
-                    && matches!(&*attribute.value, ast::Expr::Name(n) if n.id == "str")
-                    && !self.names.contains_key("str")
-                    && base_binding.is_none()
-                {
-                    return Ok(self.string_join_value(None));
-                }
-                if let Some(Binding::Intrinsic(
-                    stream @ (Intrinsic::Stdin | Intrinsic::OriginalStdout | Intrinsic::Stderr),
-                )) = base_binding
-                    && matches!(attribute.attr.as_str(), "encoding" | "errors")
-                {
-                    let descriptor = match stream {
-                        Intrinsic::Stdin => 0,
-                        Intrinsic::OriginalStdout => 1,
-                        Intrinsic::Stderr => 2,
-                        _ => unreachable!(),
-                    };
-                    return Ok(Expr {
-                        ty: Type::Str,
-                        kind: ExprKind::Builtin(
-                            Builtin::SysStreamText {
-                                descriptor,
-                                errors: attribute.attr.as_str() == "errors",
-                            },
-                            vec![],
-                        ),
-                    });
-                }
-                if let Some(class) =
-                    self.class_reference_with_binding(&attribute.value, || base_binding)
-                {
-                    if let Some(member) = self.enum_member(class, attribute.attr.as_str()) {
-                        return Ok(member);
-                    }
-                    return self.class_attribute(attribute, class, None, None);
-                }
-                let receiver = self.expr(&attribute.value)?;
-                if attribute.attr.as_str() == "__class__"
-                    && let Type::Class(class) = receiver.ty
-                    && !self.rebinds_class_attribute(class)
-                {
-                    // `obj.__class__` is `type(obj)` when no class in the family rebinds it.
-                    return self.dispatch_record(class, receiver, attribute, |checker, layout, _| {
-                        Ok(checker.record_class_object(layout))
-                    });
-                }
-                if matches!(receiver.ty, Type::RegexPattern | Type::RegexBytesPattern) {
-                    let member = match attribute.attr.as_str() {
-                        "pattern" => Some((
-                            if receiver.ty == Type::RegexBytesPattern {
-                                Type::Bytes
-                            } else {
-                                Type::Str
-                            },
-                            Builtin::RegexSpelling,
-                        )),
-                        "flags" => Some((Type::Int, Builtin::RegexFlags)),
-                        _ => None,
-                    };
-                    if let Some((ty, member)) = member {
-                        return Ok(Expr {
-                            ty,
-                            kind: ExprKind::Builtin(member, vec![receiver]),
-                        });
-                    }
-                }
-                if self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::PythonObject {
-                    return Ok(registered::values::loaded_attribute(attribute, receiver));
-                }
-                if receiver.ty == Type::Float && matches!(attribute.attr.as_str(), "real" | "imag")
-                {
-                    if attribute.attr.as_str() == "real" {
-                        return Ok(receiver);
-                    }
-                    let zero = Expr {
-                        ty: Type::Float,
-                        kind: ExprKind::Float(0.0),
-                    };
-                    return Ok(self.evaluated_receiver(Some(receiver), zero));
-                }
-                if let Type::WeakProxy(class) = receiver.ty
-                    && attribute.attr.as_str() == "__class__"
-                {
-                    return self.dispatch_record(
-                        class,
-                        Self::weak_target(receiver),
-                        attribute,
-                        |checker, layout, _| Ok(checker.record_class_object(layout)),
-                    );
-                }
-                if let Some(layout) = self.types.dispatcher(receiver.ty)
-                    && let Some(value) = self.dispatch_attribute(&receiver, layout, attribute)
-                {
-                    return Ok(value);
-                }
-                if let Some(wrapped) = self.callable_attribute(&receiver, attribute)? {
-                    return Ok(wrapped);
-                }
-                let receiver = self.class_object_view(receiver);
-                if self.types.has_reflected_functions()
-                    && matches!(receiver.ty, Type::FunctionRef | Type::Callable(_))
-                    && let Some(index) = typing::attribute_index(attribute.attr.as_str())
-                {
-                    return Ok(Expr {
-                        ty: Type::Str,
-                        kind: ExprKind::Builtin(
-                            Builtin::Typing(ir::TypingOperation::Attr(index)),
-                            vec![receiver],
-                        ),
-                    });
-                }
-                if matches!(receiver.ty, Type::AnnotationValue(_)) {
-                    return self.annotation_attribute(receiver, attribute);
-                }
-                if let Type::ChainMap(id) = receiver.ty
-                    && attribute.attr.as_str() == "maps"
-                {
-                    return Ok(Expr {
-                        ty: self.types.list(Type::Dict(id)),
-                        kind: ExprKind::Builtin(Builtin::ChainMapMaps, vec![receiver]),
-                    });
-                }
-                if receiver.ty == Type::SourceModule
-                    && matches!(attribute.attr.as_str(), "__name__" | "__file__")
-                {
-                    return Ok(Expr {
-                        ty: Type::Str,
-                        kind: ExprKind::Builtin(
-                            Builtin::SourceModuleAttribute {
-                                filename: attribute.attr.as_str() == "__file__",
-                            },
-                            vec![receiver],
-                        ),
-                    });
-                }
-                if attribute.attr.as_str() == "default_factory"
-                    && self.types.is_default_list_dict(receiver.ty)
-                {
-                    return self.default_factory(receiver, attribute);
-                }
-                if let Type::ForwardRef(layout) = receiver.ty {
-                    return self.forward_ref_attribute(layout, receiver, attribute);
-                }
-                if let Some(field) = self.partial_attribute(&receiver, attribute.attr.as_str()) {
-                    return Ok(field);
-                }
-                if let Type::Placeholder(kind) = receiver.ty {
-                    let result = match (kind, attribute.attr.as_str()) {
-                        (ir::PlaceholderKind::Value, "__class__") => {
-                            partials::singleton(ir::PlaceholderKind::Class)
-                        }
-                        (ir::PlaceholderKind::Class, "__class__") => {
-                            annotations::builtin_type("type").unwrap()
-                        }
-                        (ir::PlaceholderKind::Class, "__name__" | "__qualname__") => {
-                            unpacking::string("_PlaceholderType")
-                        }
-                        (ir::PlaceholderKind::Class, "__module__") => {
-                            unpacking::string("functools")
-                        }
-                        _ => {
-                            return Err(error(
-                                self.source,
-                                attribute,
-                                "unsupported Placeholder attribute",
-                            ));
-                        }
-                    };
-                    return Ok(partials::after(receiver, result));
-                }
-                if let Type::CmpKey(frame, bound) = receiver.ty
-                    && attribute.attr.as_str() == "obj"
-                {
-                    return Ok(self.cmp_key_obj(receiver, frame, bound));
-                }
-                if receiver.ty == Type::BuiltinClass
-                    && matches!(
-                        attribute.attr.as_str(),
-                        "__name__" | "__qualname__" | "__module__"
-                    )
-                {
-                    return Ok(Expr {
-                        ty: Type::Str,
-                        kind: ExprKind::Builtin(
-                            Builtin::ClassNamePart {
-                                module: attribute.attr.as_str() == "__module__",
-                            },
-                            vec![receiver],
-                        ),
-                    });
-                }
-                if let Type::StrDescriptor(method) = receiver.ty {
-                    return self.descriptor_attribute(receiver, method, attribute);
-                }
-                if receiver.ty == Type::SysImplementation {
-                    let index = crate::version::IMPLEMENTATION
-                        .iter()
-                        .position(|&name| name == attribute.attr.as_str())
-                        .ok_or_else(|| {
-                            error(
-                                self.source,
-                                attribute,
-                                "unknown sys.implementation attribute",
-                            )
-                        })?;
-                    return Ok(Expr {
-                        ty: crate::version::implementation_fields(self.types)[index],
-                        kind: ExprKind::Field(Box::new(receiver), index),
-                    });
-                }
-                if let Some(field) = self.url_property(&receiver, attribute.attr.as_str()) {
-                    return Ok(field);
-                }
-                if let Some(declaration) = self.types.tuple_metadata(receiver.ty) {
-                    if self.types.time_attributes(receiver.ty).is_some() {
-                        return self.struct_time_field(receiver, attribute, &declaration);
-                    }
-                    if self.types.is_stat_result(receiver.ty) {
-                        return self.stat_result_attribute(receiver, attribute, &declaration);
-                    }
-                    return self.namedtuple_instance_attribute(attribute, receiver, &declaration);
-                }
-                if receiver.ty == Type::Str && attribute.attr.as_str() == "join" {
-                    return Ok(self.string_join_value(Some(receiver)));
-                }
-                if matches!(
-                    receiver.ty,
-                    Type::Str | Type::StrLiteral(_) | Type::StrEnum(_)
-                ) && imre_ast::strings::STR_METHODS.contains(&attribute.attr.as_str())
-                {
-                    return Err(self.object_builtin_error(
-                        &format!("bound str.{}", attribute.attr.as_str()),
-                        attribute,
-                    ));
-                }
-                if receiver.ty == Type::JsonDecoder && attribute.attr.as_str() == "decode" {
-                    return self.json_load_callable(Some(receiver), None, attribute);
-                }
-                if receiver.ty == Type::FrozenStrings && attribute.attr.as_str() == "__contains__" {
-                    return Ok(self.builtin_callable(
-                        Some(receiver),
-                        Builtin::SetContains,
-                        vec![Type::Str],
-                        Type::Bool,
-                    ));
-                }
-                if attribute.attr.as_str() == "reverse" && self.types.element(receiver.ty).is_some()
-                {
-                    return Ok(self.builtin_callable(
-                        Some(receiver),
-                        Builtin::ListReverse,
-                        Vec::new(),
-                        Type::None,
-                    ));
-                }
-                if matches!(attribute.attr.as_str(), "keys" | "values" | "items")
-                    && self.types.mapping(receiver.ty).is_some()
-                {
-                    return Err(
-                        self.scoped_builtin_error("bound dictionary view method", attribute)
-                    );
-                }
-                if let Some(element) = self.types.deque_element(receiver.ty) {
-                    return self.deque_attribute(attribute, receiver, element);
-                }
-                if let Type::NamedException(class) = receiver.ty
-                    && attribute.attr.as_str() == "args"
-                {
-                    let field =
-                        self.classes.declarations.definitions[class].exception_argument_slot();
-                    if self.exception_tuple_slot(class) {
-                        return Ok(Expr {
-                            ty: Type::ObjectValue,
-                            kind: ExprKind::Field(
-                                Box::new(Self::exception_record(receiver)),
-                                field,
-                            ),
-                        });
-                    }
-                    let message = Expr {
-                        ty: self.types.optional(Type::Str),
-                        kind: ExprKind::Field(
-                            Box::new(Self::exception_record(receiver)),
-                            self.classes.fields[class].len() - 1,
-                        ),
-                    };
-                    return Ok(Expr {
-                        ty: self.types.tuple(vec![Type::Str]),
-                        kind: ExprKind::Tuple(vec![Expr {
-                            ty: Type::Str,
-                            kind: ExprKind::Unwrap(Box::new(message)),
-                        }]),
-                    });
-                }
-                if attribute.attr.as_str() == "__traceback__"
-                    && matches!(
-                        receiver.ty,
-                        Type::Exception
-                            | Type::ImportException
-                            | Type::TimeoutExpired
-                            | Type::NamedException(_)
-                    )
-                {
-                    return Err(self.object_builtin_error_with_checked_calls(
-                        "exception.__traceback__",
-                        attribute,
-                    ));
-                }
-                let receiver = if matches!(
-                    attribute.attr.as_str(),
-                    "__cause__" | "__suppress_context__"
-                ) && matches!(receiver.ty, Type::NamedException(_))
-                {
-                    self.coerce(receiver, Type::Exception, attribute)?
-                } else {
-                    Self::exception_record(receiver)
-                };
-                let receiver = self.checked_record_receiver(Self::weak_target(receiver), attribute);
-                if self.types.is_record_union(receiver.ty) {
-                    return self.dispatch_union(receiver, attribute, |checker, member| {
-                        checker.union_member_attribute(attribute, member)
-                    });
-                }
-                if let Type::IntEnum(class) | Type::StrEnum(class) | Type::Enum(class) = receiver.ty
-                {
-                    match attribute.attr.as_str() {
-                        "name" => {
-                            return Ok(Expr {
-                                ty: Type::Str,
-                                kind: ExprKind::Builtin(Builtin::StrEnumName, vec![receiver]),
-                            });
-                        }
-                        "value" if matches!(receiver.ty, Type::IntEnum(_)) => {
-                            return Ok(Self::enum_integer(receiver));
-                        }
-                        "phrase"
-                            if matches!(receiver.ty, Type::IntEnum(_))
-                                && self.classes.declarations.definitions[class]
-                                    .enum_members
-                                    .as_ref()
-                                    .is_some_and(|m| m.http.is_some()) =>
-                        {
-                            return Ok(Expr {
-                                ty: Type::Str,
-                                kind: ExprKind::Builtin(Builtin::HttpEnumPhrase, vec![receiver]),
-                            });
-                        }
-                        "description"
-                            if self.classes.declarations.definitions[class]
-                                .enum_members
-                                .as_ref()
-                                .is_some_and(|m| m.http.is_some()) =>
-                        {
-                            return Ok(Expr {
-                                ty: Type::Str,
-                                kind: ExprKind::Builtin(
-                                    Builtin::HttpEnumDescription,
-                                    vec![receiver],
-                                ),
-                            });
-                        }
-                        "value" => {
-                            return Ok(Expr {
-                                ty: Type::Str,
-                                kind: ExprKind::Builtin(Builtin::StrEnumValue, vec![receiver]),
-                            });
-                        }
-                        _ => return self.class_attribute(attribute, class, Some(receiver), None),
-                    }
-                }
-                if receiver.ty == Type::NativeModule {
-                    return Ok(self.errno_attribute(receiver, attribute.attr.as_str()));
-                }
-                if matches!(receiver.ty, Type::ZipFile | Type::ZipInfo) {
-                    return self.zip_attribute(receiver, attribute);
-                }
-                if let Type::ModuleSpec(id) = receiver.ty {
-                    return self.module_spec_attribute(receiver, id, attribute);
-                }
-                if let Type::SimpleNamespace(id) = receiver.ty {
-                    return self.namespace_attribute(receiver, id, attribute);
-                }
-                if receiver.ty == Type::CsvReader && attribute.attr.as_str() == "line_num" {
-                    return Ok(Expr {
-                        ty: Type::Int,
-                        kind: ExprKind::Builtin(Builtin::CsvLineNumber, vec![receiver]),
-                    });
-                }
-                if receiver.ty == Type::CodecInfo && attribute.attr.as_str() == "name" {
-                    return Ok(Expr {
-                        ty: Type::Str,
-                        kind: ExprKind::Builtin(Builtin::CodecName, vec![receiver]),
-                    });
-                }
-                if receiver.ty == Type::CodecInfo && attribute.attr.as_str() == "streamwriter" {
-                    return Ok(codecs::writer(
-                        ir::WriterOperation::Class,
-                        Type::CodecWriterClass,
-                        vec![receiver],
-                    ));
-                }
-                if matches!(receiver.ty, Type::CodecWriterClass | Type::CodecWriter) {
-                    let (op, ty) = match (receiver.ty, attribute.attr.as_str()) {
-                        (_, "encoding") => (ir::WriterOperation::Encoding, Type::Str),
-                        (Type::CodecWriter, "errors") => (ir::WriterOperation::Errors, Type::Str),
-                        (Type::CodecWriter, "stream") => {
-                            (ir::WriterOperation::Stream, Type::BinaryIO)
-                        }
-                        _ => {
-                            return Err(error(
-                                self.source,
-                                attribute,
-                                "unsupported stream writer attribute",
-                            ));
-                        }
-                    };
-                    return Ok(codecs::writer(op, ty, vec![receiver]));
-                }
-                if receiver.ty == Type::Hash {
-                    return self.hash_attribute(receiver, attribute);
-                }
-                if let Type::Native(class) = receiver.ty {
-                    return self.native_attribute(class, receiver, attribute);
-                }
-                if receiver.ty == Type::JsonDecoder && attribute.attr.as_str() == "memo" {
-                    return Ok(Expr {
-                        ty: self.types.dict(Type::Str, Type::Str),
-                        kind: ExprKind::Builtin(Builtin::JsonDecoderMemo, vec![receiver]),
-                    });
-                }
-                if calendar::boxed_member(receiver.ty, attribute.attr.as_str())
-                    || calendar::date_isoformat(receiver.ty, attribute.attr.as_str())
-                {
-                    return Err(self.object_runtime_export("datetime instance member", attribute));
-                }
-                if let Type::Calendar(kind) = receiver.ty {
-                    return self.calendar_attribute(kind, receiver, attribute);
-                }
-                if matches!(receiver.ty, Type::TimedFileHandler | Type::ClockTime) {
-                    return self.timed_attribute(receiver, attribute);
-                }
-                if receiver.ty == Type::LogFormatter {
-                    return self.formatter_attr(receiver, attribute);
-                }
-                if receiver.ty == Type::LogRecord {
-                    return self.log_record_field(receiver, attribute);
-                }
-                if let Type::Patch(kind) = receiver.ty {
-                    return self.patch_attribute(kind, receiver, attribute);
-                }
-                if receiver.ty == Type::LogManager {
-                    return self.log_manager_attribute(receiver, attribute);
-                }
-                if receiver.ty == Type::Logger {
-                    return self.logger_attribute(receiver, attribute);
-                }
-                if receiver.ty.is_path() {
-                    return self.path_attribute(receiver, attribute);
-                }
-                if matches!(receiver.ty, Type::AsyncProcess(_)) {
-                    return self.async_returncode(receiver, attribute);
-                }
-                if matches!(receiver.ty, Type::Popen(..) | Type::ActivePopen) {
-                    return self.popen_attribute(receiver, attribute);
-                }
-                if matches!(receiver.ty, Type::CompletedProcess(..)) {
-                    return self.process_attribute(receiver, attribute);
-                }
-                if matches!(
-                    receiver.ty,
-                    Type::Exception | Type::ImportException | Type::TimeoutExpired
-                ) {
-                    if receiver.ty == Type::Exception
-                        && matches!(
-                            attribute.attr.as_str(),
-                            "encoding" | "object" | "start" | "end" | "reason"
-                        )
-                    {
-                        return Err(
-                            self.scoped_builtin_error("Unicode exception attributes", attribute)
-                        );
-                    }
-                    if attribute.attr.as_str() == "args"
-                        && let ExprKind::Local(slot) = receiver.kind
-                        && let Some(issue) = self
-                            .caught_exception(slot)
-                            .and_then(|caught| caught.fields.tree_issue)
-                    {
-                        return Ok(Expr {
-                            ty: self.types.tuple(vec![self.types.list(issue)]),
-                            kind: ExprKind::Builtin(
-                                Builtin::process(ir::ProcessOperation::TreeErrorArgs),
-                                vec![receiver],
-                            ),
-                        });
-                    }
-                    let (ty, builtin) = match attribute.attr.as_str() {
-                        "characters_written" => (
-                            Type::Int,
-                            Builtin::process(ir::ProcessOperation::OsErrorField(4)),
-                        ),
-                        name @ ("errno" | "strerror" | "filename" | "filename2") => {
-                            let (index, ty) = match name {
-                                "errno" => (0, Type::Int),
-                                "strerror" => (1, Type::Str),
-                                _ => (
-                                    if name == "filename" { 2 } else { 3 },
-                                    self.types
-                                        .union(&[Type::Str, Type::Bytes, Type::Path])
-                                        .unwrap(),
-                                ),
-                            };
-                            (
-                                self.types.optional(ty),
-                                Builtin::process(ir::ProcessOperation::OsErrorField(index)),
-                            )
-                        }
-                        field @ ("args" | "msg" | "name" | "path" | "name_from")
-                            if receiver.ty == Type::ImportException =>
-                        {
-                            (
-                                Type::ObjectValue,
-                                Builtin::ImportErrorField(match field {
-                                    "args" => 0,
-                                    "msg" => 1,
-                                    "name" => 2,
-                                    "path" => 3,
-                                    _ => 4,
-                                }),
-                            )
-                        }
-                        "value" if receiver.ty == Type::Exception => {
-                            return Err(self.scoped_builtin_error("an iterator result", attribute));
-                        }
-                        "args" => (Type::ObjectValue, Builtin::ExceptionArgs),
-                        "code" => (Type::ObjectValue, Builtin::SystemExitCode),
-                        "msg" => (Type::Str, Builtin::JsonErrorField(0)),
-                        "doc" => (Type::Str, Builtin::JsonErrorField(1)),
-                        "pos" => (Type::Int, Builtin::JsonErrorField(2)),
-                        "lineno" => (Type::Int, Builtin::JsonErrorField(3)),
-                        "colno" => (Type::Int, Builtin::JsonErrorField(4)),
-                        "__cause__" => (
-                            self.types.optional(Type::Exception),
-                            Builtin::ExceptionCause,
-                        ),
-                        "__suppress_context__" => (Type::Bool, Builtin::ExceptionSuppressContext),
-                        _ => if receiver.ty == Type::TimeoutExpired {
-                            self.timeout_error_field(attribute)?
-                        } else {
-                            self.process_error_field(&receiver, attribute)
-                        }
-                        .ok_or_else(|| {
-                            error(self.source, attribute, "unsupported exception attribute")
-                        })?,
-                    };
-                    return Ok(Expr {
-                        ty,
-                        kind: ExprKind::Builtin(builtin, vec![receiver]),
-                    });
-                }
-                if let Some(value) = self.context_attribute(&receiver, attribute.attr.as_str()) {
-                    return Ok(value);
-                }
-                if receiver.ty == Type::StringIO
-                    && let Some(value) =
-                        self.string_io_attribute(&receiver, attribute.attr.as_str())
-                {
-                    return Ok(value);
-                }
-                if matches!(
-                    attribute.attr.as_str(),
-                    "buffer" | "write_through" | "line_buffering"
-                ) && self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::TextIO
-                {
-                    return Err(self.scoped_builtin_error("text stream buffer", attribute));
-                }
-                if matches!(attribute.attr.as_str(), "encoding" | "errors")
-                    && matches!(
-                        self.types.payload(receiver.ty).unwrap_or(receiver.ty),
-                        Type::TextIO | Type::TextOutput
-                    )
-                {
-                    return Ok(Expr {
-                        ty: self.types.optional(Type::Str),
-                        kind: ExprKind::Builtin(
-                            Builtin::TextMetadata {
-                                errors: attribute.attr.as_str() == "errors",
-                            },
-                            vec![self.optional_stream(receiver, attribute.attr.as_str())],
-                        ),
-                    });
-                }
-                if receiver.ty == Type::TextOutput && attribute.attr.as_str() == "closed" {
-                    let file = Expr {
-                        ty: Type::TextIO,
-                        kind: ExprKind::Builtin(
-                            Builtin::Logging(ir::LogOperation::StreamFile),
-                            vec![receiver],
-                        ),
-                    };
-                    return Ok(Expr {
-                        ty: Type::Bool,
-                        kind: ExprKind::Builtin(Builtin::TextClosed, vec![file]),
-                    });
-                }
-                if matches!(
-                    receiver.ty,
-                    Type::TextIO | Type::StringIO | Type::BinaryIO | Type::BytesIO
-                ) && attribute.attr.as_str() == "closed"
-                {
-                    return Ok(Expr {
-                        ty: Type::Bool,
-                        kind: ExprKind::Builtin(Builtin::TextClosed, vec![receiver]),
-                    });
-                }
-                if matches!(attribute.attr.as_str(), "object" | "multiple")
-                    && let Type::Class(class) = receiver.ty
-                    && self.bundled_mock_class(class, "_PatchFactory")
-                {
-                    return Err(self.object_runtime_export(
-                        &format!("unittest.mock.patch.{}", attribute.attr.as_str()),
-                        attribute,
-                    ));
-                }
-                if matches!(attribute.attr.as_str(), "args" | "kwargs")
-                    && self.mock_call_record(receiver.ty)
-                {
-                    return Err(self.object_runtime_export("unittest.mock call tuple", attribute));
-                }
-                if let Some(field) = self.setup_field(receiver.ty, attribute.attr.as_str()) {
-                    return self.read_setup_field(receiver, attribute, field);
-                }
-                if let Type::Class(class) = receiver.ty
-                    && (self.classes.methods[class].contains_key(attribute.attr.as_str())
-                        // An abstract property or method is supplied by every concrete layout.
-                        || (self.classes.has_concrete_subclasses(class)
-                            && self.classes.declarations.definitions[class]
-                                .abstract_methods
-                                .contains(attribute.attr.as_str()))
-                        || (attribute.attr.as_str() == "__float__" && self.decimal_class(class))
-                        || matches!(
-                            self.classes.declarations.definitions[class]
-                                .static_bindings
-                                .get(attribute.attr.as_str()),
-                            Some(
-                                crate::classes::ClassValue::Runtime { .. }
-                                    | crate::classes::ClassValue::String(_)
-                                    | crate::classes::ClassValue::Strings { .. }
-                            )
-                        ))
-                {
-                    return self.class_attribute(attribute, class, Some(receiver), None);
-                }
-                if let Type::Class(class) = receiver.ty
-                    && self.native_mock(class)
-                    && !Self::mock_state_member(attribute.attr.as_str())
-                    && !self.classes.declarations.definitions[class]
-                        .fields
-                        .iter()
-                        .any(|field| field.name == attribute.attr.as_str())
-                {
-                    return self.mock_child(class, receiver, attribute);
-                }
-                if let Some(bound) = self.bound_unittest_assertion(attribute, &receiver) {
-                    return Ok(bound);
-                }
-                if matches!(base_binding, Some(Binding::Module(_)))
-                    && let Some(Binding::Definition(definition)) = binding
-                    && self.classes.declarations.ids.contains_key(&definition)
-                {
-                    return Err(self.classified_error(
-                        Kind::ScopedObject,
-                        attribute,
-                        "using this definition as a value requires object dispatch",
-                    ));
-                }
-                if receiver.ty == Type::BuiltinClass
-                    && imre_ast::strings::STR_METHODS.contains(&attribute.attr.as_str())
-                    && self.graph.session.is_known_class(
-                        self.module,
-                        &attribute.value,
-                        ty_python_semantic::types::KnownClass::Str,
-                    )
-                {
-                    return Err(self.scoped_builtin_error("str method descriptor", attribute));
-                }
-                if let Some(word) = self.dyn_word(&receiver)
-                    && !self.dyn_member_classes(attribute.attr.as_str()).is_empty()
-                    && self.dynamic_fallback(attribute, selectors::FIXED_CLASS_FIELD)
-                {
-                    // The class of the receiver selects the member when the program runs.
-                    return self.dyn_attribute(word, attribute);
-                }
-                if receiver.ty == Type::Range
-                    && let Some(field) = ["start", "stop", "step"]
-                        .iter()
-                        .position(|name| *name == attribute.attr.as_str())
-                {
-                    // A range keeps the three integers it was built from.
-                    let slot = self.hidden(Type::Range);
-                    return Ok(Expr {
-                        ty: Type::Int,
-                        kind: ExprKind::Scope {
-                            body: vec![Statement::Assign(slot, receiver)],
-                            value: Box::new(Expr {
-                                ty: Type::Int,
-                                kind: ExprKind::Field(Box::new(self.local(slot)), field),
-                            }),
-                            clear: vec![slot],
-                        },
-                    });
-                }
-                let (receiver, field, ty) = self.field_value(attribute, receiver)?;
-                if let Some(name) = attribute.value.as_name_expr()
-                    && let Some(&slot) = self.names.get(name.id.as_str())
-                    && self.present_fields.contains(&(slot, field))
-                    && let Some(payload) = self.types.payload(ty)
-                {
-                    return Ok(Expr {
-                        ty: payload,
-                        kind: ExprKind::Unwrap(Box::new(Expr {
-                            ty,
-                            kind: ExprKind::Field(Box::new(receiver), field),
-                        })),
-                    });
-                }
-                let value = Expr {
-                    ty,
-                    kind: ExprKind::Field(Box::new(receiver), field),
-                };
-                if let Some(sites) = &mut self.fixed_sites
-                    && sites.wrapper_fields
-                {
-                    sites.field(attribute, &value);
-                }
-                return Ok(value);
+                let value = self.attribute_value(attribute, base_binding, binding)?;
+                (value.ty, value.kind)
             }
             ast::Expr::Call(_) | ast::Expr::BinOp(_) => unreachable!("dispatched by typed_expr"),
             ast::Expr::Generator(_) => {
@@ -14655,6 +12814,1852 @@ impl<'a> Checker<'a> {
             kind => kind,
         };
         Ok(Expr { ty, kind })
+    }
+
+    /// The `Compare` case of [`Self::non_call_value`], in its own frame.
+    fn compare_value(
+        &mut self,
+        expression: &ast::Expr,
+        compare: &ast::ExprCompare,
+    ) -> Result<Expr, String> {
+        if let Some((left, op, right)) = self.identity_test(expression) {
+            return self.identity_comparison(left, right, op, expression);
+        }
+        if compare.ops.len() == 1 && matches!(compare.ops[0], ast::CmpOp::In | ast::CmpOp::NotIn) {
+            let key = self.expr(&compare.operands[0])?;
+            let receiver = Self::string_value(self.expr(&compare.operands[1])?);
+            if receiver.ty == Type::Context && !matches!(key.ty, Type::ContextVar(_)) {
+                return self.context_key_error(receiver, key, None, true, Type::Bool, expression);
+            }
+            if receiver.ty == Type::Context && matches!(key.ty, Type::ContextVar(_)) {
+                let found = contextvars::op(
+                    ir::ContextOperation::ContextContains,
+                    Type::Bool,
+                    vec![key, receiver],
+                );
+                return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
+                    Expr::not(found)
+                } else {
+                    found
+                });
+            }
+            let receiver = if matches!(receiver.ty, Type::Document(_)) {
+                self.document_map(receiver)
+            } else {
+                receiver
+            };
+            if let Some(found) = self.special_membership(&key, &receiver, expression)? {
+                return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
+                    Expr::not(found)
+                } else {
+                    found
+                });
+            }
+            if self.mapping_class(receiver.ty).is_some() {
+                let found = self.mapping_membership(key, receiver, expression)?;
+                return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
+                    Expr::not(found)
+                } else {
+                    found
+                });
+            }
+            if receiver.ty == Type::Bytes {
+                return self.bytes_membership(key, receiver, compare.ops[0], expression);
+            }
+            if let Some(fields) = self.types.fields(receiver.ty) {
+                let scalar = match key.ty {
+                    Type::StrLiteral(_) => Type::Str,
+                    ty => ty,
+                };
+                if !fields.is_empty()
+                    && (!matches!(scalar, Type::Str | Type::Int | Type::Bool | Type::Bytes)
+                        || fields.iter().any(|&field| field != scalar))
+                {
+                    self.require_registered_operation(compare)?;
+                }
+                let value = registered::values::comparison(compare, vec![key, receiver], None);
+                return Ok(self.expression_at(compare.range(), value));
+            }
+            if self.types.var_tuple_element(receiver.ty) == Some(Type::Str)
+                && matches!(key.ty, Type::Int | Type::None | Type::Bool | Type::Float)
+            {
+                let result = Expr::boolean(compare.ops[0] == ast::CmpOp::NotIn);
+                let result = self.evaluated_receiver(Some(receiver), result);
+                return Ok(self.evaluated_receiver(Some(key), result));
+            }
+            let receiver = if receiver.ty == Type::ModuleNamespace {
+                errno::op(ir::ErrnoOperation::Keys, Type::StringKeys, vec![receiver])
+            } else {
+                receiver
+            };
+            let (key_type, builtin) = if let Some((target_key, _)) = self.types.mapping(receiver.ty)
+            {
+                if target_key == Type::Int && key.ty == Type::ObjectValue {
+                    (key.ty, Builtin::Errno(ir::ErrnoOperation::MemberContains))
+                } else if matches!(target_key, Type::IntEnum(_)) && key.ty == Type::Int {
+                    (Type::Int, Builtin::DictContains)
+                } else {
+                    (target_key, Builtin::DictContains)
+                }
+            } else if receiver.ty == Type::ReadOnlyObjectMapping {
+                (Type::Str, Builtin::DictContains)
+            } else if let Some((key, _)) = self.types.chainmap_entries(receiver.ty) {
+                (key, Builtin::ChainMapContains)
+            } else if receiver.ty == Type::Str {
+                (Type::Str, Builtin::StringContains)
+            } else if let Some(element @ (Type::Int | Type::Str | Type::Bool)) =
+                self.types.deque_element(receiver.ty)
+            {
+                (element, Builtin::DequeContains)
+            } else if let Some(element) = self.types.readable_set_element(receiver.ty) {
+                (element, Builtin::SetContains)
+            } else if let Some(ty) = self.types.element(receiver.ty)
+                && self.types.is_value_struct(ty)
+            {
+                (ty, Builtin::StructListContains)
+            } else if receiver.ty == Type::ListInt {
+                (self.types.optional(Type::Int), Builtin::IntListContains)
+            } else if self.types.var_tuple_element(receiver.ty) == Some(Type::Str) {
+                (Type::Str, Builtin::StringTupleContains)
+            } else if self.types.element(receiver.ty) == Some(Type::Str) {
+                (Type::Str, Builtin::StringListContains)
+            } else if self.placement_only
+                && self.types.element(receiver.ty).is_some_and(|element| {
+                    key.ty == Type::PythonObject || element == Type::PythonObject
+                })
+            {
+                return Ok(registered::values::comparison(
+                    compare,
+                    vec![key, receiver],
+                    None,
+                ));
+            } else if receiver.ty == Type::PythonObject
+                || (key.ty == Type::Float && self.types.element(receiver.ty) == Some(Type::Float))
+            {
+                return Err(self.scoped_builtin_error("membership", expression));
+            } else {
+                return Err(error(
+                    self.source,
+                    expression,
+                    "membership requires a concrete dictionary or set",
+                ));
+            };
+            let key = if receiver.ty == Type::ListInt {
+                self.coerce(key, key_type, expression)?
+            } else if key_type == Type::Str {
+                Self::string_value(key)
+            } else {
+                key
+            };
+            // None equals no element of a container that never holds None, so a
+            // nullable needle tests its payload. `None in text` raises instead.
+            let mut operands = calls::ArgumentScope::default();
+            let (key, receiver, absent) = if self.types.payload(key.ty) == Some(key_type)
+                && !matches!(builtin, Builtin::StringContains)
+            {
+                let mut place = |checker: &mut Self, value: Expr| {
+                    if Self::stored_place(&value) {
+                        value
+                    } else {
+                        operands.hold(checker, value)
+                    }
+                };
+                let (key, receiver) = (place(self, key), place(self, receiver));
+                let absent = Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Builtin(Builtin::IsNone, vec![key.clone()]),
+                };
+                let key = Expr {
+                    ty: key_type,
+                    kind: ExprKind::Unwrap(Box::new(key)),
+                };
+                (key, receiver, Some(absent))
+            } else {
+                (key, receiver, None)
+            };
+            self.expect(key_type, key.ty, expression)?;
+            let mut result = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(builtin, vec![key, receiver]),
+            };
+            if let Some(absent) = absent {
+                result = operands.finish(Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Conditional(
+                        Box::new(absent),
+                        Box::new(Expr::boolean(false)),
+                        Box::new(result),
+                    ),
+                });
+            }
+            if compare.ops[0] == ast::CmpOp::NotIn {
+                result = Expr::not(result);
+            }
+            return Ok(result);
+        }
+        let mut values = Vec::new();
+        let mut exit = None;
+        // `type(x) == C` and `x.__class__ is C`: the class name is a class value.
+        let class_test = matches!(
+            compare.ops.as_ref(),
+            [ast::CmpOp::Is | ast::CmpOp::IsNot | ast::CmpOp::Eq | ast::CmpOp::NotEq]
+        );
+        for (index, value) in compare.operands.iter().enumerate() {
+            let named = class_test
+                && self.class_of_instance(&compare.operands[1 - index])
+                && self.class_reference(value).is_some();
+            values.push(if named {
+                self.expr_expected(value, Type::BuiltinClass)?
+            } else {
+                self.expr(value)?
+            });
+            if compare.ops.len() > 1 && index != 0 {
+                self.merge_exit(&mut exit);
+            }
+        }
+        if let Some(exit) = exit {
+            self.restore_state(exit);
+        }
+        if let Some(value) = self.special_comparison(&compare.ops, &values, expression)? {
+            return Ok(value);
+        }
+        if let Some(first) = self.registered_local_start
+            && let [op] = compare.ops.as_ref()
+            && ir::Compare::from_operator(*op).is_some()
+            && let [left, right] = values.as_slice()
+        {
+            let operand_types = self.graph.session.operand_types(self.module);
+            let python_comparison = match op {
+                ast::CmpOp::Eq | ast::CmpOp::NotEq => {
+                    left.ty == Type::PythonObject
+                        || right.ty == Type::PythonObject
+                        || self.types.sets_with_object_keys(left.ty, right.ty)
+                }
+                // A Python handle can still have a checked scalar type at this
+                // source operand. Keep the original objects for rich comparison.
+                _ => match (left.ty, right.ty) {
+                    (Type::PythonObject, Type::PythonObject) => true,
+                    (Type::PythonObject, ty) => {
+                        operand_types.scalar_type(&compare.operands[0]) == Some(ty)
+                    }
+                    (ty, Type::PythonObject) => {
+                        operand_types.scalar_type(&compare.operands[1]) == Some(ty)
+                    }
+                    _ => false,
+                },
+            };
+            if python_comparison {
+                return Ok(registered::values::comparison(
+                    compare,
+                    values,
+                    Some(operand_types),
+                ));
+            }
+            if !values.iter().any(|value| {
+                value.ty.builtin_scalar_name().is_some()
+                    && value.viewed_local().is_some_and(|slot| slot < first)
+            }) {
+                self.require_registered_operation(expression)?;
+            }
+        }
+        // A registered frame compares its caller's original scalar argument. Keep
+        // the ordinary operand checks before choosing the Python result convention.
+        let live_scalar_operands = self.registered_local_start.is_some()
+            && values
+                .iter()
+                .all(|value| value.ty.builtin_scalar_name().is_some());
+        if matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
+            && values
+                .iter()
+                .all(|value| self.types.element(value.ty).is_some())
+            && values
+                .iter()
+                .any(|value| matches!(&value.kind, ExprKind::List(items) if items.is_empty()))
+        {
+            // With one empty list, equality only compares emptiness. No elements are read.
+            values = values
+                .into_iter()
+                .map(|list| self.truth_value(list))
+                .collect();
+        }
+        if values.iter().any(|v| matches!(v.ty, Type::WeakProxy(_))) {
+            return self.weak_proxy_comparison(values, &compare.ops, expression);
+        }
+        if values
+            .iter()
+            .any(|v| matches!(v.ty, Type::Class(id) if self.fraction_class(id)))
+            && compare
+                .ops
+                .iter()
+                .any(|op| !matches!(op, ast::CmpOp::Is | ast::CmpOp::IsNot))
+        {
+            return Err(self.object_builtin_error_with_checked_calls(
+                "Fraction numeric comparison",
+                expression,
+            ));
+        }
+        let decimal = |value: &Expr| matches!(value.ty, Type::Class(id) if self.decimal_class(id));
+        if values.iter().any(decimal) {
+            for (pair, op) in values.windows(2).zip(compare.ops.iter()) {
+                let unsupported_numeric_op = match op {
+                    ast::CmpOp::Is | ast::CmpOp::IsNot => false,
+                    ast::CmpOp::Eq | ast::CmpOp::NotEq => pair.iter().any(|v| v.ty == Type::Float),
+                    _ => true,
+                };
+                if unsupported_numeric_op
+                    && pair.iter().any(decimal)
+                    && pair.iter().all(|v| {
+                        decimal(v)
+                            || matches!(
+                                v.ty,
+                                Type::Int | Type::Bool | Type::Float | Type::IntEnum(_)
+                            )
+                    })
+                {
+                    return Err(error(
+                        self.source,
+                        expression,
+                        "native Decimal numeric comparisons are unsupported",
+                    ));
+                }
+            }
+            return Err(
+                self.object_builtin_error_with_checked_calls("Decimal comparison", expression)
+            );
+        }
+        if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
+            && values
+                .iter()
+                .any(|v| self.types.mapping(v.ty) == Some((Type::Str, documents::SCALAR)))
+            && values.iter().all(|v| {
+                matches!(
+                    self.types.mapping(v.ty),
+                    Some((Type::Str, documents::ANY | documents::SCALAR))
+                )
+            })
+        {
+            // Both dictionaries store tagged values. One has only exact scalars, so
+            // two identity-sensitive values (such as NaNs) cannot face each other.
+            // This view is for the comparison only; mutation retains its value contract.
+            let ty = self.types.dict(Type::Str, documents::ANY);
+            let values = values
+                .into_iter()
+                .map(|v| {
+                    if v.ty == ty {
+                        v
+                    } else {
+                        Expr {
+                            ty,
+                            kind: ExprKind::Builtin(Builtin::RecordView, vec![v]),
+                        }
+                    }
+                })
+                .collect();
+            return Ok(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Compare(values, vec![*op]),
+            });
+        }
+        if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
+            && values.iter().all(|v| v.ty == Type::SourceModule)
+        {
+            return Ok(Self::identity_result(values, *op == ast::CmpOp::NotEq));
+        }
+        if values.iter().all(|v| matches!(v.ty, Type::ForwardRef(_))) {
+            if !compare
+                .ops
+                .iter()
+                .all(|op| matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq))
+            {
+                return Err(error(self.source, expression, "ForwardRef has no ordering"));
+            }
+            let ops = compare.ops.to_vec();
+            return Ok(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Compare(values, ops),
+            });
+        }
+        let mut values = self.numeric_union_comparison(values);
+        if let ([left, right], [op]) = (values.as_slice(), compare.ops.as_ref())
+            && let Some(result) = self.unequal_tuple_order(left, right, *op)
+        {
+            return Ok(result);
+        }
+        if let Some(result) = text::slice_equality(self.types, &mut values, &compare.ops) {
+            return Ok(result);
+        }
+        if let Some(result) = calendar::equality(self.types, &mut values, compare.ops.as_ref()) {
+            return Ok(result);
+        }
+        if values
+            .iter()
+            .any(|value| matches!(value.ty, Type::CmpKey(..)))
+        {
+            return self.cmp_key_chain(values, &compare.ops, expression);
+        }
+        if let ([left, right], [op]) = (values.as_slice(), compare.ops.as_ref())
+            && let Some(result) = inspect::equality(left, right, *op)
+        {
+            return Ok(result);
+        }
+        if compare
+            .ops
+            .iter()
+            .all(|op| matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq))
+        {
+            for value in &mut values {
+                if let Type::Class(class) = value.ty
+                    && self.native_mock(class)
+                {
+                    *value = self.mock_node(value.clone(), class);
+                }
+            }
+        }
+        if values.iter().any(|value| {
+            matches!(
+                value.ty,
+                Type::JsonRoot | Type::JsonValue | Type::JsonObject
+            )
+        }) {
+            return json::compare(values, &compare.ops, self.source, expression);
+        }
+        let uuid_and_scalar = |uuid: Type, other: Type| {
+            matches!(uuid, Type::Class(id) if self.classes.declarations.definitions[id].is_uuid(self.graph))
+                && self.types.immutable_key_field(uuid)
+                && matches!(
+                    other,
+                    Type::Int
+                        | Type::Bool
+                        | Type::Float
+                        | Type::Str
+                        | Type::StrLiteral(_)
+                        | Type::Bytes
+                        | Type::None
+                )
+        };
+        if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
+            && let [left, right] = values.as_slice()
+            && (matches!(left.ty, Type::Enum(_) | Type::BuiltinClass)
+                || matches!(right.ty, Type::Enum(_) | Type::BuiltinClass)
+                || uuid_and_scalar(left.ty, right.ty)
+                || uuid_and_scalar(right.ty, left.ty))
+            && left.ty != right.ty
+            && [left.ty, right.ty]
+                .into_iter()
+                .all(|ty| self.types.payload(ty).is_none() && self.types.members(ty).is_none())
+        {
+            return Ok(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Scope {
+                    body: values.into_iter().map(Statement::Expr).collect(),
+                    value: Box::new(Expr::boolean(*op == ast::CmpOp::NotEq)),
+                    clear: Vec::new(),
+                },
+            });
+        }
+        let scalar = |ty| match self.types.payload(ty).unwrap_or(ty) {
+            Type::StrLiteral(_) => Type::Str,
+            ty => ty,
+        };
+        if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
+            && let [left, right] = values.as_slice()
+            && (self.types.payload(left.ty).is_some() || self.types.payload(right.ty).is_some())
+            && matches!(scalar(left.ty), Type::Str | Type::Int)
+            && scalar(left.ty) == scalar(right.ty)
+        {
+            return Ok(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Compare(values, vec![*op]),
+            });
+        }
+        if let [left, right] = values.as_slice()
+            && matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
+            && (self.types.payload(left.ty).is_some() || self.types.payload(right.ty).is_some())
+            && let ty @ (Type::IntEnum(_) | Type::StrEnum(_) | Type::Enum(_)) =
+                self.types.payload(left.ty).unwrap_or(left.ty)
+            && self.types.payload(right.ty).unwrap_or(right.ty) == ty
+        {
+            return Ok(Self::identity_result(
+                values,
+                compare.ops[0] == ast::CmpOp::NotEq,
+            ));
+        }
+        if self.registered_local_start.is_none()
+            && matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
+            && let [left, right] = values.as_slice()
+            && left.ty == right.ty
+            && self.types.is_text_bytes_union(left.ty)
+        {
+            // Both tags denote exact builtins. The object comparison unwraps the other
+            // tagged word itself, so only one operand needs an owning view.
+            values[0] = self.coerce(left.clone(), Type::ObjectValue, expression)?;
+        }
+        if values.iter().any(|value| value.ty == Type::ObjectValue) {
+            if !matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
+                || !values.iter().all(|v| {
+                    self.forwarding_value_supported(v.ty)
+                        || self.object_value_supported(v.ty)
+                        || self.types.mapping(v.ty) == Some((Type::Int, Type::Str))
+                })
+            {
+                return Err(error(
+                    self.source,
+                    expression,
+                    "object values support equality with scalars, tuples, typed lists, eligible dataclasses, or integer-to-string dictionaries",
+                ));
+            }
+            let reversed = values[0].ty != Type::ObjectValue;
+            let eq = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::SystemExitCodeEqual { reversed }, values),
+            };
+            return Ok(
+                if matches!(compare.ops[0], ast::CmpOp::NotEq | ast::CmpOp::IsNot) {
+                    Expr::not(eq)
+                } else {
+                    eq
+                },
+            );
+        }
+        // Python StrEnum compares by its underlying str value, even
+        // against raw str or a member of another enum. A same-class
+        // equality chain can keep canonical native tags throughout.
+        if values.iter().any(|v| matches!(v.ty, Type::StrEnum(_)))
+            && values
+                .iter()
+                .all(|v| matches!(v.ty, Type::Str | Type::StrEnum(_) | Type::StrLiteral(_)))
+            && !values.iter().all(|v| v.ty == values[0].ty)
+        {
+            values = values.into_iter().map(Self::string_value).collect();
+        }
+        if values.iter().any(|v| matches!(v.ty, Type::IntEnum(_)))
+            && values
+                .iter()
+                .all(|v| matches!(v.ty, Type::IntEnum(_) | Type::Int | Type::Float))
+        {
+            values = values.into_iter().map(Self::enum_integer).collect();
+        }
+        for (&op, pair) in compare.ops.iter().zip(values.windows(2)) {
+            let (ty, right) = (pair[0].ty, pair[1].ty);
+            if matches!(
+                op,
+                ast::CmpOp::Lt | ast::CmpOp::LtE | ast::CmpOp::Gt | ast::CmpOp::GtE
+            ) && (matches!(ty, Type::Deque(_)) || matches!(right, Type::Deque(_)))
+            {
+                return Err(self.scoped_builtin_error("collections.deque ordering", expression));
+            }
+            if ty == Type::Context || right == Type::Context {
+                return Err(error(
+                    self.source,
+                    expression,
+                    "Context mapping equality requires comparing arbitrary bound Python values",
+                ));
+            }
+            if self.types.contains_module_spec(ty) || self.types.contains_module_spec(right) {
+                return Err(error(
+                    self.source,
+                    expression,
+                    "ModuleSpec rich comparison requires dynamic attribute protocol support",
+                ));
+            }
+            // Equality can read lists with different element layouts in the Python frame.
+            if ty != right
+                && matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
+                && matches!(
+                    (self.types.element(ty), self.types.element(right)),
+                    (Some(Type::PythonObject), Some(_)) | (Some(_), Some(Type::PythonObject))
+                )
+            {
+                self.require_registered_operation(expression)?;
+                return Ok(Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Compare(values, vec![op]),
+                });
+            }
+            // Counters compare counts even when their key representations differ.
+            if self.types.is_counter(ty)
+                && self.types.is_counter(right)
+                && Compare::from_operator(op).is_some()
+            {
+                continue;
+            }
+            if (self.types.is_ordered_dict(ty) || self.types.is_ordered_dict(right))
+                && self.types.mapping(ty) == self.types.mapping(right)
+                && matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
+            {
+                continue;
+            }
+            let numeric =
+                matches!(ty, Type::Int | Type::Float) && matches!(right, Type::Int | Type::Float);
+            let records = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
+                && matches!(
+                    (ty, right),
+                    (
+                        Type::Class(_) | Type::RecordUnion(_),
+                        Type::Class(_) | Type::RecordUnion(_)
+                    )
+                );
+            let tuples = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
+                && matches!((ty, right), (Type::Tuple(_), Type::Tuple(_)))
+                && self.types.fields(ty) == self.types.fields(right);
+            let paths = ty.is_path() && right.is_path();
+            let variable_tuple = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
+                && matches!(
+                    (ty, right),
+                    (Type::VarTuple(_), Type::Tuple(_) | Type::VarTuple(_))
+                        | (Type::Tuple(_), Type::VarTuple(_))
+                )
+                && self
+                    .types
+                    .var_tuple_element(ty)
+                    .or_else(|| self.types.var_tuple_element(right))
+                    .is_some_and(|elem| {
+                        self.types.hashable_key(elem)
+                            && [ty, right].into_iter().all(|t| {
+                                self.types.var_tuple_element(t) == Some(elem)
+                                    || self
+                                        .types
+                                        .fields(t)
+                                        .is_some_and(|fs| fs.iter().all(|&f| f == elem))
+                            })
+                    });
+            let dates = [ty, right].iter().all(|t| {
+                matches!(
+                    t,
+                    Type::Calendar(ir::CalendarType::Date | ir::CalendarType::DateTime)
+                )
+            });
+            // A set and a frozen set of one member type are equal when their members are.
+            let sets = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
+                && self.types.any_set_element(ty).is_some()
+                && self.types.any_set_element(ty) == self.types.any_set_element(right);
+            if !numeric && !records && !paths && !tuples && !variable_tuple && !dates && !sets {
+                if matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
+                    && ty != right
+                    && self.types.element(ty).is_some()
+                    && self.types.element(right).is_some()
+                {
+                    // The other list is a comparison operand, not a destination.
+                    return Err(self.scoped_builtin_error("list comparison", expression));
+                }
+                self.expect(ty, right, expression)?;
+            }
+            let strings = matches!(ty, Type::Str | Type::StrLiteral(_))
+                && matches!(right, Type::Str | Type::StrLiteral(_));
+            let ordered = numeric
+                || strings
+                || matches!(
+                    ty,
+                    Type::Bytes
+                        | Type::ClockTime
+                        | Type::Calendar(
+                            ir::CalendarType::Delta
+                                | ir::CalendarType::Date
+                                | ir::CalendarType::DateTime
+                        )
+                )
+                || matches!(ty, Type::Tuple(_)) && self.types.ordered_key(ty);
+            if Compare::from_operator(op).is_none()
+                || !ordered && !matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
+            {
+                return Err(self.unsupported_comparison(expression, ty, right));
+            }
+            if matches!(ty, Type::Patch(_)) {
+                return Err(error(
+                    self.source,
+                    expression,
+                    "comparison of unified-diff objects is unsupported",
+                ));
+            }
+            if matches!(
+                ty,
+                Type::RegexPattern
+                    | Type::RegexMatch
+                    | Type::RegexBytesPattern
+                    | Type::RegexBytesMatch
+            ) {
+                return Err(error(
+                    self.source,
+                    expression,
+                    "regex objects do not support value comparisons in Imre",
+                ));
+            }
+            let comparable_list = self.types.element(ty).is_some_and(|item| {
+                item == Type::Str
+                    || self.types.is_value_struct(item)
+                    || matches!(item, Type::Tuple(_)) && self.types.hashable_key(item)
+            });
+            // Ordinary dictionaries compare their entries independently of insertion order.
+            // Only enable value kinds whose Python equality has no user callbacks or boxed NaN identity.
+            let scalar_dict = self.types.mapping(ty).is_some_and(|(_, value)| {
+                matches!(
+                    value,
+                    Type::None
+                        | Type::Bool
+                        | Type::Int
+                        | Type::Str
+                        | Type::Bytes
+                        | Type::BuiltinClass
+                )
+            });
+            let comparable = match ty {
+                Type::List(_) => comparable_list,
+                Type::Dict(_) => self.types.is_counter(ty) || scalar_dict,
+                Type::Tuple(_) => self.types.hashable_key(ty),
+                Type::VarTuple(_) => variable_tuple,
+                Type::ListInt
+                | Type::ChainMap(_)
+                | Type::StringKeys
+                | Type::Optional(_)
+                | Type::Union(_) => false,
+                Type::ForwardRef(_)
+                | Type::AnnotationValue(_)
+                | Type::Int
+                | Type::Float
+                | Type::StrEnum(_)
+                | Type::Enum(_)
+                | Type::Str
+                | Type::StrLiteral(_)
+                | Type::BuiltinClass
+                | Type::Path
+                | Type::PurePath(_)
+                | Type::FrozenStrings
+                | Type::Set(_)
+                | Type::Deque(_)
+                | Type::SimpleNamespace(_)
+                | Type::Bytes
+                | Type::Calendar(_)
+                | Type::ClockTime
+                | Type::Class(_)
+                | Type::RecordUnion(_)
+                | Type::Bool
+                | Type::None
+                | Type::TimedFileHandler
+                | Type::StrDescriptor(_)
+                | Type::PlainObject
+                | Type::PathInfo
+                | Type::Poll
+                | Type::Socket
+                | Type::Native(_)
+                | Type::ProcessSelectorClass
+                | Type::Hash
+                | Type::JsonDecoder
+                | Type::JsonEncoder
+                | Type::ZipFile
+                | Type::ZipInfo
+                | Type::CsvReader
+                | Type::Exception
+                | Type::NamedException(_)
+                | Type::ObjectValue
+                | Type::ReadOnlyObjectMapping
+                | Type::ImportException
+                | Type::TimeoutExpired
+                | Type::TextIO
+                | Type::StringIO
+                | Type::HandlerLock
+                | Type::CompletedProcess(..)
+                | Type::SourceModule
+                | Type::BytesIO
+                | Type::BinaryIO => true,
+                _ => {
+                    return Err(self.unsupported_comparison(expression, ty, right));
+                }
+            };
+            if !comparable {
+                return Err(error(
+                    self.source,
+                    expression,
+                    "container and optional value comparisons are unsupported",
+                ));
+            }
+        }
+        let result = if live_scalar_operands {
+            Type::PythonObject
+        } else {
+            Type::Bool
+        };
+        let result = Expr {
+            ty: result,
+            kind: ExprKind::Compare(values, compare.ops.to_vec()),
+        };
+        Ok(self.expression_at(expression.range(), result))
+    }
+
+    /// The `Subscript` case of [`Self::non_call_value`], in its own frame.
+    fn subscript_value(
+        &mut self,
+        expression: &ast::Expr,
+        subscript: &ast::ExprSubscript,
+    ) -> Result<Expr, String> {
+        let (ty, kind) = {
+            if let Some(ty) = self.environ_item_type(&subscript.value) {
+                let key = self.expr_expected(&subscript.slice, ty)?;
+                return Ok(Expr {
+                    ty,
+                    kind: ExprKind::Builtin(
+                        Builtin::process(ir::ProcessOperation::EnvironIndex {
+                            bytes: ty == Type::Bytes,
+                        }),
+                        vec![key],
+                    ),
+                });
+            }
+            if let Some(member) = self.enum_name_lookup(subscript)? {
+                return Ok(member);
+            }
+            if let ast::Expr::Attribute(attr) = &*subscript.value
+                && attr.attr.as_str() == "exceptions"
+            {
+                let value = self.expr(&attr.value)?;
+                if value.ty == Type::Exception {
+                    let index = self.expr_expected(&subscript.slice, Type::Int)?;
+                    return Ok(Expr {
+                        ty: Type::Exception,
+                        kind: ExprKind::Builtin(
+                            Builtin::process(ir::ProcessOperation::ExceptionAt),
+                            vec![value, index],
+                        ),
+                    });
+                }
+            }
+            if self.resolve(&subscript.value) == Some(Binding::Intrinsic(Intrinsic::Callable)) {
+                return Err(self.object_builtin_error_with_checked_calls(
+                    "a parameterized Callable",
+                    subscript,
+                ));
+            }
+            let list = Self::enum_text(self.expr(&subscript.value)?);
+            if list.ty == Type::PythonObject {
+                let key_site = self
+                    .fixed_sites
+                    .as_ref()
+                    .map(fixed_body_source::SourceSites::next_operand);
+                let key =
+                    registered::values::index_key(&subscript.slice, &mut |key| self.expr(key))?;
+                let value = registered::values::located(
+                    expression.range(),
+                    expression.start(),
+                    registered::values::subscript(subscript, list, key, self.source),
+                );
+                if let (Some(start), Some(sites)) = (key_site, &mut self.fixed_sites) {
+                    sites.subscript(subscript, start, &value);
+                }
+                return Ok(value);
+            }
+            if self.dict_or_record(list.ty).is_some() {
+                return self.dict_or_record_item(list, &subscript.slice, expression);
+            }
+            if self.mapping_class(list.ty).is_some()
+                || matches!(list.ty, Type::Class(class) if self.classes.methods[class].contains_key("__getitem__"))
+            {
+                let key = self.expr(&subscript.slice)?;
+                return self.record_primitive(list, "__getitem__", &[key], expression);
+            }
+            if let Some(element) = self.types.deque_element(list.ty) {
+                let index = self.integer_index(&subscript.slice)?;
+                return Ok(Expr {
+                    ty: element,
+                    kind: ExprKind::Builtin(Builtin::DequeGet { method: false }, vec![list, index]),
+                });
+            }
+            if let Type::Native(class) = list.ty
+                && matches!(
+                    class,
+                    crate::netstd::NativeClass::IntArray | crate::netstd::NativeClass::FloatArray
+                )
+            {
+                return self.array_item(class, list, &subscript.slice);
+            }
+            if list.ty == Type::BuiltinClass {
+                // The registered initializer evaluates this subscription and
+                // can raise NameError after earlier import effects have run.
+                if self.module_scope && self.graph.modules[self.module].initializer_only {
+                    self.graph
+                        .deferred_names(self.module, subscript.slice.range());
+                }
+                return Err(self.object_builtin_error_with_checked_calls(
+                    "a runtime generic alias",
+                    subscript,
+                ));
+            }
+            if list.ty == Type::Context {
+                return self.context_subscript(list, &subscript.slice);
+            }
+            if list.ty == Type::ModuleNamespace {
+                let key = self.expr_expected(&subscript.slice, Type::Str)?;
+                return Ok(errno::op(
+                    ir::ErrnoOperation::Items,
+                    Type::ObjectValue,
+                    vec![list, key],
+                ));
+            }
+            if list.ty == Type::ReadOnlyObjectMapping {
+                let key = self.expr_expected(&subscript.slice, Type::Str)?;
+                return Ok(Expr {
+                    ty: Type::ObjectValue,
+                    kind: ExprKind::Builtin(Builtin::MappingObjectGet, vec![list, key]),
+                });
+            }
+            if list.ty == Type::ObjectValue {
+                let index = self.expr_expected(&subscript.slice, Type::Int)?;
+                // The runtime dispatches this exact integer access to the value's
+                // Python protocol and raises TypeError when it cannot be indexed.
+                self.graph
+                    .checked_index_read(self.module, subscript.range());
+                return Ok(Expr {
+                    ty: Type::ObjectValue,
+                    kind: ExprKind::Builtin(Builtin::ExceptionFieldIndex, vec![list, index]),
+                });
+            }
+            let list = match list.ty {
+                documents::LIST => self.document_list(list),
+                Type::Document(_) => self.document_map(list),
+                _ => list,
+            };
+            if matches!(list.ty, Type::JsonRoot | Type::JsonValue | Type::JsonObject) {
+                let ast::Expr::StringLiteral(key) = subscript.slice.as_ref() else {
+                    let index = self.expr(&subscript.slice)?;
+                    if index.ty == Type::Int {
+                        return Ok(Expr {
+                            ty: Type::JsonValue,
+                            kind: ExprKind::Builtin(Builtin::JsonIndex, vec![list, index]),
+                        });
+                    }
+                    return Err(error(
+                        self.source,
+                        expression,
+                        "readonly JSON lookups require a literal string key",
+                    ));
+                };
+                check_string(key, self.source)?;
+                return Ok(json::select(
+                    list,
+                    Type::JsonValue,
+                    Some(key.value.to_string()),
+                    None,
+                ));
+            }
+            if let ast::Expr::Slice(slice) = &*subscript.slice {
+                return self.slice(list, slice, subscript.range());
+            }
+            if matches!(list.ty, Type::Str | Type::Bytes) {
+                let index = self.expr_expected(&subscript.slice, Type::Int)?;
+                let (ty, builtin) = if list.ty == Type::Str {
+                    (Type::Str, Builtin::StringGet)
+                } else {
+                    (Type::Int, Builtin::BytesGet)
+                };
+                return Ok(Expr {
+                    ty,
+                    kind: ExprKind::Builtin(builtin, vec![list, index]),
+                });
+            }
+            if let Some((key, value)) = self.types.chainmap_entries(list.ty) {
+                let key = self.expr_expected(&subscript.slice, key)?;
+                return Ok(Expr {
+                    ty: value,
+                    kind: ExprKind::Builtin(Builtin::ChainMapGetItem, vec![list, key]),
+                });
+            }
+            if let Some((key, value)) = self.types.mapping(list.ty) {
+                return self.dict_subscript(list, &subscript.slice, key, value);
+            }
+            if let Some(item) = self.types.sequence_union_element(list.ty) {
+                let index = self.expr_expected(&subscript.slice, Type::Int)?;
+                let origin =
+                    self.fixed_origin(subscript.range(), Some((subscript.value.end(), b'[')));
+                let mut scope = calls::ArgumentScope::default();
+                let source = scope.hold(self, list);
+                let index = scope.hold(self, index);
+                let read =
+                    self.sequence_read(&source, item, Some((&index, Some(Box::new(origin)))));
+                return Ok(scope.finish(read));
+            }
+            if matches!(list.ty, Type::VarTuple(_)) {
+                let (literal, negative) = match &*subscript.slice {
+                    ast::Expr::UnaryOp(u) if u.op == ast::UnaryOp::USub => (&*u.operand, true),
+                    node => (node, false),
+                };
+                let position = match literal {
+                    ast::Expr::NumberLiteral(n) if let ast::Number::Int(v) = &n.value => v
+                        .to_string()
+                        .parse::<i64>()
+                        .ok()
+                        .and_then(|i| if negative { i.checked_neg() } else { Some(i) }),
+                    _ => None,
+                };
+                let element = self
+                    .types
+                    .display_tuple_index(list.ty, position)
+                    .ok_or_else(|| {
+                        error(
+                            self.source,
+                            &*subscript.slice,
+                            "this tuple index can select different field types",
+                        )
+                    })?;
+                let index = self.expr_expected(&subscript.slice, Type::Int)?;
+                return Ok(Expr {
+                    ty: element,
+                    kind: ExprKind::Builtin(Builtin::TupleIndex, vec![list, index]),
+                });
+            }
+            if let Some(fields) = self.types.fields(list.ty) {
+                return self.fixed_tuple_item(list, &fields, &subscript.slice, expression);
+            }
+            let element = self.types.element(list.ty).ok_or_else(|| {
+                error(
+                    self.source,
+                    expression,
+                    "indexing requires a typed list or fixed tuple",
+                )
+            })?;
+            let index = self.expr(&subscript.slice)?;
+            self.expect(Type::Int, index.ty, expression)?;
+            if let ExprKind::Field(tuple, _) = &list.kind
+                && self.types.fields(tuple.ty).is_some()
+                && self.graph.session.has_tuple_spreads(self.module)
+            {
+                self.graph
+                    .checked_index_read(self.module, subscript.range());
+            }
+            (
+                element,
+                ExprKind::Builtin(
+                    Builtin::ListGet(Some(Box::new(
+                        self.fixed_origin(subscript.range(), Some((subscript.value.end(), b'['))),
+                    ))),
+                    vec![list, index],
+                ),
+            )
+        };
+        Ok(Expr { ty, kind })
+    }
+
+    /// The `Attribute` case of [`Self::non_call_value`], in its own frame.
+    fn attribute_value(
+        &mut self,
+        attribute: &ast::ExprAttribute,
+        base_binding: Option<Binding>,
+        binding: Option<Binding>,
+    ) -> Result<Expr, String> {
+        if attribute.attr.as_str() == "__qualname__"
+            && self.registered.is_none()
+            && !self.globals.registered_initializers
+            && let Some(call) = attribute.value.as_call_expr()
+            && self.unshadowed_builtin(&call.func, "type")
+            && let [argument] = call.arguments.args.as_ref()
+            && call.arguments.keywords.is_empty()
+            && let Some(slot) = argument
+                .as_name_expr()
+                .and_then(|name| self.names.get(name.id.as_str()))
+            && let Some(class) = self
+                .caught_exception(*slot)
+                .and_then(|caught| caught.builtin_class)
+        {
+            let exception = self.expr(argument)?;
+            return Ok(partials::after(exception, unpacking::string(class)));
+        }
+        if self.boxed_deque_descriptor(attribute) {
+            return Err(self.scoped_builtin_error(
+                &format!("collections.deque.{}", attribute.attr.as_str()),
+                attribute,
+            ));
+        }
+        if attribute.attr.as_str() == "MISSING"
+            && base_binding == Some(Binding::Intrinsic(Intrinsic::ContextToken))
+        {
+            return Ok(contextvars::op(
+                ir::ContextOperation::Missing,
+                Type::ContextMissing,
+                vec![],
+            ));
+        }
+        if matches!(attribute.attr.as_str(), "machinery" | "metadata" | "util")
+            && base_binding
+                == Some(Binding::IntrinsicModule(
+                    crate::modules::IntrinsicModule::Importlib,
+                ))
+            && binding.is_none()
+        {
+            return Err(error(
+                self.source,
+                attribute,
+                &format!(
+                    "import importlib.{} before reading the {} attribute",
+                    attribute.attr, attribute.attr
+                ),
+            ));
+        }
+        if let Some(class) = self.local_class(&attribute.value)? {
+            let value = match attribute.attr.as_str() {
+                "__name__" => class.name.as_str(),
+                "__qualname__" => class.qualname.as_str(),
+                "__module__" => self.runtime_module_name(self.module),
+                _ => {
+                    return Err(error(
+                        self.source,
+                        attribute,
+                        "local class attribute requires supported native metadata",
+                    ));
+                }
+            };
+            return Ok(unpacking::string(value));
+        }
+        if base_binding == Some(Binding::Intrinsic(Intrinsic::SysFlags))
+            && let Some(flag) = self.command_flag(attribute)?
+        {
+            return Ok(flag);
+        }
+        if let Some(text) = self.testcase_class_text(attribute)? {
+            return Ok(text);
+        }
+        if base_binding == Some(Binding::Intrinsic(Intrinsic::StructTime)) {
+            return self.struct_time_class_field(attribute);
+        }
+        if matches!(
+            (base_binding, attribute.attr.as_str()),
+            (
+                Some(Binding::Intrinsic(Intrinsic::SplitResult { bytes: false })),
+                "_encoded_counterpart"
+            ) | (
+                Some(Binding::Intrinsic(Intrinsic::SplitResult { bytes: true })),
+                "_decoded_counterpart"
+            )
+        ) {
+            return Err(self.scoped_builtin_error("urllib.parse result counterpart", attribute));
+        }
+        if let Some((origin, declaration)) = self.namedtuple_factory(base_binding) {
+            if matches!(origin, crate::types::TupleOrigin::Declaration(_))
+                && declaration
+                    .fields
+                    .iter()
+                    .any(|field| field == attribute.attr.as_str())
+            {
+                return Err(self.scoped_builtin_error("namedtuple field descriptor", attribute));
+            }
+            return self.namedtuple_class_attribute(attribute, &declaration);
+        }
+        if let Some(method) = ir::StrDescriptor::named(attribute.attr.as_str())
+            && matches!(&*attribute.value, ast::Expr::Name(n) if n.id == "str")
+            && !self.names.contains_key("str")
+            && base_binding.is_none()
+        {
+            return Ok(inspect::descriptor(method));
+        }
+        if attribute.attr.as_str() == "join"
+            && matches!(&*attribute.value, ast::Expr::Name(n) if n.id == "str")
+            && !self.names.contains_key("str")
+            && base_binding.is_none()
+        {
+            return Ok(self.string_join_value(None));
+        }
+        if let Some(Binding::Intrinsic(
+            stream @ (Intrinsic::Stdin | Intrinsic::OriginalStdout | Intrinsic::Stderr),
+        )) = base_binding
+            && matches!(attribute.attr.as_str(), "encoding" | "errors")
+        {
+            let descriptor = match stream {
+                Intrinsic::Stdin => 0,
+                Intrinsic::OriginalStdout => 1,
+                Intrinsic::Stderr => 2,
+                _ => unreachable!(),
+            };
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(
+                    Builtin::SysStreamText {
+                        descriptor,
+                        errors: attribute.attr.as_str() == "errors",
+                    },
+                    vec![],
+                ),
+            });
+        }
+        if let Some(class) = self.class_reference_with_binding(&attribute.value, || base_binding) {
+            if let Some(member) = self.enum_member(class, attribute.attr.as_str()) {
+                return Ok(member);
+            }
+            return self.class_attribute(attribute, class, None, None);
+        }
+        let receiver = self.expr(&attribute.value)?;
+        if attribute.attr.as_str() == "__class__"
+            && let Type::Class(class) = receiver.ty
+            && !self.rebinds_class_attribute(class)
+        {
+            // `obj.__class__` is `type(obj)` when no class in the family rebinds it.
+            return self.dispatch_record(class, receiver, attribute, |checker, layout, _| {
+                Ok(checker.record_class_object(layout))
+            });
+        }
+        if matches!(receiver.ty, Type::RegexPattern | Type::RegexBytesPattern) {
+            let member = match attribute.attr.as_str() {
+                "pattern" => Some((
+                    if receiver.ty == Type::RegexBytesPattern {
+                        Type::Bytes
+                    } else {
+                        Type::Str
+                    },
+                    Builtin::RegexSpelling,
+                )),
+                "flags" => Some((Type::Int, Builtin::RegexFlags)),
+                _ => None,
+            };
+            if let Some((ty, member)) = member {
+                return Ok(Expr {
+                    ty,
+                    kind: ExprKind::Builtin(member, vec![receiver]),
+                });
+            }
+        }
+        if self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::PythonObject {
+            return Ok(registered::values::loaded_attribute(attribute, receiver));
+        }
+        if receiver.ty == Type::Float && matches!(attribute.attr.as_str(), "real" | "imag") {
+            if attribute.attr.as_str() == "real" {
+                return Ok(receiver);
+            }
+            let zero = Expr {
+                ty: Type::Float,
+                kind: ExprKind::Float(0.0),
+            };
+            return Ok(self.evaluated_receiver(Some(receiver), zero));
+        }
+        if let Type::WeakProxy(class) = receiver.ty
+            && attribute.attr.as_str() == "__class__"
+        {
+            return self.dispatch_record(
+                class,
+                Self::weak_target(receiver),
+                attribute,
+                |checker, layout, _| Ok(checker.record_class_object(layout)),
+            );
+        }
+        if let Some(layout) = self.types.dispatcher(receiver.ty)
+            && let Some(value) = self.dispatch_attribute(&receiver, layout, attribute)
+        {
+            return Ok(value);
+        }
+        if let Some(wrapped) = self.callable_attribute(&receiver, attribute)? {
+            return Ok(wrapped);
+        }
+        let receiver = self.class_object_view(receiver);
+        if self.types.has_reflected_functions()
+            && matches!(receiver.ty, Type::FunctionRef | Type::Callable(_))
+            && let Some(index) = typing::attribute_index(attribute.attr.as_str())
+        {
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(
+                    Builtin::Typing(ir::TypingOperation::Attr(index)),
+                    vec![receiver],
+                ),
+            });
+        }
+        if matches!(receiver.ty, Type::AnnotationValue(_)) {
+            return self.annotation_attribute(receiver, attribute);
+        }
+        if let Type::ChainMap(id) = receiver.ty
+            && attribute.attr.as_str() == "maps"
+        {
+            return Ok(Expr {
+                ty: self.types.list(Type::Dict(id)),
+                kind: ExprKind::Builtin(Builtin::ChainMapMaps, vec![receiver]),
+            });
+        }
+        if receiver.ty == Type::SourceModule
+            && matches!(attribute.attr.as_str(), "__name__" | "__file__")
+        {
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(
+                    Builtin::SourceModuleAttribute {
+                        filename: attribute.attr.as_str() == "__file__",
+                    },
+                    vec![receiver],
+                ),
+            });
+        }
+        if attribute.attr.as_str() == "default_factory"
+            && self.types.is_default_list_dict(receiver.ty)
+        {
+            return self.default_factory(receiver, attribute);
+        }
+        if let Type::ForwardRef(layout) = receiver.ty {
+            return self.forward_ref_attribute(layout, receiver, attribute);
+        }
+        if let Some(field) = self.partial_attribute(&receiver, attribute.attr.as_str()) {
+            return Ok(field);
+        }
+        if let Type::Placeholder(kind) = receiver.ty {
+            let result = match (kind, attribute.attr.as_str()) {
+                (ir::PlaceholderKind::Value, "__class__") => {
+                    partials::singleton(ir::PlaceholderKind::Class)
+                }
+                (ir::PlaceholderKind::Class, "__class__") => {
+                    annotations::builtin_type("type").unwrap()
+                }
+                (ir::PlaceholderKind::Class, "__name__" | "__qualname__") => {
+                    unpacking::string("_PlaceholderType")
+                }
+                (ir::PlaceholderKind::Class, "__module__") => unpacking::string("functools"),
+                _ => {
+                    return Err(error(
+                        self.source,
+                        attribute,
+                        "unsupported Placeholder attribute",
+                    ));
+                }
+            };
+            return Ok(partials::after(receiver, result));
+        }
+        if let Type::CmpKey(frame, bound) = receiver.ty
+            && attribute.attr.as_str() == "obj"
+        {
+            return Ok(self.cmp_key_obj(receiver, frame, bound));
+        }
+        if receiver.ty == Type::BuiltinClass
+            && matches!(
+                attribute.attr.as_str(),
+                "__name__" | "__qualname__" | "__module__"
+            )
+        {
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(
+                    Builtin::ClassNamePart {
+                        module: attribute.attr.as_str() == "__module__",
+                    },
+                    vec![receiver],
+                ),
+            });
+        }
+        if let Type::StrDescriptor(method) = receiver.ty {
+            return self.descriptor_attribute(receiver, method, attribute);
+        }
+        if receiver.ty == Type::SysImplementation {
+            let index = crate::version::IMPLEMENTATION
+                .iter()
+                .position(|&name| name == attribute.attr.as_str())
+                .ok_or_else(|| {
+                    error(
+                        self.source,
+                        attribute,
+                        "unknown sys.implementation attribute",
+                    )
+                })?;
+            return Ok(Expr {
+                ty: crate::version::implementation_fields(self.types)[index],
+                kind: ExprKind::Field(Box::new(receiver), index),
+            });
+        }
+        if let Some(field) = self.url_property(&receiver, attribute.attr.as_str()) {
+            return Ok(field);
+        }
+        if let Some(declaration) = self.types.tuple_metadata(receiver.ty) {
+            if self.types.time_attributes(receiver.ty).is_some() {
+                return self.struct_time_field(receiver, attribute, &declaration);
+            }
+            if self.types.is_stat_result(receiver.ty) {
+                return self.stat_result_attribute(receiver, attribute, &declaration);
+            }
+            return self.namedtuple_instance_attribute(attribute, receiver, &declaration);
+        }
+        if receiver.ty == Type::Str && attribute.attr.as_str() == "join" {
+            return Ok(self.string_join_value(Some(receiver)));
+        }
+        if matches!(
+            receiver.ty,
+            Type::Str | Type::StrLiteral(_) | Type::StrEnum(_)
+        ) && imre_ast::strings::STR_METHODS.contains(&attribute.attr.as_str())
+        {
+            return Err(self.object_builtin_error(
+                &format!("bound str.{}", attribute.attr.as_str()),
+                attribute,
+            ));
+        }
+        if receiver.ty == Type::JsonDecoder && attribute.attr.as_str() == "decode" {
+            return self.json_load_callable(Some(receiver), None, attribute);
+        }
+        if receiver.ty == Type::FrozenStrings && attribute.attr.as_str() == "__contains__" {
+            return Ok(self.builtin_callable(
+                Some(receiver),
+                Builtin::SetContains,
+                vec![Type::Str],
+                Type::Bool,
+            ));
+        }
+        if attribute.attr.as_str() == "reverse" && self.types.element(receiver.ty).is_some() {
+            return Ok(self.builtin_callable(
+                Some(receiver),
+                Builtin::ListReverse,
+                Vec::new(),
+                Type::None,
+            ));
+        }
+        if matches!(attribute.attr.as_str(), "keys" | "values" | "items")
+            && self.types.mapping(receiver.ty).is_some()
+        {
+            return Err(self.scoped_builtin_error("bound dictionary view method", attribute));
+        }
+        if let Some(element) = self.types.deque_element(receiver.ty) {
+            return self.deque_attribute(attribute, receiver, element);
+        }
+        if let Type::NamedException(class) = receiver.ty
+            && attribute.attr.as_str() == "args"
+        {
+            let field = self.classes.declarations.definitions[class].exception_argument_slot();
+            if self.exception_tuple_slot(class) {
+                return Ok(Expr {
+                    ty: Type::ObjectValue,
+                    kind: ExprKind::Field(Box::new(Self::exception_record(receiver)), field),
+                });
+            }
+            let message = Expr {
+                ty: self.types.optional(Type::Str),
+                kind: ExprKind::Field(
+                    Box::new(Self::exception_record(receiver)),
+                    self.classes.fields[class].len() - 1,
+                ),
+            };
+            return Ok(Expr {
+                ty: self.types.tuple(vec![Type::Str]),
+                kind: ExprKind::Tuple(vec![Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Unwrap(Box::new(message)),
+                }]),
+            });
+        }
+        if attribute.attr.as_str() == "__traceback__"
+            && matches!(
+                receiver.ty,
+                Type::Exception
+                    | Type::ImportException
+                    | Type::TimeoutExpired
+                    | Type::NamedException(_)
+            )
+        {
+            return Err(
+                self.object_builtin_error_with_checked_calls("exception.__traceback__", attribute)
+            );
+        }
+        let receiver = if matches!(
+            attribute.attr.as_str(),
+            "__cause__" | "__suppress_context__"
+        ) && matches!(receiver.ty, Type::NamedException(_))
+        {
+            self.coerce(receiver, Type::Exception, attribute)?
+        } else {
+            Self::exception_record(receiver)
+        };
+        let receiver = self.checked_record_receiver(Self::weak_target(receiver), attribute);
+        if self.types.is_record_union(receiver.ty) {
+            return self.dispatch_union(receiver, attribute, |checker, member| {
+                checker.union_member_attribute(attribute, member)
+            });
+        }
+        if let Type::IntEnum(class) | Type::StrEnum(class) | Type::Enum(class) = receiver.ty {
+            match attribute.attr.as_str() {
+                "name" => {
+                    return Ok(Expr {
+                        ty: Type::Str,
+                        kind: ExprKind::Builtin(Builtin::StrEnumName, vec![receiver]),
+                    });
+                }
+                "value" if matches!(receiver.ty, Type::IntEnum(_)) => {
+                    return Ok(Self::enum_integer(receiver));
+                }
+                "phrase"
+                    if matches!(receiver.ty, Type::IntEnum(_))
+                        && self.classes.declarations.definitions[class]
+                            .enum_members
+                            .as_ref()
+                            .is_some_and(|m| m.http.is_some()) =>
+                {
+                    return Ok(Expr {
+                        ty: Type::Str,
+                        kind: ExprKind::Builtin(Builtin::HttpEnumPhrase, vec![receiver]),
+                    });
+                }
+                "description"
+                    if self.classes.declarations.definitions[class]
+                        .enum_members
+                        .as_ref()
+                        .is_some_and(|m| m.http.is_some()) =>
+                {
+                    return Ok(Expr {
+                        ty: Type::Str,
+                        kind: ExprKind::Builtin(Builtin::HttpEnumDescription, vec![receiver]),
+                    });
+                }
+                "value" => {
+                    return Ok(Expr {
+                        ty: Type::Str,
+                        kind: ExprKind::Builtin(Builtin::StrEnumValue, vec![receiver]),
+                    });
+                }
+                _ => return self.class_attribute(attribute, class, Some(receiver), None),
+            }
+        }
+        if receiver.ty == Type::NativeModule {
+            return Ok(self.errno_attribute(receiver, attribute.attr.as_str()));
+        }
+        if matches!(receiver.ty, Type::ZipFile | Type::ZipInfo) {
+            return self.zip_attribute(receiver, attribute);
+        }
+        if let Type::ModuleSpec(id) = receiver.ty {
+            return self.module_spec_attribute(receiver, id, attribute);
+        }
+        if let Type::SimpleNamespace(id) = receiver.ty {
+            return self.namespace_attribute(receiver, id, attribute);
+        }
+        if receiver.ty == Type::CsvReader && attribute.attr.as_str() == "line_num" {
+            return Ok(Expr {
+                ty: Type::Int,
+                kind: ExprKind::Builtin(Builtin::CsvLineNumber, vec![receiver]),
+            });
+        }
+        if receiver.ty == Type::CodecInfo && attribute.attr.as_str() == "name" {
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(Builtin::CodecName, vec![receiver]),
+            });
+        }
+        if receiver.ty == Type::CodecInfo && attribute.attr.as_str() == "streamwriter" {
+            return Ok(codecs::writer(
+                ir::WriterOperation::Class,
+                Type::CodecWriterClass,
+                vec![receiver],
+            ));
+        }
+        if matches!(receiver.ty, Type::CodecWriterClass | Type::CodecWriter) {
+            let (op, ty) = match (receiver.ty, attribute.attr.as_str()) {
+                (_, "encoding") => (ir::WriterOperation::Encoding, Type::Str),
+                (Type::CodecWriter, "errors") => (ir::WriterOperation::Errors, Type::Str),
+                (Type::CodecWriter, "stream") => (ir::WriterOperation::Stream, Type::BinaryIO),
+                _ => {
+                    return Err(error(
+                        self.source,
+                        attribute,
+                        "unsupported stream writer attribute",
+                    ));
+                }
+            };
+            return Ok(codecs::writer(op, ty, vec![receiver]));
+        }
+        if receiver.ty == Type::Hash {
+            return self.hash_attribute(receiver, attribute);
+        }
+        if let Type::Native(class) = receiver.ty {
+            return self.native_attribute(class, receiver, attribute);
+        }
+        if receiver.ty == Type::JsonDecoder && attribute.attr.as_str() == "memo" {
+            return Ok(Expr {
+                ty: self.types.dict(Type::Str, Type::Str),
+                kind: ExprKind::Builtin(Builtin::JsonDecoderMemo, vec![receiver]),
+            });
+        }
+        if calendar::boxed_member(receiver.ty, attribute.attr.as_str())
+            || calendar::date_isoformat(receiver.ty, attribute.attr.as_str())
+        {
+            return Err(self.object_runtime_export("datetime instance member", attribute));
+        }
+        if let Type::Calendar(kind) = receiver.ty {
+            return self.calendar_attribute(kind, receiver, attribute);
+        }
+        if matches!(receiver.ty, Type::TimedFileHandler | Type::ClockTime) {
+            return self.timed_attribute(receiver, attribute);
+        }
+        if receiver.ty == Type::LogFormatter {
+            return self.formatter_attr(receiver, attribute);
+        }
+        if receiver.ty == Type::LogRecord {
+            return self.log_record_field(receiver, attribute);
+        }
+        if let Type::Patch(kind) = receiver.ty {
+            return self.patch_attribute(kind, receiver, attribute);
+        }
+        if receiver.ty == Type::LogManager {
+            return self.log_manager_attribute(receiver, attribute);
+        }
+        if receiver.ty == Type::Logger {
+            return self.logger_attribute(receiver, attribute);
+        }
+        if receiver.ty.is_path() {
+            return self.path_attribute(receiver, attribute);
+        }
+        if matches!(receiver.ty, Type::AsyncProcess(_)) {
+            return self.async_returncode(receiver, attribute);
+        }
+        if matches!(receiver.ty, Type::Popen(..) | Type::ActivePopen) {
+            return self.popen_attribute(receiver, attribute);
+        }
+        if matches!(receiver.ty, Type::CompletedProcess(..)) {
+            return self.process_attribute(receiver, attribute);
+        }
+        if matches!(
+            receiver.ty,
+            Type::Exception | Type::ImportException | Type::TimeoutExpired
+        ) {
+            if receiver.ty == Type::Exception
+                && matches!(
+                    attribute.attr.as_str(),
+                    "encoding" | "object" | "start" | "end" | "reason"
+                )
+            {
+                return Err(self.scoped_builtin_error("Unicode exception attributes", attribute));
+            }
+            if attribute.attr.as_str() == "args"
+                && let ExprKind::Local(slot) = receiver.kind
+                && let Some(issue) = self
+                    .caught_exception(slot)
+                    .and_then(|caught| caught.fields.tree_issue)
+            {
+                return Ok(Expr {
+                    ty: self.types.tuple(vec![self.types.list(issue)]),
+                    kind: ExprKind::Builtin(
+                        Builtin::process(ir::ProcessOperation::TreeErrorArgs),
+                        vec![receiver],
+                    ),
+                });
+            }
+            let (ty, builtin) = match attribute.attr.as_str() {
+                "characters_written" => (
+                    Type::Int,
+                    Builtin::process(ir::ProcessOperation::OsErrorField(4)),
+                ),
+                name @ ("errno" | "strerror" | "filename" | "filename2") => {
+                    let (index, ty) = match name {
+                        "errno" => (0, Type::Int),
+                        "strerror" => (1, Type::Str),
+                        _ => (
+                            if name == "filename" { 2 } else { 3 },
+                            self.types
+                                .union(&[Type::Str, Type::Bytes, Type::Path])
+                                .unwrap(),
+                        ),
+                    };
+                    (
+                        self.types.optional(ty),
+                        Builtin::process(ir::ProcessOperation::OsErrorField(index)),
+                    )
+                }
+                field @ ("args" | "msg" | "name" | "path" | "name_from")
+                    if receiver.ty == Type::ImportException =>
+                {
+                    (
+                        Type::ObjectValue,
+                        Builtin::ImportErrorField(match field {
+                            "args" => 0,
+                            "msg" => 1,
+                            "name" => 2,
+                            "path" => 3,
+                            _ => 4,
+                        }),
+                    )
+                }
+                "value" if receiver.ty == Type::Exception => {
+                    return Err(self.scoped_builtin_error("an iterator result", attribute));
+                }
+                "args" => (Type::ObjectValue, Builtin::ExceptionArgs),
+                "code" => (Type::ObjectValue, Builtin::SystemExitCode),
+                "msg" => (Type::Str, Builtin::JsonErrorField(0)),
+                "doc" => (Type::Str, Builtin::JsonErrorField(1)),
+                "pos" => (Type::Int, Builtin::JsonErrorField(2)),
+                "lineno" => (Type::Int, Builtin::JsonErrorField(3)),
+                "colno" => (Type::Int, Builtin::JsonErrorField(4)),
+                "__cause__" => (
+                    self.types.optional(Type::Exception),
+                    Builtin::ExceptionCause,
+                ),
+                "__suppress_context__" => (Type::Bool, Builtin::ExceptionSuppressContext),
+                _ => if receiver.ty == Type::TimeoutExpired {
+                    self.timeout_error_field(attribute)?
+                } else {
+                    self.process_error_field(&receiver, attribute)
+                }
+                .ok_or_else(|| error(self.source, attribute, "unsupported exception attribute"))?,
+            };
+            return Ok(Expr {
+                ty,
+                kind: ExprKind::Builtin(builtin, vec![receiver]),
+            });
+        }
+        if let Some(value) = self.context_attribute(&receiver, attribute.attr.as_str()) {
+            return Ok(value);
+        }
+        if receiver.ty == Type::StringIO
+            && let Some(value) = self.string_io_attribute(&receiver, attribute.attr.as_str())
+        {
+            return Ok(value);
+        }
+        if matches!(
+            attribute.attr.as_str(),
+            "buffer" | "write_through" | "line_buffering"
+        ) && self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::TextIO
+        {
+            return Err(self.scoped_builtin_error("text stream buffer", attribute));
+        }
+        if matches!(attribute.attr.as_str(), "encoding" | "errors")
+            && matches!(
+                self.types.payload(receiver.ty).unwrap_or(receiver.ty),
+                Type::TextIO | Type::TextOutput
+            )
+        {
+            return Ok(Expr {
+                ty: self.types.optional(Type::Str),
+                kind: ExprKind::Builtin(
+                    Builtin::TextMetadata {
+                        errors: attribute.attr.as_str() == "errors",
+                    },
+                    vec![self.optional_stream(receiver, attribute.attr.as_str())],
+                ),
+            });
+        }
+        if receiver.ty == Type::TextOutput && attribute.attr.as_str() == "closed" {
+            let file = Expr {
+                ty: Type::TextIO,
+                kind: ExprKind::Builtin(
+                    Builtin::Logging(ir::LogOperation::StreamFile),
+                    vec![receiver],
+                ),
+            };
+            return Ok(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::TextClosed, vec![file]),
+            });
+        }
+        if matches!(
+            receiver.ty,
+            Type::TextIO | Type::StringIO | Type::BinaryIO | Type::BytesIO
+        ) && attribute.attr.as_str() == "closed"
+        {
+            return Ok(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::TextClosed, vec![receiver]),
+            });
+        }
+        if matches!(attribute.attr.as_str(), "object" | "multiple")
+            && let Type::Class(class) = receiver.ty
+            && self.bundled_mock_class(class, "_PatchFactory")
+        {
+            return Err(self.object_runtime_export(
+                &format!("unittest.mock.patch.{}", attribute.attr.as_str()),
+                attribute,
+            ));
+        }
+        if matches!(attribute.attr.as_str(), "args" | "kwargs")
+            && self.mock_call_record(receiver.ty)
+        {
+            return Err(self.object_runtime_export("unittest.mock call tuple", attribute));
+        }
+        if let Some(field) = self.setup_field(receiver.ty, attribute.attr.as_str()) {
+            return self.read_setup_field(receiver, attribute, field);
+        }
+        if let Type::Class(class) = receiver.ty
+            && (self.classes.methods[class].contains_key(attribute.attr.as_str())
+                // An abstract property or method is supplied by every concrete layout.
+                || (self.classes.has_concrete_subclasses(class)
+                    && self.classes.declarations.definitions[class]
+                        .abstract_methods
+                        .contains(attribute.attr.as_str()))
+                || (attribute.attr.as_str() == "__float__" && self.decimal_class(class))
+                || matches!(
+                    self.classes.declarations.definitions[class]
+                        .static_bindings
+                        .get(attribute.attr.as_str()),
+                    Some(
+                        crate::classes::ClassValue::Runtime { .. }
+                            | crate::classes::ClassValue::String(_)
+                            | crate::classes::ClassValue::Strings { .. }
+                    )
+                ))
+        {
+            return self.class_attribute(attribute, class, Some(receiver), None);
+        }
+        if let Type::Class(class) = receiver.ty
+            && self.native_mock(class)
+            && !Self::mock_state_member(attribute.attr.as_str())
+            && !self.classes.declarations.definitions[class]
+                .fields
+                .iter()
+                .any(|field| field.name == attribute.attr.as_str())
+        {
+            return self.mock_child(class, receiver, attribute);
+        }
+        if let Some(bound) = self.bound_unittest_assertion(attribute, &receiver) {
+            return Ok(bound);
+        }
+        if matches!(base_binding, Some(Binding::Module(_)))
+            && let Some(Binding::Definition(definition)) = binding
+            && self.classes.declarations.ids.contains_key(&definition)
+        {
+            return Err(self.classified_error(
+                Kind::ScopedObject,
+                attribute,
+                "using this definition as a value requires object dispatch",
+            ));
+        }
+        if receiver.ty == Type::BuiltinClass
+            && imre_ast::strings::STR_METHODS.contains(&attribute.attr.as_str())
+            && self.graph.session.is_known_class(
+                self.module,
+                &attribute.value,
+                ty_python_semantic::types::KnownClass::Str,
+            )
+        {
+            return Err(self.scoped_builtin_error("str method descriptor", attribute));
+        }
+        if let Some(word) = self.dyn_word(&receiver)
+            && !self.dyn_member_classes(attribute.attr.as_str()).is_empty()
+            && self.dynamic_fallback(attribute, selectors::FIXED_CLASS_FIELD)
+        {
+            // The class of the receiver selects the member when the program runs.
+            return self.dyn_attribute(word, attribute);
+        }
+        if receiver.ty == Type::Range
+            && let Some(field) = ["start", "stop", "step"]
+                .iter()
+                .position(|name| *name == attribute.attr.as_str())
+        {
+            // A range keeps the three integers it was built from.
+            let slot = self.hidden(Type::Range);
+            return Ok(Expr {
+                ty: Type::Int,
+                kind: ExprKind::Scope {
+                    body: vec![Statement::Assign(slot, receiver)],
+                    value: Box::new(Expr {
+                        ty: Type::Int,
+                        kind: ExprKind::Field(Box::new(self.local(slot)), field),
+                    }),
+                    clear: vec![slot],
+                },
+            });
+        }
+        let (receiver, field, ty) = self.field_value(attribute, receiver)?;
+        if let Some(name) = attribute.value.as_name_expr()
+            && let Some(&slot) = self.names.get(name.id.as_str())
+            && self.present_fields.contains(&(slot, field))
+            && let Some(payload) = self.types.payload(ty)
+        {
+            return Ok(Expr {
+                ty: payload,
+                kind: ExprKind::Unwrap(Box::new(Expr {
+                    ty,
+                    kind: ExprKind::Field(Box::new(receiver), field),
+                })),
+            });
+        }
+        let value = Expr {
+            ty,
+            kind: ExprKind::Field(Box::new(receiver), field),
+        };
+        if let Some(sites) = &mut self.fixed_sites
+            && sites.wrapper_fields
+        {
+            sites.field(attribute, &value);
+        }
+        Ok(value)
     }
 
     fn call(&mut self, mut call: &ast::ExprCall) -> Result<Expr, String> {
@@ -15146,8 +15151,25 @@ impl<'a> Checker<'a> {
         key_view: Option<&mut bool>,
         receiver: Option<Expr>,
     ) -> Result<Expr, String> {
+        let mut receiver = receiver;
+        if let Some(done) = self.call_with_receiver(call, binding, &mut receiver)? {
+            return Ok(done);
+        }
+        if let Some(done) = self.call_with_intrinsic(call, binding)? {
+            return Ok(done);
+        }
+        self.call_with_constructor(call, binding, key_view, receiver)
+    }
+
+    /// Method, receiver and builtin-collection calls of [`Self::call_with_key_view`].
+    fn call_with_receiver(
+        &mut self,
+        call: &ast::ExprCall,
+        binding: Option<Binding>,
+        receiver: &mut Option<Expr>,
+    ) -> Result<Option<Expr>, String> {
         if let Some((origin, declaration)) = self.namedtuple_factory(binding) {
-            return self.namedtuple_call(origin, &declaration, call);
+            return self.namedtuple_call(origin, &declaration, call).map(Some);
         }
         if binding == Some(Binding::Intrinsic(Intrinsic::NamedTuple))
             && !self.local_collection_root(&call.func)
@@ -15158,10 +15180,10 @@ impl<'a> Checker<'a> {
             && self.unshadowed_builtin(name, "super")
         {
             if let Some(target) = self.combined_super(method.attr.as_str()) {
-                return self.call_combined_super(call, method, target);
+                return self.call_combined_super(call, method, target).map(Some);
             }
             if method.attr.as_str() == "__init__" {
-                return self.call_super_initializer(call);
+                return self.call_super_initializer(call).map(Some);
             }
             if let Some(owner) = self.super_method_owner
                 && let Some(storage) = self.classes.declarations.definitions[owner].storage_base
@@ -15172,14 +15194,14 @@ impl<'a> Checker<'a> {
                 } else {
                     storage
                 };
-                return self.call_super_method(call, method, base);
+                return self.call_super_method(call, method, base).map(Some);
             }
         }
         if let Some(expr) = self.call_direct_base_initializer(call)? {
-            return Ok(expr);
+            return Ok(Some(expr));
         }
         if let Some(expr) = self.explicit_exception_initializer(call)? {
-            return Ok(expr);
+            return Ok(Some(expr));
         }
         if let ast::Expr::Attribute(method) = &*call.func
             && method.attr.as_str() == "__missing__"
@@ -15193,13 +15215,13 @@ impl<'a> Checker<'a> {
                 ));
             };
             let receiver = self.expr(owner)?;
-            return self.defaultdict_missing(call, receiver, rest);
+            return self.defaultdict_missing(call, receiver, rest).map(Some);
         }
         if let ast::Expr::Attribute(method) = &*call.func
             && method.attr.as_str() == "most_common"
             && self.resolve(&method.value) == Some(Binding::Intrinsic(Intrinsic::Counter))
         {
-            return self.counter_most_common(call, None);
+            return self.counter_most_common(call, None).map(Some);
         }
         if let ast::Expr::Attribute(method) = &*call.func
             && matches!(method.attr.as_str(), "subtract" | "update")
@@ -15211,18 +15233,22 @@ impl<'a> Checker<'a> {
             } else {
                 Binary::Add
             };
-            return self.counter_unbound_update(call, op, method.attr.as_str());
+            return self
+                .counter_unbound_update(call, op, method.attr.as_str())
+                .map(Some);
         }
         if let ast::Expr::Attribute(method) = &*call.func
             && method.attr.as_str() == "elements"
             && self.resolve(&method.value) == Some(Binding::Intrinsic(Intrinsic::Counter))
         {
-            return self.counter_elements(call, None);
+            return self.counter_elements(call, None).map(Some);
         }
         if let ast::Expr::Attribute(attribute) = &*call.func
             && self.boxed_deque_descriptor(attribute)
         {
-            return self.boxed_deque_call(attribute.attr.as_str(), call);
+            return self
+                .boxed_deque_call(attribute.attr.as_str(), call)
+                .map(Some);
         }
         if let ast::Expr::Attribute(method) = &*call.func
             && method.attr.as_str() == "__len__"
@@ -15237,10 +15263,14 @@ impl<'a> Checker<'a> {
             && method.attr.as_str() == "reverse"
         {
             if self.unshadowed_builtin(&method.value, "list") {
-                return self.sequence_reverse(stdlib::ReverseSequence::List, None, call);
+                return self
+                    .sequence_reverse(stdlib::ReverseSequence::List, None, call)
+                    .map(Some);
             }
             if self.resolve(&method.value) == Some(Binding::Intrinsic(Intrinsic::Deque)) {
-                return self.sequence_reverse(stdlib::ReverseSequence::Deque, None, call);
+                return self
+                    .sequence_reverse(stdlib::ReverseSequence::Deque, None, call)
+                    .map(Some);
             }
         }
         if let ast::Expr::Attribute(method) = &*call.func
@@ -15255,7 +15285,7 @@ impl<'a> Checker<'a> {
                 ));
             };
             let receiver = self.expr(owner)?;
-            return self.dict_popitem(call, receiver, rest);
+            return self.dict_popitem(call, receiver, rest).map(Some);
         }
         if let ast::Expr::Attribute(method) = &*call.func
             && matches!(method.attr.as_str(), "clear" | "setdefault")
@@ -15279,7 +15309,7 @@ impl<'a> Checker<'a> {
                     ));
                 };
                 let receiver = self.expr(owner)?;
-                return self.dict_setdefault(call, receiver, args);
+                return self.dict_setdefault(call, receiver, args).map(Some);
             }
             let [owner] = call.arguments.args.as_ref() else {
                 return Err(error(
@@ -15294,10 +15324,10 @@ impl<'a> Checker<'a> {
                 if self.types.element(receiver.ty).is_none() {
                     return Err(error(self.source, owner, "list.clear requires a list"));
                 }
-                return Ok(Expr {
+                return Ok(Some(Expr {
                     ty: Type::None,
                     kind: ExprKind::Builtin(Builtin::ListClear, vec![receiver]),
-                });
+                }));
             }
             if self.types.mapping(receiver.ty).is_none() {
                 return Err(error(
@@ -15306,31 +15336,31 @@ impl<'a> Checker<'a> {
                     "dict.clear requires a dictionary",
                 ));
             }
-            return Ok(Expr {
+            return Ok(Some(Expr {
                 ty: Type::None,
                 kind: ExprKind::Builtin(Builtin::DictClear, vec![receiver]),
-            });
+            }));
         }
         if let Some(value) = self.construct_receiver_type(call)? {
-            return Ok(value);
+            return Ok(Some(value));
         }
         if let Some(copy) = self.dataclass_copy(call)? {
-            return Ok(copy);
+            return Ok(Some(copy));
         }
         match binding {
-            Some(Binding::Intrinsic(Intrinsic::Partial)) => return self.partial(call),
+            Some(Binding::Intrinsic(Intrinsic::Partial)) => return self.partial(call).map(Some),
             Some(Binding::Intrinsic(Intrinsic::LoggingShutdown)) => {
-                return self.logging_shutdown(call);
+                return self.logging_shutdown(call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::FileConfig)) if calls::has_unpacking(call) => {
-                return self.logging_file_config(call);
+                return self.logging_file_config(call).map(Some);
             }
             _ => {}
         }
         if calls::starred(call) {
             match binding {
                 Some(Binding::Intrinsic(Intrinsic::Credential(name))) => {
-                    return self.credential_call(call, name);
+                    return self.credential_call(call, name).map(Some);
                 }
                 Some(Binding::Intrinsic(Intrinsic::Fd(
                     op @ (ir::FdOperation::Pipe2
@@ -15340,27 +15370,27 @@ impl<'a> Checker<'a> {
                     | ir::FdOperation::Write
                     | ir::FdOperation::CopyFileRange),
                 ))) => {
-                    return self.fd_call(call, op);
+                    return self.fd_call(call, op).map(Some);
                 }
                 _ => {}
             }
             if let Some(Binding::Definition(definition)) = binding
                 && let Some(signature) = self.functions.get(&definition)
             {
-                return self.source_call(call, signature, None, 0);
+                return self.source_call(call, signature, None, 0).map(Some);
             }
             if let ast::Expr::Attribute(method) = &*call.func
                 && binding.is_none()
             {
                 if let Some(class) = self.class_reference(&method.value) {
-                    return self.class_method_call(call, method, class, None);
+                    return self.class_method_call(call, method, class, None).map(Some);
                 }
-                let object = match receiver {
+                let object = match receiver.take() {
                     Some(value) => value,
                     None => self.expr(&method.value)?,
                 };
                 if object.ty == Type::PythonObject {
-                    return self.call_object_method(call, method, object);
+                    return self.call_object_method(call, method, object).map(Some);
                 }
                 if let Type::Class(class)
                 | Type::IntEnum(class)
@@ -15368,12 +15398,14 @@ impl<'a> Checker<'a> {
                 | Type::Enum(class) = object.ty
                     && self.classes.methods[class].contains_key(method.attr.as_str())
                 {
-                    return self.class_method_call(call, method, class, Some(object));
+                    return self
+                        .class_method_call(call, method, class, Some(object))
+                        .map(Some);
                 }
             } else if binding.is_none() {
                 let callable = self.expr(&call.func)?;
                 if callable.ty == Type::PythonObject {
-                    return self.invoke(call, callable);
+                    return self.invoke(call, callable).map(Some);
                 }
             }
             return Err(error(
@@ -15384,11 +15416,13 @@ impl<'a> Checker<'a> {
         }
         match binding {
             Some(Binding::Intrinsic(Intrinsic::CachePath { reverse })) => {
-                return self.cache_path_call(call, reverse);
+                return self.cache_path_call(call, reverse).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::ModuleSpec)) => return self.module_spec(call),
+            Some(Binding::Intrinsic(Intrinsic::ModuleSpec)) => {
+                return self.module_spec(call).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::SimpleNamespace)) => {
-                return self.simple_namespace(call);
+                return self.simple_namespace(call).map(Some);
             }
             _ => {}
         }
@@ -15403,7 +15437,7 @@ impl<'a> Checker<'a> {
             && call.arguments.args.is_empty()
             && !call.arguments.keywords.is_empty()
         {
-            return self.dict_constructor(call, None);
+            return self.dict_constructor(call, None).map(Some);
         }
         if self.unshadowed_builtin(&call.func, "frozenset")
             && let [input] = call.arguments.args.as_ref()
@@ -15418,7 +15452,7 @@ impl<'a> Checker<'a> {
                 .types
                 .set_element(set.ty)
                 .expect("a collected set has a set type");
-            return Ok(Self::frozen(set, self.types.frozen_set(element)));
+            return Ok(Some(Self::frozen(set, self.types.frozen_set(element))));
         }
         if self.unshadowed_builtin(&call.func, "set")
             && let [input] = call.arguments.args.as_ref()
@@ -15429,26 +15463,26 @@ impl<'a> Checker<'a> {
             {
                 let iterable = self.expansion_input(input, None)?;
                 let source = self.prepare_iteration(iterable, input, false)?;
-                return self.collect_set(source, input);
+                return self.collect_set(source, input).map(Some);
             }
             let (source, key) = self.union_operand(input)?;
             if let Some(element) = self.types.cursor_element(source.ty) {
                 let cursor = self.prepare_cursor(source, element);
-                return self.collect_set(cursor, input);
+                return self.collect_set(cursor, input).map(Some);
             }
             if let Some(element) = self.types.generator_element(source.ty) {
                 let generator = self.prepare_generator(source, element);
-                return self.collect_set(generator, input);
+                return self.collect_set(generator, input).map(Some);
             }
             if let Some(key) = key.or_else(|| {
                 let (key, _) = self.types.mapping(source.ty)?;
                 self.graph.has_object_constructor_fallback.set(true);
                 Some(key)
             }) {
-                return Ok(Expr {
+                return Ok(Some(Expr {
                     ty: self.types.set(key),
                     kind: ExprKind::Builtin(Builtin::KeySet, vec![source]),
-                });
+                }));
             }
             if matches!(
                 source.ty,
@@ -15459,15 +15493,16 @@ impl<'a> Checker<'a> {
                 .is_some_and(|ty| self.types.hashable_key(ty))
             {
                 self.graph.has_object_constructor_fallback.set(true);
-                return self
+                return (self
                     .prepare_container(source, false, input, false)
                     .and_then(|items| self.collect_set(items, input))
-                    .map_err(|_| self.object_builtin_error("set", call));
+                    .map_err(|_| self.object_builtin_error("set", call)))
+                .map(Some);
             }
             return Err(self.object_builtin_error("set", call));
         }
         if let Some(cached) = self.local_cached_value(&call.func) {
-            return self.invoke(call, cached);
+            return self.invoke(call, cached).map(Some);
         }
         if let Some(binding) = self.local_function_binding(&call.func) {
             if binding.overload_stub {
@@ -15476,18 +15511,18 @@ impl<'a> Checker<'a> {
                         .value_slot
                         .expect("an overloaded definition has a stub object"),
                 );
-                return self.invoke(call, callable);
+                return self.invoke(call, callable).map(Some);
             }
             if let Some(slot) = binding.value_slot
                 && self.types.dispatcher(self.locals[slot]).is_some()
             {
-                return self.invoke(call, self.local(slot));
+                return self.invoke(call, self.local(slot)).map(Some);
             }
             if let Some(definition) = binding.generic.clone() {
-                return self.call_generic_awaitable(call, &definition);
+                return self.call_generic_awaitable(call, &definition).map(Some);
             }
             let function = binding.target(self.source, &*call.func)?.clone();
-            return self.call_local_function(call, &function);
+            return self.call_local_function(call, &function).map(Some);
         }
         if let ast::Expr::Attribute(method) = &*call.func
             && method.attr.as_str() == "keys"
@@ -15515,10 +15550,10 @@ impl<'a> Checker<'a> {
                 ty: Type::Str,
                 kind: ExprKind::Builtin(Builtin::Decode, vec![bytes]),
             };
-            return Ok(Expr {
+            return Ok(Some(Expr {
                 ty: Type::StringKeys,
                 kind: ExprKind::Builtin(Builtin::TomlKeys, vec![text]),
-            });
+            }));
         }
         if let ast::Expr::Subscript(s) = &*call.func
             && self.resolve(&s.value) == Some(Binding::Intrinsic(Intrinsic::Deque))
@@ -15530,7 +15565,7 @@ impl<'a> Checker<'a> {
                 self.classes.declarations,
                 self.types,
             )?;
-            return self.deque_new(call, Some(ty));
+            return self.deque_new(call, Some(ty)).map(Some);
         }
         if let ast::Expr::Subscript(s) = &*call.func
             && self.resolve(&s.value) == Some(Binding::Intrinsic(Intrinsic::Counter))
@@ -15542,21 +15577,32 @@ impl<'a> Checker<'a> {
                 self.classes.declarations,
                 self.types,
             )?;
-            return self.counter(call, None, Some(ty));
+            return self.counter(call, None, Some(ty)).map(Some);
         }
+        Ok(None)
+    }
+
+    /// Calls of intrinsic bindings in [`Self::call_with_key_view`].
+    fn call_with_intrinsic(
+        &mut self,
+        call: &ast::ExprCall,
+        binding: Option<Binding>,
+    ) -> Result<Option<Expr>, String> {
         match binding {
-            Some(Binding::Intrinsic(Intrinsic::ForwardRef)) => return self.forward_ref(call),
+            Some(Binding::Intrinsic(Intrinsic::ForwardRef)) => {
+                return self.forward_ref(call).map(Some);
+            }
             binding if typing::is_dummy(self.graph, binding) => {
-                return self.invoke(call, typing::dummy());
+                return self.invoke(call, typing::dummy()).map(Some);
             }
             Some(Binding::Intrinsic(
                 op @ (Intrinsic::Overload | Intrinsic::GetOverloads | Intrinsic::ClearOverloads),
-            )) => return self.typing_overload(call, op),
+            )) => return self.typing_overload(call, op).map(Some),
             Some(Binding::Intrinsic(Intrinsic::GetAnnotations)) => {
-                return self.get_annotations(call);
+                return self.get_annotations(call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::AnnotationTypeRepr)) => {
-                return self.annotation_type_repr(call);
+                return self.annotation_type_repr(call).map(Some);
             }
             Some(Binding::Intrinsic(
                 kind @ (Intrinsic::RunLoop
@@ -15566,7 +15612,7 @@ impl<'a> Checker<'a> {
                 | Intrinsic::TaskGroup
                 | Intrinsic::Semaphore),
             )) => {
-                return self.async_builtin(kind, call);
+                return self.async_builtin(kind, call).map(Some);
             }
             Some(Binding::Intrinsic(
                 Intrinsic::Declaration(symbol) | Intrinsic::RuntimeImport(symbol),
@@ -15591,17 +15637,23 @@ impl<'a> Checker<'a> {
                         "NewType constructors take one positional value",
                     ));
                 };
-                return self.typed_expr(value);
+                return self.typed_expr(value).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::Placeholder(kind))) => {
-                return self.placeholder_call(call, partials::singleton(kind), kind);
+                return self
+                    .placeholder_call(call, partials::singleton(kind), kind)
+                    .map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::SingleDispatch)) => {
-                return self.single_dispatch(call);
+                return self.single_dispatch(call).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::Reduce)) => return self.reduce_call(call),
-            Some(Binding::Intrinsic(Intrinsic::UpdateWrapper)) => return self.update_wrapper(call),
-            Some(Binding::Intrinsic(Intrinsic::CmpToKey)) => return self.cmp_to_key(call),
+            Some(Binding::Intrinsic(Intrinsic::Reduce)) => return self.reduce_call(call).map(Some),
+            Some(Binding::Intrinsic(Intrinsic::UpdateWrapper)) => {
+                return self.update_wrapper(call).map(Some);
+            }
+            Some(Binding::Intrinsic(Intrinsic::CmpToKey)) => {
+                return self.cmp_to_key(call).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::Cast)) => {
                 self.reject_builtin_keywords(call)?;
                 if let [target, value] = call.arguments.args.as_ref()
@@ -15614,7 +15666,7 @@ impl<'a> Checker<'a> {
                     }))
                 {
                     // Python cast() returns its operand, including on a wrong assertion.
-                    return self.typed_expr(value);
+                    return self.typed_expr(value).map(Some);
                 }
                 let [ast::Expr::StringLiteral(target), value] = call.arguments.args.as_ref() else {
                     return Err(error(
@@ -15626,29 +15678,31 @@ impl<'a> Checker<'a> {
                 // cast returns its second argument verbatim. The quoted type is a
                 // runtime string constant; it does not check or change the value.
                 check_string(target, self.source)?;
-                return self.typed_expr(value);
+                return self.typed_expr(value).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::WeakProxy)) => {
-                return self.weak_proxy(call);
+                return self.weak_proxy(call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::UnicodeProperty(property))) => {
-                return self.unicode_character_property(call, property);
+                return self.unicode_character_property(call, property).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::UnicodeCombining)) => {
-                return self.unicode_combining(call);
+                return self.unicode_combining(call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::UnicodeNormalize { check })) => {
-                return self.unicode_normalize(call, check);
+                return self.unicode_normalize(call, check).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::CodecLookup)) => return self.codec_lookup(call),
+            Some(Binding::Intrinsic(Intrinsic::CodecLookup)) => {
+                return self.codec_lookup(call).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::SocketControlSize { padded })) => {
                 let params = [ParameterKind::PositionalOnly.parameter("length", Type::Int, None)];
                 let args = self.arguments(call, &params, None)?;
-                return Ok(self.ordered_builtin(
+                return Ok(Some(self.ordered_builtin(
                     Builtin::Socket(ir::SocketOp::ControlSize { padded }),
                     Type::Int,
                     args,
-                ));
+                )));
             }
             Some(Binding::Intrinsic(Intrinsic::SocketGetFqdn)) => {
                 let params = [parameter(
@@ -15660,15 +15714,17 @@ impl<'a> Checker<'a> {
                     }),
                 )];
                 let args = self.arguments(call, &params, None)?;
-                return Ok(self.ordered_builtin(
+                return Ok(Some(self.ordered_builtin(
                     Builtin::Socket(ir::SocketOp::GetFqdn),
                     Type::Str,
                     args,
-                ));
+                )));
             }
-            Some(Binding::Intrinsic(Intrinsic::Socket)) => return self.socket_constructor(call),
+            Some(Binding::Intrinsic(Intrinsic::Socket)) => {
+                return self.socket_constructor(call).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::CodecGetWriter)) => {
-                return self.codec_getwriter(call);
+                return self.codec_getwriter(call).map(Some);
             }
             Some(Binding::Intrinsic(
                 op @ (Intrinsic::Sha1
@@ -15676,17 +15732,17 @@ impl<'a> Checker<'a> {
                 | Intrinsic::NamedHash(_)
                 | Intrinsic::HashNew),
             )) => {
-                return self.hash_constructor(call, op);
+                return self.hash_constructor(call, op).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::HashFileDigest)) => {
-                return self.hash_file_digest(call);
+                return self.hash_file_digest(call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::HmacCompareDigest)) => {
-                return self.hmac_compare_digest(call);
+                return self.hmac_compare_digest(call).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::StringIo)) => return self.string_io(call),
+            Some(Binding::Intrinsic(Intrinsic::StringIo)) => return self.string_io(call).map(Some),
             Some(Binding::Intrinsic(Intrinsic::ContextVar)) => {
-                return self.context_constructor(call, None);
+                return self.context_constructor(call, None).map(Some);
             }
             Some(Binding::Intrinsic(kind @ (Intrinsic::Context | Intrinsic::CopyContext))) => {
                 if !call.arguments.args.is_empty() || !call.arguments.keywords.is_empty() {
@@ -15696,7 +15752,7 @@ impl<'a> Checker<'a> {
                         "Context() and copy_context() take no arguments",
                     ));
                 }
-                return Ok(contextvars::op(
+                return Ok(Some(contextvars::op(
                     if kind == Intrinsic::Context {
                         ir::ContextOperation::New
                     } else {
@@ -15704,7 +15760,7 @@ impl<'a> Checker<'a> {
                     },
                     Type::Context,
                     vec![],
-                ));
+                )));
             }
             Some(Binding::Intrinsic(Intrinsic::BytesIo)) => {
                 let args = self.arguments(
@@ -15719,20 +15775,38 @@ impl<'a> Checker<'a> {
                     )],
                     None,
                 )?;
-                return Ok(self.ordered_builtin(Builtin::BytesIo, Type::BytesIO, args));
+                return Ok(Some(self.ordered_builtin(
+                    Builtin::BytesIo,
+                    Type::BytesIO,
+                    args,
+                )));
             }
-            Some(Binding::Intrinsic(Intrinsic::ZipFile)) => return self.zipfile_constructor(call),
+            Some(Binding::Intrinsic(Intrinsic::ZipFile)) => {
+                return self.zipfile_constructor(call).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::ZipImportIndex)) => {
                 let args = self.arguments(call, &[parameter("path", Type::Str, None)], None)?;
-                return Ok(self.ordered_builtin(Builtin::ZipImportIndex, Type::ZipFile, args));
+                return Ok(Some(self.ordered_builtin(
+                    Builtin::ZipImportIndex,
+                    Type::ZipFile,
+                    args,
+                )));
             }
-            Some(Binding::Intrinsic(Intrinsic::Deque)) => return self.deque_new(call, None),
+            Some(Binding::Intrinsic(Intrinsic::Deque)) => {
+                return self.deque_new(call, None).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::NominalClass("array.array"))) => {
-                return self.array_new(call);
+                return self.array_new(call).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::Counter)) => return self.counter(call, None, None),
-            Some(Binding::Intrinsic(Intrinsic::ChainMap)) => return self.chainmap(call, None),
-            Some(Binding::Intrinsic(Intrinsic::CountElements)) => return self.count_elements(call),
+            Some(Binding::Intrinsic(Intrinsic::Counter)) => {
+                return self.counter(call, None, None).map(Some);
+            }
+            Some(Binding::Intrinsic(Intrinsic::ChainMap)) => {
+                return self.chainmap(call, None).map(Some);
+            }
+            Some(Binding::Intrinsic(Intrinsic::CountElements)) => {
+                return self.count_elements(call).map(Some);
+            }
             Some(Binding::Intrinsic(
                 Intrinsic::TracebackFormatter(name) | Intrinsic::ObjectOnlyExport(name),
             )) => {
@@ -15802,13 +15876,13 @@ impl<'a> Checker<'a> {
                         sites.written_call(call, &value, || Some(target));
                     }
                 }
-                return Ok(value);
+                return Ok(Some(value));
             }
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport(
                 name @ ("bisect.bisect_left" | "bisect.bisect_right"),
             ))) => {
                 if let Some(searched) = self.array_bisect(name, call)? {
-                    return Ok(searched);
+                    return Ok(Some(searched));
                 }
                 let bounded = call.arguments.args.len() > 2
                     || call.arguments.keywords.iter().any(|keyword| {
@@ -15876,28 +15950,28 @@ impl<'a> Checker<'a> {
                 } else {
                     Builtin::BisectIntSequence { left, tuple }
                 };
-                return Ok(self.ordered_builtin(builtin, Type::Int, args));
+                return Ok(Some(self.ordered_builtin(builtin, Type::Int, args)));
             }
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport(
                 name @ ("imre._calendar.month_grid"
                 | "calendar.monthcalendar"
                 | "calendar.firstweekday"
                 | "calendar.setfirstweekday"),
-            ))) => return self.month_grid_call(name, call),
+            ))) => return self.month_grid_call(name, call).map(Some),
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport(
                 name @ ("base64.b32encode"
                 | "base64.b32hexencode"
                 | "base64.b32decode"
                 | "base64.b32hexdecode"),
-            ))) => return self.base32_codec(call, name),
+            ))) => return self.base32_codec(call, name).map(Some),
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport(
                 name @ ("base64.a85encode" | "base64.b85encode" | "base64.z85encode"),
-            ))) => return self.base85_encode(call, name),
+            ))) => return self.base85_encode(call, name).map(Some),
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport(
                 name @ ("operator.is_" | "operator.is_not"),
             ))) => {
                 if let Some((left, op, right)) = self.operator_identity_call(call, name) {
-                    return self.identity_comparison(left, right, op, call);
+                    return self.identity_comparison(left, right, op, call).map(Some);
                 }
                 return Err(error(
                     self.source,
@@ -15919,8 +15993,9 @@ impl<'a> Checker<'a> {
                     return Err(self.scoped_builtin_error(name, call));
                 }
                 let value = self.expr(arg)?;
-                return stdlib::unary_float_builtin(builtin, value)
-                    .ok_or_else(|| self.scoped_builtin_error(name, call));
+                return (stdlib::unary_float_builtin(builtin, value)
+                    .ok_or_else(|| self.scoped_builtin_error(name, call)))
+                .map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::OperatorCall)) => {
                 let args = &call.arguments;
@@ -15942,10 +16017,10 @@ impl<'a> Checker<'a> {
                         .is_some_and(|name| !self.names.contains_key(name.id.as_str()))
                         && matches!(self.resolve(target), Some(Binding::Definition(id)) if self.functions.contains_key(&id))
                     {
-                        return self.call(&forwarded);
+                        return self.call(&forwarded).map(Some);
                     }
                     let value = self.expr(target)?;
-                    return self.invoke(&forwarded, value);
+                    return self.invoke(&forwarded, value).map(Some);
                 }
                 return Err(error(
                     self.source,
@@ -15966,7 +16041,7 @@ impl<'a> Checker<'a> {
                     // A function argument is evaluated as a value before its truth is tested.
                     let value = self.expr(arg)?;
                     let truth = self.test_truth(value, arg)?;
-                    return Ok(Expr::not(truth));
+                    return Ok(Some(Expr::not(truth)));
                 }
                 return Err(error(
                     self.source,
@@ -15974,7 +16049,7 @@ impl<'a> Checker<'a> {
                     "checked operator.not_ requires a resolved call with one positional argument",
                 ));
             }
-            Some(Binding::Intrinsic(Intrinsic::MathPerm)) => return self.math_perm(call),
+            Some(Binding::Intrinsic(Intrinsic::MathPerm)) => return self.math_perm(call).map(Some),
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport(
                 name @ ("math.comb" | "math.factorial"),
             ))) if call.arguments.keywords.is_empty() => {
@@ -15995,10 +16070,10 @@ impl<'a> Checker<'a> {
                         .map(|arg| self.expr(arg).map(powers::integer))
                         .collect::<StdResult<Vec<_>, _>>()?;
                     if args.iter().all(|arg| arg.ty == Type::Int) {
-                        return Ok(Expr {
+                        return Ok(Some(Expr {
                             ty: Type::Int,
                             kind: ExprKind::Builtin(op, args),
-                        });
+                        }));
                     }
                 }
                 return Err(self.scoped_builtin_error(name, call));
@@ -16017,30 +16092,31 @@ impl<'a> Checker<'a> {
                     .expr(arg)
                     .map_err(|_| self.scoped_builtin_error(name, call))?;
                 if value.ty == Type::Float {
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: Type::Float,
                         kind: ExprKind::Builtin(
                             Builtin::FloatUnary("imre_float_log2"),
                             vec![value],
                         ),
-                    });
+                    }));
                 }
                 return Err(self.scoped_builtin_error(name, call));
             }
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport("math.sumprod"))) => {
-                return self.sumprod_call(call);
+                return self.sumprod_call(call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport(name @ "math.prod"))) => {
-                return self
+                return (self
                     .integer_product(call)
-                    .map_err(|_| self.scoped_builtin_error(name, call));
+                    .map_err(|_| self.scoped_builtin_error(name, call)))
+                .map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport("_signal.pause"))) => {
                 if call.arguments.is_empty() {
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: Type::None,
                         kind: ExprKind::Builtin(Builtin::SignalPause, vec![]),
-                    });
+                    }));
                 }
                 calls::reject_unpacking(call, self.source)?;
                 let message = if call.arguments.keywords.is_empty() {
@@ -16051,12 +16127,9 @@ impl<'a> Checker<'a> {
                 } else {
                     "_signal.pause() takes no keyword arguments".to_owned()
                 };
-                return self.positional_argument_error(
-                    call,
-                    &[],
-                    Type::None,
-                    unpacking::string(message),
-                );
+                return self
+                    .positional_argument_error(call, &[], Type::None, unpacking::string(message))
+                    .map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport("struct._clearcache"))) => {
                 if let ast::Expr::Attribute(attr) = call.func.as_ref()
@@ -16070,7 +16143,7 @@ impl<'a> Checker<'a> {
                 }
                 if call.arguments.is_empty() {
                     // Checked struct operations have no shared format cache.
-                    return Ok(Expr::none());
+                    return Ok(Some(Expr::none()));
                 }
                 calls::reject_unpacking(call, self.source)?;
                 let message = if call.arguments.keywords.is_empty() {
@@ -16088,7 +16161,7 @@ impl<'a> Checker<'a> {
                     .chain(call.arguments.keywords.iter().map(|keyword| &keyword.value))
                     .map(|value| self.expr(value))
                     .collect::<StdResult<_, _>>()?;
-                return Ok(calls::type_error(Type::None, values, message));
+                return Ok(Some(calls::type_error(Type::None, values, message)));
             }
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport(name))) => {
                 return Err(self.scoped_builtin_error(name, call));
@@ -16110,10 +16183,10 @@ impl<'a> Checker<'a> {
                     .expr(y)
                     .map_err(|_| self.object_runtime_export(name, call))?;
                 if x.ty == Type::Float && y.ty == Type::Float {
-                    return Ok(Expr {
+                    return Ok(Some(Expr {
                         ty: Type::Float,
                         kind: ExprKind::Builtin(Builtin::FloatCopySign, vec![x, y]),
-                    });
+                    }));
                 }
                 return Err(self.object_runtime_export(name, call));
             }
@@ -16126,10 +16199,10 @@ impl<'a> Checker<'a> {
                         "getpid",
                     ) =>
             {
-                return Ok(Expr {
+                return Ok(Some(Expr {
                     ty: Type::Int,
                     kind: ExprKind::Builtin(Builtin::process(ir::ProcessOperation::GetPid), vec![]),
-                });
+                }));
             }
             Some(Binding::Intrinsic(Intrinsic::ObjectRuntimeExport("itertools.accumulate")))
                 if self.is_accumulate(call, binding) =>
@@ -16145,10 +16218,10 @@ impl<'a> Checker<'a> {
                 }
                 let mut operands = vec![args.source];
                 operands.extend(args.initial);
-                return Ok(args.scope.finish(Expr {
+                return Ok(Some(args.scope.finish(Expr {
                     ty: self.types.cursor(args.element),
                     kind: ExprKind::Builtin(Builtin::AccumulateCursor, operands),
-                }));
+                })));
             }
             Some(Binding::Intrinsic(Intrinsic::ObjectRuntimeExport(name))) => {
                 return Err(self.object_runtime_export(name, call));
@@ -16160,18 +16233,22 @@ impl<'a> Checker<'a> {
                 return Err(self.runtime_attrgetter(call));
             }
             Some(Binding::Intrinsic(Intrinsic::LengthHint)) => {
-                return self.cursor_length_hint(call);
+                return self.cursor_length_hint(call).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::ShallowCopy)) => return self.shallow_copy(call),
-            Some(Binding::Intrinsic(Intrinsic::DeepCopy)) => return self.deep_copy(call),
+            Some(Binding::Intrinsic(Intrinsic::ShallowCopy)) => {
+                return self.shallow_copy(call).map(Some);
+            }
+            Some(Binding::Intrinsic(Intrinsic::DeepCopy)) => return self.deep_copy(call).map(Some),
             Some(Binding::Intrinsic(Intrinsic::Combinatorial(op))) => {
-                return self.combinatorial_cursor(call, op);
+                return self.combinatorial_cursor(call, op).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::Repeat)) => return self.repeat_cursor(call),
-            Some(Binding::Intrinsic(Intrinsic::Tee)) => return self.tee_cursor(call),
-            Some(Binding::Intrinsic(Intrinsic::Count)) => return self.count_cursor(call),
+            Some(Binding::Intrinsic(Intrinsic::Repeat)) => {
+                return self.repeat_cursor(call).map(Some);
+            }
+            Some(Binding::Intrinsic(Intrinsic::Tee)) => return self.tee_cursor(call).map(Some),
+            Some(Binding::Intrinsic(Intrinsic::Count)) => return self.count_cursor(call).map(Some),
             Some(Binding::Intrinsic(Intrinsic::Islice | Intrinsic::Cycle)) => {
-                return self.source_adapter(call);
+                return self.source_adapter(call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::GroupBy)) => {
                 return Err(error(
@@ -16186,27 +16263,27 @@ impl<'a> Checker<'a> {
                 if cfg!(unix) && self.graph.command_startup.is_some() {
                     return Err(self.scoped_builtin_error("os.getenv", call));
                 }
-                return self.environ_get(call);
+                return self.environ_get(call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::Strerror)) => {
                 self.reject_builtin_keywords(call)?;
                 let [code] = call.arguments.args.as_ref() else {
                     return Err(error(self.source, call, "os.strerror requires one integer"));
                 };
-                return Ok(Expr {
+                return Ok(Some(Expr {
                     ty: Type::Str,
                     kind: ExprKind::Builtin(
                         Builtin::process(ir::ProcessOperation::Strerror),
                         vec![self.expr_expected(code, Type::Int)?],
                     ),
-                });
+                }));
             }
             Some(Binding::Intrinsic(Intrinsic::Readiness(op))) => {
-                return self.readiness_call(call, op);
+                return self.readiness_call(call, op).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::Fd(op))) => return self.fd_call(call, op),
+            Some(Binding::Intrinsic(Intrinsic::Fd(op))) => return self.fd_call(call, op).map(Some),
             Some(Binding::Intrinsic(Intrinsic::Credential(name))) => {
-                return self.credential_call(call, name);
+                return self.credential_call(call, name).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::Chdir)) => {
                 // The boxed provider performs path and fd conversion. Check the operands
@@ -16223,76 +16300,90 @@ impl<'a> Checker<'a> {
                 }
                 let error = self.scoped_builtin_error("posix.chdir", call);
                 self.defer_object_error(&error);
-                return Ok(Expr::none());
+                return Ok(Some(Expr::none()));
             }
             Some(Binding::Intrinsic(Intrinsic::GetCwd { bytes })) => {
                 self.arguments(call, &[], None)?;
                 let op = ir::ProcessOperation::GetCwd { bytes };
-                return Ok(Expr {
+                return Ok(Some(Expr {
                     ty: if bytes { Type::Bytes } else { Type::Str },
                     kind: ExprKind::Builtin(Builtin::process(op), vec![]),
-                });
+                }));
             }
-            Some(Binding::Intrinsic(Intrinsic::Popen)) => return self.popen(call, None),
+            Some(Binding::Intrinsic(Intrinsic::Popen)) => return self.popen(call, None).map(Some),
             Some(Binding::Intrinsic(Intrinsic::PopenCleanup)) => {
                 self.arguments(call, &[], None)?;
-                return Ok(Expr {
+                return Ok(Some(Expr {
                     ty: Type::None,
                     kind: ExprKind::Builtin(
                         Builtin::process(ir::ProcessOperation::PopenCleanup),
                         vec![],
                     ),
-                });
+                }));
             }
             Some(Binding::Intrinsic(Intrinsic::SubprocessCall)) => {
-                return self.popen(call, Some(false));
+                return self.popen(call, Some(false)).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::SubprocessCheckCall)) => {
-                return self.popen(call, Some(true));
+                return self.popen(call, Some(true)).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::SubprocessList2Cmdline)) => {
-                return self.subprocess_list2cmdline(call);
+                return self.subprocess_list2cmdline(call).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::Random(op))) => return self.random_call(op, call),
+            Some(Binding::Intrinsic(Intrinsic::Random(op))) => {
+                return self.random_call(op, call).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::RandomChoice { secure })) => {
-                return self.random_choice(call, secure);
+                return self.random_choice(call, secure).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::Which)) => return self.shutil_which(call),
-            Some(Binding::Intrinsic(Intrinsic::RmTree)) => return self.shutil_rmtree(call),
-            Some(Binding::Intrinsic(Intrinsic::CopyTree)) => return self.shutil_copytree(call),
-            Some(Binding::Intrinsic(Intrinsic::Move)) => return self.shutil_move(call, false),
-            Some(Binding::Intrinsic(Intrinsic::DestInSrc)) => return self.shutil_move(call, true),
+            Some(Binding::Intrinsic(Intrinsic::Which)) => return self.shutil_which(call).map(Some),
+            Some(Binding::Intrinsic(Intrinsic::RmTree)) => {
+                return self.shutil_rmtree(call).map(Some);
+            }
+            Some(Binding::Intrinsic(Intrinsic::CopyTree)) => {
+                return self.shutil_copytree(call).map(Some);
+            }
+            Some(Binding::Intrinsic(Intrinsic::Move)) => {
+                return self.shutil_move(call, false).map(Some);
+            }
+            Some(Binding::Intrinsic(Intrinsic::DestInSrc)) => {
+                return self.shutil_move(call, true).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::IgnorePatterns)) => {
-                return self.shutil_ignore_patterns(call);
+                return self.shutil_ignore_patterns(call).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::Copy(op))) => return self.shutil_copy(op, call),
+            Some(Binding::Intrinsic(Intrinsic::Copy(op))) => {
+                return self.shutil_copy(op, call).map(Some);
+            }
             Some(Binding::Intrinsic(
                 symbol @ (Intrinsic::FsPath
                 | Intrinsic::FsDecode
                 | Intrinsic::FsEncode
                 | Intrinsic::PosixNormcase),
             )) => {
-                return self.public_fspath(call, symbol);
+                return self.public_fspath(call, symbol).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::LogFormatter)) => return self.log_formatter(call),
+            Some(Binding::Intrinsic(Intrinsic::LogFormatter)) => {
+                return self.log_formatter(call).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::TracebackPrintExc)) => {
                 if !call.arguments.args.is_empty() || !call.arguments.keywords.is_empty() {
                     return Err(self.object_export_error("traceback.print_exc", call));
                 }
                 let args = self.arguments(call, &[], None)?;
-                return Ok(self.ordered_builtin(
+                return Ok(Some(self.ordered_builtin(
                     Builtin::Logging(ir::LogOperation::PrintActiveException),
                     Type::None,
                     args,
-                ));
+                )));
             }
             Some(Binding::Intrinsic(Intrinsic::HandlerLock)) => {
                 let args = self.arguments(call, &[], None)?;
-                return Ok(self.ordered_builtin(
+                return Ok(Some(self.ordered_builtin(
                     Builtin::Logging(ir::LogOperation::LockNew),
                     Type::HandlerLock,
                     args,
-                ));
+                )));
             }
             Some(Binding::Intrinsic(
                 op @ (Intrinsic::HandlerRename
@@ -16302,88 +16393,102 @@ impl<'a> Checker<'a> {
                 | Intrinsic::HandlerFallback
                 | Intrinsic::PrintActiveException),
             )) => {
-                return self.handler_operation(op, call);
+                return self.handler_operation(op, call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::MakeLogRecord)) => {
-                return self.make_log_record(call);
+                return self.make_log_record(call).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::LogRecord)) => return self.log_record(call),
-            Some(Binding::Intrinsic(Intrinsic::GetLogger)) => return self.get_logger(call),
-            Some(Binding::Intrinsic(Intrinsic::Logger)) => return self.new_logger(call),
-            Some(Binding::Intrinsic(Intrinsic::LogManager)) => return self.new_log_manager(call),
+            Some(Binding::Intrinsic(Intrinsic::LogRecord)) => {
+                return self.log_record(call).map(Some);
+            }
+            Some(Binding::Intrinsic(Intrinsic::GetLogger)) => {
+                return self.get_logger(call).map(Some);
+            }
+            Some(Binding::Intrinsic(Intrinsic::Logger)) => return self.new_logger(call).map(Some),
+            Some(Binding::Intrinsic(Intrinsic::LogManager)) => {
+                return self.new_log_manager(call).map(Some);
+            }
             Some(Binding::Intrinsic(
                 symbol @ (Intrinsic::AddLevelName
                 | Intrinsic::GetLevelName
                 | Intrinsic::LoggingDisable
                 | Intrinsic::LevelNamesMapping),
-            )) => return self.logging_levels(symbol, call),
+            )) => return self.logging_levels(symbol, call).map(Some),
             Some(Binding::Intrinsic(Intrinsic::TimedFileHandler)) => {
-                return self.timed_handler(call);
+                return self.timed_handler(call).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::ClockTime)) => return self.clock_time(call),
+            Some(Binding::Intrinsic(Intrinsic::ClockTime)) => {
+                return self.clock_time(call).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::Calendar(kind))) => {
-                return self.calendar_constructor(kind, call);
+                return self.calendar_constructor(kind, call).map(Some);
             }
             Some(Binding::Intrinsic(
                 which @ (Intrinsic::EmailParseDate
                 | Intrinsic::EmailFormatDateTime
                 | Intrinsic::EmailFormatDate),
             )) => {
-                return self.email_date(which, call);
+                return self.email_date(which, call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::BasicConfig)) => {
-                return self.configure_logging(call);
+                return self.configure_logging(call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::DictConfig)) => {
-                return self.logging_dictionary_config(call);
+                return self.logging_dictionary_config(call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::FileConfig)) => {
-                return self.logging_file_config(call);
+                return self.logging_file_config(call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::LogEmit(level))) => {
-                return self.root_log(level, call);
+                return self.root_log(level, call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::Linecache(op)))
                 if op != ir::LinecacheOperation::Cache =>
             {
-                return self.linecache_call(op, call);
+                return self.linecache_call(op, call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::InspectIsMethodDescriptor)) => {
-                return self.is_method_descriptor(call);
+                return self.is_method_descriptor(call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::InspectCoroutine { mark })) => {
-                return self.inspect_coroutine(call, mark);
+                return self.inspect_coroutine(call, mark).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::InspectGetattrStatic)) => {
-                return self.static_attribute(call);
+                return self.static_attribute(call).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::CsvReader)) => return self.csv_reader(call),
+            Some(Binding::Intrinsic(Intrinsic::CsvReader)) => {
+                return self.csv_reader(call).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::FormatterParser)) => {
-                return self.format_cursor(call, false);
+                return self.format_cursor(call, false).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::FormatterFieldNameSplit)) => {
-                return self.format_cursor(call, true);
+                return self.format_cursor(call, true).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::RegexCompile)) => return self.compile_regex(call),
+            Some(Binding::Intrinsic(Intrinsic::RegexCompile)) => {
+                return self.compile_regex(call).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::WarningFilter { simple })) => {
-                return self.warning_filter(call, simple);
+                return self.warning_filter(call, simple).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::WarningDisplay { show })) => {
-                return self.warning_display(call, show);
+                return self.warning_display(call, show).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::WarningReset)) => {
                 self.arguments(call, &[], None)?;
-                return Ok(Expr {
+                return Ok(Some(Expr {
                     ty: Type::None,
                     kind: ExprKind::Builtin(Builtin::WarningReset, vec![]),
-                });
+                }));
             }
             Some(Binding::Intrinsic(Intrinsic::ClockConverter(utc))) => {
-                return self.clock_parts(call, utc);
+                return self.clock_parts(call, utc).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::Mktime)) => return self.mktime(call),
-            Some(Binding::Intrinsic(Intrinsic::StructTime)) => return self.struct_time_new(call),
-            Some(Binding::Intrinsic(Intrinsic::MathFmod)) => return self.math_fmod(call),
+            Some(Binding::Intrinsic(Intrinsic::Mktime)) => return self.mktime(call).map(Some),
+            Some(Binding::Intrinsic(Intrinsic::StructTime)) => {
+                return self.struct_time_new(call).map(Some);
+            }
+            Some(Binding::Intrinsic(Intrinsic::MathFmod)) => return self.math_fmod(call).map(Some),
             Some(Binding::Intrinsic(op)) if let Some((name, builtin)) = op.unary_float_math() => {
                 self.reject_builtin_keywords(call)?;
                 let [arg] = call.arguments.args.as_ref() else {
@@ -16394,13 +16499,14 @@ impl<'a> Checker<'a> {
                     ));
                 };
                 let value = self.expr(arg)?;
-                return stdlib::unary_float_builtin(builtin, value).ok_or_else(|| {
+                return (stdlib::unary_float_builtin(builtin, value).ok_or_else(|| {
                     error(
                         self.source,
                         arg,
                         &format!("{name} requires an integer or float"),
                     )
-                });
+                }))
+                .map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::TimeSleep)) => {
                 self.reject_builtin_keywords(call)?;
@@ -16422,16 +16528,16 @@ impl<'a> Checker<'a> {
                         ));
                     }
                 };
-                return Ok(Expr {
+                return Ok(Some(Expr {
                     ty: Type::None,
                     kind: ExprKind::Builtin(Builtin::TimeSleep, vec![seconds]),
-                });
+                }));
             }
             Some(Binding::Intrinsic(Intrinsic::WallTime)) if call.arguments.is_empty() => {
-                return Ok(Expr {
+                return Ok(Some(Expr {
                     ty: Type::Float,
                     kind: ExprKind::Builtin(Builtin::WallTime, vec![]),
-                });
+                }));
             }
             Some(Binding::Intrinsic(Intrinsic::Ndiff)) => {
                 return Err(error(
@@ -16440,34 +16546,36 @@ impl<'a> Checker<'a> {
                     "ndiff requires immediate materialization",
                 ));
             }
-            Some(Binding::Intrinsic(Intrinsic::PatchSet)) => return self.parse_patch(call),
+            Some(Binding::Intrinsic(Intrinsic::PatchSet)) => {
+                return self.parse_patch(call).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::RegexSearch)) => {
-                return self.search_regex(call, false);
+                return self.search_regex(call, false).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::RegexMatchStart)) => {
-                return self.search_regex(call, true);
+                return self.search_regex(call, true).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::Fnmatch(operation))) => {
-                return self.fnmatch_call(operation, call);
+                return self.fnmatch_call(operation, call).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::RegexSub)) => return self.sub_regex(call),
+            Some(Binding::Intrinsic(Intrinsic::RegexSub)) => return self.sub_regex(call).map(Some),
             Some(Binding::Intrinsic(Intrinsic::RegexRuns { split })) => {
-                return self.regex_runs(call, split);
+                return self.regex_runs(call, split).map(Some);
             }
             Some(Binding::Intrinsic(
                 intrinsic @ (Intrinsic::GetSysconfigPath | Intrinsic::OsPathExists),
             )) => {
-                return self.system_path_call(intrinsic, call);
+                return self.system_path_call(intrinsic, call).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::BinasciiUnhexlify(name))) => {
-                return self.binascii_unhexlify(call, name);
+                return self.binascii_unhexlify(call, name).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::Adler32)) => return self.adler32(call),
+            Some(Binding::Intrinsic(Intrinsic::Adler32)) => return self.adler32(call).map(Some),
             // An exception class is constructed below, like every other category.
             Some(Binding::Intrinsic(Intrinsic::Native(key)))
                 if crate::netstd::exception_kind(key).is_none() =>
             {
-                return match key {
+                return (match key {
                     "urllib.parse.urlparse" => self.url_parse(call),
                     "urllib.parse.urlunparse" => self.url_unparse(call),
                     "urllib.parse.urldefrag" => self.url_defrag(call),
@@ -16481,42 +16589,69 @@ impl<'a> Checker<'a> {
                     "socket.getdefaulttimeout" => self.socket_getdefaulttimeout(call),
                     "socket.setdefaulttimeout" => self.socket_setdefaulttimeout(call),
                     _ => self.native_call(call, key),
-                };
+                })
+                .map(Some);
             }
             Some(Binding::Intrinsic(
                 op @ (Intrinsic::BinasciiDecode | Intrinsic::BinasciiEncode),
             )) => {
-                return self.binascii_base64(call, op == Intrinsic::BinasciiDecode);
+                return self
+                    .binascii_base64(call, op == Intrinsic::BinasciiDecode)
+                    .map(Some);
             }
             Some(Binding::Intrinsic(op @ (Intrinsic::Base64Encode | Intrinsic::Base64Decode))) => {
-                return self.base64_codec(call, op == Intrinsic::Base64Decode);
+                return self
+                    .base64_codec(call, op == Intrinsic::Base64Decode)
+                    .map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::UrlsafeB64encode)) => {
                 let args = self.arguments(call, &[parameter("s", Type::Bytes, None)], None)?;
-                return Ok(self.ordered_builtin(Builtin::UrlsafeB64encode, Type::Bytes, args));
+                return Ok(Some(self.ordered_builtin(
+                    Builtin::UrlsafeB64encode,
+                    Type::Bytes,
+                    args,
+                )));
             }
-            Some(Binding::Intrinsic(Intrinsic::UrlJoin)) => return self.url_join(call),
-            Some(Binding::Intrinsic(Intrinsic::ParseQsl)) => return self.parse_qsl(call),
-            Some(Binding::Intrinsic(Intrinsic::UrlSplit)) => return self.url_split(call),
-            Some(Binding::Intrinsic(Intrinsic::UrlUnsplit)) => return self.url_unsplit(call),
-            Some(Binding::Intrinsic(Intrinsic::UrlEncode)) => return self.url_encode(call),
+            Some(Binding::Intrinsic(Intrinsic::UrlJoin)) => return self.url_join(call).map(Some),
+            Some(Binding::Intrinsic(Intrinsic::ParseQsl)) => return self.parse_qsl(call).map(Some),
+            Some(Binding::Intrinsic(Intrinsic::UrlSplit)) => return self.url_split(call).map(Some),
+            Some(Binding::Intrinsic(Intrinsic::UrlUnsplit)) => {
+                return self.url_unsplit(call).map(Some);
+            }
+            Some(Binding::Intrinsic(Intrinsic::UrlEncode)) => {
+                return self.url_encode(call).map(Some);
+            }
             Some(Binding::Intrinsic(Intrinsic::QuoteFromBytes)) => {
-                return self.url_quote_from_bytes(call);
+                return self.url_quote_from_bytes(call).map(Some);
             }
             Some(Binding::Intrinsic(
                 op @ (Intrinsic::Quote | Intrinsic::QuotePlus | Intrinsic::Unquote),
             )) => {
-                return self.url_quoting(call, op);
+                return self.url_quoting(call, op).map(Some);
             }
             Some(Binding::Intrinsic(Intrinsic::ShlexSplit)) => {
-                return self.shlex_split(call);
+                return self.shlex_split(call).map(Some);
             }
             Some(Binding::Intrinsic(op @ (Intrinsic::ShlexQuote | Intrinsic::ShlexJoin))) => {
-                return self.shlex_call(call, op);
+                return self.shlex_call(call, op).map(Some);
             }
-            Some(Binding::Intrinsic(Intrinsic::TemporaryFile)) => return self.temporary_file(call),
+            Some(Binding::Intrinsic(Intrinsic::TemporaryFile)) => {
+                return self.temporary_file(call).map(Some);
+            }
             _ => {}
         }
+        Ok(None)
+    }
+
+    /// Constructors, standard-library factories and the remaining calls of
+    /// [`Self::call_with_key_view`].
+    fn call_with_constructor(
+        &mut self,
+        call: &ast::ExprCall,
+        binding: Option<Binding>,
+        key_view: Option<&mut bool>,
+        receiver: Option<Expr>,
+    ) -> Result<Expr, String> {
         if binding == Some(Binding::Intrinsic(Intrinsic::TemporaryDirectory)) {
             return self.directory_manager(call);
         }

@@ -137,7 +137,7 @@ impl Checker<'_> {
 
     /// Carries fixed capture names and participation through a successful search
     /// and through dominated, single-assignment local bindings.
-    fn capture_layout(&self, value: &Expr) -> Option<CaptureLayout> {
+    pub(super) fn capture_layout(&self, value: &Expr) -> Option<CaptureLayout> {
         match &value.kind {
             ExprKind::Unwrap(inner) | ExprKind::Present(inner) => self.capture_layout(inner),
             ExprKind::Builtin(
@@ -813,16 +813,17 @@ impl Checker<'_> {
         if matches!(receiver.ty, Type::RegexPattern | Type::RegexBytesPattern) {
             return match (method, args) {
                 ("finditer", [text]) if receiver.ty == Type::RegexPattern => {
-                    if !self
+                    let layout = self
                         .capture_layout(&receiver)
-                        .is_some_and(|layout| !layout.0.may_match_empty)
-                    {
+                        .filter(|layout| !layout.0.may_match_empty);
+                    let Some(layout) = layout else {
                         return Err(error(
                             self.source,
                             call,
                             "finditer requires a known fixed pattern that cannot match an empty string",
                         ));
-                    }
+                    };
+                    self.finditer_layouts.insert(call.range(), layout);
                     Ok(Expr {
                         ty: self.types.cursor(Type::RegexMatch),
                         kind: ExprKind::Builtin(

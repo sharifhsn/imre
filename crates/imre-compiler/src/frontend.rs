@@ -4791,6 +4791,8 @@ struct Checker<'a> {
     regex_guards: Vec<(usize, regex::CaptureLayout)>,
     present_subscripts: Vec<ruff_text_size::TextRange>,
     regex_locals: HashMap<usize, regex::CaptureLayout>,
+    /// The groups of the known pattern behind each `finditer` call, by its range.
+    finditer_layouts: HashMap<ruff_text_size::TextRange, regex::CaptureLayout>,
     /// Group dictionary locals whose complete set of reads resolves to capture slots.
     regex_fields: HashMap<usize, HashMap<String, usize>>,
     joined_lines: joined_lines::Plan,
@@ -4953,6 +4955,7 @@ impl<'a> Checker<'a> {
             regex_guards: Vec::new(),
             present_subscripts: Vec::new(),
             regex_locals: HashMap::new(),
+            finditer_layouts: HashMap::new(),
             regex_fields: HashMap::new(),
             joined_lines: joined_lines::Plan::default(),
             consuming_lists: consuming_lists::Plan::default(),
@@ -8016,6 +8019,19 @@ impl<'a> Checker<'a> {
             }
             input => input,
         };
+        // Each match of a known pattern has its groups, while the body leaves the
+        // name bound to it.
+        let match_groups = loop_
+            .target
+            .as_name_expr()
+            .filter(|name| {
+                index.is_none()
+                    && !narrowing::assigned_names(&loop_.body).contains(name.id.as_str())
+            })
+            .and_then(|name| {
+                let groups = self.finditer_layouts.get(&loop_.iter.range())?.clone();
+                Some((name.id.as_str(), groups))
+            });
         let mut item_strings = None;
         if let Iteration::Container {
             iterable,
@@ -8099,7 +8115,16 @@ impl<'a> Checker<'a> {
                         .set_value_source(slot, Some(ValueSource::LiteralStrings(domain)));
                 }
                 let keep = emit && !checker.discarded_function_body();
-                checker.lower_block(&loop_.body, keep.then_some(body))?;
+                let guard_depth = checker.regex_guards.len();
+                if let Some((name, groups)) = &match_groups
+                    && let Some(&slot) = checker.names.get(*name)
+                    && checker.locals[slot] == Type::RegexMatch
+                {
+                    checker.regex_guards.push((slot, groups.clone()));
+                }
+                let lowered = checker.lower_block(&loop_.body, keep.then_some(body));
+                checker.regex_guards.truncate(guard_depth);
+                lowered?;
                 // The loop body can select a Python frame while its source contracts are checked.
                 Ok(keep && !checker.discarded_function_body())
             },

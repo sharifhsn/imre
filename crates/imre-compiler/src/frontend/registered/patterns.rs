@@ -194,7 +194,7 @@ mod tests {
         );
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let source = values::ModuleSource::new(module);
+        let source = values::ModuleSource::new(module, &graph.session);
         let suite = super::super::tests::registered_suite(
             &module.parsed.syntax().body,
             RegisteredScope::Module,

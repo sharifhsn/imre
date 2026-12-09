@@ -338,7 +338,7 @@ impl<'db> Calls<'db, '_> {
             ty_python_core::scope::NodeWithScopeKind::Class(class) => {
                 let parsed = self.session.parsed(definition.file(db));
                 ty_python_core::semantic_index(db, definition.program_file(db))
-                    .try_definition(class.node(&parsed))
+                    .try_definition(db, class.node(&parsed))
                     .map(TypeDefinition::StaticClass)
             }
             _ => None,
@@ -695,7 +695,7 @@ impl<'db> Calls<'db, '_> {
     }
 
     fn check_stores(&mut self, node: ruff_python_ast::AnyNodeRef<'_>, before: usize) {
-        super::stores::for_each_store(self.index, node, |store| {
+        super::stores::for_each_store(self.model.db(), self.index, node, |store| {
             let Some(value) = store.value else { return };
             if self.excluded(value)
                 || self.failed(value, before)

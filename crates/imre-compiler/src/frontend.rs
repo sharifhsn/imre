@@ -1462,7 +1462,7 @@ fn lower_graph(
                         .session
                         .binds_module_name_from(module_id, guard.start())
                 {
-                    checker.registered = Some(graph.modules[module_id].registered_values());
+                    checker.registered = Some(graph.modules[module_id].registered_values(&graph.session));
                     checker.registered_local_start = Some(0);
                     checker.checked_call_contracts = true;
                     checker.frame_arguments = FrameArguments::Python;
@@ -10830,7 +10830,7 @@ impl<'a> Checker<'a> {
         {
             let source = self
                 .registered
-                .unwrap_or_else(|| self.graph.modules[self.module].registered_values())
+                .unwrap_or_else(|| self.graph.modules[self.module].registered_values(&self.graph.session))
                 .operands(self.source, self.graph.python_optimization());
             if let Some(value) = registered::values::registered_value(expression, source) {
                 self.require_registered_operation(expression)?;
@@ -14347,7 +14347,7 @@ impl<'a> Checker<'a> {
                         && !ruff_python_stdlib::identifiers::is_mangled_private(module.id.as_str())
                     {
                         self.graph.modules[self.module]
-                            .registered_values()
+                            .registered_values(&self.graph.session)
                             .operands(self.source, self.graph.python_optimization())
                             .imported_call(
                                 module,
@@ -17394,7 +17394,7 @@ impl<'a> Checker<'a> {
         {
             sites.positional_call(call, value, || {
                 let source = self.graph.modules[self.module]
-                    .registered_values()
+                    .registered_values(&self.graph.session)
                     .operands(self.source, self.graph.python_optimization());
                 source.imported_call(module, call, self.graph.session.operand_types(self.module))
             });

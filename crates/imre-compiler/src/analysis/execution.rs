@@ -258,7 +258,7 @@ impl<'ast, 'db> Escape<'ast, 'db> {
             {
                 let parsed = self.session.parsed(interface.file(db));
                 let owner = ty_python_core::semantic_index(db, interface.program_file(db))
-                    .try_definition(class.node(&parsed))?;
+                    .try_definition(db, class.node(&parsed))?;
                 self.selected_writes
                     .get(&(owner, interface.name(db)?.as_str()))
                     .copied()
@@ -374,7 +374,7 @@ impl<'ast, 'db> Escape<'ast, 'db> {
             return false;
         };
         function.is_async || scope.is_generator_function(index)
-            || index.use_def_map(scope).end_of_scope_reachability() != ty_python_core::reachability_constraints::ScopedReachabilityConstraintId::ALWAYS_FALSE
+            || index.use_def_map(self.model.db(), scope).end_of_scope_reachability() != ty_python_core::reachability_constraints::ScopedReachabilityConstraintId::ALWAYS_FALSE
             || function.body.iter().any(|s| s.is_return_stmt() && !self.unreachable.iter().any(|r| r.contains_range(s.range())))
     }
 
@@ -720,7 +720,7 @@ impl<'ast, 'db> Escape<'ast, 'db> {
             .zip(index.try_expression_use_id(value.into()))
             .is_some_and(|(scope, use_id)| {
                 index
-                    .use_def_map(scope)
+                    .use_def_map(db, scope)
                     .bindings_at_use(use_id)
                     .any(|binding| binding.binding.definition().is_some())
             })
@@ -1155,6 +1155,7 @@ pub(super) fn checked_literal_source<'a>(
     let key = format!("imre/exec/{}.py", identity.finalize().to_hex());
     let file = db.virtual_source(&key, &input.text);
     let (parsed, _) = Session::checked_parse(
+        db,
         ruff_db::parsed::parsed_module(db, db.program_file(file).python_file(db)).load(db),
         "<string>",
         &text,
@@ -1395,11 +1396,13 @@ impl Session {
                     };
                     let (file, text, parsed) =
                         checked_literal_source(&self.db, parent, operand, input)?;
+                    let tokens = parsed.tokens(&self.db).clone();
                     Ok(ParsedLiteral::new(
                         file,
                         text,
                         original,
                         parsed,
+                        tokens,
                         if candidate.file.is_some() {
                             0
                         } else {

@@ -28,29 +28,30 @@ pub(super) struct Store<'db, 'a> {
 }
 
 pub(super) fn for_each_store<'db, 'a>(
+    db: &'db dyn ty_python_core::Db,
     index: &SemanticIndex<'db>,
     node: AnyNodeRef<'a>,
     mut visit: impl FnMut(Store<'db, 'a>),
 ) {
     match node {
         AnyNodeRef::StmtAnnAssign(a) if a.value.is_some() => visit(Store {
-            binding: index.try_definition(a),
+            binding: index.try_definition(db, a),
             target: &a.target,
             value: a.value.as_deref(),
         }),
         AnyNodeRef::StmtAssign(a) => {
             for target in &a.targets {
-                assigned(index, target, &a.value, &mut visit);
+                assigned(db, index, target, &a.value, &mut visit);
             }
         }
-        AnyNodeRef::StmtFor(a) => assigned(index, &a.target, &a.target, &mut visit),
+        AnyNodeRef::StmtFor(a) => assigned(db, index, &a.target, &a.target, &mut visit),
         AnyNodeRef::StmtAugAssign(a) => visit(Store {
-            binding: index.try_definition(a),
+            binding: index.try_definition(db, a),
             target: &a.target,
             value: None,
         }),
         AnyNodeRef::ExprNamed(a) => visit(Store {
-            binding: index.try_definition(a),
+            binding: index.try_definition(db, a),
             target: &a.target,
             value: Some(&a.value),
         }),
@@ -61,6 +62,7 @@ pub(super) fn for_each_store<'db, 'a>(
 /// ty records the unpacked value type on each leaf target, even for a
 /// nonliteral RHS. Avoid comparing the whole iterable to one binding.
 fn assigned<'db, 'a>(
+    db: &'db dyn ty_python_core::Db,
     index: &SemanticIndex<'db>,
     target: &'a Expr,
     value: &'a Expr,
@@ -70,13 +72,13 @@ fn assigned<'db, 'a>(
         Expr::List(ruff_python_ast::ExprList { elts, .. })
         | Expr::Tuple(ruff_python_ast::ExprTuple { elts, .. }) => {
             for leaf in elts {
-                assigned(index, leaf, leaf, visit);
+                assigned(db, index, leaf, leaf, visit);
             }
         }
-        Expr::Starred(star) => assigned(index, &star.value, &star.value, visit),
+        Expr::Starred(star) => assigned(db, index, &star.value, &star.value, visit),
         _ => visit(Store {
             binding: index
-                .try_definitions(target.into())
+                .try_definitions(db, AnyNodeRef::from(target))
                 .and_then(|defs| unique(defs.iter().copied())),
             target,
             value: Some(value),
@@ -132,7 +134,7 @@ pub(super) fn reaching_declaration<'db>(
         None
     };
     let mut declarations = if let Some((outer, id)) = owner {
-        let definitions = index.use_def_map(outer);
+        let definitions = index.use_def_map(db, outer);
         // The write may run before or after a redeclaration. Never select
         // the final annotation alone when an earlier one could apply.
         if definitions
@@ -145,7 +147,7 @@ pub(super) fn reaching_declaration<'db>(
         }
         definitions.end_of_scope_symbol_declarations(id)
     } else {
-        index.use_def_map(scope).declarations_at_binding(binding)
+        index.use_def_map(db, scope).declarations_at_binding(binding)
     };
     let declaration = declarations.next()?.declaration.definition()?;
     if declarations.next().is_some() || declaration.file(db) != file {
@@ -277,7 +279,7 @@ pub(super) fn assignment_declaration(
     let nodes = covering_node(parsed.syntax().into(), range);
     nodes.ancestors().find_map(|node| {
         let mut result = None;
-        for_each_store(index, node, |store| {
+        for_each_store(db, index, node, |store| {
             if range == node.range()
                 || range == store.target.range()
                 || store.value.is_some_and(|value| range == value.range())

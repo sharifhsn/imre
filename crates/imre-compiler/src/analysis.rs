@@ -432,14 +432,22 @@ impl<'session> OperandTypes<'session> {
             })
     }
 
-    pub(crate) fn indexed_input(self, parsed: &ParsedModuleRef) -> IndexedFileInput {
+    /// The input of the parse that [`Self::parsed`] returns for this module.
+    pub(crate) fn indexed_input(self) -> IndexedFileInput {
         let db = &self.session.db;
-        let file = parsed.module().file();
+        let file = db
+            .program_file(self.session.files[self.module])
+            .python_file(db);
         IndexedFileInput {
-            path: file.path(db).clone(),
-            version: parsed.module().python_version(),
-            source: ruff_db::source::source_text(db, file),
+            path: file.file(db).path(db).clone(),
+            version: file.python_version(db),
+            source: ruff_db::source::source_text(db, file.file(db)),
         }
+    }
+
+    /// ty may defer a module's tokens and reparse its file on first use.
+    pub(crate) fn tokens<'a>(self, parsed: &'a ParsedModuleRef) -> &'a Tokens {
+        self.session.tokens(parsed)
     }
 
     pub(crate) fn matches_source(self, text: &str) -> bool {
@@ -600,7 +608,7 @@ impl<'session> OperandTypes<'session> {
         let db = &self.session.db;
         let file = self.session.files[self.module];
         let index = ty_python_core::semantic_index(db, db.program_file(file));
-        let [binding] = index.try_definitions(target.into())? else {
+        let [binding] = index.try_definitions(db, ruff_python_ast::AnyNodeRef::from(target))? else {
             return None;
         };
         let parsed = self.parsed();
@@ -905,10 +913,10 @@ impl<'session> OperandTypes<'session> {
         let Some(usage) = index.try_expression_use_id(original.into()) else {
             return false;
         };
-        index.use_def_map(scope).bindings_at_use(usage).any(|binding| {
+        index.use_def_map(db, scope).bindings_at_use(usage).any(|binding| {
             binding.binding.definition().is_some_and(|definition| {
                 matches!(definition.kind(db), ty_python_core::definition::DefinitionKind::NestedBindings(bindings)
-                    if bindings.visible_binding_sources(index, scope).next().is_some())
+                    if bindings.visible_binding_sources(db, index, scope).next().is_some())
             })
         })
     }
@@ -1350,7 +1358,7 @@ impl Session {
         }
         Some(
             index
-                .use_def_map(scope)
+                .use_def_map(&self.db, scope)
                 .definitions_with_usage()
                 .filter_map(move |(_, definition, _)| {
                     (definition.place(&self.db).as_symbol() == Some(id)).then_some(definition)
@@ -1415,7 +1423,7 @@ impl Session {
             .zip(index.try_expression_use_id(expression.into()))
             .is_some_and(|(scope, use_id)| {
                 !index
-                    .use_def_map(scope)
+                    .use_def_map(&self.db, scope)
                     .bindings_at_use(use_id)
                     .any(|binding| binding.binding.definition().is_some())
             })
@@ -1425,11 +1433,11 @@ impl Session {
     pub(crate) fn unannotated_module_store(&self, module: usize, target: &Expr) -> bool {
         let file = self.db.program_file(self.files[module]);
         let index = ty_python_core::semantic_index(&self.db, file);
-        let Some([definition]) = index.try_definitions(target.into()) else {
+        let Some([definition]) = index.try_definitions(&self.db, ruff_python_ast::AnyNodeRef::from(target)) else {
             return false;
         };
         !index
-            .use_def_map(FileScopeId::global())
+            .use_def_map(&self.db, FileScopeId::global())
             .declarations_at_binding(*definition)
             .any(|item| item.declaration.definition().is_some())
     }
@@ -1458,7 +1466,7 @@ impl Session {
         };
         places.symbol(symbol).is_local()
             && index
-                .use_def_map(outer)
+                .use_def_map(&self.db, outer)
                 .definitions_with_usage()
                 .filter(|(_, def, _)| def.place(&self.db).as_symbol() == Some(symbol))
                 .count()
@@ -1578,7 +1586,7 @@ impl Session {
                     }
                 })
                 && !index
-                    .use_def_map(scope)
+                    .use_def_map(&self.db, scope)
                     .definitions_with_usage()
                     .any(|(_, definition, _)| definition.kind(&self.db).is_import())
         };
@@ -1622,7 +1630,7 @@ impl Session {
         };
         let places = index.place_table(scope);
         let parsed = self.parsed(self.files[module]);
-        let definitions = index.use_def_map(scope);
+        let definitions = index.use_def_map(&self.db, scope);
         places
             .symbols()
             .filter(|symbol| symbol.is_declared())
@@ -1645,7 +1653,7 @@ impl Session {
         let index = ty_python_core::semantic_index(&self.db, self.db.program_file(file));
         let parsed = self.parsed(file);
         index
-            .use_def_map(FileScopeId::global())
+            .use_def_map(&self.db, FileScopeId::global())
             .definitions_with_usage()
             .any(|(_, definition, _)| {
                 definition.place(&self.db).as_symbol().is_some()
@@ -1698,7 +1706,7 @@ impl Session {
         };
         function.is_async
             || scope.is_generator_function(index)
-            || index.use_def_map(scope).end_of_scope_reachability()
+            || index.use_def_map(&self.db, scope).end_of_scope_reachability()
                 != ScopedReachabilityConstraintId::ALWAYS_FALSE
     }
 
@@ -1755,7 +1763,7 @@ impl Session {
     ) -> bool {
         let file = self.db.program_file(self.files[module]);
         let index = ty_python_core::semantic_index(&self.db, file);
-        let flow = index.use_def_map(scope);
+        let flow = index.use_def_map(&self.db, scope);
         let condition = |range: TextRange| {
             flow.range_reachability()
                 .filter(|(scope, _)| scope.contains_range(range))
@@ -2086,7 +2094,7 @@ pub(crate) fn check_native_syntax(
     keep_parser: bool,
     is_alternative: impl Fn(&Path) -> bool,
     module_errors: &mut HashMap<PathBuf, Box<crate::dynamic::ModuleSyntaxError>>,
-) -> Result<Option<ParsedModuleRef>, String> {
+) -> Result<Option<(ParsedModuleRef, Tokens)>, String> {
     let input = imre_ast::indentation::prepare(source);
     let cached = checked.and_then(|graph| {
         let session = &graph.session;
@@ -2186,7 +2194,13 @@ pub(crate) fn check_native_syntax(
         }
         return Ok(None);
     }
-    Ok(parsed.filter(|parsed| parsed.has_no_syntax_errors() && input.first_issue(None).is_none()))
+    // The caller can release this session before it reads the tokens.
+    Ok(parsed
+        .filter(|parsed| !parsed.has_syntax_errors() && input.first_issue(None).is_none())
+        .map(|parsed| {
+            let tokens = session.tokens(&parsed).clone();
+            (parsed, tokens)
+        }))
 }
 
 impl Session {
@@ -2460,7 +2474,7 @@ impl Session {
     ) -> Result<(ParsedModuleRef, HashMap<TextSize, usize>), String> {
         Self::with_checked_input(path, source, |path, input| {
             let file = self.write_file(path, &input.text)?;
-            let checked = Self::checked_parse(self.parsed(file), path, source, input, kind)?;
+            let checked = Self::checked_parse(&self.db, self.parsed(file), path, source, input, kind)?;
             self.files.push(file);
             Ok(checked)
         })
@@ -2478,6 +2492,7 @@ impl Session {
     }
 
     fn checked_parse(
+        db: &dyn ruff_db::Db,
         parsed: ParsedModuleRef,
         path: &str,
         source: &str,
@@ -2492,14 +2507,15 @@ impl Session {
         }
         check_scope_syntax(source, parsed.syntax(), None)
             .map_err(|error| format!("{path}:{error}"))?;
-        check_handler_count(parsed.tokens()).map_err(|error| format!("{path}: {error}"))?;
+        let tokens = parsed.tokens(db);
+        check_handler_count(tokens).map_err(|error| format!("{path}: {error}"))?;
         // Source files additionally restrict form feeds in suite and replacement-field indentation.
         if kind != crate::SourceKind::Command {
-            check_form_feeds(source, parsed.tokens())
+            check_form_feeds(source, tokens)
                 .map_err(|error| format!("{path}: {error}"))?;
         }
         let mut limits = SuiteLimits {
-            tokens: parsed.tokens(),
+            tokens,
             scope_start: TextSize::default(),
             active_managers: 0,
             error: None,
@@ -2508,8 +2524,7 @@ impl Session {
         if let Some(error) = limits.error {
             return Err(format!("{path}: {error}"));
         }
-        let spreads = if parsed
-            .tokens()
+        let spreads = if tokens
             .iter()
             .any(|token| token.kind() == TokenKind::Star)
         {
@@ -2522,7 +2537,7 @@ impl Session {
         } else {
             HashMap::new()
         };
-        inferred_shapes::check(&parsed.syntax().body, parsed.tokens().len())
+        inferred_shapes::check(&parsed.syntax().body, tokens.len())
             .map_err(|error| format!("{path}: {error}"))?;
         Ok((parsed, spreads))
     }
@@ -2634,7 +2649,7 @@ impl Session {
                 let scope = index.expression_scope_id(identifier);
                 let place = index.place_table(scope).symbol_id(name)?.into();
                 let bound = index
-                    .use_def_map(scope)
+                    .use_def_map(&self.db, scope)
                     .definitions_with_usage()
                     .any(|(_, def, _)| {
                         def.place(&self.db) == place
@@ -2717,7 +2732,7 @@ impl Session {
         let file = self.file_at_path(path, &self.declarations)?;
         self.file_matches_parser_input(file, parser_input)
             .then(|| self.parsed(file))
-            .filter(|parsed| parsed.has_no_syntax_errors())
+            .filter(|parsed| !parsed.has_syntax_errors())
     }
 
     fn file_matches_parser_input(&self, file: File, text: &str) -> bool {
@@ -2726,6 +2741,11 @@ impl Session {
 
     fn parsed(&self, file: File) -> ParsedModuleRef {
         self.parsed_program_file(self.db.program_file(file))
+    }
+
+    /// ty may defer a module's tokens and reparse its file on first use.
+    pub(crate) fn tokens<'a>(&self, parsed: &'a ParsedModuleRef) -> &'a Tokens {
+        parsed.tokens(&self.db)
     }
 
     fn parsed_program_file(&self, file: ProgramFile<'_>) -> ParsedModuleRef {
@@ -2921,7 +2941,7 @@ impl Session {
         if !std::ptr::eq(owner.node(&parsed), function) {
             return None;
         }
-        for (_, definition, _) in index.use_def_map(scope).definitions_with_usage() {
+        for (_, definition, _) in index.use_def_map(&self.db, scope).definitions_with_usage() {
             match definition.kind(&self.db) {
                 DefinitionKind::Assignment(a) if a.owner() == BindingsOwner::Definition => {
                     store(
@@ -2960,7 +2980,7 @@ impl Session {
             scope: FileScopeId,
         ) -> bool {
             index
-                .use_def_map(scope)
+                .use_def_map(db, scope)
                 .definitions_with_usage()
                 .any(|(_, definition, _)| match definition.kind(db) {
                     DefinitionKind::For(binding) => binding.is_async(),
@@ -3018,7 +3038,7 @@ impl Session {
         };
         let parsed = self.parsed(file);
         index
-            .use_def_map(scope)
+            .use_def_map(&self.db, scope)
             .reachable_symbol_bindings(symbol)
             .all(|binding| {
                 binding.binding.is_undefined_or(|def| {
@@ -3079,7 +3099,7 @@ impl Session {
                         .try_expression_use_id(root.into())
                         .is_some_and(|use_id| {
                             index
-                                .use_def_map(scope)
+                                .use_def_map(&self.db, scope)
                                 .bindings_at_use(use_id)
                                 .any(|binding| binding.binding.definition().is_none())
                         })
@@ -3315,7 +3335,7 @@ impl Session {
             return false;
         };
         index
-            .use_def_map(global)
+            .use_def_map(&self.db, global)
             .bindings_at_use(use_id)
             .all(|binding| binding.binding.definition().is_none())
     }
@@ -3334,7 +3354,7 @@ impl Session {
         let file = self.db.program_file(self.files[module]);
         let index = ty_python_core::semantic_index(&self.db, file);
         aliases.iter().all(|alias| {
-            let Some(binding) = index.try_definition(alias) else {
+            let Some(binding) = index.try_definition(&self.db, alias) else {
                 return false;
             };
             let scope = binding.file_scope(&self.db);
@@ -3343,7 +3363,7 @@ impl Session {
                 .as_symbol()
                 .is_some_and(|id| index.place_table(scope).symbol(id).is_local())
                 && index
-                    .use_def_map(scope)
+                    .use_def_map(&self.db, scope)
                     .definitions_with_usage()
                     .all(|(_, other, _)| other == binding || other.place(&self.db) != place)
         })
@@ -3384,7 +3404,7 @@ impl Session {
         let mut aliases = HashSet::new();
         for scope in index.scope_ids() {
             for (_, definition, _) in index
-                .use_def_map(scope.file_scope_id(&self.db))
+                .use_def_map(&self.db, scope.file_scope_id(&self.db))
                 .definitions_with_usage()
             {
                 let DefinitionKind::ImportFrom(import) = definition.kind(&self.db) else {
@@ -3586,7 +3606,7 @@ impl Session {
         if let Some(owner) = self.files.iter().position(|f| *f == file) {
             return Some(AnnotationClass::Linked(owner, location.range()));
         }
-        if !self.declarations.contains(&file) || !self.parsed(file).has_no_syntax_errors() {
+        if !self.declarations.contains(&file) || self.parsed(file).has_syntax_errors() {
             return unplaced();
         }
         let path = file.path(&self.db).as_system_path()?;
@@ -4400,7 +4420,7 @@ impl Session {
                                 .and_then(|r| r.declared_return(module, path, annotation.range()))
                             && !root.skipped.iter().any(|r| r.contains_range(operand))
                             && !index.is_in_type_checking_block(scope, operand)
-                            && dormant_operand(index, scope, operand, || {
+                            && dormant_operand(&self.db, index, scope, operand, || {
                                 excluded.iter().any(|r| r.range.contains_range(operand))
                             })
                         {
@@ -4451,7 +4471,7 @@ impl Session {
                         && function.decorator_list.is_empty()
                         && function.type_params.is_none()
                         && (function.returns.is_some() || parameters.len() != parameter_start)
-                        && let Some(definition) = index.try_definition(function)
+                        && let Some(definition) = index.try_definition(&self.db, function)
                     {
                         call_shapes.push(definition);
                     }
@@ -4465,7 +4485,7 @@ impl Session {
             || !class_files.is_empty()
             || program_files.iter().any(|&file| {
                 ty_python_core::semantic_index(&self.db, self.db.program_file(file))
-                    .use_def_map(FileScopeId::global())
+                    .use_def_map(&self.db, FileScopeId::global())
                     .definitions_with_usage()
                     .any(|(_, def, _)| {
                         matches!(def.kind(&self.db), DefinitionKind::AnnotatedAssignment(_))
@@ -4500,7 +4520,7 @@ impl Session {
                 let index = ty_python_core::semantic_index(&self.db, self.db.program_file(file));
                 if !index.scope_ids().any(|scope| {
                     index
-                        .use_def_map(scope.file_scope_id(&self.db))
+                        .use_def_map(&self.db, scope.file_scope_id(&self.db))
                         .definitions_with_usage()
                         .any(|(_, def, _)| {
                             matches!(def.kind(&self.db), DefinitionKind::AnnotatedAssignment(_))
@@ -4800,7 +4820,7 @@ fn first_global_item_write(
                 return false;
             };
             index
-                .use_def_map(scope)
+                .use_def_map(db, scope)
                 .end_of_scope_symbol_bindings(symbol)
                 .any(|binding| {
                     let Some(definition) = binding.binding.definition() else {
@@ -4837,7 +4857,7 @@ fn sole_global_name<'db>(
     let scope = FileScopeId::global();
     let symbol = index.place_table(scope).symbol_id(name.id.as_str())?;
     let mut definitions = index
-        .use_def_map(scope)
+        .use_def_map(model.db(), scope)
         .end_of_scope_symbol_bindings(symbol);
     let binding = definitions.next()?.binding.definition()?;
     definitions.next().is_none().then_some(binding)
@@ -4899,7 +4919,7 @@ fn function_layout_writes<'db>(
     let mut functions = Vec::new();
     for scope in index.scope_ids() {
         for (_, def, _) in index
-            .use_def_map(scope.file_scope_id(db))
+            .use_def_map(db, scope.file_scope_id(db))
             .definitions_with_usage()
         {
             let DefinitionKind::Assignment(assignment) = def.kind(db) else {
@@ -5067,7 +5087,7 @@ impl CheckedDiagnostic {
 
 /// Files made only of imports and scalar bindings have no call or return sites.
 /// Other files can still resolve the names these modules export.
-fn fallback_data_module(parsed: &ParsedModuleRef) -> bool {
+fn fallback_data_module(db: &dyn ruff_db::Db, parsed: &ParsedModuleRef) -> bool {
     fn binding(stmt: &Stmt) -> bool {
         let valid_alias = |alias: &ruff_python_ast::Alias| {
             let bound = alias.asname.as_ref().unwrap_or(&alias.name);
@@ -5097,7 +5117,7 @@ fn fallback_data_module(parsed: &ParsedModuleRef) -> bool {
         }
     }
 
-    parsed.has_no_syntax_errors()
+    !parsed.has_syntax_errors()
         && parsed.syntax().body.iter().all(|stmt| {
             if let Stmt::Try(guard) = stmt {
                 let [ruff_python_ast::ExceptHandler::ExceptHandler(handler)] =
@@ -5118,7 +5138,7 @@ fn fallback_data_module(parsed: &ParsedModuleRef) -> bool {
         })
         // Suppression comments can have diagnostics of their own.
         && !parsed
-            .tokens()
+            .tokens(db)
             .iter()
             .any(|token| token.kind() == TokenKind::Comment)
 }
@@ -5133,8 +5153,9 @@ struct CheckedError {
 
 /// The fixed report already has the declaration and the checked operand. Straight-line
 /// dead code has an unconditional constraint in the owner's existing use-def map.
-fn dormant_operand(
-    index: &ty_python_core::SemanticIndex<'_>,
+fn dormant_operand<'db>(
+    db: &'db dyn ty_python_core::Db,
+    index: &ty_python_core::SemanticIndex<'db>,
     scope: FileScopeId,
     operand: TextRange,
     excluded: impl FnOnce() -> bool,
@@ -5142,7 +5163,7 @@ fn dormant_operand(
     use ty_python_core::reachability_constraints::ScopedReachabilityConstraintId as Reachability;
     let mut conditional = false;
     for (scope, _) in index.ancestor_scopes(scope) {
-        for (range, condition) in index.use_def_map(scope).range_reachability() {
+        for (range, condition) in index.use_def_map(db, scope).range_reachability() {
             if range.contains_range(operand) {
                 if condition == Reachability::ALWAYS_FALSE {
                     return true;
@@ -5242,7 +5263,10 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
     let parse =
         || ruff_db::parsed::parsed_module(db, db.program_file(file).python_file(db)).load(db);
     let fallback = (!full).then(parse);
-    if fallback.as_ref().is_some_and(fallback_data_module) {
+    if fallback
+        .as_ref()
+        .is_some_and(|parsed| fallback_data_module(db, parsed))
+    {
         return Vec::new();
     }
     let skipped = checked.skipped(db);
@@ -5440,7 +5464,7 @@ fn signature_uses_guarded_import(
         {
             return false;
         }
-        let Some(import) = index.try_definition(alias) else {
+        let Some(import) = index.try_definition(db, alias) else {
             return false;
         };
         let scope = import.file_scope(db);
@@ -5458,7 +5482,7 @@ fn signature_uses_guarded_import(
             // Postponed names may have no use ID. Navigation includes earlier
             // assignments too, so require a binding still live at scope exit.
             index
-                .use_def_map(scope)
+                .use_def_map(db, scope)
                 .end_of_scope_bindings(import.place(db))
                 .any(|b| b.binding.definition() == Some(import))
                 && definitions_for_name(
@@ -5867,7 +5891,7 @@ fn declared_nominal_place<'db>(
     let Some(use_id) = index.try_expression_use_id(receiver.into()) else {
         return false;
     };
-    let map = index.use_def_map(scope);
+    let map = index.use_def_map(db, scope);
     map.bindings_at_use(use_id)
         .filter_map(|entry| entry.binding.definition())
         .any(|binding| {
@@ -5898,6 +5922,7 @@ fn primary_range(diagnostic: &Diagnostic, file: File) -> Option<TextRange> {
 pub(crate) fn explicit_returns(
     function: &ruff_python_ast::StmtFunctionDef,
 ) -> Vec<&ruff_python_ast::StmtReturn> {
+    use ruff_python_ast::statement_visitor::StatementVisitor;
     let mut exits = ruff_python_ast::helpers::ReturnStatementVisitor::default();
     exits.visit_body(&function.body);
     exits.returns
@@ -6950,6 +6975,22 @@ impl Db for Database {
 
     fn program_file(&self, file: File) -> ProgramFile<'_> {
         Program::from_settings(self, &self.settings).program_file(self, file)
+    }
+
+    /// ty only reads this as pytest's conftest cutoff. Keep the previous pin's
+    /// cutoff: the shortest first-party search root containing the file. A file
+    /// outside every root is its own cutoff, so no conftest is collected for it.
+    fn project_root(&self, file: File) -> &SystemPath {
+        let path = file.path(self).as_system_path();
+        path.and_then(|path| {
+            self.settings
+                .search_paths
+                .first_party_roots()
+                .filter(|root| path.starts_with(*root))
+                .min_by_key(|root| root.components().count())
+        })
+        .or(path)
+        .unwrap_or(SystemPath::new("/"))
     }
 
     fn python_version_with_source(&self, _file: File) -> &PythonVersionWithSource {

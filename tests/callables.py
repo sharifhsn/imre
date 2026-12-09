@@ -27,7 +27,6 @@ REJECTED = {
         "class Reader:\n    def read(self) -> int: return 2\n"
         "register(source)\nregister(Reader().read)\n"
     ),
-    "local_callback_captured_map": "def outer(x: int) -> int:\n    def add(y: int) -> int:\n        return x + y\n    return sum(map(add, [1]))\n",
     "local_recursive": "def outer(x: int) -> int:\n    def inner(y: int) -> int:\n        return inner(y)\n    return inner(x)\n",
     "local_forward": "def outer() -> int:\n    value = inner()\n    def inner() -> int:\n        return 1\n    return value\n",
     "local_conditional": "def outer(flag: bool) -> int:\n    if flag:\n        def inner() -> int:\n            return 1\n    return inner()\n",
@@ -78,6 +77,20 @@ REJECTED = {
         + "def run() -> None:\n    handlers: dict[str, Callable[[int], int]] = {}\n"
         + '    handlers["slow"] = slow\n    print(handlers["slow"](1))\nrun()\n'
     ),
+    # A closure value owns copies of its captures, so each must be final at the definition.
+    "closure_capture_rebound": (
+        IMPORT + "def make() -> Callable[[], int]:\n    count = 1\n"
+        + "    def read() -> int:\n        return count\n    count = 2\n    return read\nprint(make()())\n"
+    ),
+    "closure_capture_unbound": (
+        IMPORT + "def make() -> Callable[[], int]:\n"
+        + "    def read() -> int:\n        return count\n    count = 2\n    return read\nprint(make()())\n"
+    ),
+    "closure_in_loop": (
+        IMPORT + "def make() -> list[Callable[[], int]]:\n    readers: list[Callable[[], int]] = []\n"
+        + "    for index in range(3):\n        def read() -> int:\n            return index\n"
+        + "        readers.append(read)\n    return readers\nprint([reader() for reader in make()])\n"
+    ),
 }
 
 IMPORTED_REJECTIONS = {
@@ -124,6 +137,15 @@ ERRORS = {
         + '        holder.clear()\n        print("call")\n        print(holder.on_error(argument()))\n'
         + "run(Holder())\n",
         "TypeError",
+    ),
+    "closure_failure": (
+        IMPORT
+        + "def guard(limit: int) -> Callable[[int], int]:\n"
+        + "    def check(value: int) -> int:\n        print(value)\n"
+        + '        if value > limit:\n            raise OverflowError("over the limit")\n        return value\n'
+        + "    return check\n"
+        + "checks = [guard(2), guard(0)]\nprint([check(1) for check in checks])\n",
+        "OverflowError",
     ),
 }
 

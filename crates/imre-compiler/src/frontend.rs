@@ -11141,6 +11141,9 @@ impl<'a> Checker<'a> {
                 return Ok(self.local(slot));
             }
             if binding.is_bound() {
+                if let Some(reason) = binding.closure_refusal() {
+                    return Err(reason.to_owned().into());
+                }
                 // A value read needs the callable created by this execution of def,
                 // including its particular closure and its Python identity.
                 let failure = self.scoped_builtin_error("a local function value", expression);

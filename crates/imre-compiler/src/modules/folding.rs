@@ -982,7 +982,7 @@ fn raises_import_error_in_body(statement: &ast::Stmt) -> bool {
 }
 
 /// The names a module-level statement binds when it runs.
-fn bound_names<'a>(statement: &'a ast::Stmt, out: &mut Vec<&'a str>) {
+pub(crate) fn bound_names<'a>(statement: &'a ast::Stmt, out: &mut Vec<&'a str>) {
     fn target<'a>(expression: &'a ast::Expr, out: &mut Vec<&'a str>) {
         match expression {
             ast::Expr::Name(name) => out.push(name.id.as_str()),

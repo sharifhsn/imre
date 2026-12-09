@@ -716,6 +716,8 @@ pub(super) struct Inference {
     list_writes: RefCell<HashMap<(usize, usize), (Type, Type)>>,
     /// Heterogeneous module cells must keep their layout across discovery rounds.
     pub(super) object_cells: std::rc::Rc<RefCell<HashSet<DefinitionId>>>,
+    /// Present only when the driver lowers again after a cell widens.
+    pub(super) optional_cells: Option<super::module_values::OptionalCells>,
     sequence_parameters: RefCell<HashMap<(usize, usize), SequenceParameter>>,
     document_fields: RefCell<HashSet<(usize, usize)>>,
     /// Source contract checks shared by discovery, recovery and final body lowering.

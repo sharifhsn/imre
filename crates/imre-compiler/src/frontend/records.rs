@@ -573,6 +573,8 @@ impl Checker<'_> {
                 return require_object_receiver(receiver, payload, attr.attr.as_str());
             }
             Type::Str if attr.attr.as_str() == "encode" => {}
+            // A handle kept in an optional cell raises like any other missing receiver.
+            Type::Native(_) => {}
             Type::Class(_) | Type::RecordUnion(_)
                 if matches!(&*attr.value, ast::Expr::Attribute(_))
                     && self
@@ -1287,6 +1289,13 @@ impl Checker<'_> {
                 attribute.attr.as_str(),
                 "__str__" | "__post_init__" | "__copy__" | "__fspath__" | "__enter__" | "__exit__"
             )
+            // Reading a property calls its getter whatever its name is.
+            && !self.classes.methods[class]
+                .get(attribute.attr.as_str())
+                .and_then(|signature| signature.method)
+                .is_some_and(|method| {
+                    method.kind(self.classes.declarations) == MethodKind::Property
+                })
         {
             return Err(error(
                 self.source,
@@ -1900,7 +1909,7 @@ impl Checker<'_> {
         if self.classes.declarations.definitions[class]
             .enum_members
             .as_ref()
-            .is_some_and(|members| members.plain || members.http.is_some())
+            .is_some_and(|members| members.plain || members.integer || members.http.is_some())
         {
             self.reject_builtin_keywords(call)?;
             let [value] = call.arguments.args.as_ref() else {

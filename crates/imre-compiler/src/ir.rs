@@ -567,10 +567,11 @@ pub(crate) struct Module {
     pub entry: Function,
 }
 
-/// Fields initialized by the sealed enum constructors in the bundled http module.
+/// The integer of an IntEnum member, with the fields the sealed constructors of
+/// the bundled http module add.
 #[derive(Clone)]
 pub(crate) struct HttpMember {
-    pub code: Option<u16>,
+    pub code: Option<i64>,
     pub phrase: String,
     pub description: String,
 }

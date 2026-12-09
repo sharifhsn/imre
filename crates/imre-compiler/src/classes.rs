@@ -160,6 +160,9 @@ pub(crate) struct Class<'syntax> {
     pub(crate) exception_aliases: HashMap<String, ExceptionAlias>,
     pub(crate) forwarder: Option<ForwardingInitializer>,
     pub(crate) static_bindings: HashMap<String, ClassValue>,
+    /// This class and every class it extends declare `__slots__`: an instance has
+    /// no `__dict__`, so it takes no attribute beyond the slots.
+    pub(crate) slotted: bool,
     pub(crate) generated_initializer: bool,
     /// Index into `methods`, including the initializer itself.
     pub(crate) initializer: Option<usize>,
@@ -333,7 +336,7 @@ impl<'syntax> Classes<'syntax> {
 
     pub(crate) fn instance(&self, id: usize) -> Type {
         if let Some(members) = &self.definitions[id].enum_members {
-            if members.http == Some(enums::HttpEnum::Status) {
+            if members.integer || members.http == Some(enums::HttpEnum::Status) {
                 Type::IntEnum(id)
             } else if members.plain {
                 Type::Enum(id)
@@ -683,17 +686,6 @@ fn collect_class<'syntax>(
     let exception_layout = declarations.layouts.contains(&definition);
     let exceptions = &declarations.ids;
     let base = parents[0];
-    if parents.iter().flatten().any(|(_, parent)| {
-        parent
-            .static_bindings
-            .get("__slots__")
-            .is_some_and(|value| literal_fixed_slots(value).is_some())
-    }) {
-        return Err(module.diagnostic(
-            node,
-            "subclasses of a fixed slotted class require Python class construction",
-        ));
-    }
     if let Some(name) = shared_private_name(node, parents) {
         return Err(module.diagnostic(
             node,
@@ -711,7 +703,7 @@ fn collect_class<'syntax>(
     }
     let http = enums::HttpEnum::bundled(module, node);
     let is_enum = http.is_some() || node.arguments.as_ref().is_some_and(|arguments| {
-        matches!(arguments.args.as_ref(), [base] if matches!(graph.resolve(definition.module, base), Some(Binding::Intrinsic(Intrinsic::StrEnum | Intrinsic::StandardEnum))))
+        matches!(arguments.args.as_ref(), [base] if matches!(graph.resolve(definition.module, base), Some(Binding::Intrinsic(Intrinsic::StrEnum | Intrinsic::StandardEnum | Intrinsic::IntEnum))))
             && arguments.keywords.is_empty()
     });
     let direct_mapping = node.arguments.as_ref().is_some_and(|args| {
@@ -760,6 +752,11 @@ fn collect_class<'syntax>(
     let mut enum_members = is_enum.then(enums::Members::default);
     if let Some(members) = &mut enum_members {
         members.http = http;
+        members.integer = http.is_none()
+            && node.arguments.as_ref().is_some_and(|args| {
+                graph.resolve(definition.module, &args.args[0])
+                    == Some(Binding::Intrinsic(Intrinsic::IntEnum))
+            });
         members.plain = node.arguments.as_ref().is_some_and(|args| {
             graph.resolve(definition.module, &args.args[0])
                 == Some(Binding::Intrinsic(Intrinsic::StandardEnum))
@@ -860,14 +857,30 @@ fn collect_class<'syntax>(
     let mut needs_object_layout = false;
     let mut builds_python_namespace = false;
     let mut initializer = None;
-    let slot_root = !is_enum && dataclass.is_none() && !exception_layout && !abc && !mapping
-        && parents.iter().all(Option::is_none)
+    // An ordinary class can list its own slots, as a root or beneath fixed classes:
+    // each slot is a field of the layout, and one `__init__` leaves unset is unbound.
+    let slot_layout = !is_enum && dataclass.is_none() && !exception_layout && !abc && !mapping
         && node.arguments.as_ref().is_none_or(|args| {
             args.keywords.is_empty() && (args.args.is_empty()
+                || parents.iter().any(Option::is_some)
                 || matches!(args.args.as_ref(), [ast::Expr::Name(name)]
                     if name.id == "object" && graph.resolve(definition.module, &args.args[0]).is_none()))
         });
+    if !slot_layout
+        && parents.iter().flatten().any(|(_, parent)| {
+            parent
+                .static_bindings
+                .get("__slots__")
+                .is_some_and(|value| literal_fixed_slots(value).is_some())
+        })
+    {
+        return Err(module.diagnostic(
+            node,
+            "subclasses of a fixed slotted class require Python class construction",
+        ));
+    }
     let mut fixed_slots = None;
+    let mut declares_slots = false;
     for (ordinal, statement) in node.body.iter().enumerate() {
         let statement = graph.runtime_class_item(definition.module, statement);
         // A call through an upcast uses its declared layout. Do not erase an
@@ -888,6 +901,8 @@ fn collect_class<'syntax>(
         {
             match (binding, statement) {
                 (_, ast::Stmt::Assign(a)) if empty_slots(name, &a.value) => {}
+                // The class's own slots replace the tuple it would inherit.
+                (_, ast::Stmt::Assign(_)) if name == "__slots__" && slot_layout => {}
                 (_, ast::Stmt::FunctionDef(_)) if context_method(name) => {
                     static_bindings.remove(name);
                 }
@@ -1101,7 +1116,10 @@ fn collect_class<'syntax>(
                         ));
                     }
                     if !abc {
-                        return Err(module.diagnostic(method, "an abstract record method must be a declaration on an ABC"));
+                        return Err(module.diagnostic(
+                            method,
+                            "an abstract record method must be a declaration on an ABC",
+                        ));
                     }
                     abstract_methods.insert(name.to_owned());
                     if !names.insert(name.to_owned()) {
@@ -1189,6 +1207,13 @@ fn collect_class<'syntax>(
                     && !(mapping && name == "__contains__")
                     && !(name == "__post_init__" && dataclass.is_some())
                     && !crate::frontend::special_methods::admitted(name)
+                    // A property of this name is what `instance.__dict__` reads; nothing
+                    // else in a fixed layout consults the attribute.
+                    && !(name == "__dict__"
+                        && matches!(
+                            method_kind(graph, definition.module, method, &class_bindings),
+                            Ok(MethodKind::Property)
+                        ))
                 {
                     return Err(module.diagnostic(
                         method,
@@ -1490,7 +1515,7 @@ fn collect_class<'syntax>(
             {
                 let member = name.id.as_str();
                 let protocol = context_method(member);
-                let literal_slots = (member == "__slots__" && slot_root)
+                let literal_slots = (member == "__slots__" && slot_layout)
                     .then(|| match &*assign.value {
                         ast::Expr::Tuple(_) => literal_fixed_slots(&binding).map(<[_]>::to_vec),
                         // A list is ordinary mutable class data, so read its spelling.
@@ -1532,6 +1557,7 @@ fn collect_class<'syntax>(
                 if let Some(values) = literal_slots {
                     fixed_slots = Some(values);
                 }
+                declares_slots |= slots;
                 class_bindings.insert(member.to_owned());
                 static_bindings.insert(name.id.to_string(), binding);
             }
@@ -1735,13 +1761,30 @@ fn collect_class<'syntax>(
             fields.clear();
         }
     }
-    if let Some(slots) = &fixed_slots
-        && (slots.len() != fields.len()
-            || slots
-                .iter()
-                .any(|name| !fields.iter().any(|field| &field.name == name))
-            || slots.iter().any(|name| class_bindings.contains(name)))
-    {
+    // A subclass without slots of its own, an exception and a class beneath one
+    // without slots all keep a `__dict__`.
+    let slotted = !exception_layout
+        && (declares_slots || dataclass.is_some_and(|options| options.slots))
+        && parents.iter().flatten().all(|(_, parent)| parent.slotted);
+    // A slot needs the type of a field: one the class annotates or `__init__` assigns,
+    // or one a base stores, which a repeated slot name shares. Without a `__dict__`
+    // the class stores nothing else.
+    let own_slots = fixed_slots.as_deref().unwrap_or_default();
+    let stores_more = slotted
+        && fields[inherited_fields.len().min(fields.len())..]
+            .iter()
+            .any(|field| !own_slots.contains(&field.name));
+    if match &fixed_slots {
+        Some(slots) => {
+            stores_more
+                || slots
+                    .iter()
+                    .any(|name| !fields.iter().any(|field| &field.name == name))
+                || slots.iter().any(|name| class_bindings.contains(name))
+        }
+        // Empty slots beneath slotted classes leave no room for a field of the class.
+        None => stores_more && declares_slots && parents.iter().any(Option::is_some),
+    } {
         return Err(module.diagnostic(node, "fixed slots must exactly match the class's initialized fields and cannot conflict with class members"));
     }
     if fields
@@ -1974,6 +2017,7 @@ fn collect_class<'syntax>(
         enum_members,
         exception_aliases,
         static_bindings,
+        slotted,
         generated_initializer,
         initializer,
     }))
@@ -2891,6 +2935,14 @@ impl<'a> Visitor<'a> for SelfUse<'a, '_> {
             // Defaults are rejected, and this self belongs only to the lambda.
             return;
         }
+        // Zero-argument `super()` passes the receiver without naming it.
+        if let ast::Expr::Call(call) = expression
+            && call.arguments.is_empty()
+            && matches!(&*call.func, ast::Expr::Name(name) if name.id == "super")
+        {
+            self.1 = Some(expression);
+            return;
+        }
         // A comprehension target named self is distinct from the incomplete
         // receiver. Its leftmost iterable still belongs to the enclosing scope.
         if let Some(plan) = imre_ast::comprehension::Plan::from_expr(expression)
@@ -2949,10 +3001,27 @@ print(Coordinate(1.0, 2.0).x)
             "class C:\n    __slots__ = ('x',)\n    x = 1\n",
             "class C:\n    __slots__ = ('__weakref__',)\n",
             "class C:\n    __slots__ = ('x', 'x')\n",
-            "class C:\n    __slots__ = ('x',)\n    x: int\n    def __init__(self, x: int): self.x = x\nclass D(C): pass\n",
+            // Neither class has a `__dict__`, so `D` cannot store `y`.
+            "class C:\n    __slots__ = ('x',)\n    def __init__(self, x: int): self.x = x\nclass D(C):\n    __slots__ = ()\n    def __init__(self, x: int):\n        super().__init__(x)\n        self.y = x\n",
+            "class C:\n    __slots__ = ()\nclass D(C):\n    __slots__ = ('x',)\n    def __init__(self, x: int):\n        self.x = x\n        self.y = x\n",
+            // A slot that nothing assigns or annotates has no type.
+            "class C:\n    __slots__ = ()\nclass D(C):\n    __slots__ = ('x', 'y')\n    def __init__(self, x: int): self.x = x\n",
         ] {
             let graph = SourceGraph::single(source).unwrap();
             assert!(Classes::collect(&graph).is_err(), "{source}");
+        }
+        for source in [
+            // A subclass without slots has a `__dict__` and may add fields.
+            "class C:\n    __slots__ = ('x',)\n    x: int\n    def __init__(self, x: int): self.x = x\nclass D(C): pass\n",
+            "class C:\n    __slots__ = ('x',)\n    def __init__(self, x: int): self.x = x\nclass D(C):\n    def __init__(self, x: int):\n        super().__init__(x)\n        self.y = x\n",
+            // A subclass adds its own slots to the layout of its base.
+            "class C:\n    __slots__ = ()\nclass D(C):\n    __slots__ = ('x',)\n    def __init__(self, x: int): self.x = x\n",
+            "class C:\n    __slots__ = ('x',)\n    def __init__(self, x: int): self.x = x\nclass D(C):\n    __slots__ = ('y',)\n    def __init__(self, x: int):\n        super().__init__(x)\n        self.y = x\n",
+            // Beneath a class with a `__dict__` the slots do not close the layout.
+            "class C:\n    def __init__(self, x: int): self.x = x\nclass D(C):\n    __slots__ = ('y',)\n    def __init__(self, x: int):\n        super().__init__(x)\n        self.y = x\n        self.z = x\n",
+        ] {
+            let graph = SourceGraph::single(source).unwrap();
+            assert!(Classes::collect(&graph).is_ok(), "{source}");
         }
     }
 }
@@ -3027,6 +3096,18 @@ mod review_tests {
         assert!(collects(include_str!(
             "../../../tests/fixtures/class_typing/abstract_bases.py"
         )));
+    }
+
+    /// A parameter that shadows a module function keeps its own result type.
+    #[test]
+    fn shadowed_callee_does_not_type_a_field() {
+        assert!(collects(fixture!("r09_shadowed_callee.py")));
+    }
+
+    #[test]
+    fn zero_argument_super_exposes_the_receiver() {
+        let source = "class Base:\n    def compute(self) -> int:\n        return 1\nclass Child(Base):\n    def __init__(self) -> None:\n        self.first = super().compute()\n        self.second = 2\n";
+        assert!(!collects(source));
     }
 
     /// Layouts do not mangle names, so a private name that a base also holds is

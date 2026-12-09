@@ -64,6 +64,127 @@ impl Checker<'_> {
         }
     }
 
+    /// atexit.register(function) for a source function without parameters. The
+    /// program runs the registered calls, newest first, when its body finishes.
+    pub(super) fn atexit_register(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        self.reject_builtin_keywords(call)?;
+        let unsupported = || {
+            error(
+                self.source,
+                call,
+                "native atexit.register takes one module function without arguments",
+            )
+        };
+        let [node @ ast::Expr::Name(name)] = call.arguments.args.as_ref() else {
+            return Err(unsupported());
+        };
+        let Some(Binding::Definition(definition)) = self.resolve(node) else {
+            return Err(unsupported());
+        };
+        let Some(signature) = self.functions.get(&definition) else {
+            return Err(error(
+                self.source,
+                name,
+                "this atexit callback needs object dispatch",
+            ));
+        };
+        if !signature.params.is_empty() {
+            return Err(unsupported());
+        }
+        let entry = (signature.id, signature.returns);
+        let mut callbacks = self.globals.atexit.borrow_mut();
+        let index = callbacks
+            .iter()
+            .position(|known| *known == entry)
+            .unwrap_or_else(|| {
+                callbacks.push(entry);
+                callbacks.len() - 1
+            });
+        Ok(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(
+                Builtin::Native("imre_net_atexit_register"),
+                vec![Expr::integer(index)],
+            ),
+        })
+    }
+
+    /// importlib.resources.files(package) for a package compiled into the program:
+    /// the directory of its source, as `__file__` reports it.
+    pub(super) fn resource_files(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        self.reject_builtin_keywords(call)?;
+        let directory = match call.arguments.args.as_ref() {
+            [ast::Expr::StringLiteral(package)] => self
+                .graph
+                .modules
+                .iter()
+                .position(|module| module.name == package.value.to_str())
+                .and_then(|module| {
+                    let file = self.graph.module_filename(module);
+                    file.parent()
+                        .map(|path| path.to_string_lossy().into_owned())
+                }),
+            _ => None,
+        };
+        let Some(directory) = directory else {
+            return Err(error(
+                self.source,
+                call,
+                "importlib.resources.files takes the literal name of an imported package",
+            ));
+        };
+        Ok(paths::operation(
+            ir::PathOperation::New,
+            Type::Path,
+            vec![unpacking::string(directory)],
+        ))
+    }
+
+    /// importlib.resources.as_file(path): a file on disk needs no extraction.
+    pub(super) fn resource_context(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        self.reject_builtin_keywords(call)?;
+        let [node] = call.arguments.args.as_ref() else {
+            return Err(error(self.source, call, "as_file takes one path"));
+        };
+        let path = self.direct_argument(node, Type::Path, false)?;
+        Ok(Expr {
+            ty: Type::Native(NativeClass::ResourceContext),
+            kind: ExprKind::Builtin(Builtin::Native("imre_net_resource_context"), vec![path]),
+        })
+    }
+
+    fn resource_protocol(
+        &mut self,
+        receiver: Expr,
+        attr: &ast::ExprAttribute,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        let enter = attr.attr.as_str() == "__enter__";
+        let arguments = &call.arguments;
+        if !arguments.keywords.is_empty()
+            || arguments.args.len() != if enter { 0 } else { 3 }
+            || !arguments.args.iter().all(ast::Expr::is_none_literal_expr)
+        {
+            return Err(error(
+                self.source,
+                call,
+                "as_file contexts support __enter__() and __exit__(None, None, None)",
+            ));
+        }
+        let (symbol, ty) = if enter {
+            ("imre_net_resource_enter", Type::Path)
+        } else {
+            ("imre_net_resource_exit", Type::None)
+        };
+        Ok(Expr {
+            ty,
+            kind: ExprKind::Builtin(Builtin::Native(symbol), vec![receiver]),
+        })
+    }
+
     /// calendar.timegm reads the first six fields of an exact integer time tuple.
     pub(super) fn calendar_timegm(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
@@ -230,6 +351,9 @@ impl Checker<'_> {
         call: &ast::ExprCall,
     ) -> Result<Expr, String> {
         match (kind, attr.attr.as_str()) {
+            (Receiver::Class(NativeClass::ResourceContext), "__enter__" | "__exit__") => {
+                return self.resource_protocol(receiver, attr, call);
+            }
             (Receiver::Class(NativeClass::SslContext), "wrap_socket") => {
                 return self.tls_wrap_socket(receiver, call);
             }
@@ -723,4 +847,44 @@ impl Checker<'_> {
             ),
         }))
     }
+}
+
+/// Run the registered atexit calls after the program body, however it ends.
+pub(super) fn run_exit_callbacks(entry: &mut ir::Function, callbacks: &[(usize, Type)]) {
+    if callbacks.is_empty() {
+        return;
+    }
+    let native = |symbol, ty| Expr {
+        ty,
+        kind: ExprKind::Builtin(Builtin::Native(symbol), Vec::new()),
+    };
+    let index = entry.locals.len();
+    entry.locals.push(Type::Int);
+    let mut suite = vec![Statement::Assign(
+        index,
+        native("imre_net_atexit_pop", Type::Int),
+    )];
+    for (position, &(function, returns)) in callbacks.iter().enumerate() {
+        let selected = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Compare(
+                vec![Expr::local(index, Type::Int), Expr::integer(position)],
+                vec![ast::CmpOp::Eq],
+            ),
+        };
+        let invoke = Statement::Expr(Expr {
+            ty: returns,
+            kind: ExprKind::Call(function, ir::CallArgs::positional(Vec::new())),
+        });
+        suite.push(Statement::If(selected, vec![invoke], Vec::new()));
+    }
+    let pending = native("imre_net_atexit_pending", Type::Bool);
+    let drain = Statement::While(pending, suite, Vec::new());
+    let body = std::mem::take(&mut entry.body);
+    entry.body = vec![Statement::Try {
+        body,
+        handlers: Vec::new(),
+        orelse: Vec::new(),
+        finalbody: vec![drain],
+    }];
 }

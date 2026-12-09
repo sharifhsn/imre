@@ -881,6 +881,7 @@ fn namespace_class(
         init_exposes_self: false,
         exception_aliases: Default::default(),
         static_bindings: Default::default(),
+        slotted: false,
         name: "Namespace".into(),
         definition,
         node: std::borrow::Cow::Owned(ast::StmtClassDef {

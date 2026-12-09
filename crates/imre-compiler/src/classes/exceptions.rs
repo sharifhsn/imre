@@ -173,6 +173,8 @@ pub(super) struct Declarations {
     pub registered: HashSet<DefinitionId>,
     /// A concrete descendant shares one compatible record prefix with its parent.
     pub storage_parent: HashMap<DefinitionId, DefinitionId>,
+    /// Attribute names that some statement stores or deletes (`constants::stored_attributes`).
+    pub stored_attributes: HashSet<String>,
 }
 pub(super) fn collect(graph: &SourceGraph) -> Result<Declarations, String> {
     let mut ids: HashMap<DefinitionId, u32> = HashMap::new();
@@ -328,6 +330,7 @@ pub(super) fn collect(graph: &SourceGraph) -> Result<Declarations, String> {
         layouts,
         registered,
         storage_parent,
+        stored_attributes: constants::stored_attributes(graph),
     })
 }
 

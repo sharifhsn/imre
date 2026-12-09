@@ -3595,6 +3595,9 @@ pub(crate) struct SourceGraph {
     checked_diagnostics: std::cell::RefCell<Vec<Vec<CheckedDiagnostic>>>,
     /// Execute import effects in Python once the application passes admission.
     pub(crate) register_import_effects: std::cell::Cell<bool>,
+    /// Located causes of a refusal that is reported without a location: the definitions
+    /// and imports that need a registered entry. Read by `imre check --all-blockers`.
+    pub(crate) registered_causes: std::cell::RefCell<Vec<crate::frontend::phase::Diagnostic>>,
     pub(crate) needs_object_runtime: std::cell::Cell<bool>,
     /// A reachable native constructor can use its object implementation if typed lowering fails.
     pub(crate) has_object_constructor_fallback: std::cell::Cell<bool>,
@@ -5748,6 +5751,7 @@ impl<'a> Loader<'a> {
             register_import_effects: std::cell::Cell::new(
                 self.modules.iter().any(|m| m.initializer_only && m.bundled),
             ),
+            registered_causes: std::cell::RefCell::default(),
             // An import that cannot be initialized here must not turn an unused
             // object-capable namespace into a reason to box the caller.
             needs_object_runtime: std::cell::Cell::new(

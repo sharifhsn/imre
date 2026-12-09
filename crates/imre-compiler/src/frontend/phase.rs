@@ -214,6 +214,11 @@ impl<M> Diagnostic<M> {
         Some((*module, *range))
     }
 
+    /// The source range of a located diagnostic.
+    pub(crate) fn range(&self) -> Option<TextRange> {
+        self.position.as_ref().map(|position| position.range)
+    }
+
     pub(crate) fn reports(&self) -> impl Iterator<Item = &Self> {
         std::iter::once(self).chain(&self.following)
     }

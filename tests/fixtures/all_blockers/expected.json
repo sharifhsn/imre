@@ -1,0 +1,96 @@
+{
+  "entry": "main.py",
+  "complete": true,
+  "blockers": [
+    {
+      "file": "geometry.py",
+      "line": 12,
+      "column": 9,
+      "message": "super().__init__ requires an explicit subclass initializer",
+      "module": "geometry",
+      "definition": "Square.grow",
+      "cascade": false
+    },
+    {
+      "file": "geometry.py",
+      "line": 20,
+      "column": 5,
+      "message": "unsupported statement in the Imre subset",
+      "module": "geometry",
+      "definition": "describe",
+      "cascade": false
+    },
+    {
+      "file": "geometry.py",
+      "line": 22,
+      "column": 12,
+      "message": "name is not a local value; globals and first-class functions are unsupported",
+      "module": "geometry",
+      "definition": "describe",
+      "cascade": true,
+      "cause": "json"
+    },
+    {
+      "file": "geometry.py",
+      "line": 26,
+      "column": 5,
+      "message": "a named module binding requires native Python object operations",
+      "module": "geometry",
+      "definition": "scale",
+      "cascade": false
+    },
+    {
+      "file": "main.py",
+      "line": 19,
+      "column": 5,
+      "message": "unsupported statement in the Imre subset",
+      "module": "main",
+      "definition": "label",
+      "cascade": false
+    }
+  ],
+  "modules": [
+    {
+      "path": "geometry.py",
+      "module": "geometry",
+      "lines": 17,
+      "blockers": 3,
+      "cascades": 1,
+      "compiled": false,
+      "imports": [],
+      "definitions": 6,
+      "failed_definitions": [
+        "Square.grow",
+        "describe",
+        "scale"
+      ]
+    },
+    {
+      "path": "main.py",
+      "module": "main",
+      "lines": 20,
+      "blockers": 1,
+      "cascades": 0,
+      "compiled": false,
+      "imports": [
+        "geometry",
+        "report"
+      ],
+      "definitions": 3,
+      "failed_definitions": [
+        "label"
+      ]
+    },
+    {
+      "path": "report.py",
+      "module": "report",
+      "lines": 3,
+      "blockers": 0,
+      "cascades": 0,
+      "compiled": true,
+      "imports": [],
+      "definitions": 1,
+      "failed_definitions": []
+    }
+  ]
+}

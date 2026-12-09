@@ -1,4 +1,5 @@
 mod analysis;
+mod blockers;
 mod borrows;
 mod callables;
 mod character_locals;
@@ -45,6 +46,7 @@ mod version;
 mod watch;
 mod write_parts;
 mod zip_entry;
+pub use blockers::{Blocker, BlockerReport, CheckedModule, all_blockers};
 pub use zip_entry::{is_zip_path, packaged_stdlib_zip};
 
 /// Emits native provider IR for packaging alongside the Linux toolchain.

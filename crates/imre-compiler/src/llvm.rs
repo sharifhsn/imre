@@ -7583,6 +7583,17 @@ impl Emitter<'_, '_> {
                 };
                 self.call(name, returns, &[&args[0].value, &args[1].value])
             }
+            Builtin::FloatRound => self.call("imre_float_round", Type::Int, &[&args[0].value]),
+            Builtin::FloatRoundDigits => self.call(
+                "imre_float_round_digits",
+                Type::Float,
+                &[&args[0].value, &args[1].value],
+            ),
+            Builtin::IntRound => self.call(
+                "imre_int_round",
+                Type::Int,
+                &[&args[0].value, &args[1].value],
+            ),
             Builtin::FloatFmod => {
                 // Conversion can raise. Both argument expressions have already run.
                 let [left, right] = [0, 1].map(|i| self.promote_int_to_float(&args[i].value));
@@ -10815,6 +10826,9 @@ declare double @imre_float_expm1(double)
 declare double @imre_float_gamma(double)
 declare double @imre_float_lgamma(double)
 declare i64 @imre_float_int(double)
+declare i64 @imre_float_round(double)
+declare double @imre_float_round_digits(double, i64)
+declare i64 @imre_int_round(i64, i64)
 declare double @imre_float_parse(ptr)
 declare double @imre_bytes_float(ptr)
 declare double @imre_float_divide(double, double, i32)

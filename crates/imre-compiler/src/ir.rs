@@ -2291,6 +2291,12 @@ pub(crate) enum Builtin {
     FloatIsInteger,
     FloatDegrees,
     FloatFmod,
+    /// `round(x)` of a float: the nearest integer, a tie going to the even one.
+    FloatRound,
+    /// `round(x, ndigits)` of a float.
+    FloatRoundDigits,
+    /// `round(n, ndigits)` of an integer.
+    IntRound,
     FloatRadians,
     FloatUnary(&'static str),
     Sumprod,

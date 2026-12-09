@@ -17963,9 +17963,25 @@ impl<'a> Checker<'a> {
             }
             args.push(value);
         }
-        keywords?;
+        if name == "round"
+            && args.len() == 1
+            && let [keyword] = call.arguments.keywords.as_ref()
+            && keyword.arg.as_deref() == Some("ndigits")
+        {
+            // `ndigits` is the one builtin argument here that may be given by name.
+            args.push(self.expr(&keyword.value)?);
+        } else {
+            keywords?;
+        }
         if let Some(value) = self.special_builtin(name, &args, call)? {
             return Ok(value);
+        }
+        if name == "round"
+            && self.registered.is_none()
+            && self.unshadowed_builtin(&call.func, name)
+            && let Some(rounded) = self.rounded(&args)
+        {
+            return Ok(rounded);
         }
         // CPython shows a set in the slot order of its hash table. The native table
         // keeps insertion order, so the text would differ for two or more members.

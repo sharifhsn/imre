@@ -1088,6 +1088,40 @@ impl Checker<'_> {
         })
     }
 
+    /// `round(number)` and `round(number, ndigits)` of an int, a bool or a float.
+    /// One argument, or a `None` count, gives an integer; a count gives the type
+    /// of the number.
+    pub(super) fn rounded(&self, args: &[Expr]) -> Option<Expr> {
+        let integer = |value: &Expr| match value.ty {
+            Type::Bool => Some(Expr {
+                ty: Type::Int,
+                kind: ExprKind::Builtin(Builtin::Int(None), vec![value.clone()]),
+            }),
+            Type::Int => Some(value.clone()),
+            _ => None,
+        };
+        let (number, digits) = match args {
+            [number] => (number, None),
+            [number, digits] if digits.ty == Type::None => (number, None),
+            [number, digits] => (number, Some(integer(digits)?)),
+            _ => return None,
+        };
+        let (ty, op, operands) = match (number.ty, digits) {
+            (Type::Float, None) => (Type::Int, Builtin::FloatRound, vec![number.clone()]),
+            (Type::Float, Some(digits)) => (
+                Type::Float,
+                Builtin::FloatRoundDigits,
+                vec![number.clone(), digits],
+            ),
+            (_, None) => return integer(number),
+            (_, Some(digits)) => (Type::Int, Builtin::IntRound, vec![integer(number)?, digits]),
+        };
+        Some(Expr {
+            ty,
+            kind: ExprKind::Builtin(op, operands),
+        })
+    }
+
     /// Evaluate the prompt before selecting stdout, then run its Python string conversion.
     pub(super) fn input_prompt(
         &mut self,

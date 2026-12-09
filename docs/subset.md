@@ -261,6 +261,10 @@ A `range` value, such as a local, a parameter or a dictionary value annotated `r
 
 `min(expr for item in source)` and `max(expr for item in source)` consume a single generator of exact integers. They evaluate each yielded value once and keep the first minimum or maximum. An empty generator raises `ValueError`.
 
+`min` and `max` of two or more floats compare them in place: the first of equal arguments wins, and a NaN never replaces the best so far. Mixing an int with a float is a compile-time diagnostic, because CPython returns the winning argument unconverted. `min(values)` and `max(values)` of a stored list, set or other container of `int`, `float` or `str` (a name, an attribute, a subscript or a list display) return the first extreme member and raise `ValueError` when it is empty.
+
+`round(number)` of a float returns the nearest integer, a tie going to the even one; NaN raises `ValueError` and an infinity `OverflowError`. `round(number, ndigits)` of a float returns the float nearest to the decimal rounding of its exact value, as CPython does, for any sign of `ndigits`, and raises `OverflowError` when that rounding is not representable. `round` of an `int` or a `bool` returns an integer: the number itself, or for a negative `ndigits` the nearest multiple of that power of ten with a tie going to the even multiple. `ndigits` may be given by name, and `None` means no count.
+
 `any` and `all` truth-test yielded values and return a boolean. `any` stops at the first true value and returns false for an empty input; `all` stops at the first false value and returns true for an empty input. Skipped elements, conversions, filters, and strict-zip probes do not execute. All source expressions still must type-check.
 
 ## Typed JSON boundaries

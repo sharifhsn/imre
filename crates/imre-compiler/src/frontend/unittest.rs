@@ -909,7 +909,7 @@ impl Checker<'_> {
                                 Type::Bytes => "bytes",
                                 Type::List(_) | Type::ListInt => "list",
                                 Type::Dict(_) => "dict",
-                                Type::Set(_) => "set",
+                                Type::FrozenStrings | Type::Set(_) => self.types.set_name(ty),
                                 Type::Tuple(_) => "tuple",
                                 _ => {
                                     return Err(error(

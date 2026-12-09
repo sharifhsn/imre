@@ -439,7 +439,7 @@ impl Checker<'_> {
                     Type::Bool | Type::Int | Type::Float | Type::Str | Type::Bytes => {
                         self.type_name(value.ty)
                     }
-                    Type::Set(_) => "set".to_owned(),
+                    Type::FrozenStrings | Type::Set(_) => self.types.set_name(value.ty).to_owned(),
                     Type::Tuple(_) if self.types.namedtuple_definition(value.ty).is_none() => {
                         "tuple".to_owned()
                     }

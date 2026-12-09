@@ -368,7 +368,7 @@ impl Loader<'_> {
         started: &mut Vec<ModuleId>,
     ) -> Result<(), Refusal> {
         // `--strict` keeps an unresolved import an error wherever it is written.
-        if self.options.is_some_and(|options| options.strict) {
+        if self.strict {
             return Ok(());
         }
         let mut chain = Vec::new();

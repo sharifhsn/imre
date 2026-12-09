@@ -4817,6 +4817,7 @@ impl SourceGraph {
             fs,
         )?;
         loader.reachable_only = reachable_only;
+        loader.strict = options.strict;
         if inferred {
             loader.inputs.missing.push(loader.root.join("__init__.py"));
         }
@@ -5323,6 +5324,8 @@ fn unresolved_module(error: &str) -> Option<&str> {
 struct Loader<'a> {
     /// Modules from this id on are first loaded by a function-local import.
     lazy_from: Option<ModuleId>,
+    /// `--strict`: an import that cannot be resolved is an error wherever it is written.
+    strict: bool,
     local_declarations: BTreeSet<String>,
     options: Option<&'a crate::CompileOptions>,
     module_operand: Option<String>,
@@ -5434,6 +5437,7 @@ impl<'a> Loader<'a> {
             zip_sources,
             zip_files: zip_inputs.files,
             lazy_from: None,
+            strict: options.is_some_and(|options| options.strict),
             checked_builtin_imports: Vec::new(),
             needs_object_imports: false,
             runtime_initializer: None,

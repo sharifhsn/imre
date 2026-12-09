@@ -2700,9 +2700,12 @@ fn an_unavailable_provider_layout_preserves_the_callers_argument_contract() {
     let package = installed.path().join("provider");
     fs::create_dir(&package).unwrap();
     fs::write(package.join("model.py"), "class Result: pass\n").unwrap();
+    // The provider's class is known only through a type-checking import, so no layout
+    // is linked for it. A function-local `from .model import Result` in `get` would
+    // load the module, as that import does when it runs, and the layout would exist.
     fs::write(
         package.join("__init__.py"),
-        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .model import Result\ntype Answer = Result\ndef get() -> Answer:\n    from .model import Result\n    return Result()\n",
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .model import Result\ntype Answer = Result\ndef get() -> Answer:\n    raise NotImplementedError\n",
     )
     .unwrap();
     let entry = project.path().join("app.py");

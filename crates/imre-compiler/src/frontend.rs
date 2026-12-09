@@ -3152,7 +3152,7 @@ fn signature(
             .unwrap_or(module);
         let source = origin.map_or(source, |id| &graph.modules[id].source);
         let sequence = parameter.annotation().is_some_and(|value|
-            matches!(value, ast::Expr::Subscript(subscript) if annotations::sequence_annotation(graph.resolve(module, &subscript.value))));
+            matches!(value, ast::Expr::Subscript(subscript) if annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))));
         let empty_sequence = sequence
             && matches!(parameter.default.as_deref(), Some(ast::Expr::Tuple(tuple)) if tuple.elts.is_empty());
         let default = parameter.default.as_deref();
@@ -3238,7 +3238,7 @@ fn signature(
         } else {
             annotation.map(|value| {
                     if let ast::Expr::Subscript(sequence) = value
-                        && annotations::sequence_annotation(graph.resolve(module, &sequence.value))
+                        && annotations::sequence_annotation(graph.resolve_type(module, &sequence.value))
                     {
                         let tuple_reads = sequences::check_reads(
                             function,
@@ -3479,7 +3479,7 @@ fn signature(
         })
         .map(|value| {
             let layout = if let ast::Expr::Subscript(subscript) = value
-                && annotations::sequence_annotation(graph.resolve(module, &subscript.value))
+                && annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))
             {
                 annotation_in_class(&subscript.slice, graph, module, classes, types, owner)
                     .map(|element| types.list(element))
@@ -3848,6 +3848,9 @@ fn annotation_with_aliases(
     let binding = graph.resolve_type(module, expression);
     if let Some(Binding::TypeAlias(origin, index)) = binding {
         let module = &graph.modules[origin];
+        if matches!(module.aliases[index], crate::modules::TypeAlias::TypedDict) {
+            return Ok(Type::JsonObject);
+        }
         if let Some(value) = module.aliases[index].annotation_value(module) {
             return annotation_with_aliases(
                 value,

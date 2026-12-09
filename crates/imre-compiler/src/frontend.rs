@@ -7053,15 +7053,16 @@ impl<'a> Checker<'a> {
                     .types
                     .partial_function(args[0].ty)
                     .is_some_and(|p| p.callable == self.locals[slot])
-                || self.types.method_signature(args[0].ty) == Some(self.locals[slot]))
+                || self.types.method_signature(args[0].ty) == Some(self.locals[slot])
+                // A union of classes holds a member under the same pointer.
+                || self.union_member(slot, args[0].ty))
         {
             self.narrowed.insert_mut(slot, args[0].ty);
         }
         if let ExprKind::Builtin(Builtin::UnionInject, args) = &value.kind
-            && (self.types.element(args[0].ty) == Some(Type::Str)
-                || matches!(args[0].ty, Type::Str | Type::Bytes | Type::Float)
-                || args[0].ty == Type::Int && value.ty == self.types.string_or_int())
+            && self.union_member(slot, args[0].ty)
         {
+            // The store proves the member, as a passed isinstance test would.
             self.narrowed.insert_mut(slot, args[0].ty);
         }
     }

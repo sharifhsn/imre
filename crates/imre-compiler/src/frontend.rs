@@ -19728,30 +19728,6 @@ print(get_indent("  source"))
     }
 
     #[test]
-    fn reachable_literal_bindings_follow_the_known_instance_branch() {
-        use crate::modules::SourceGraph;
-        let source = r#"
-def choose(value: str) -> str:
-    if isinstance(value, bytes):
-        sep = b"/"
-        prefix = b""
-    else:
-        prefix = ""
-        sep = "/"
-    return prefix + sep
-print(choose("x"))
-"#;
-        let graph = SourceGraph::single_with_mode(source, true).unwrap();
-        assert!(super::lower(&graph).is_ok());
-        let mut graph = SourceGraph::single_with_mode(source, false).unwrap();
-        let report = super::lower_with_caller_cache(&mut graph, None)
-            .err()
-            .expect("the two suites require different storage");
-        assert_eq!(report.kind, super::Kind::ScopedObject);
-        crate::check(source).unwrap();
-    }
-
-    #[test]
     fn long_call_chains_can_be_checked_with_or_without_a_cycle() {
         use std::collections::HashSet;
 

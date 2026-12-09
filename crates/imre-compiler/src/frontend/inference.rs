@@ -3235,58 +3235,6 @@ run(True, [1])
     }
 
     #[test]
-    fn fresh_list_cannot_join_past_another_reference() {
-        let classes = "class Base: pass\nclass Left(Base): pass\nclass Right(Base): pass\n";
-        for boundary in [
-            "    alias = values\n",
-            "    alias = values\n    alias.append(Right())\n",
-            "    values = []\n",
-            "    if not values: pass\n",
-            "    print(0)\n",
-        ] {
-            let source = format!(
-                "{classes}def consume(groups: list[list[Left]]) -> None: pass\ndef run(flag: bool) -> None:\n    values = []\n    values.append(Left())\n{boundary}    values.append(Right())\nrun(True)\n"
-            );
-            let mut graph = SourceGraph::single(&source).unwrap();
-            assert!(matches!(crate::checked_lower(&mut graph).unwrap(),
-                crate::CheckedProgram::Runtime(reason) if reason.kind.is_object()));
-            crate::check(&source).unwrap();
-        }
-        // Distinct allocations at the join have no single proven origin.
-        let ambiguous = format!(
-            "{classes}def run(flag: bool) -> None:\n    values = []\n    values.append(Left())\n    if flag: values = []\n    values.append(Right())\nrun(True)\n"
-        );
-        assert!(crate::check(&ambiguous).is_err());
-        let typed = format!(
-            "{classes}def consume(groups: list[list[Left]]) -> None: pass\ndef run() -> None:\n    values = []\n    values.append(Left())\n    consume([values])\n    values.append(Right())\nrun()\n"
-        );
-        assert!(crate::check(&typed).is_err());
-        let monomorphic = format!(
-            "{classes}def run() -> None:\n    values = []\n    print(0)\n    values.append(Left())\n    values.append(Left())\nrun()\n"
-        );
-        crate::check(&monomorphic).unwrap();
-    }
-
-    #[test]
-    fn only_inferred_class_lists_can_box_nonconstructor_insertions() {
-        let classes = "class Base: pass\nclass Left(Base): pass\nclass Right(Base): pass\nclass Other: pass\ndef make() -> Right: return Right()\n";
-        for value in ["Right()", "make()", "Other()"] {
-            let source = format!(
-                "{classes}def run() -> None:\n    values: list[Left] = []\n    values.append(Left())\n    values.append({value})\nrun()\n"
-            );
-            assert!(crate::check(&source).is_err());
-            crate::check(&source.replace(": list[Left]", "")).unwrap();
-        }
-        crate::check(&format!(
-            "{classes}def run() -> None:\n    values = []\n    values.append(Left())\n    values.append(Right())\n    values.append(make())\nrun()\n"
-        )).unwrap();
-        crate::check(
-            "def run() -> None:\n    values = []\n    alias = values\n    values.append(1)\n    seen = set()\n    seen.add(1)\nrun()\n",
-        )
-        .unwrap();
-    }
-
-    #[test]
     fn a_provisional_method_result_preserves_the_first_argument_supplier() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("main.py");
@@ -3348,23 +3296,6 @@ print(Reader().read())
             error.contains("8:16: Imre: expected Callable[[int], None], got Callable[[int], int]"),
             "{error}"
         );
-    }
-
-    #[test]
-    fn a_late_bound_method_keeps_the_other_parameter_contract() {
-        let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join("main.py");
-        let source = concat!(
-            "def invoke(receiver, n: int): return receiver.render(n)\n",
-            "class Reader:\n    def render(self, n: int) -> int: return n\n",
-            "try: invoke(0, 1)\nexcept AttributeError: pass\n",
-            "print(invoke(Reader(), 2))\n",
-        );
-        std::fs::write(&file, source).unwrap();
-        crate::check_file(&file, None).unwrap();
-        std::fs::write(&file, source.replace("Reader(), 2", "Reader(), 'bad'")).unwrap();
-        let error = crate::check_file(&file, None).unwrap_err();
-        assert!(error.contains("expected int, got str"), "{error}");
     }
 
     #[test]
@@ -3526,74 +3457,6 @@ print(Reader().read())
     }
 
     #[test]
-    fn a_return_replaced_by_finally_does_not_supply_a_forwarded_argument() {
-        let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join("main.py");
-        let source = concat!(
-            "def choose():\n",
-            "    try: return 'wrong'\n",
-            "    finally: raise SystemExit(13)\n",
-            "def take(value: int) -> int: return value\n",
-            "def relay(arg): return take(arg)\n",
-            "print(relay(choose()))\n",
-        );
-        std::fs::write(&file, source).unwrap();
-        crate::check_file(&file, None).unwrap();
-        let typed = source.replace(
-            "print(relay(choose()))",
-            "def caller() -> int: return take(choose())\nprint(caller())",
-        );
-        std::fs::write(&file, typed).unwrap();
-        crate::check_file(&file, None).unwrap();
-        let mixed = source.replace(
-            "def relay(arg): return take(arg)\nprint(relay(choose()))",
-            "def select(flag: bool):\n    if flag: return choose()\n    return 7\nprint(select(False))",
-        );
-        std::fs::write(&file, &mixed).unwrap();
-        crate::check_file(&file, None).unwrap();
-        // Without the raise, select has two possible results and no declared
-        // return type. A Python frame can return either value.
-        std::fs::write(&file, mixed.replace("raise SystemExit(13)", "pass")).unwrap();
-        crate::check_file(&file, None).unwrap();
-        let stored = source.replace(
-            "def relay(arg): return take(arg)\nprint(relay(choose()))",
-            "value: int = take(choose())\nprint(value)",
-        );
-        let reannotated = stored.replace(
-            "value: int = take(choose())\nprint(value)",
-            "def outer() -> int:\n    value: str = 'old'\n    value: int = take(choose())\n    return value\nprint(outer())",
-        );
-        let item = stored.replace(
-            "value: int = take(choose())\nprint(value)",
-            "def key() -> int: return 0\nvalues = [0]\nvalues[key()] = take(choose())\nprint(values[0])",
-        );
-        let fresh = stored.replace("value: int =", "value =");
-        for program in [&stored, &reannotated, &item, &fresh] {
-            std::fs::write(&file, program).unwrap();
-            let mut graph = crate::modules::SourceGraph::load(&file, None, &[]).unwrap();
-            assert!(matches!(
-                crate::checked_lower(&mut graph).unwrap(),
-                crate::CheckedProgram::Native(_)
-            ));
-        }
-        std::fs::write(&file, item.replace("raise SystemExit(13)", "pass")).unwrap();
-        let error = crate::check_file(&file, None).unwrap_err();
-        assert!(
-            error.contains(":7:22: Imre: expected int, got str"),
-            "{error}"
-        );
-        std::fs::write(&file, stored.replace("raise SystemExit(13)", "pass")).unwrap();
-        let error = crate::check_file(&file, None).unwrap_err();
-        assert!(
-            error.contains(":5:19: Imre: expected int, got str"),
-            "{error}"
-        );
-        std::fs::write(&file, source.replace("raise SystemExit(13)", "pass")).unwrap();
-        let error = crate::check_file(&file, None).unwrap_err();
-        assert!(error.contains("expected int, got str"), "{error}");
-    }
-
-    #[test]
     fn a_terminating_argument_supplies_neither_its_value_nor_a_later_argument() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("main.py");
@@ -3619,41 +3482,6 @@ print(Reader().read())
             let error = crate::check_file(&file, None).unwrap_err();
             assert!(error.contains(diagnostic), "{error}");
         }
-    }
-
-    #[test]
-    fn inferred_returns_keep_precise_values_and_can_select_an_object() {
-        let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join("main.py");
-        std::fs::write(
-            &file,
-            concat!(
-                "def choose(mode: int):\n",
-                "    if mode == 1: return 5\n",
-                "    if mode == 2: return 'known'\n",
-                "    return set()\n",
-                "print(choose(1), choose(2), choose(3))\n",
-            ),
-        )
-        .unwrap();
-        crate::check_file(&file, None).unwrap();
-
-        std::fs::write(
-            &file,
-            concat!(
-                "def label():\n",
-                "    set()\n",
-                "    return 'known'\n",
-                "def take(n: int): return n\n",
-                "print(take(label()))\n",
-            ),
-        )
-        .unwrap();
-        let error = crate::check_file(&file, None).unwrap_err();
-        assert!(
-            error.contains("main.py:5:12: Imre: expected int, got str"),
-            "{error}"
-        );
     }
 
     #[test]

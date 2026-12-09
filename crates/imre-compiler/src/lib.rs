@@ -1833,7 +1833,11 @@ print(dumps(doc))
 print(is_number(3))
 "#;
         let llvm = super::compile(source, &CompileOptions::default()).unwrap();
-        assert!(llvm.contains("call i32 @imre_system_exit_code_kind("));
+        // `value: Any` is the dynamic fallback's universal word (an i64), and
+        // `isinstance` on it is a class-id test, not the boxed object view.
+        assert!(llvm.lines().any(|line| line.starts_with("define internal i1 @")
+            && line.contains("(i64 %arg0)")));
+        assert!(llvm.contains("call i32 @dyn_class(i64 "));
         assert!(llvm.contains("call i64 @imre_document("));
     }
 

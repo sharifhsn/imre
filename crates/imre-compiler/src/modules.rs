@@ -3617,6 +3617,12 @@ pub(crate) struct SourceGraph {
     /// Located causes of a refusal that is reported without a location: the definitions
     /// and imports that need a registered entry. Read by `imre check --all-blockers`.
     pub(crate) registered_causes: std::cell::RefCell<Vec<crate::frontend::phase::Diagnostic>>,
+    /// Module-level operations that the checker left to the Python runtime, in the last
+    /// inference round and after it. The values they bind have no fixed storage, and a
+    /// function that reads one reports it as uninitialized before the operation itself
+    /// is reported. Read by `imre check --all-blockers`.
+    pub(crate) deferred_initializers:
+        std::cell::RefCell<Vec<crate::frontend::phase::Diagnostic>>,
     pub(crate) needs_object_runtime: std::cell::Cell<bool>,
     /// A reachable native constructor can use its object implementation if typed lowering fails.
     pub(crate) has_object_constructor_fallback: std::cell::Cell<bool>,
@@ -5695,6 +5701,7 @@ impl<'a> Loader<'a> {
             registered_entry_site: std::cell::RefCell::new(None),
             word_members: std::cell::RefCell::default(),
             registered_causes: std::cell::RefCell::default(),
+            deferred_initializers: std::cell::RefCell::default(),
             // An import that cannot be initialized here must not turn an unused
             // object-capable namespace into a reason to box the caller.
             needs_object_runtime: std::cell::Cell::new(

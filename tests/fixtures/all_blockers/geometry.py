@@ -17,11 +17,9 @@ def area_of(square: Square) -> int:
 
 
 def describe(square: Square) -> str:
-    try:
-        text = str(square.side)
-    except* ValueError:
-        text = "?"
-    return "side " + text
+    names = globals()
+
+    return str(len(names) + square.side)
 
 
 def scale(square: Square, factor: int) -> Square:

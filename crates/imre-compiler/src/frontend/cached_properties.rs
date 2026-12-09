@@ -34,7 +34,8 @@ pub(super) fn slots(
                 .as_deref()
                 .ok_or_else(|| module.error(node, "a cached_property needs an annotated result"))?;
             let ty =
-                annotation_in_class(result, graph, origin.module, classes, types, Some(class))?;
+                annotation_in_class(result, graph, origin.module, classes, types, Some(class))
+                    .map_err(|report| report.in_module(graph, origin.module))?;
             if callables::contains_callable(ty, types) {
                 return Err(
                     module.error(result, "cached properties cannot contain callable values")

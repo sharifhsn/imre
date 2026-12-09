@@ -14,25 +14,25 @@
     {
       "file": "geometry.py",
       "line": 20,
-      "column": 5,
-      "message": "unsupported statement in the Imre subset",
+      "column": 13,
+      "message": "unknown function or unsupported builtin arguments",
       "module": "geometry",
       "definition": "describe",
       "cascade": false
     },
     {
       "file": "geometry.py",
-      "line": 24,
-      "column": 22,
+      "line": 22,
+      "column": 20,
       "message": "name is not a local value; globals and first-class functions are unsupported",
       "module": "geometry",
       "definition": "describe",
       "cascade": true,
-      "cause": "text"
+      "cause": "names"
     },
     {
       "file": "geometry.py",
-      "line": 28,
+      "line": 26,
       "column": 5,
       "message": "a named module binding requires native Python object operations",
       "module": "geometry",
@@ -41,9 +41,9 @@
     },
     {
       "file": "main.py",
-      "line": 19,
-      "column": 5,
-      "message": "unsupported statement in the Imre subset",
+      "line": 20,
+      "column": 9,
+      "message": "deletion requires a dictionary subscript",
       "module": "main",
       "definition": "label",
       "cascade": false
@@ -53,7 +53,7 @@
     {
       "path": "geometry.py",
       "module": "geometry",
-      "lines": 20,
+      "lines": 17,
       "blockers": 3,
       "cascades": 1,
       "compiled": false,
@@ -68,7 +68,7 @@
     {
       "path": "main.py",
       "module": "main",
-      "lines": 23,
+      "lines": 21,
       "blockers": 1,
       "cascades": 0,
       "compiled": false,

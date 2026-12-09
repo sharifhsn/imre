@@ -131,7 +131,7 @@ pub(super) fn item_type(
     types: &Types,
     owner: Option<usize>,
     context: bool,
-) -> Result<Option<Type>, String> {
+) -> Result<Option<Type>, Diagnostic> {
     let Some(item) = item_annotation(function.returns.as_deref(), graph, module) else {
         return Ok(None);
     };
@@ -143,7 +143,7 @@ pub(super) fn item_type(
     }
     let source = &graph.modules[module];
     if let Some(range) = shape.expression {
-        return Err(source.error(
+        return Err(source.diagnostic(
             &range,
             "a native generator yields only in statement position; send() is unsupported",
         ));
@@ -151,15 +151,15 @@ pub(super) fn item_type(
     if let Some(range) = shape.observed_close
         && !context
     {
-        return Err(source.error(
+        return Err(source.diagnostic(
             &range,
             "a native generator cannot yield inside a handler for BaseException or GeneratorExit",
         ));
     }
     let element = annotation_in_class(item, graph, module, classes.declarations, types, owner)
-        .map_err(String::from)?;
+        .map_err(|report| report.in_module(graph, module))?;
     if types.may_own_file(element, &classes.fields, true) {
-        return Err(source.error(item, "a yielded element cannot own a finalizable resource"));
+        return Err(source.diagnostic(item, "a yielded element cannot own a finalizable resource"));
     }
     Ok(Some(element))
 }

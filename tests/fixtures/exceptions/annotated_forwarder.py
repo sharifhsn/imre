@@ -42,9 +42,11 @@ def check(n: int) -> None:
         raise Plain("plain", n)
     if n == 6:
         raise LabelError()
+    if n >= 7:
+        raise LabelError("picked", code="too_long" if n > 7 else "empty")
 
 
-for i in range(7):
+for i in range(9):
     try:
         check(i)
         print("ok", i)

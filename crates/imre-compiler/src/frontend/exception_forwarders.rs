@@ -43,6 +43,14 @@ fn parameter_name<'a>(class: &str, name: &'a str) -> Cow<'a, str> {
 }
 
 /// Python spells the missing names in declaration order.
+/// A literal, or a conditional expression that selects one.
+fn written_literal(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::If(choice) => written_literal(&choice.body) && written_literal(&choice.orelse),
+        _ => expr.is_literal_expr(),
+    }
+}
+
 fn missing(names: &[Cow<'_, str>]) -> String {
     let quoted: Vec<_> = names.iter().map(|name| format!("'{name}'")).collect();
     match quoted.as_slice() {
@@ -332,14 +340,14 @@ impl Checker<'_> {
     ) -> Result<Expr, String> {
         let mut scope = calls::ArgumentScope::default();
         let mut args = Vec::new();
-        // A literal argument is checked against a declared parameter as written:
-        // only its syntax can satisfy a Literal type.
+        // A literal argument, or a choice between literals, is checked against a
+        // declared parameter as written: only its syntax can satisfy a Literal type.
         let mut literals = HashMap::new();
         let mut hold =
             |checker: &mut Self, scope: &mut calls::ArgumentScope, arg: &'_ ast::Expr, value| {
                 let held = scope.hold(checker, value);
                 if let ExprKind::Local(slot) = held.kind
-                    && arg.is_literal_expr()
+                    && written_literal(arg)
                 {
                     literals.insert(slot, arg.clone());
                 }

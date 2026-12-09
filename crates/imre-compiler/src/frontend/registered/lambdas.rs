@@ -240,7 +240,7 @@ async def factory(seed, rows, mark):
         let text = "async def factory(rows):\n    return lambda n=consume(await one(), [x for x in rows]): n\n";
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, &graph.session);
         let factory = module.parsed.syntax().body[0]
             .as_function_def_stmt()
             .unwrap();
@@ -296,7 +296,7 @@ async def factory(seed, rows, mark):
         let text = "lambda: ((yield [(last := value) for _, value in row]) or last)";
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, &graph.session);
         let source = literals.context(&module.source);
         let expr = &module.parsed.syntax().body[0].as_expr_stmt().unwrap().value;
         let lambda = expr.as_lambda_expr().unwrap();

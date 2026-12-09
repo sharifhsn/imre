@@ -28,7 +28,7 @@ use ty_python_semantic::{
 /// selected(value)
 /// ```
 pub(super) fn explains(db: &dyn Db, file: File, diagnostic: &Diagnostic) -> bool {
-    if !diagnostic.id().is_lint_named("invalid-argument-type") {
+    if !crate::analysis::is_legacy_rule(diagnostic.id().as_str(), "invalid-argument-type") {
         return false;
     }
     let Some(range) = primary_range(diagnostic, file) else {

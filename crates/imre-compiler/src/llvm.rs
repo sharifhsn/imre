@@ -4319,6 +4319,7 @@ impl Emitter<'_, '_> {
             source: &pattern.source,
             supplied_flags: flags,
             verbose: pattern.verbose,
+            backtracking: pattern.backtracking,
         }
         .encode();
         self.pooled_literal(&payload, ty)

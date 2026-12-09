@@ -2541,7 +2541,7 @@ print(is_number(3))
 
         std::fs::write(&path, source.replace("return 3", "return 'bad'")).unwrap();
         let error = compiler.check_file(&path, None).unwrap_err();
-        assert!(error.contains("invalid-return-type"), "{error}");
+        assert!(error.contains("invalid-explicit-return"), "{error}");
     }
 
     #[test]

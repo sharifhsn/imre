@@ -8,6 +8,7 @@
 
 use crate::StrOwner;
 mod annotations;
+mod array;
 mod argparse;
 mod args;
 mod source_calls;
@@ -253,6 +254,7 @@ enum Storage {
     MatchingFields(matching_fields::MatchingFields),
     BytesIterator(bytes::BytesIterator),
     ByteArray(Vec<u8>),
+    Array(Box<array::Array>),
     ByteOutput(bytes::ByteOutput),
     TupleBuffer(Vec<OwnedWord>),
     SimpleNamespace(crate::ObjectOwner),

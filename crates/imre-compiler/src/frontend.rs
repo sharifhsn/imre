@@ -4197,6 +4197,18 @@ fn annotation_with_aliases(
                 Ok(types.deque(nested(&value.slice)?))
             }
             item if graph.resolve_type(module, item)
+                == Some(Binding::Intrinsic(Intrinsic::NominalClass("array.array"))) =>
+            {
+                match nested(&value.slice)? {
+                    Type::Int => Ok(Type::Native(crate::netstd::NativeClass::IntArray)),
+                    Type::Float => Ok(Type::Native(crate::netstd::NativeClass::FloatArray)),
+                    _ => Err(invalid_at(
+                        &value.slice,
+                        "array requires an int or float element type",
+                    )),
+                }
+            }
+            item if graph.resolve_type(module, item)
                 == Some(Binding::Intrinsic(Intrinsic::Counter)) =>
             {
                 let key = nested(&value.slice)?;
@@ -12860,6 +12872,15 @@ impl<'a> Checker<'a> {
                         ),
                     });
                 }
+                if let Type::Native(class) = list.ty
+                    && matches!(
+                        class,
+                        crate::netstd::NativeClass::IntArray
+                            | crate::netstd::NativeClass::FloatArray
+                    )
+                {
+                    return self.array_item(class, list, &subscript.slice);
+                }
                 if list.ty == Type::BuiltinClass {
                     // The registered initializer evaluates this subscription and
                     // can raise NameError after earlier import effects have run.
@@ -14956,6 +14977,9 @@ impl<'a> Checker<'a> {
                 return Ok(self.ordered_builtin(Builtin::ZipImportIndex, Type::ZipFile, args));
             }
             Some(Binding::Intrinsic(Intrinsic::Deque)) => return self.deque_new(call, None),
+            Some(Binding::Intrinsic(Intrinsic::NominalClass("array.array"))) => {
+                return self.array_new(call);
+            }
             Some(Binding::Intrinsic(Intrinsic::Counter)) => return self.counter(call, None, None),
             Some(Binding::Intrinsic(Intrinsic::ChainMap)) => return self.chainmap(call, None),
             Some(Binding::Intrinsic(Intrinsic::CountElements)) => return self.count_elements(call),
@@ -15033,6 +15057,9 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport(
                 name @ ("bisect.bisect_left" | "bisect.bisect_right"),
             ))) => {
+                if let Some(searched) = self.array_bisect(name, call)? {
+                    return Ok(searched);
+                }
                 let bounded = call.arguments.args.len() > 2
                     || call.arguments.keywords.iter().any(|keyword| {
                         keyword
@@ -18073,6 +18100,18 @@ impl<'a> Checker<'a> {
             }
             "len" if args.len() == 1 && self.types.is_text_bytes_union(args[0].ty) => {
                 (Builtin::Len, Type::Int)
+            }
+            "len"
+                if args.len() == 1
+                    && matches!(
+                        args[0].ty,
+                        Type::Native(
+                            crate::netstd::NativeClass::IntArray
+                                | crate::netstd::NativeClass::FloatArray
+                        )
+                    ) =>
+            {
+                (Builtin::Native("imre_net_array_len"), Type::Int)
             }
             "len" if args.len() == 1 && args[0].ty == Type::Context => {
                 (Builtin::ContextVar(ir::ContextOperation::Len), Type::Int)

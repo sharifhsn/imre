@@ -893,3 +893,183 @@ pub(super) fn run_exit_callbacks(entry: &mut ir::Function, callbacks: &[(usize, 
         finalbody: vec![drain],
     }];
 }
+
+/// The typecodes a native array stores: every integer and floating-point code.
+fn array_class(code: char) -> Option<NativeClass> {
+    match code {
+        'b' | 'B' | 'h' | 'H' | 'i' | 'I' | 'l' | 'L' | 'q' | 'Q' => Some(NativeClass::IntArray),
+        'f' | 'd' => Some(NativeClass::FloatArray),
+        _ => None,
+    }
+}
+
+/// An integer or float literal, possibly negated.
+fn numeric_literal(node: &ast::Expr) -> Option<NumericConstant> {
+    match node {
+        ast::Expr::NumberLiteral(number) => match &number.value {
+            ast::Number::Int(value) => value
+                .as_u64()
+                .map(|n| NumericConstant::Int(i128::from(n)))
+                .or_else(|| {
+                    value
+                        .to_string()
+                        .parse::<i128>()
+                        .ok()
+                        .map(NumericConstant::Int)
+                }),
+            ast::Number::Float(value) => Some(NumericConstant::Float(*value)),
+            ast::Number::Complex { .. } => None,
+        },
+        ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::USub => {
+            match numeric_literal(&op.operand)? {
+                NumericConstant::Int(value) => Some(NumericConstant::Int(-value)),
+                NumericConstant::Float(value) => Some(NumericConstant::Float(-value)),
+            }
+        }
+        _ => None,
+    }
+}
+
+enum NumericConstant {
+    Int(i128),
+    Float(f64),
+}
+
+impl Checker<'_> {
+    /// array(typecode, literal sequence): the elements are laid out as one constant.
+    pub(super) fn array_new(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        self.reject_builtin_keywords(call)?;
+        let unsupported = |checker: &Self, message: &str| error(checker.source, call, message);
+        let (code, initial) = match call.arguments.args.as_ref() {
+            [code] => (code, None),
+            [code, initial] => (code, Some(initial)),
+            _ => return Err(unsupported(self, "array takes a typecode and an optional initializer")),
+        };
+        let ast::Expr::StringLiteral(code) = code else {
+            return Err(unsupported(self, "array requires a literal typecode"));
+        };
+        let spelling = code.value.to_str();
+        let mut letters = spelling.chars();
+        let (Some(letter), None) = (letters.next(), letters.next()) else {
+            return Err(unsupported(self, "array typecode must be a single character"));
+        };
+        let Some(class) = array_class(letter) else {
+            return Err(unsupported(self, "this array typecode is not supported natively"));
+        };
+        let mut blob = Vec::new();
+        if let Some(initial) = initial {
+            let elements = match initial {
+                ast::Expr::Tuple(tuple) => &tuple.elts,
+                ast::Expr::List(list) => &list.elts,
+                _ => {
+                    return Err(unsupported(self, "array requires a literal sequence initializer"));
+                }
+            };
+            for element in elements {
+                match (class, numeric_literal(element)) {
+                    (NativeClass::IntArray, Some(NumericConstant::Int(value))) => {
+                        blob.extend_from_slice(&value.to_le_bytes());
+                    }
+                    (NativeClass::FloatArray, Some(NumericConstant::Float(value))) => {
+                        blob.extend_from_slice(&value.to_le_bytes());
+                    }
+                    (NativeClass::FloatArray, Some(NumericConstant::Int(value))) => {
+                        blob.extend_from_slice(&(value as f64).to_le_bytes());
+                    }
+                    _ => {
+                        return Err(error(
+                            self.source,
+                            element,
+                            "array elements must be numeric literals of the typecode's kind",
+                        ));
+                    }
+                }
+            }
+        }
+        let output = self.hidden(Type::Native(class));
+        let created = Expr {
+            ty: Type::Native(class),
+            kind: ExprKind::Builtin(
+                Builtin::Native("imre_net_array_new"),
+                vec![Expr::integer(i64::from(u32::from(letter)))],
+            ),
+        };
+        let mut body = vec![Statement::Assign(output, created)];
+        if !blob.is_empty() {
+            body.push(Statement::Expr(Expr {
+                ty: Type::None,
+                kind: ExprKind::Builtin(
+                    Builtin::Native("imre_net_array_extend_constants"),
+                    vec![
+                        self.local(output),
+                        Expr {
+                            ty: Type::Bytes,
+                            kind: ExprKind::Bytes(blob),
+                        },
+                    ],
+                ),
+            }));
+        }
+        Ok(Expr {
+            ty: Type::Native(class),
+            kind: ExprKind::Scope {
+                body,
+                value: Box::new(self.local(output)),
+                clear: Vec::new(),
+            },
+        })
+    }
+
+    /// array[index] with CPython's negative indices and IndexError.
+    pub(super) fn array_item(
+        &mut self,
+        class: NativeClass,
+        array: Expr,
+        slice: &ast::Expr,
+    ) -> Result<Expr, String> {
+        let index = self.integer_index(slice)?;
+        let (symbol, ty) = if class == NativeClass::IntArray {
+            ("imre_net_array_getitem", Type::Int)
+        } else {
+            ("imre_net_array_getitem_float", Type::Float)
+        };
+        Ok(Expr {
+            ty,
+            kind: ExprKind::Builtin(Builtin::Native(symbol), vec![array, index]),
+        })
+    }
+
+    /// bisect.bisect_left/right(array, x) when the first argument is a named native array.
+    pub(super) fn array_bisect(
+        &mut self,
+        name: &str,
+        call: &ast::ExprCall,
+    ) -> Result<Option<Expr>, String> {
+        let [first @ ast::Expr::Name(_), value] = call.arguments.args.as_ref() else {
+            return Ok(None);
+        };
+        if !call.arguments.keywords.is_empty() {
+            return Ok(None);
+        }
+        let array = self.expr(first)?;
+        let Type::Native(class @ (NativeClass::IntArray | NativeClass::FloatArray)) = array.ty
+        else {
+            return Ok(None);
+        };
+        let (symbol, element) = if class == NativeClass::IntArray {
+            ("imre_net_array_bisect", Type::Int)
+        } else {
+            ("imre_net_array_bisect_float", Type::Float)
+        };
+        let value = self.expr_expected(value, element)?;
+        let right = i64::from(name == "bisect.bisect_right");
+        Ok(Some(Expr {
+            ty: Type::Int,
+            kind: ExprKind::Builtin(
+                Builtin::Native(symbol),
+                vec![array, value, Expr::integer(right)],
+            ),
+        }))
+    }
+}

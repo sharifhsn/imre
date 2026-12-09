@@ -1583,6 +1583,43 @@ impl Checker<'_> {
             let child = self.mock_child(class, object.clone(), attribute)?;
             return self.record_mock_call(call, class, child);
         }
+        // A callable stored in a field is read and called as a value; only functions
+        // found on the class are bound to the instance.
+        if receiver.is_some()
+            && !self.classes.methods[class].contains_key(attribute.attr.as_str())
+            && let Ok(stored) = self.expr(&call.func)
+        {
+            if matches!(stored.ty, Type::Callable(_)) {
+                return self.invoke(call, stored);
+            }
+            // An optional field is tested where it is called. Python evaluates the
+            // arguments before it finds that None is not callable, so an absent
+            // value selects a callable of the same signature that raises.
+            if let Some(payload) = self.types.payload(stored.ty)
+                && matches!(payload, Type::Callable(_))
+                && let Some(raising) = self.absent_callable(payload)
+            {
+                let mut scope = calls::ArgumentScope::default();
+                let held = scope.hold(self, stored);
+                let absent = Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Builtin(Builtin::IsNone, vec![held.clone()]),
+                };
+                let callable = Expr {
+                    ty: payload,
+                    kind: ExprKind::Conditional(
+                        Box::new(absent),
+                        Box::new(raising),
+                        Box::new(Expr {
+                            ty: payload,
+                            kind: ExprKind::Unwrap(Box::new(held)),
+                        }),
+                    ),
+                };
+                let result = self.invoke(call, callable)?;
+                return Ok(scope.finish(result));
+            }
+        }
         let signature = self.classes.methods[class]
             .get(attribute.attr.as_str())
             .ok_or_else(|| {

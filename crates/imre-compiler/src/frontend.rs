@@ -470,9 +470,7 @@ impl<'a> ClassInfo<'a> {
                                     .or_default()
                                     .push((field_index, default));
                             }
-                            if callables::contains_callable(ty, types) {
-                                Err(invalid("class fields cannot contain callable values"))
-                            } else if class.toml_hash && ty == Type::JsonObject {
+                            if class.toml_hash && ty == Type::JsonObject {
                                 // The constructor accepts its declared default. The hash reads
                                 // these fields together using the stored TOML representation.
                                 Ok(documents::MAP)
@@ -2297,35 +2295,15 @@ fn lower_graph(
     let mut validate_calls = |functions: &[ir::Function]| -> StdResult<(), Diagnostic> {
         typing::validate_functions(functions, &entry, &types, graph, &callable_definitions)?;
         let mut indirect = Vec::new();
-        let mut storage = Ok(());
-        let mut dictionaries = HashMap::new();
-        // A checked direct call supplies every formal. An uncalled declaration
-        // cannot establish an ABI for its dictionary merely by naming the type.
-        let mut uncalled = functions
-            .iter()
-            .enumerate()
-            .filter_map(|(id, function)| {
-                function
-                    .params
-                    .iter()
-                    .any(|&slot| {
-                        callables::handler_signature(function.locals[slot], &types)
-                            .is_some_and(|item| !types.is_plain_callback(item))
-                    })
-                    .then_some(id)
-            })
-            .collect::<HashSet<_>>();
+        let mut dictionaries = callables::StoredHandlers::new();
         let mut keyword_handler = false;
         for (slot, function) in functions.iter().chain([&entry]).enumerate() {
-            let checked = callables::validate_storage(
+            callables::validate_storage(
                 function,
                 &types,
                 &mut dictionaries,
                 |value| {
                     match &value.kind {
-                        ExprKind::Call(id, _) if !uncalled.is_empty() => {
-                            uncalled.remove(id);
-                        }
                         ExprKind::Invoke { callable, args }
                             if args.site.python().is_some()
                                 && matches!(&callable.kind, ExprKind::Builtin(Builtin::DictGet, values)
@@ -2347,28 +2325,26 @@ fn lower_graph(
                     }
                 },
             );
-            storage = storage.and(checked);
         }
         // An invalid coroutine adapter precedes a storage error anywhere in the program.
         callable_targets.deduplicate();
         callables::validate_targets(functions, &types, &callable_targets.constructed)?;
-        storage?;
-        if !uncalled.is_empty()
-            || dictionaries.into_iter().any(|(ty, writes)| {
-                if !writes.needs_targets {
-                    return false;
-                }
-                !writes.display
-                    || !callable_targets.plain_sources(ty, |id| {
-                        callable_definitions
-                            .get(id)
-                            .and_then(|definition| signatures.get(definition))
-                            .is_some_and(|signature| signature.id == id && !signature.asynchronous)
-                            && types.cache_adapter(id).is_none()
-                    })
+        // A handler dictionary holds callable records of one positional signature:
+        // functions, bound methods and closures. A cached adapter, a wrapper link or
+        // a builtin entry point of that signature does not use the record's ABI.
+        if dictionaries.into_iter().any(|ty| {
+            !callable_targets.closed_sources(ty, |id| {
+                types.cache_adapter(id).is_none()
+                    && callable_definitions
+                        .get(id)
+                        .and_then(|definition| signatures.get(definition))
+                        .is_none_or(|signature| !signature.asynchronous)
             })
-        {
-            return Err("callable values cannot be stored in containers or tuples".into());
+        }) {
+            return Err(
+                "a handler dictionary cannot store a cached, wrapped, builtin or asynchronous callable"
+                    .into(),
+            );
         }
         for (slot, signature) in indirect {
             if let Some(targets) = callable_targets.constructed.get(&signature) {
@@ -6112,20 +6088,30 @@ impl<'a> Checker<'a> {
                 if let Some(field) = self.partial_attribute(&receiver, attribute.attr.as_str()) {
                     return self.coerce(field, expected, expression);
                 }
-                if let Type::Class(class)
-                | Type::IntEnum(class)
-                | Type::StrEnum(class)
-                | Type::Enum(class) = receiver.ty
-                {
-                    let value =
-                        self.class_attribute(attribute, class, Some(receiver), Some(concrete))?;
-                    return coerce(self, value, expected, expression);
+                // A callable stored in a field is an ordinary value read below.
+                let stored = matches!(receiver.ty, Type::Class(class)
+                    if self.declared_field(class, attribute.attr.as_str()).is_some()
+                        && !self.classes.methods[class].contains_key(attribute.attr.as_str()));
+                if !stored {
+                    if let Type::Class(class)
+                    | Type::IntEnum(class)
+                    | Type::StrEnum(class)
+                    | Type::Enum(class) = receiver.ty
+                    {
+                        let value = self.class_attribute(
+                            attribute,
+                            class,
+                            Some(receiver),
+                            Some(concrete),
+                        )?;
+                        return coerce(self, value, expected, expression);
+                    }
+                    return Err(error(
+                        self.source,
+                        expression,
+                        "expected a fixed bound method",
+                    ));
                 }
-                return Err(error(
-                    self.source,
-                    expression,
-                    "expected a fixed bound method",
-                ));
             }
         }
         let value = match expression {
@@ -6292,11 +6278,6 @@ impl<'a> Checker<'a> {
                     declaration,
                     ExprKind::Tuple,
                 )?;
-                if self.registered_local_start.is_none()
-                    && callables::invalid_aggregate(value.ty, self.types)
-                {
-                    self.require_registered_operation(tuple)?;
-                }
                 value
             }
             ast::Expr::BinOp(binary)
@@ -11844,11 +11825,6 @@ impl<'a> Checker<'a> {
                 let ty = self
                     .types
                     .tuple(values.iter().map(|value| value.ty).collect());
-                if self.registered_local_start.is_none()
-                    && callables::invalid_aggregate(ty, self.types)
-                {
-                    self.require_registered_operation(tuple)?;
-                }
                 (ty, ExprKind::Tuple(values))
             }
             ast::Expr::UnaryOp(unary) => {

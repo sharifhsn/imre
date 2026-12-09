@@ -55,16 +55,12 @@ REJECTED = {
     "capturing_map": "def run(offset: int) -> int:\n    return sum(map(lambda value: value + offset, [1]))\nprint(run(2))\n",
     "lambda_arity": IMPORT + "def run() -> None:\n    fn: Callable[[int], int] = lambda left, right: left + right\nrun()\n",
     "lambda_result": IMPORT + 'def run() -> None:\n    fn: Callable[[int], int] = lambda value: "wrong"\nrun()\n',
-    "callable_field": IMPORT + FUNCTION + "class Holder:\n    fn: Callable[[int], int]\n    def __init__(self) -> None:\n        self.fn = identity\n",
     "incomplete_bound_receiver": IMPORT + "def apply(fn: Callable[[int], int], value: int) -> int:\n    return fn(value)\nclass Item:\n    value: int\n    def __init__(self) -> None:\n        self.value = apply(self.read, 1)\n    def read(self, value: int) -> int:\n        return value\n",
-    "callable_list": IMPORT + "def use(values: list[Callable[[int], int]]) -> None:\n    pass\n",
-    "callable_tuple": IMPORT + "def use(values: tuple[Callable[[int], int], int]) -> None:\n    pass\n",
     "unselected_callable_storage": (
         IMPORT + FUNCTION
         + "def cold(values: dict[str, Callable[[int], int]]) -> None: pass\n"
         + "handlers = {'id': identity}\nprint(handlers['id'](value=21))\n"
     ),
-    "callable_dictionary": IMPORT + "def use(values: dict[str, Callable[[int], int]]) -> None:\n    pass\n",
     "optional_without_guard": IMPORT + "def use(fn: Callable[[int], int] | None) -> int:\n    return fn(1)\n",
     "lambda_default": IMPORT + "def run() -> None:\n    fn: Callable[[int], int] = lambda value=1: value\nrun()\n",
     "map_wrong_input": FUNCTION + 'print(sum(map(identity, ["1"])))\n',
@@ -75,6 +71,13 @@ REJECTED = {
     "filter_extra_source": FUNCTION + "print(len(list(filter(identity, [1], [2]))))\n",
     "filter_keyword": FUNCTION + "print(len(list(filter(identity, iterable=[1]))))\n",
     "filter_escaping": "def run() -> None:\n    values = filter(None, [1])\nrun()\n",
+    # A handler dictionary holds plain callable records; a cache adapter is not one.
+    "cached_handler_storage": (
+        "from functools import cache\n" + IMPORT
+        + "@cache\ndef slow(value: int) -> int:\n    return value\n"
+        + "def run() -> None:\n    handlers: dict[str, Callable[[int], int]] = {}\n"
+        + '    handlers["slow"] = slow\n    print(handlers["slow"](1))\nrun()\n'
+    ),
 }
 
 IMPORTED_REJECTIONS = {
@@ -108,6 +111,19 @@ ERRORS = {
         "def convert(value: str) -> int:\n    print(value)\n    return int(value)\n"
         + 'print(sum(map(convert, ["1", "bad", "must not run"])))\n',
         "ValueError",
+    ),
+    # Python evaluates the arguments before it finds that None is not callable.
+    "absent_callable_field": (
+        IMPORT
+        + FUNCTION
+        + "class Holder:\n    def __init__(self) -> None:\n"
+        + "        self.on_error: Callable[[int], int] | None = identity\n"
+        + "    def clear(self) -> None:\n        self.on_error = None\n"
+        + 'def argument() -> int:\n    print("argument")\n    return 1\n'
+        + "def run(holder: Holder) -> None:\n    if holder.on_error is not None:\n"
+        + '        holder.clear()\n        print("call")\n        print(holder.on_error(argument()))\n'
+        + "run(Holder())\n",
+        "TypeError",
     ),
 }
 

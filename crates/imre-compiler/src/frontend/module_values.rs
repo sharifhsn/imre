@@ -679,7 +679,6 @@ impl Checker<'_> {
         } else {
             self.saved_datetime_parser(statement, calendar::ParserBinding::Global(definition))
         };
-        let exact_parser = parser.is_some();
         let value = if let Some((_, value)) = parser {
             value
         } else if let Some(ImportSnapshot::Intrinsic(symbol)) = snapshot {
@@ -691,44 +690,17 @@ impl Checker<'_> {
         } else {
             self.module_assignment(statement)?
         };
-        // A native frozenset predicate captures only its already-initialized immutable set.
-        let frozen_predicate = matches!(&value.kind, ExprKind::Callable { receiver: Some(set), .. }
-            if set.ty == Type::FrozenStrings);
+        // A module value owns a callable record like any other counted value.
         let saved = self
             .globals
             .saved_function(&value)
             .filter(|_| rebound.is_none());
-        if !exact_parser
-            && !frozen_predicate
-            && saved.is_none()
-            && callables::contains_callable(value.ty, self.types)
-            && callables::handler_signature(value.ty, self.types).is_none()
-        {
-            if matches!(value.ty, Type::Callable(_))
-                && let ast::Stmt::Assign(assign) = statement
-                && let [target] = assign.targets.as_slice()
-                && target.is_name_expr()
-                && self.graph.modules[self.module].is_program_source()
-                && self
-                    .graph
-                    .session
-                    .unannotated_module_store(self.module, target)
-            {
-                return Err(self.scoped_builtin_error("module callable storage", statement));
-            }
-            return Err(error(
-                self.source,
-                statement,
-                "imported module values cannot contain callable values",
-            )
-            .classify(Kind::UnsupportedRepresentation));
-        }
         let value = if rebound.is_some() {
             if !statement.is_expr_stmt()
                 && !class_data_type(value.ty, self.types)
                 && !matches!(
                     self.types.payload(value.ty).unwrap_or(value.ty),
-                    Type::Class(_) | Type::SourceModule
+                    Type::Class(_) | Type::SourceModule | Type::Callable(_)
                 )
             {
                 return Err(error(
@@ -1293,6 +1265,14 @@ impl ModuleValues {
                         .copied()
                         .find(|&id| checkpoint.definitions.contains(&callables[id]))
                 };
+                // A callable value exists only once its definition has run. Any earlier
+                // construction is itself rejected below, so an indirect call cannot
+                // reach a definition that is not yet available.
+                let available = |id: usize| {
+                    callables
+                        .get(id)
+                        .is_none_or(|definition| checkpoint.definitions.contains(definition))
+                };
                 collect(
                     &functions[initializer].body[checkpoint.body.clone()],
                     &mut reads,
@@ -1300,6 +1280,7 @@ impl ModuleValues {
                     &mut references,
                     targets,
                     &current,
+                    &available,
                 );
                 while let Some(id) = calls.pop() {
                     if !visited.insert(id) {
@@ -1321,6 +1302,7 @@ impl ModuleValues {
                         &mut references,
                         targets,
                         &current,
+                        &available,
                     );
                 }
                 if let Some(read) = required_bindings
@@ -1390,6 +1372,7 @@ fn collect(
     references: &mut Vec<usize>,
     targets: &crate::callables::SourceTargets,
     current: &impl Fn(&Expr) -> Option<usize>,
+    available: &impl Fn(usize) -> bool,
 ) {
     ir::walk_expressions(body, &mut |value| match &value.kind {
         ExprKind::Builtin(Builtin::GlobalGet(slot), _) => {
@@ -1420,7 +1403,12 @@ fn collect(
             } else if let Some(targets) =
                 callables::invoked_signature(value).and_then(|ty| targets.get(&ty))
             {
-                calls.extend(targets.iter().map(|target| target.function));
+                calls.extend(
+                    targets
+                        .iter()
+                        .map(|target| target.function)
+                        .filter(|&id| available(id)),
+                );
             }
         }
         _ => {}

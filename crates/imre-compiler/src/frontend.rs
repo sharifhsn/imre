@@ -26,7 +26,9 @@ use phase::{Diagnostic, Failure, Kind, Result, TypeDeclaration};
 mod annotation_operands;
 mod annotations;
 pub(crate) use annotation_operands::AnnotationBody;
-pub(crate) use annotations::{parameter_annotations, spelling as annotation_spelling};
+pub(crate) use annotations::{
+    parameter_annotations, spelling as annotation_spelling, typing_generic,
+};
 pub(crate) use function_scope::ClassAnnotations;
 mod argparse;
 mod ascii;
@@ -4306,6 +4308,29 @@ fn annotation_with_aliases(
                     vec![nested(&value.slice)?]
                 };
                 Ok(types.tuple(fields))
+            }
+            receiver
+                if annotations::typing_generic(graph.resolve_type(module, receiver)).is_some() =>
+            {
+                // `typing.List[T]` is the annotation `list[T]`, and so on for each alias.
+                let builtin = annotations::typing_generic(graph.resolve_type(module, receiver))
+                    .expect("guarded");
+                let mut spelled = value.clone();
+                spelled.value = Box::new(ast::Expr::Name(ast::ExprName {
+                    node_index: ast::AtomicNodeIndex::NONE,
+                    range: receiver.range(),
+                    id: builtin.into(),
+                    ctx: ast::ExprContext::Load,
+                }));
+                annotation_with_aliases(
+                    &ast::Expr::Subscript(spelled),
+                    graph,
+                    (module, source),
+                    classes,
+                    types,
+                    owner,
+                    alias_depth + 1,
+                )
             }
             _ => Err(invalid(
                 "only list[T], dict[K, V], set[T], and fixed tuple[T, ...] are supported",

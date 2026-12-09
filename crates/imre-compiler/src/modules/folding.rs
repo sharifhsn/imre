@@ -897,35 +897,75 @@ impl Constant {
     }
 }
 
-/// A handler that catches exactly the import failure of a protected suite, and
-/// whether it also catches `AttributeError`. The module must not rebind the names.
-fn import_handler<'a>(
-    guard: &'a ast::StmtTry,
-    names: &StaticNames,
-) -> Option<(&'a ast::ExceptHandlerExceptHandler, bool)> {
+/// What the one handler of a protected import suite catches.
+struct ImportHandler<'a> {
+    handler: &'a ast::ExceptHandlerExceptHandler,
+    /// `ModuleNotFoundError`: no module of that name exists.
+    missing: bool,
+    /// Any other `ImportError`: the module exists and lacks the name.
+    import: bool,
+    attribute: bool,
+    /// The handler reads the exception it binds with `as`.
+    reads_exception: bool,
+}
+
+/// The handler of a protected import suite. The module must not rebind the exception
+/// names it lists.
+fn import_handler<'a>(guard: &'a ast::StmtTry, names: &StaticNames) -> Option<ImportHandler<'a>> {
     let [ast::ExceptHandler::ExceptHandler(handler)] = guard.handlers.as_slice() else {
         return None;
     };
-    let caught = |expression: &ast::Expr| match expression {
-        ast::Expr::Name(name)
-            if matches!(
-                name.id.as_str(),
-                "ImportError" | "ModuleNotFoundError" | "AttributeError"
-            ) && !names.bound.contains(name.id.as_str()) =>
-        {
-            Some(name.id.to_string())
+    if guard.is_star || !guard.finalbody.is_empty() {
+        return None;
+    }
+    fn caught<'e>(expression: &'e ast::Expr, names: &StaticNames) -> Option<&'e str> {
+        match expression {
+            ast::Expr::Name(name)
+                if !names.bound.contains(name.id.as_str())
+                && ruff_python_stdlib::builtins::is_python_builtin(
+                    name.id.as_str(),
+                    crate::version::LANGUAGE.minor,
+                    false,
+                ) =>
+            {
+                Some(name.id.as_str())
+            }
+            _ => None,
         }
-        _ => None,
+    }
+    let caught = match handler.type_.as_deref() {
+        None => vec!["BaseException"],
+        Some(ast::Expr::Tuple(tuple)) => tuple
+            .elts
+            .iter()
+            .map(|element| caught(element, names))
+            .collect::<Option<Vec<_>>>()?,
+        Some(single) => vec![caught(single, names)?],
     };
-    let caught = match handler.type_.as_deref()? {
-        ast::Expr::Tuple(tuple) => tuple.elts.iter().map(caught).collect::<Option<Vec<_>>>()?,
-        single => vec![caught(single)?],
-    };
-    (!guard.is_star
-        && guard.finalbody.is_empty()
-        && handler.name.is_none()
-        && caught.iter().any(|name| name == "ImportError"))
-    .then_some((handler, caught.iter().any(|name| name == "AttributeError")))
+    let any = |classes: &[&str]| caught.iter().any(|name| classes.contains(name));
+    let missing = any(&["ModuleNotFoundError", "ImportError", "Exception", "BaseException"]);
+    let reads_exception = handler.name.as_ref().is_some_and(|bound| {
+        use ast::visitor::{Visitor, walk_expr};
+        struct Reads<'n>(&'n str, bool);
+        impl<'a> Visitor<'a> for Reads<'_> {
+            fn visit_expr(&mut self, expr: &'a ast::Expr) {
+                if let ast::Expr::Name(name) = expr {
+                    self.1 |= name.id.as_str() == self.0;
+                }
+                walk_expr(self, expr);
+            }
+        }
+        let mut reads = Reads(bound.as_str(), false);
+        reads.visit_body(&handler.body);
+        reads.1
+    });
+    missing.then_some(ImportHandler {
+        handler,
+        missing,
+        import: any(&["ImportError", "Exception", "BaseException"]),
+        attribute: any(&["AttributeError", "Exception", "BaseException"]),
+        reads_exception,
+    })
 }
 
 /// A module-level `raise` that raises `ImportError` when it runs: `Some(true)` for an
@@ -1028,6 +1068,8 @@ pub(crate) struct ModuleFacts {
     open: bool,
     /// A standard-library module whose names are its typeshed declarations.
     stdlib: bool,
+    /// Importing it raises `ModuleNotFoundError`: it, or a module it needs, does not exist.
+    missing: bool,
 }
 
 /// Where the loader finds a module, by the same search an unguarded import makes.
@@ -1339,7 +1381,13 @@ impl Loader<'_> {
         bound: &mut HashSet<String>,
         constants: &HashMap<String, bool>,
     ) -> Option<Decisions> {
-        let (handler, catches_attribute) = import_handler(guard, names)?;
+        let ImportHandler {
+            handler,
+            missing: catches_missing,
+            import: catches_import,
+            attribute: catches_attribute,
+            reads_exception,
+        } = import_handler(guard, names)?;
         let mut decided = decisions.clone();
         let mut inner = bound.clone();
         self.decide_suite(importer, names, &guard.body, &mut decided, &mut inner);
@@ -1365,7 +1413,7 @@ impl Loader<'_> {
                     if out.iter().any(|name| local.contains(*name)) {
                         return None;
                     }
-                    match self.statement_failure(importer, statement, 0)? {
+                    match self.import_failure(importer, statement, 0)? {
                         None => {
                             for name in &out {
                                 imported.remove(*name);
@@ -1384,7 +1432,12 @@ impl Loader<'_> {
                             }
                             local.extend(out.into_iter().map(str::to_owned));
                         }
-                        Some(count) => {
+                        Some((count, missing)) => {
+                            // An error the handler does not catch leaves the module.
+                            let caught = if missing { catches_missing } else { catches_import };
+                            if !caught {
+                                return None;
+                            }
                             failure = Some(Some((index, count)));
                             break;
                         }
@@ -1412,6 +1465,10 @@ impl Loader<'_> {
             }
         }
         let failure = failure.filter(|_| imports)?;
+        // The handler body would read an exception that the fold does not create.
+        if failure.is_some() && reads_exception {
+            return None;
+        }
         // The statements before the failing one run, and the failing import binds
         // some of its names.
         let ran = failure.map_or(protected.len(), |(index, _)| index + 1);
@@ -1494,11 +1551,25 @@ impl Loader<'_> {
         statement: &ast::Stmt,
         depth: usize,
     ) -> Option<Option<usize>> {
+        Some(
+            self.import_failure(importer, statement, depth)?
+                .map(|(count, _)| count),
+        )
+    }
+
+    /// As `statement_failure`, and whether the error is a `ModuleNotFoundError`.
+    fn import_failure(
+        &mut self,
+        importer: &Importer,
+        statement: &ast::Stmt,
+        depth: usize,
+    ) -> Option<Option<(usize, bool)>> {
         match statement {
             ast::Stmt::Import(import) => {
                 for (index, alias) in import.names.iter().enumerate() {
-                    if !self.module_imports(importer, alias.name.as_str(), depth)? {
-                        return Some(Some(index));
+                    let facts = self.module_facts(importer, alias.name.as_str(), depth);
+                    if !facts.imports? {
+                        return Some(Some((index, facts.missing)));
                     }
                 }
                 Some(None)
@@ -1513,8 +1584,9 @@ impl Loader<'_> {
                 if base == "__future__" {
                     return Some(None);
                 }
-                if !self.module_imports(importer, &base, depth)? {
-                    return Some(Some(0));
+                let facts = self.module_facts(importer, &base, depth);
+                if !facts.imports? {
+                    return Some(Some((0, facts.missing)));
                 }
                 for (index, alias) in import.names.iter().enumerate() {
                     let name = alias.name.as_str();
@@ -1529,7 +1601,7 @@ impl Loader<'_> {
                     let child = format!("{base}.{name}");
                     match self.module_imports(importer, &child, depth) {
                         Some(true) => {}
-                        Some(false) if binds == Some(false) => return Some(Some(index)),
+                        Some(false) if binds == Some(false) => return Some(Some((index, false))),
                         _ => return None,
                     }
                 }
@@ -1586,11 +1658,13 @@ impl Loader<'_> {
             return unknown;
         }
         if let Some((parent, _)) = name.rsplit_once('.') {
-            match self.module_imports(importer, parent, depth + 1) {
+            let parent = self.module_facts(importer, parent, depth + 1);
+            match parent.imports {
                 Some(true) => {}
                 Some(false) => {
                     return ModuleFacts {
                         imports: Some(false),
+                        missing: parent.missing,
                         ..ModuleFacts::default()
                     };
                 }
@@ -1617,6 +1691,7 @@ impl Loader<'_> {
             Location::Missing => {
                 return ModuleFacts {
                     imports: Some(false),
+                    missing: true,
                     ..ModuleFacts::default()
                 };
             }
@@ -1673,10 +1748,11 @@ impl Loader<'_> {
                         facts.open = true;
                     }
                     if partial.is_none() {
-                        match self.statement_failure(&dependency, statement, depth + 1) {
+                        match self.import_failure(&dependency, statement, depth + 1) {
                             Some(None) => {}
-                            Some(Some(_)) => {
+                            Some(Some((_, missing))) => {
                                 facts.imports = Some(false);
+                                facts.missing = missing;
                                 break;
                             }
                             None => {

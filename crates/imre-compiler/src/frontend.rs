@@ -782,6 +782,43 @@ impl<'a> ast::visitor::Visitor<'a> for BindingSearch<'_> {
     }
 }
 
+/// The operand of `operand is None` (true) or `operand is not None` (false).
+fn none_test(test: &ast::Expr) -> Option<(&ast::Expr, bool)> {
+    let compare = test.as_compare_expr()?;
+    let ([left, right], [op]) = (compare.operands.as_ref(), compare.ops.as_ref()) else {
+        return None;
+    };
+    if !right.is_none_literal_expr() {
+        return None;
+    }
+    match op {
+        CmpOp::Is => Some((left, true)),
+        CmpOp::IsNot => Some((left, false)),
+        _ => None,
+    }
+}
+
+/// The value of a None identity test whose operand is a name of static type None.
+fn none_identity(test: &ast::Expr, condition: &Expr) -> Option<bool> {
+    let (operand, _) = none_test(test)?;
+    if !operand.is_name_expr() {
+        return None;
+    }
+    // `identity_is_none` lowers the test to `IsNone(operand)`, negated for `is not`.
+    fn settled(condition: &Expr) -> Option<bool> {
+        match &condition.without_location().kind {
+            ExprKind::Bool(truth) => Some(*truth),
+            ExprKind::Unary(UnaryOp::Not, operand) => settled(operand).map(|truth| !truth),
+            ExprKind::Builtin(Builtin::IsNone, values) => match values.as_slice() {
+                [value] if value.ty == Type::None => Some(true),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    settled(condition)
+}
+
 fn reserved(name: &str) -> bool {
     RESERVED.contains(&name) || exception_kind(name).is_some()
 }
@@ -10795,6 +10832,7 @@ impl<'a> Checker<'a> {
         let mut joined = None;
         let mut falls_at_cutoff = None;
         let mut exit_fixed = false;
+        let mut settled_exit = false;
         let mut last_test = branch.test.as_ref();
         for (index, (test, body)) in conditions.enumerate() {
             // A literal true takes the remaining suites' import paths.
@@ -10804,11 +10842,20 @@ impl<'a> Checker<'a> {
             };
             last_test = test;
             self.branch_layouts(body, &clauses[index..])?;
-            let condition = self.condition(test)?;
+            // A name that an import binds is a module, never None.
+            let module_test = self.module_none_test(test);
+            let condition = match module_test {
+                Some(truth) => Expr::boolean(truth),
+                None => self.condition(test)?,
+            };
             if let Some(sites) = &mut self.fixed_sites {
                 sites.wrapped_operand(test, test.range(), &condition);
             }
             let known = self.instance_condition(&condition);
+            // A test of a value that is always None, or never None, selects its suite
+            // for the whole program. The other suite never runs and is not compiled:
+            // it may use the value in ways only the other outcome allows.
+            let settled = module_test.or_else(|| none_identity(test, &condition));
             if self.graph.reachable_only()
                 && let Some(taken) = known
                 && let [other] = clauses.as_slice()
@@ -10868,9 +10915,10 @@ impl<'a> Checker<'a> {
                 arm = Some(no);
                 yes
             });
-            let yes = if self.graph.reachable_only()
-                && known == Some(false)
-                && body.iter().all(|stmt| matches!(stmt, ast::Stmt::Expr(s) if narrowing::expression_assignments(&s.value).is_empty()))
+            let yes = if settled == Some(false)
+                || self.graph.reachable_only()
+                    && known == Some(false)
+                    && body.iter().all(|stmt| matches!(stmt, ast::Stmt::Expr(s) if narrowing::expression_assignments(&s.value).is_empty()))
             {
                 Ok(false)
             } else {
@@ -10901,8 +10949,14 @@ impl<'a> Checker<'a> {
                 falls_at_cutoff.get_or_insert(joined.is_some());
                 exit_fixed = joined.is_some();
             }
+            if settled == Some(true) {
+                settled_exit = true;
+                break;
+            }
         }
-        let no_falls = if let Some(tail) = clauses.last().filter(|c| c.test.is_none()) {
+        let no_falls = if settled_exit {
+            false
+        } else if let Some(tail) = clauses.last().filter(|c| c.test.is_none()) {
             let guards = self.present_fields.len();
             self.enter_namespace_guards(last_test, false, &tail.body);
             self.guard_return_field(&tail.body, else_field);
@@ -10919,7 +10973,26 @@ impl<'a> Checker<'a> {
         if let Some(joined) = joined {
             self.restore_state(joined);
         }
+        if settled_exit && !falls {
+            // What follows in this block never runs either.
+            self.absent_import = true;
+        }
         Ok(falls)
+    }
+
+    /// The value of `name is None` or `name is not None` when a module-level import
+    /// binds `name` to a module and nothing local shadows it.
+    fn module_none_test(&self, test: &ast::Expr) -> Option<bool> {
+        let (operand, is_none) = none_test(test)?;
+        let name = operand.as_name_expr()?;
+        if self.names.contains_key(name.id.as_str()) {
+            return None;
+        }
+        matches!(
+            self.graph.resolve(self.module, operand)?,
+            Binding::Module(_) | Binding::IntrinsicModule(_)
+        )
+        .then_some(!is_none)
     }
 
     /// A call or expression can supply its own concrete collection layout.

@@ -130,3 +130,31 @@ fn a_module_can_hold_a_frozenset_of_string_literals() {
     ]);
     native_output(root.path(), "True True False\n");
 }
+
+#[test]
+fn an_imported_module_starts_a_late_import_where_it_runs() {
+    // tests/fixtures/imports/late: imports after a loop, in if/else, while and try.
+    let source: PathBuf = [env!("CARGO_MANIFEST_DIR"), "../../tests/fixtures/imports/late"]
+        .iter()
+        .collect();
+    let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    copy(&source, root.path());
+    native_output(
+        root.path(),
+        "body begins\ntotal 6\nfirst starts\nfirst value 41\nsecond_mod starts\nhello body\n\
+         second starts\nmode second\ncounted starts\nloop 1 5\nloop 2 5\nguarded starts 41\n\
+         guarded 2\nafter guarded\nbody done 6 6\n7 hello second\n",
+    );
+}
+
+#[test]
+fn the_entry_module_keeps_the_import_order_refusal() {
+    // The same statement order runs in an imported module (above). The entry module
+    // keeps trunk's rule; lifting it there is a separate decision.
+    let root = project(&[
+        ("main.py", "items = [1, 2]\nfor item in items:\n    print(item)\nimport helper\n"),
+        ("helper.py", "VALUE = 41\n"),
+    ]);
+    let error = refused(root.path());
+    assert!(error.contains("imports must precede executable module statements"), "{error}");
+}

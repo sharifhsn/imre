@@ -1,5 +1,5 @@
 use super::*;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 pub(crate) enum Phase {
     Prepared(PathBuf, bool),
@@ -30,33 +30,6 @@ pub(crate) fn record_llvm_start(path: Option<&Path>) {
             events.push(Phase::Llvm(path.map(Path::to_path_buf)));
         }
     });
-}
-
-fn assert_source_diagnostic(actual: &str, file: &Path, expected: &str) {
-    let path = actual
-        .strip_suffix(expected)
-        .unwrap_or_else(|| panic!("expected {}{expected}, got {actual}", file.display()));
-    assert_eq!(
-        Path::new(path).canonicalize().unwrap(),
-        file.canonicalize().unwrap()
-    );
-}
-
-fn assert_source_refusal(entry: &Path, file: &Path, expected: &str, builds: &[CompileOptions]) {
-    let (diagnostic, events) = observe_preparation(|| check_file(entry, None).unwrap_err());
-    assert_source_diagnostic(&diagnostic, file, expected);
-    assert!(!events.iter().any(|event| matches!(event, Phase::Llvm(_))));
-    for options in builds {
-        let (diagnostic, events) =
-            observe_preparation(|| compile_file(entry, None, options).err().unwrap());
-        assert_source_diagnostic(&diagnostic, file, expected);
-        let rejected = file.canonicalize().unwrap();
-        assert!(events.iter().all(|event| match event {
-            Phase::Llvm(Some(path)) => path.canonicalize().ok().as_ref() != Some(&rejected),
-            Phase::Llvm(None) => false,
-            Phase::Prepared(..) => true,
-        }));
-    }
 }
 
 #[test]
@@ -226,25 +199,6 @@ fn bound_wrapper_emits_once_with_its_fixed_callable_layout() {
         );
     }
 }
-
-const DORMANT_SOCKET_WORKER: &str = r#"import socket
-import threading
-
-import scores
-
-def receive(stream):
-    with stream as source:
-        print(source.recv(2))
-
-if False:
-    reader, writer = socket.socketpair()
-    writer.sendall(b"Rx")
-    task = threading.Thread(target=receive, args=(reader,))
-    task.start()
-    task.join()
-    writer.close()
-scores.measure()
-"#;
 
 #[test]
 fn pkgutil_resource_selects_a_placed_initializer_and_keeps_checked_functions() {

@@ -1484,34 +1484,6 @@ impl DiskSource {
 mod tests {
     use super::{CompileOptions, compile};
 
-    /// Find the single function containing the statement at this filename and source line.
-    pub(super) fn registered_body_at<'a>(ir: &'a str, filename: &str, line: u32) -> &'a str {
-        let suffix = format!(r#"{filename}\00""#);
-        let file = ir
-            .lines()
-            .find_map(|instruction| {
-                let (name, data) = instruction.split_once(" = private unnamed_addr constant ")?;
-                data.ends_with(&suffix).then_some(name)
-            })
-            .expect("source filename in LLVM");
-        let simple = format!("call void @imre_dyn_statement_at(ptr %ctx, ptr {file}, i32 {line})");
-        let with_roots = format!(", ptr {file}, i32 {line}, i64 ");
-        let mut bodies = ir
-            .split("\ndefine ")
-            .skip(1)
-            .filter_map(|definition| definition.split_once("\n}").map(|(body, _)| body))
-            .filter(|body| {
-                body.lines().any(|instruction| {
-                    instruction.contains(&simple)
-                        || (instruction.contains("call void @imre_dyn_statement_with_exception(")
-                            && instruction.contains(&with_roots))
-                })
-            });
-        let body = bodies.next().expect("statement in compiled function");
-        assert!(bodies.next().is_none(), "duplicate statement body");
-        body
-    }
-
     #[test]
     fn preparation_errors_precede_earlier_emission_errors() {
         let mut output = super::ProgramOutput::new(super::CodegenLayout::Split);

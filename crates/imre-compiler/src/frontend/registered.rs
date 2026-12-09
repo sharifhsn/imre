@@ -4365,7 +4365,6 @@ impl ir::SuspendValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::registered_body_at;
 
     fn prepared_sites<'a>(
         stmts: &'a [ast::Stmt],
@@ -7255,30 +7254,6 @@ print(choose({left}), choose({right}))
             }
         });
         assert_eq!(named, ["send"]);
-    }
-
-    fn checked_positive_with_invalid_siblings(positive: &str, invalid: &str) -> SourceGraph {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("callback.py");
-        let combined = format!("{positive}{invalid}");
-        std::fs::write(&path, combined).unwrap();
-        assert!(crate::check_file(&path, None).is_err());
-        std::fs::write(&path, positive).unwrap();
-        crate::check_file(&path, None).unwrap();
-        let mut graph = SourceGraph::single(positive).unwrap();
-        let selected = super::super::lower_with_caller_cache(&mut graph, None);
-        match selected {
-            Ok(crate::CheckedProgram::Registered(None)) => {}
-            Err(error) | Ok(crate::CheckedProgram::Runtime(error)) => {
-                assert!(
-                    matches!(error.kind, Kind::UnresolvedLayout(owner, start)
-                    if owner == graph.entry && start == TextSize::default()),
-                    "{error}"
-                );
-            }
-            _ => panic!("expected a registered Python callable"),
-        }
-        graph
     }
 
     #[test]

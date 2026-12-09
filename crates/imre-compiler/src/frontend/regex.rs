@@ -27,6 +27,54 @@ fn boxed_lookahead(spelling: &str, verbose: bool, ascii: bool) -> bool {
     valid_names && fancy_regex::Regex::new(&source).is_ok_and(|re| re.captures_len() == names.len())
 }
 
+/// The backtracking engine accepts the source, keeps every Python group, and the names are
+/// distinct identifiers. A group on every path to a match is marked required.
+fn backtracking_valid(layout: &mut imre_regex::FixedPattern) -> bool {
+    use fancy_regex::{Expr, LookAround};
+    let mut seen = HashSet::new();
+    let names = layout.groups.iter().filter_map(|group| group.name.as_ref());
+    if !names.into_iter().all(|name| {
+        (ruff_python_stdlib::identifiers::is_identifier(name)
+            || ruff_python_stdlib::keyword::is_keyword(name))
+            && seen.insert(name)
+    }) {
+        return false;
+    }
+    let Ok(regex) = fancy_regex::Regex::new(&layout.source) else {
+        return false;
+    };
+    if regex.captures_len() != layout.groups.len() {
+        return false;
+    }
+    fn mark(expr: &Expr, always: bool, count: &mut usize, required: &mut Vec<bool>) {
+        let always = always
+            && match expr {
+                Expr::Alt(_) | Expr::Conditional { .. } => false,
+                Expr::Repeat { lo, .. } => *lo > 0,
+                Expr::LookAround(_, LookAround::LookAheadNeg | LookAround::LookBehindNeg) => false,
+                _ => true,
+            };
+        if matches!(expr, Expr::Group(_)) {
+            *count += 1;
+            required.push(always);
+        }
+        for child in expr.children_iter() {
+            mark(child, always, count, required);
+        }
+    }
+    if let Ok(tree) = Expr::parse_tree(&layout.source) {
+        let mut count = 0;
+        let mut required = vec![true];
+        mark(&tree.expr, true, &mut count, &mut required);
+        if !tree.contains_subroutines && count + 1 == layout.groups.len() {
+            for (group, required) in layout.groups.iter_mut().zip(required) {
+                group.required = required;
+            }
+        }
+    }
+    true
+}
+
 #[derive(Clone)]
 pub(super) struct CaptureLayout(pub(super) std::sync::Arc<crate::fixed_regex::FixedPattern>);
 
@@ -401,21 +449,33 @@ impl Checker<'_> {
             }
         };
         let bytes_pattern = ty == Type::RegexBytesPattern;
-        let parsed = imre_regex::translate_literal(&spelling, verbose, alphabet, multiline)
-            .map_err(|message| {
-                if message == crate::fixed_regex::NEEDS_CLASS_WARNING {
-                    return self.object_builtin_error("regex class warning", pattern);
-                }
-                if alphabet == imre_regex::Alphabet::Bytes
-                    && imre_regex::validation_source(&spelling, verbose, alphabet, false).is_ok()
-                {
-                    return self.scoped_builtin_error("re.compile", pattern);
-                }
-                if !bytes_pattern && !multiline && boxed_lookahead(&spelling, verbose, ascii) {
-                    return self.object_builtin_error("regex lookahead", pattern);
-                }
-                error(self.source, pattern, &message)
-            })?;
+        let translated = imre_regex::translate_literal(&spelling, verbose, alphabet, multiline);
+        let translated = match translated {
+            Err(_)
+                if !bytes_pattern
+                    && let Ok(mut layout) = imre_regex::backtracking_literal(
+                        &spelling, verbose, alphabet, multiline,
+                    )
+                    && backtracking_valid(&mut layout) =>
+            {
+                Ok(layout)
+            }
+            other => other,
+        };
+        let parsed = translated.map_err(|message| {
+            if message == crate::fixed_regex::NEEDS_CLASS_WARNING {
+                return self.object_builtin_error("regex class warning", pattern);
+            }
+            if alphabet == imre_regex::Alphabet::Bytes
+                && imre_regex::validation_source(&spelling, verbose, alphabet, false).is_ok()
+            {
+                return self.scoped_builtin_error("re.compile", pattern);
+            }
+            if !bytes_pattern && !multiline && boxed_lookahead(&spelling, verbose, ascii) {
+                return self.object_builtin_error("regex lookahead", pattern);
+            }
+            error(self.source, pattern, &message)
+        })?;
         if ascii && !bytes_pattern && spelling.contains("(?u:") {
             return Err(self.scoped_builtin_error("re.compile", pattern));
         }

@@ -9445,6 +9445,32 @@ impl<'a> Checker<'a> {
                             true,
                         ));
                     }
+                    if let Some(class) =
+                        self.mutable_instance_data(receiver.ty, target.attr.as_str())
+                    {
+                        // Read through the instance (its own value or the class's), then
+                        // bind the result on the instance, as `a.x = a.x + rhs` does.
+                        let slot = self.hidden(receiver.ty);
+                        let old = self.class_attribute(target, class, Some(self.local(slot)), None)?;
+                        let rhs = self.expr(&assign.value)?;
+                        let combined = self.binary_expr(assign.op, old, rhs, statement)?;
+                        if self.types.element(combined.ty).is_some() {
+                            return Err(error(
+                                self.source,
+                                target,
+                                "in-place list operations are unsupported",
+                            ));
+                        }
+                        let put =
+                            self.store_instance_data(class, target, self.local(slot), combined)?;
+                        return Ok((
+                            vec![Statement::Scope {
+                                body: vec![Statement::Assign(slot, receiver), put],
+                                clear: vec![slot],
+                            }],
+                            true,
+                        ));
+                    }
                     if self.types.is_record_union(receiver.ty) {
                         // The member selected by the class id updates its own field.
                         let update = self.dispatch_union(receiver, target, |checker, member| {

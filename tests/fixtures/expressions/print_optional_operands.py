@@ -26,7 +26,7 @@ def show(flag: bool) -> None:
     print(1, a, c, d)
     print("p", Point(1), a, 2.5, True, None)
     print(nearest(flag), d, Point(2))
-    print(f"{b} {c} {a}")
+    print(f"{b} {c} {d} {a}")
     print(f"[{b}]", f"<{c}>", a)
 
 

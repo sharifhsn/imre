@@ -1542,7 +1542,7 @@ A final filter such as `if row.tag is not None` also narrows a direct read
 of that stored field in the result. In a dictionary display the key must
 preserve the field before the value reads it. Reading other stored fields or
 `Path.name` satisfies that requirement. A call that can mutate the row does
-not. Ordinary f-strings render a `str | None`, `float | None` or `bool | None` field as its text or `"None"`; an `int | None` field is a compile-time diagnostic.
+not. Ordinary f-strings render a `str | None`, `int | None`, `float | None` or `bool | None` field as its text or `"None"`.
 
 Capturing an outer local preserves its value and shared object identity; field and indexed reads still occur where written inside the body. Mutations through aliases retain the existing list/dictionary/set iteration behavior. A failure propagates through normal handlers and finally blocks, releasing the partial result and temporary owners without rolling back earlier user-visible mutations. Eager comprehensions do not expose an iterator, closure, callback, or partially built result. Generator expressions use the separate lazy rules above; other generator functions, async clauses, and user-defined iteration protocols remain unsupported.
 

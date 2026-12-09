@@ -47,6 +47,10 @@ def main() -> None:
     print(a.label, other.label, Annotated.label, Annotated().label)
     a.count += 4
     print(a.count, other.count, Annotated.count)
+    other.count += 2
+    p.scheme += "!"
+    r.scheme += "?"
+    print(other.count, p.scheme, r.scheme, P.scheme, R().scheme)
 
 
 main()

@@ -1527,8 +1527,7 @@ impl Checker<'_> {
             ));
         }
         if let Some(payload) = self.types.payload(value.ty)
-            // `int | None` stays a diagnostic: tests/fstrings.py lists it as rejected.
-            && matches!(payload, Type::Str | Type::Float | Type::Bool)
+            && matches!(payload, Type::Str | Type::Int | Type::Float | Type::Bool)
         {
             let slot = self.hidden(value.ty);
             let local = self.local(slot);

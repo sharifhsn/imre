@@ -771,8 +771,7 @@ impl Checker<'_> {
             Type::ByteArray => "bytearray",
             Type::PlainObject => "object",
             Type::List(_) | Type::ListInt | Type::ByteOutput => "list",
-            Type::Set(_) if self.types.frozen_set_element(ty).is_some() => "frozenset",
-            Type::Set(_) => "set",
+            Type::Set(_) => self.types.set_name(ty),
             Type::Dict(_) if !self.types.is_counter(ty) && !self.types.is_default_list_dict(ty) => {
                 "dict"
             }

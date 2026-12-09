@@ -3163,21 +3163,77 @@ impl<'s> Checker<'s> {
         };
         if call.arguments.args.len() >= 2 {
             self.reject_builtin_keywords(call)?;
-            let args = call
-                .arguments
-                .args
-                .iter()
-                .map(|arg| self.expr_expected(arg, Type::Int))
-                .collect::<std::result::Result<_, _>>()?;
+            let first = self.expr_expected_if(&call.arguments.args[0], Type::Int, |_, ty| {
+                ty == Type::Float
+            })?;
+            if first.ty == Type::Float {
+                // Floats compare in place: the first of equal arguments wins, and a
+                // NaN never replaces the best so far, as in CPython.
+                let best = self.hidden(Type::Float);
+                let item = self.hidden(Type::Float);
+                let mut body = vec![Statement::Assign(best, first)];
+                for arg in &call.arguments.args[1..] {
+                    let value = self.expr(arg)?;
+                    if value.ty != Type::Float {
+                        return Err(error(
+                            self.source,
+                            arg,
+                            &format!(
+                                "{name} of a float compares floats only; CPython returns the winning argument unconverted"
+                            ),
+                        ));
+                    }
+                    body.push(Statement::Assign(item, value));
+                    body.push(Statement::If(
+                        compare(order, self.local(item), self.local(best)),
+                        vec![Statement::Assign(best, self.local(item))],
+                        Vec::new(),
+                    ));
+                }
+                return Ok(Expr {
+                    ty: Type::Float,
+                    kind: ExprKind::Scope {
+                        body,
+                        value: Box::new(self.local(best)),
+                        clear: vec![item, best],
+                    },
+                });
+            }
+            let mut args = vec![first];
+            for arg in &call.arguments.args[1..] {
+                args.push(self.expr_expected(arg, Type::Int)?);
+            }
             return Ok(Expr {
                 ty: Type::Int,
                 kind: ExprKind::Builtin(Builtin::IntExtremum { minimum }, args),
             });
         }
         let mut default = None;
+        let mut member = Type::Int;
         let input = match (call.arguments.args.as_ref(), call.arguments.keywords.as_ref()) {
             ([source @ ast::Expr::Generator(_)], []) => {
                 Some(self.expansion_input(source, Some(Type::Int))?)
+            }
+            (
+                [
+                    source @ (ast::Expr::Name(_)
+                    | ast::Expr::Attribute(_)
+                    | ast::Expr::Subscript(_)
+                    | ast::Expr::List(_)),
+                ],
+                [],
+            ) if self.enum_iteration(source).is_none()
+                && self.unshadowed_builtin(&call.func, name) =>
+            {
+                // A stored container of ordered scalars: the first of equal members wins.
+                let iterable = self.expr(source)?;
+                match self.types.element(iterable.ty) {
+                    Some(ty @ (Type::Int | Type::Float | Type::Str)) => {
+                        member = ty;
+                        Some(self.iteration_value(iterable, false, source)?)
+                    }
+                    _ => None,
+                }
             }
             ([source], []) => self.pipeline_input(source, None, None)?.filter(|input| {
                 matches!(input, Iteration::Prepared(cursor) if self.locals[cursor.value] == Type::Int)
@@ -3208,7 +3264,7 @@ impl<'s> Checker<'s> {
                 &format!("{name} requires at least two integers or one integer generator"),
             ));
         };
-        let element = default.as_ref().map_or(Type::Int, |value| value.ty);
+        let element = default.as_ref().map_or(member, |value| value.ty);
         let best = self.hidden(element);
         let empty = self.hidden(Type::Bool);
         let mut clear = vec![empty, best];

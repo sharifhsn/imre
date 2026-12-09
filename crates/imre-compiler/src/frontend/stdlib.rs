@@ -439,7 +439,7 @@ impl Checker<'_> {
                     Type::Bool | Type::Int | Type::Float | Type::Str | Type::Bytes => {
                         self.type_name(value.ty)
                     }
-                    Type::Set(_) => "set".to_owned(),
+                    Type::FrozenStrings | Type::Set(_) => self.types.set_name(value.ty).to_owned(),
                     Type::Tuple(_) if self.types.namedtuple_definition(value.ty).is_none() => {
                         "tuple".to_owned()
                     }
@@ -1085,6 +1085,40 @@ impl Checker<'_> {
         Ok(Expr {
             ty: value.ty,
             kind: ExprKind::Builtin(Builtin::Abs, vec![value]),
+        })
+    }
+
+    /// `round(number)` and `round(number, ndigits)` of an int, a bool or a float.
+    /// One argument, or a `None` count, gives an integer; a count gives the type
+    /// of the number.
+    pub(super) fn rounded(&self, args: &[Expr]) -> Option<Expr> {
+        let integer = |value: &Expr| match value.ty {
+            Type::Bool => Some(Expr {
+                ty: Type::Int,
+                kind: ExprKind::Builtin(Builtin::Int(None), vec![value.clone()]),
+            }),
+            Type::Int => Some(value.clone()),
+            _ => None,
+        };
+        let (number, digits) = match args {
+            [number] => (number, None),
+            [number, digits] if digits.ty == Type::None => (number, None),
+            [number, digits] => (number, Some(integer(digits)?)),
+            _ => return None,
+        };
+        let (ty, op, operands) = match (number.ty, digits) {
+            (Type::Float, None) => (Type::Int, Builtin::FloatRound, vec![number.clone()]),
+            (Type::Float, Some(digits)) => (
+                Type::Float,
+                Builtin::FloatRoundDigits,
+                vec![number.clone(), digits],
+            ),
+            (_, None) => return integer(number),
+            (_, Some(digits)) => (Type::Int, Builtin::IntRound, vec![integer(number)?, digits]),
+        };
+        Some(Expr {
+            ty,
+            kind: ExprKind::Builtin(op, operands),
         })
     }
 

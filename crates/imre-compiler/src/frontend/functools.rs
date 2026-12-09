@@ -3,7 +3,7 @@
 use super::*;
 
 /// Python's runtime type name for exact values that cannot implement a call.
-pub(super) fn noncallable_type(ty: Type) -> Option<&'static str> {
+pub(super) fn noncallable_type(types: &Types, ty: Type) -> Option<&'static str> {
     Some(match ty {
         Type::None => "NoneType",
         Type::Bool => "bool",
@@ -14,7 +14,7 @@ pub(super) fn noncallable_type(ty: Type) -> Option<&'static str> {
         Type::ListInt | Type::List(_) => "list",
         Type::Tuple(_) => "tuple",
         Type::Dict(_) => "dict",
-        Type::Set(_) => "set",
+        Type::FrozenStrings | Type::Set(_) => types.set_name(ty),
         _ => return None,
     })
 }
@@ -320,8 +320,8 @@ impl Checker<'_> {
                     Statement::Assign(result, checker.coerce(value, accumulator, function)?)
                 } else {
                     // Exact noncallable values are valid until a step actually calls one.
-                    let name =
-                        noncallable_type(checker.locals[callback_slot]).ok_or_else(|| {
+                    let name = noncallable_type(&checker.types, checker.locals[callback_slot])
+                        .ok_or_else(|| {
                             error(checker.source, function, "unsupported reduce callback type")
                         })?;
                     type_error(&format!("'{name}' object is not callable"))

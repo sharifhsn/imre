@@ -302,7 +302,7 @@ impl Checker<'_> {
             Type::None => "NoneType".to_owned(),
             Type::List(_) | Type::ListInt | Type::ByteOutput => "list".to_owned(),
             Type::Dict(_) => "dict".to_owned(),
-            Type::Set(_) => "set".to_owned(),
+            Type::FrozenStrings | Type::Set(_) => self.types.set_name(ty).to_owned(),
             Type::Tuple(_) => "tuple".to_owned(),
             Type::Class(id) => self.classes.declarations.definitions[id].name.clone(),
             ty => self.type_name(ty),

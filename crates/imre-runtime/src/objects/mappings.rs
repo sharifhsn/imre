@@ -3340,10 +3340,7 @@ pub unsafe extern "C" fn imre_set_freeze(source: *const Object, fresh: u32) -> *
 /// `value` is a rooted set whose members have one of those exact types.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_frozenset_hash(value: *const Object) -> usize {
-    fn shuffle(hash: i64) -> u64 {
-        let hash = hash as u64;
-        ((hash ^ 89_869_747) ^ (hash << 16)).wrapping_mul(3_644_798_167)
-    }
+    let shuffle = shuffle_member_hash;
     // SAFETY: scalar hashing runs no callback, and only the mixed hash escapes storage.
     let hash = unsafe {
         object(value).0.with(|storage| {
@@ -3367,13 +3364,55 @@ pub unsafe extern "C" fn imre_frozenset_hash(value: *const Object) -> usize {
                 }
                 _ => fail("SystemError", "frozenset hash of an unsupported member kind"),
             }
-            hash ^= (set.tables.len() as u64 + 1).wrapping_mul(1_927_868_237);
-            hash ^= (hash >> 11) ^ (hash >> 25);
-            hash = hash.wrapping_mul(69_069).wrapping_add(907_133_923);
-            if hash == u64::MAX { 590_923_713 } else { hash as i64 }
+            finish_frozenset_hash(hash, set.tables.len())
         })
     };
     Int::from(hash).into_raw()
+}
+
+/// One member's contribution to CPython's order-independent frozenset hash.
+fn shuffle_member_hash(hash: i64) -> u64 {
+    let hash = hash as u64;
+    ((hash ^ 89_869_747) ^ (hash << 16)).wrapping_mul(3_644_798_167)
+}
+
+/// CPython's final dispersal of the combined member hashes and the length.
+fn finish_frozenset_hash(mut hash: u64, len: usize) -> i64 {
+    hash ^= (len as u64 + 1).wrapping_mul(1_927_868_237);
+    hash ^= (hash >> 11) ^ (hash >> 25);
+    hash = hash.wrapping_mul(69_069).wrapping_add(907_133_923);
+    if hash == u64::MAX { 590_923_713 } else { hash as i64 }
+}
+
+/// Fold one member hash, computed by compiled code, into a frozenset hash state.
+///
+/// # Safety
+/// Both operands are live integers: the state of earlier steps and `hash(member)`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_frozenset_hash_step(state: usize, member: usize) -> usize {
+    // SAFETY: the caller roots both integers through this borrow.
+    let (state, member) = unsafe { (Int::borrow(state), Int::borrow(member)) };
+    let member = member
+        .to_i64()
+        .unwrap_or_else(|| crate::python_hash::integer_hash(&member));
+    let state = state.to_i64().unwrap_or(0) as u64 ^ shuffle_member_hash(member);
+    Int::from(state as i64).into_raw()
+}
+
+/// Finish a folded frozenset hash with the length of its set.
+///
+/// # Safety
+/// `state` is a live integer from the folding steps and `value` a rooted set.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_frozenset_hash_finish(state: usize, value: *const Object) -> usize {
+    // SAFETY: the caller roots both operands; only the length is read from storage.
+    let (state, len) = unsafe {
+        (
+            Int::borrow(state),
+            object(value).0.with(|storage| storage.set().tables.len()),
+        )
+    };
+    Int::from(finish_frozenset_hash(state.to_i64().unwrap_or(0) as u64, len)).into_raw()
 }
 
 /// CPython's `frozenset.__hash__`: an order-independent mix of the element hashes
@@ -3398,10 +3437,7 @@ pub unsafe extern "C" fn imre_frozen_strings_hash(value: *const Object) -> usize
             } else {
                 debug_assert_eq!(set.tables.len(), 0);
             }
-            hash ^= (set.tables.len() as u64 + 1).wrapping_mul(1_927_868_237);
-            hash ^= (hash >> 11) ^ (hash >> 25);
-            hash = hash.wrapping_mul(69_069).wrapping_add(907_133_923);
-            if hash == u64::MAX { 590_923_713 } else { hash as i64 }
+            finish_frozenset_hash(hash, set.tables.len())
         })
     };
     Int::from(hash).into_raw()

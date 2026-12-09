@@ -301,7 +301,7 @@ impl Checker<'_> {
             self.cmp_field(key, frame, 0)
         };
         let Some((params, returns)) = self.types.signature(comparator.ty) else {
-            let name = functools::noncallable_type(comparator.ty)
+            let name = functools::noncallable_type(&self.types, comparator.ty)
                 .ok_or_else(|| error(self.source, site, "unsupported sort comparator"))?;
             let length = Expr {
                 ty: Type::Int,
@@ -367,7 +367,7 @@ impl Checker<'_> {
             self.cmp_field(left, l, 0)
         };
         let Some((params, returns)) = self.types.signature(comparator.ty) else {
-            let name = functools::noncallable_type(comparator.ty)
+            let name = functools::noncallable_type(&self.types, comparator.ty)
                 .ok_or_else(|| error(self.source, site, "unsupported comparator callback type"))?;
             return Ok(raised(
                 Type::Bool,

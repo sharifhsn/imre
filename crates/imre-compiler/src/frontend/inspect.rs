@@ -196,7 +196,7 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::IsCoroutineFunction, vec![value]),
             });
         }
-        if functools::noncallable_type(value.ty).is_some()
+        if functools::noncallable_type(&self.types, value.ty).is_some()
             || matches!(
                 value.ty,
                 Type::PlainObject

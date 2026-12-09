@@ -2215,6 +2215,15 @@ impl Types {
         }
     }
 
+    /// CPython's class name for a set value of either kind.
+    pub(crate) fn set_name(&self, ty: Type) -> &'static str {
+        if self.frozen_set_element(ty).is_some() {
+            "frozenset"
+        } else {
+            "set"
+        }
+    }
+
     /// The member type of a `set[T]` or a `frozenset[T]`: what set algebra reads.
     pub(crate) fn any_set_element(&self, ty: Type) -> Option<Type> {
         self.set_element(ty)

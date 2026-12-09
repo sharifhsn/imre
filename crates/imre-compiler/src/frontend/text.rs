@@ -342,7 +342,7 @@ impl Checker<'_> {
             Type::ListInt | Type::List(_) => "list",
             Type::Tuple(_) => "tuple",
             Type::Dict(_) => "dict",
-            Type::Set(_) => "set",
+            Type::FrozenStrings | Type::Set(_) => self.types.set_name(value.ty),
             Type::Deque(_) => "deque",
             _ => {
                 return Err(error(
@@ -901,7 +901,7 @@ impl Checker<'_> {
             Type::Bytes => "bytes",
             Type::List(_) | Type::ListInt | Type::ByteOutput => "list",
             Type::Dict(_) => "dict",
-            Type::Set(_) => "set",
+            Type::FrozenStrings | Type::Set(_) => self.types.set_name(value.ty),
             Type::Tuple(_) => "tuple",
             _ => return self.coerce(value, Type::Str, site),
         };

@@ -35,13 +35,13 @@ pub(super) fn writer(op: Writer, ty: Type, args: Vec<Expr>) -> Expr {
     }
 }
 
-fn argument_type(ty: Type) -> Option<String> {
+fn argument_type(types: &Types, ty: Type) -> Option<String> {
     Some(match ty {
         Type::Int | Type::Float | Type::Bool | Type::None | Type::Bytes => ty.to_string(),
         Type::List(_) | Type::ListInt => "list".into(),
         Type::Tuple(_) => "tuple".into(),
         Type::Dict(_) => "dict".into(),
-        Type::Set(_) => "set".into(),
+        Type::FrozenStrings | Type::Set(_) => types.set_name(ty).into(),
         _ => return None,
     })
 }
@@ -107,6 +107,122 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::Encode, vec![receiver]),
             });
         }
+        self.codec_options(receiver, call, "encode", Type::Bytes)
+    }
+
+    /// `data.decode(encoding, errors)` whose codec or error handler is named at run time.
+    pub(super) fn bytes_decode(
+        &mut self,
+        receiver: Expr,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        self.codec_options(receiver, call, "decode", Type::Str)
+    }
+
+    /// `str(data, encoding, errors)`: decoding a bytes object, with either option given
+    /// by position or by name. `None` leaves every other spelling to the general call.
+    pub(super) fn str_decoding_call(
+        &mut self,
+        call: &ast::ExprCall,
+    ) -> Result<Option<Expr>, String> {
+        const NAMES: [&str; 3] = ["object", "encoding", "errors"];
+        let arguments = &call.arguments;
+        // The role of each argument in source order, which is also evaluation order.
+        let mut roles = Vec::with_capacity(3);
+        for (index, argument) in arguments.args.iter().enumerate() {
+            if argument.is_starred_expr() || index >= NAMES.len() {
+                return Ok(None);
+            }
+            roles.push((index, argument));
+        }
+        for keyword in &arguments.keywords {
+            let Some(role) = keyword
+                .arg
+                .as_ref()
+                .and_then(|name| NAMES.iter().position(|known| *known == name.as_str()))
+            else {
+                return Ok(None);
+            };
+            if roles.iter().any(|(taken, _)| *taken == role) {
+                return Ok(None);
+            }
+            roles.push((role, &keyword.value));
+        }
+        let role = |wanted: usize| roles.iter().position(|(role, _)| *role == wanted);
+        let (Some(object), encoding, errors) = (role(0), role(1), role(2)) else {
+            return Ok(None);
+        };
+        if encoding.is_none() && errors.is_none() {
+            return Ok(None);
+        }
+        // The two literal single-byte decoders keep their direct calls.
+        let direct = match (arguments.args.as_ref(), arguments.keywords.as_ref()) {
+            ([_, ast::Expr::StringLiteral(name)], []) => bytes_decoder(name.value.to_str())
+                .filter(|op| matches!(op, Builtin::DecodeAscii | Builtin::DecodeLatin1)),
+            _ => None,
+        };
+        let mut values = Vec::with_capacity(3);
+        for (role, node) in &roles {
+            let value = self.expr(node)?;
+            values.push(match (*role, value.ty) {
+                (0, Type::Bytes) => value,
+                // Decoding reads the buffer as it is now.
+                (0, Type::ByteArray) => Expr {
+                    ty: Type::Bytes,
+                    kind: ExprKind::Builtin(Builtin::Bytes, vec![value]),
+                },
+                (0, _) => {
+                    return Err(error(
+                        self.source,
+                        *node,
+                        "str() with an encoding or an error handler decodes bytes or a bytearray",
+                    ));
+                }
+                (_, Type::Str | Type::StrLiteral(_)) => Self::string_value(value),
+                _ => {
+                    return Err(error(
+                        self.source,
+                        *node,
+                        "str() takes its encoding and its error handler as strings",
+                    ));
+                }
+            });
+        }
+        if let Some(direct) = direct {
+            values.truncate(1);
+            return Ok(Some(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(direct, values),
+            }));
+        }
+        let mut order = vec![object];
+        for (option, default) in [(encoding, "utf-8"), (errors, "strict")] {
+            order.push(option.unwrap_or_else(|| {
+                values.push(unpacking::string(default));
+                values.len() - 1
+            }));
+        }
+        Ok(Some(self.ordered_builtin(
+            Builtin::BytesDecodeOptions,
+            Type::Str,
+            ir::CallArgs {
+                values,
+                order,
+                site: ir::CallSite::None,
+                exhaustive_enum_match: false,
+            },
+        )))
+    }
+
+    /// The shared `(encoding="utf-8", errors="strict")` binding of `str.encode` and
+    /// `bytes.decode`, with CPython's argument errors.
+    fn codec_options(
+        &mut self,
+        receiver: Expr,
+        call: &ast::ExprCall,
+        method: &str,
+        returns: Type,
+    ) -> Result<Expr, String> {
         let mut values = vec![receiver];
         for node in &call.arguments.args {
             values.push(Self::string_value(self.expr(node)?));
@@ -139,14 +255,14 @@ impl Checker<'_> {
                 self.graph
                     .checked_keywords(self.module, std::iter::once(kw.range()));
                 binding_error.get_or_insert_with(|| {
-                    format!("encode() got an unexpected keyword argument '{key}'")
+                    format!("{method}() got an unexpected keyword argument '{key}'")
                 });
                 continue;
             };
             if order[slot] != 0 {
                 self.graph.checked_repeated_keyword(self.module, kw.range());
                 binding_error.get_or_insert_with(|| {
-                    format!("argument for encode() given by name ('{key}') and position ({slot})")
+                    format!("argument for {method}() given by name ('{key}') and position ({slot})")
                 });
                 continue;
             }
@@ -158,10 +274,12 @@ impl Checker<'_> {
             } else {
                 "arguments"
             };
-            binding_error = Some(format!("encode() takes at most 2 {kind} ({count} given)"));
+            binding_error = Some(format!(
+                "{method}() takes at most 2 {kind} ({count} given)"
+            ));
         }
         if let Some(message) = binding_error {
-            return Ok(Self::type_error_after(values, Type::Bytes, message));
+            return Ok(Self::type_error_after(values, returns, message));
         }
         for (slot, default) in [(1, "utf-8"), (2, "strict")] {
             if order[slot] == 0 {
@@ -171,23 +289,27 @@ impl Checker<'_> {
             let ty = values[order[slot]].ty;
             if ty != Type::Str {
                 let name = names[slot - 1];
-                let ty = argument_type(ty).ok_or_else(|| {
+                let ty = argument_type(&self.types, ty).ok_or_else(|| {
                     error(
                         self.source,
                         call,
-                        "encode() requires concrete encoding and error handler types",
+                        "a codec call requires concrete encoding and error handler types",
                     )
                 })?;
                 return Ok(Self::type_error_after(
                     values,
-                    Type::Bytes,
-                    format!("encode() argument '{name}' must be str, not {ty}"),
+                    returns,
+                    format!("{method}() argument '{name}' must be str, not {ty}"),
                 ));
             }
         }
         Ok(self.ordered_builtin(
-            Builtin::StrEncodeOptions,
-            Type::Bytes,
+            if returns == Type::Bytes {
+                Builtin::StrEncodeOptions
+            } else {
+                Builtin::BytesDecodeOptions
+            },
+            returns,
             ir::CallArgs {
                 values,
                 order: order.to_vec(),
@@ -217,7 +339,7 @@ impl Checker<'_> {
         };
         let name = self.expr(name)?;
         if !matches!(name.ty, Type::Str | Type::StrLiteral(_)) {
-            let ty = argument_type(name.ty).ok_or_else(|| {
+            let ty = argument_type(&self.types, name.ty).ok_or_else(|| {
                 error(
                     self.source,
                     call,

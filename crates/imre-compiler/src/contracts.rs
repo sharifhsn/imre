@@ -502,6 +502,7 @@ impl Builtin {
             | Self::BinasciiUnhexlify
             | Self::CodecLookup
             | Self::StrEncodeOptions
+            | Self::BytesDecodeOptions
             | Self::CodecEncode
             | Self::CodecDecode
             | Self::BytesIoValue
@@ -599,6 +600,9 @@ impl Builtin {
             | Self::EnumLookup(_)
             | Self::TomlDecode(_)
             | Self::FloatFmod
+            | Self::FloatRound
+            | Self::FloatRoundDigits
+            | Self::IntRound
             | Self::IntLog10
             | Self::FloatFormat { .. } => Contract::new(true, PreservesLists),
             Self::Abs
@@ -666,6 +670,8 @@ impl Builtin {
             | Self::HashBytes
             | Self::HashFrozenStrings
             | Self::HashFrozenSet
+            | Self::FrozenSetHashStep
+            | Self::FrozenSetHashFinish
             | Self::SequenceGetInBounds
             | Self::ListGetBoundedInBounds { .. }
             | Self::ListSum
@@ -1083,6 +1089,9 @@ impl Builtin {
                 signature(&[Type::Int], Type::Int)
             }
             Self::FloatIsInteger => signature(&[Type::Float], Type::Bool),
+            Self::FloatRound => signature(&[Type::Float], Type::Int),
+            Self::FloatRoundDigits => signature(&[Type::Float, Type::Int], Type::Float),
+            Self::IntRound => signature(&[Type::Int, Type::Int], Type::Int),
             Self::FloatFmod => {
                 result == Type::Float
                     && args.len() == 2
@@ -1586,6 +1595,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_binascii_unhexlify"
                 | "imre_codec_lookup"
                 | "imre_str_encode_options"
+                | "imre_bytes_decode_options"
                 | "imre_codec_encode"
                 | "imre_codec_decode"
                 | "imre_bytes_io_value"
@@ -1721,6 +1731,8 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_float_lgamma"
                 | "imre_int_log10"
                 | "imre_float_int"
+                | "imre_float_round"
+                | "imre_float_round_digits"
                 | "imre_float_parse"
                 | "imre_bytes_float"
                 | "imre_int_true_divide"

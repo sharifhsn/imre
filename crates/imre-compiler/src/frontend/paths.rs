@@ -543,7 +543,7 @@ impl Checker<'_> {
                 Type::List(_) | Type::ListInt => "list".to_owned(),
                 Type::Tuple(_) => "tuple".to_owned(),
                 Type::Dict(_) => "dict".to_owned(),
-                Type::Set(_) => "set".to_owned(),
+                Type::FrozenStrings | Type::Set(_) => self.types.set_name(actual).to_owned(),
                 Type::Class(id) => self.classes.declarations.definitions[id].name.clone(),
                 Type::StrEnum(_) => {
                     return Err(error(

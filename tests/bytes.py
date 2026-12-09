@@ -14,6 +14,9 @@ from files import run_with_failing_output
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "bytes"
 
+# Refusals that --strict keeps: the native codec registry holds fewer codecs than CPython.
+STRICT_CODECS = {"decode_errors"}
+
 REJECTED = {
     "blake2_float_size": 'from hashlib import blake2s\nblake2s(digest_size=1.5)\n',
     "blake2_key_type": 'from hashlib import blake2b\nblake2b(key="text")\n',
@@ -200,8 +203,11 @@ def main() -> None:
         for name, files in rejected.items():
             case = temporary / "rejected" / name
             write_files(case, files)
+            # Without --strict a codec or error handler is looked up when the call runs;
+            # fixtures/bytes/decode_named.py runs those calls against CPython.
+            strict = ["--strict"] if name in STRICT_CODECS else []
             result = run(
-                [compiler, "check", str(case / "main.py"), "--module-root", str(case)],
+                [compiler, "check", *strict, str(case / "main.py"), "--module-root", str(case)],
                 temporary,
             )
             assert result.returncode > 0 and result.stderr, (name, result)

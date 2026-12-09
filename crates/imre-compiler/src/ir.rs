@@ -2291,6 +2291,12 @@ pub(crate) enum Builtin {
     FloatIsInteger,
     FloatDegrees,
     FloatFmod,
+    /// `round(x)` of a float: the nearest integer, a tie going to the even one.
+    FloatRound,
+    /// `round(x, ndigits)` of a float.
+    FloatRoundDigits,
+    /// `round(n, ndigits)` of an integer.
+    IntRound,
     FloatRadians,
     FloatUnary(&'static str),
     Sumprod,
@@ -2536,6 +2542,8 @@ pub(crate) enum Builtin {
     CodecLookup,
     CodecName,
     StrEncodeOptions,
+    /// `bytes.decode(encoding, errors)` with both names read at run time.
+    BytesDecodeOptions,
     CodecEncode,
     CodecDecode,
     Socket(SocketOp),
@@ -2990,6 +2998,10 @@ pub(crate) enum Builtin {
     FreezeSet(bool),
     /// CPython's `hash` of a frozen set of integers, strings or bytes.
     HashFrozenSet,
+    /// Fold `hash(member)` into the running state of a frozen set's hash.
+    FrozenSetHashStep,
+    /// Finish the folded state with the length of the frozen set.
+    FrozenSetHashFinish,
     ExceptionMessage,
     ExceptionName,
     JsonErrorField(u32),

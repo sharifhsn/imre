@@ -171,7 +171,7 @@ impl Checker<'_> {
             Type::Bytes => "bytes",
             Type::ListInt | Type::List(_) => "list",
             Type::Dict(_) => "dict",
-            Type::Set(_) => "set",
+            Type::FrozenStrings | Type::Set(_) => self.types.set_name(concrete),
             Type::Tuple(_) => record
                 .as_ref()
                 .map_or("tuple", |record| record.name.as_str()),

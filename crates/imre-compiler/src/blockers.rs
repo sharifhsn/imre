@@ -220,11 +220,19 @@ fn check_once(
                 // was found in names the module.
                 let located = |report: &crate::LoweringDiagnostic| {
                     let text = report.to_string();
-                    match report.function_site() {
-                        Some((module, _)) if Diagnosed::parse(&text).chain.is_empty() => {
-                            format!("{}:{text}", graph.modules[module].path.display())
-                        }
-                        _ => text,
+                    if !Diagnosed::parse(&text).chain.is_empty() {
+                        return text;
+                    }
+                    let module = match report.function_site() {
+                        Some((module, _)) => Some(&graph.modules[module]),
+                        None => report
+                            .range()
+                            .and_then(|range| sole_owner(&graph.modules, range, &text))
+                            .or_else(|| sole_start(&graph.modules, &text)),
+                    };
+                    match module {
+                        Some(module) => format!("{}:{text}", module.path.display()),
+                        None => text,
                     }
                 };
                 let settled = refusal.kind.is_representation();
@@ -236,6 +244,12 @@ fn check_once(
                     .map(located)
                     .collect();
             }
+            // Some checks fail with a line and column as plain text.
+            if let Err(text) = &lowered
+                && let Some(module) = sole_start(&graph.modules, text)
+            {
+                capture.primary = Some(format!("{}:{text}", module.path.display()));
+            }
             for cause in graph.registered_causes.take() {
                 let cause = cause.to_string();
                 if !capture.causes.contains(&cause) {
@@ -246,6 +260,85 @@ fn check_once(
         },
     )
     .map(drop)
+}
+
+/// The only module in which `range` is a whole expression or statement at the line and
+/// column that the report text starts with.
+fn sole_owner<'a>(
+    modules: &'a [modules::SourceModule],
+    range: TextRange,
+    report: &str,
+) -> Option<&'a modules::SourceModule> {
+    let (place, _) = report.split_once(SEPARATOR)?;
+    let (line, column) = place.split_once(':')?;
+    let place = (line.parse().ok()?, column.parse().ok()?);
+    let mut owners = modules.iter().filter(|module| {
+        let source: &str = &module.source;
+        if source.len() < usize::from(range.end())
+            || !source.is_char_boundary(usize::from(range.start()))
+            || position(source, range.start()) != place
+        {
+            return false;
+        }
+        let found = std::cell::Cell::new(false);
+        walk(
+            module.parsed.suite(),
+            |stmt| {
+                found.set(found.get() || stmt.range() == range);
+                true
+            },
+            |expr| found.set(found.get() || expr.range() == range),
+        );
+        found.get()
+    });
+    let owner = owners.next()?;
+    owners.next().is_none().then_some(owner)
+}
+
+/// The only module with a type annotation, or failing that with any expression or
+/// statement, that starts at the line and column the report text starts with. A guess
+/// for reports that name no file: it is made only when one loaded module fits.
+fn sole_start<'a>(
+    modules: &'a [modules::SourceModule],
+    report: &str,
+) -> Option<&'a modules::SourceModule> {
+    let (place, _) = report.split_once(SEPARATOR)?;
+    let (line, column) = place.split_once(':')?;
+    let (line, column) = (line.parse().ok()?, column.parse().ok()?);
+    let starts = |module: &modules::SourceModule, annotations: bool| {
+        let Some(offset) = offset_at(&module.source, line, column) else {
+            return false;
+        };
+        let found = std::cell::Cell::new(false);
+        let mut roots = Vec::new();
+        walk(
+            module.parsed.suite(),
+            |stmt| {
+                match stmt {
+                    Stmt::FunctionDef(node) => roots.extend(
+                        node.parameters
+                            .iter()
+                            .filter_map(|parameter| parameter.annotation())
+                            .chain(node.returns.as_deref()),
+                    ),
+                    Stmt::AnnAssign(node) => roots.push(&*node.annotation),
+                    _ => {}
+                }
+                found.set(found.get() || !annotations && stmt.start() == offset);
+                true
+            },
+            |expr| found.set(found.get() || !annotations && expr.start() == offset),
+        );
+        each_expr(roots, |expr| {
+            found.set(found.get() || expr.start() == offset);
+        });
+        found.get()
+    };
+    [true, false].into_iter().find_map(|annotations| {
+        let mut owners = modules.iter().filter(|module| starts(module, annotations));
+        let owner = owners.next()?;
+        owners.next().is_none().then_some(owner)
+    })
 }
 
 fn loaded_module(module: &modules::SourceModule) -> LoadedModule {

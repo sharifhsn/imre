@@ -6313,6 +6313,29 @@ impl<'a> Checker<'a> {
                     ExprKind::List,
                 )?
             }
+            // Each element of a variadic tuple of unions is stored as that union,
+            // whichever member the literal writes.
+            ast::Expr::Tuple(tuple)
+                if let Some(element) = self.types.var_tuple_element(concrete)
+                    && !tuple.elts.is_empty()
+                    && !tuple
+                        .elts
+                        .iter()
+                        .any(|v| matches!(v, ast::Expr::Starred(_)))
+                    && (self.types.payload(element).is_some()
+                        || self.types.members(element).is_some()) =>
+            {
+                let fixed = self.types.tuple(vec![element; tuple.elts.len()]);
+                let value = self.contextual_display(
+                    expression,
+                    fixed,
+                    &tuple.elts,
+                    std::iter::repeat(element),
+                    declaration,
+                    ExprKind::Tuple,
+                )?;
+                return coerce(self, value, expected, expression);
+            }
             ast::Expr::Tuple(tuple) if let Some(fields) = self.types.fields(concrete) => {
                 if tuple
                     .elts

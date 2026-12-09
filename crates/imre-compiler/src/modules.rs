@@ -3614,6 +3614,8 @@ pub(crate) struct SourceGraph {
     /// module and range of the annotation.
     word_members:
         std::cell::RefCell<HashMap<(ModuleId, TextRange), crate::ir::WordMembers>>,
+    /// The union annotation that declares the result of a function, by its id.
+    word_returns: std::cell::RefCell<HashMap<usize, (ModuleId, TextRange)>>,
     /// Located causes of a refusal that is reported without a location: the definitions
     /// and imports that need a registered entry. Read by `imre check --all-blockers`.
     pub(crate) registered_causes: std::cell::RefCell<Vec<crate::frontend::phase::Diagnostic>>,
@@ -4026,6 +4028,23 @@ impl SourceGraph {
         members: crate::ir::WordMembers,
     ) {
         self.word_members.borrow_mut().insert((module, site), members);
+    }
+
+    /// Records that the result of `function` is a universal word declared by the
+    /// union annotation at `site`.
+    pub(crate) fn declare_word_return(&self, function: usize, module: ModuleId, site: TextRange) {
+        self.word_returns.borrow_mut().insert(function, (module, site));
+    }
+
+    /// The members the return annotation of `function` declares, and the annotation.
+    pub(crate) fn word_return(&self, function: usize) -> Option<(crate::ir::WordMembers, &str)> {
+        let (module, site) = *self.word_returns.borrow().get(&function)?;
+        self.word_members(module, site)
+    }
+
+    /// Whether any annotation of the program declares a universal word.
+    pub(crate) fn declares_words(&self) -> bool {
+        !self.word_members.borrow().is_empty()
     }
 
     /// The members a union annotation declared for its universal word, and the
@@ -5700,6 +5719,7 @@ impl<'a> Loader<'a> {
             ),
             registered_entry_site: std::cell::RefCell::new(None),
             word_members: std::cell::RefCell::default(),
+            word_returns: std::cell::RefCell::default(),
             registered_causes: std::cell::RefCell::default(),
             deferred_initializers: std::cell::RefCell::default(),
             // An import that cannot be initialized here must not turn an unused

@@ -4618,6 +4618,7 @@ impl Emitter<'_, '_> {
             | Builtin::ListGet(_)
             | Builtin::StringGet
             | Builtin::BytesGet
+            | Builtin::ByteArrayGet
             | Builtin::DictGet => unreachable!("the checked body emits subscript reads"),
             Builtin::FormatJoin => unreachable!("the checked body emits string joins"),
             Builtin::PairTable(ir::PairTableOp::ViewLen(slot)) => {
@@ -8252,6 +8253,7 @@ impl Emitter<'_, '_> {
                     match returns {
                         Type::Str => "imre_str_slice",
                         Type::Bytes => "imre_bytes_slice",
+                        Type::ByteArray => "imre_bytearray_slice",
                         Type::ListInt => "imre_list_slice",
                         Type::List(_) => "imre_seq_slice",
                         _ => unreachable!("slice receiver was checked"),
@@ -10113,6 +10115,22 @@ impl Emitter<'_, '_> {
                     small_integer: true,
                 }
             }
+            Type::ByteArray => {
+                // A byte is a canonical tagged integer in 1..=511; zero signals failure.
+                let operand = self.instruction(format!(
+                    "call i64 @imre_bytearray_get(ptr {}, i64 {})",
+                    table.operand, index.operand
+                ));
+                let failed = self.instruction(format!("icmp eq i64 {operand}, 0"));
+                self.check_failed(&failed);
+                let bounded = self.instruction(format!("icmp ule i64 {operand}, 511"));
+                self.line(format!("call void @llvm.assume(i1 {bounded})"));
+                Value {
+                    ty: Type::Int,
+                    operand,
+                    small_integer: true,
+                }
+            }
             Type::Deque(_) => {
                 let word = self.checked_instruction(format!(
                     "call i64 @imre_deque_get(ptr {}, i64 {})",
@@ -10860,6 +10878,8 @@ declare i32 @imre_bytearray_extend(ptr, ptr)
 declare i32 @imre_bytearray_extend_bytes(ptr, ptr)
 declare void @imre_bytearray_reverse(ptr)
 declare i64 @imre_bytearray_len(ptr)
+declare i64 @imre_bytearray_get(ptr, i64)
+declare ptr @imre_bytearray_slice(ptr, i64, i64, i64)
 declare ptr @imre_bytearray_snapshot(ptr)
 declare ptr @imre_byte_output_new()
 declare void @imre_byte_output_reserve_range(ptr, i64, i64, i64, i64)

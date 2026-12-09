@@ -2519,6 +2519,8 @@ pub(crate) enum Builtin {
     TryDigitSums([[u8; 10]; 2]),
     Bytes,
     BytesGet,
+    /// One byte of a bytearray as it is now.
+    ByteArrayGet,
     Encode,
     Decode,
     DecodeAscii,

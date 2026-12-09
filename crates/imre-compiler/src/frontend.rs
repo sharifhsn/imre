@@ -3637,6 +3637,7 @@ fn signature(
         .returns
         .as_deref()
         .and_then(|value| documents::annotation(graph, module, value));
+    let word_return = std::cell::Cell::new(None);
     let returns = function
         .returns
         .as_deref()
@@ -3658,6 +3659,17 @@ fn signature(
                     .map(|ty| dyn_values::storage(graph, ty))
             };
             layout.or_else(|error| {
+                // A union of built-in types with no exact layout declares the result
+                // as the word, as it does a parameter: the members are its contract.
+                if !graph.strict()
+                    && let Some(reason) = error.inexact_annotation()
+                    && let Some(members) = word_members(value, graph, module, classes, types)
+                {
+                    graph.admit_dynamic_site(module, value, reason);
+                    graph.declare_word(module, value.range(), members);
+                    word_return.set(Some(value.range()));
+                    return Ok(Type::Dyn);
+                }
                 let source = &graph.modules[module];
                 if method.is_none()
                     && error.kind == Kind::UnsupportedRepresentation
@@ -3713,6 +3725,9 @@ fn signature(
             _ => None,
         });
     let id = inference.register(parameter_types, returns, none_defaults);
+    if let Some(site) = word_return.get() {
+        graph.declare_word_return(id, module, site);
+    }
     let document_return = if inert {
         None
     } else if returns == Some(Type::JsonObject) {
@@ -4729,6 +4744,9 @@ struct Checker<'a> {
     /// Fields the enclosing switches select on, each with the local that holds
     /// the field for the arms.
     member_fields: Vec<(TextRange, usize)>,
+    /// The members the return annotation of this function declares, with the
+    /// annotation as written.
+    word_return: Option<(WordMembers, Arc<str>)>,
     /// Control left the current block at an import of a module that cannot be found.
     absent_import: bool,
     /// Narrowing keys of the module cells this body has tested or written.
@@ -4892,6 +4910,7 @@ impl<'a> Checker<'a> {
             narrowed: assignments::Narrowed::new(),
             word_annotations: HashMap::new(),
             member_fields: Vec::new(),
+            word_return: None,
             absent_import: false,
             cell_keys: HashMap::new(),
             regex_guards: Vec::new(),
@@ -5021,6 +5040,10 @@ impl<'a> Checker<'a> {
             .get(&signature.id)
             .or_else(|| self.classes.context_items.get(&signature.id))
             .copied();
+        self.word_return = self
+            .graph
+            .word_return(signature.id)
+            .map(|(members, annotation)| (members, Arc::from(annotation)));
         self.return_declaration = definition
             .returns
             .as_deref()
@@ -5404,6 +5427,18 @@ impl<'a> Checker<'a> {
             ExprKind::Local(_) => true,
             ExprKind::Unwrap(inner) | ExprKind::Field(inner, _) => Self::stored_place(inner),
             _ => false,
+        }
+    }
+
+    /// The bytes a bytearray holds now; any other value as it is.
+    fn held_bytes(value: Expr) -> Expr {
+        if value.ty == Type::ByteArray {
+            Expr {
+                ty: Type::Bytes,
+                kind: ExprKind::Builtin(Builtin::Bytes, vec![value]),
+            }
+        } else {
+            value
         }
     }
 
@@ -7248,6 +7283,15 @@ impl<'a> Checker<'a> {
         // expression's narrower result when those original values agree.
         let yes = assignments::unpromoted(yes);
         let no = assignments::unpromoted(no);
+        if let Some((yes, no)) = self.word_arms(&yes, &no) {
+            // Arms that are words of known members stay a word, which keeps them.
+            let yes = self.coerce(yes, Type::Dyn, &*value.body)?;
+            let no = self.coerce(no, Type::Dyn, &*value.orelse)?;
+            return Ok(Expr {
+                ty: Type::Dyn,
+                kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
+            });
+        }
         let ty = self
             .types
             .join_results(yes.ty, no.ty)
@@ -7328,7 +7372,8 @@ impl<'a> Checker<'a> {
         if let Some(fields) = self.types.fields(receiver.ty) {
             return self.fixed_tuple_slice(receiver, &fields, slice);
         }
-        if !matches!(receiver.ty, Type::Str | Type::Bytes)
+        // A slice of a bytearray is a new bytearray of the bytes it holds now.
+        if !matches!(receiver.ty, Type::Str | Type::Bytes | Type::ByteArray)
             && self.types.element(receiver.ty).is_none()
         {
             return Err(error(
@@ -8233,6 +8278,8 @@ impl<'a> Checker<'a> {
             .types
             .iteration_element(iterable.ty, items)
             .or_else(|| written.and_then(|_| self.types.homogeneous_tuple_element(iterable.ty)))
+            // A bytearray is read by position while its length is checked each time.
+            .or((iterable.ty == Type::ByteArray && !items).then_some(Type::Int))
             .ok_or_else(|| {
                 let reason = error(
                     self.source,
@@ -8333,6 +8380,7 @@ impl<'a> Checker<'a> {
         let mut source = None;
         let test = if let Some((iterable, slots)) = step {
             if let Some(range) = written
+                && iterable.ty != Type::ByteArray
                 && matches!(body.as_slice(), [Statement::Assign(..)])
             {
                 let Some(Statement::Assign(target, item)) = body.pop() else {
@@ -10979,6 +11027,9 @@ impl<'a> Checker<'a> {
             self.check_word_store(slot, &value, target)?;
             self.coerce(value, self.locals[slot], target)
                 .or_else(|failure| self.widen_inferred_store(target, target, failure))?
+        } else if let Some(word) = self.carried_word(&value) {
+            // The local holds the word itself, with the members the value can be.
+            word
         } else if let Some(partial) = self.types.partial_function(value.ty) {
             // Different partials can share a call signature without sharing a capture frame.
             self.coerce(value, partial.callable, target)?
@@ -11237,6 +11288,16 @@ impl<'a> Checker<'a> {
                 .any(|ty| matches!(ty, Type::Class(id) if self.decimal_class(id)))
         {
             return Err(self.scoped_builtin_error("Decimal arithmetic", node));
+        }
+        if op == ast::Operator::Add
+            && (left.ty == Type::ByteArray || right.ty == Type::ByteArray)
+            && matches!(left.ty, Type::Bytes | Type::ByteArray)
+            && matches!(right.ty, Type::Bytes | Type::ByteArray)
+        {
+            // The sum joins the bytes both hold now and has the type of the left one.
+            let array = left.ty == Type::ByteArray;
+            let sum = self.binary_expr(op, Self::held_bytes(left), Self::held_bytes(right), node)?;
+            return Ok(if array { self.bytearray_copy(sum) } else { sum });
         }
         if op == ast::Operator::Mod
             && let Some(formatted) = single_dispatch::format_argument(self.types, &left, &right)
@@ -12727,6 +12788,14 @@ impl<'a> Checker<'a> {
                             found
                         });
                     }
+                    // A bytearray answers as the bytes it holds at the test.
+                    let (key, receiver) = if receiver.ty == Type::ByteArray {
+                        (Self::held_bytes(key), Self::held_bytes(receiver))
+                    } else if receiver.ty == Type::Bytes {
+                        (Self::held_bytes(key), receiver)
+                    } else {
+                        (key, receiver)
+                    };
                     if receiver.ty == Type::Bytes {
                         return self.bytes_membership(key, receiver, compare.ops[0], expression);
                     }
@@ -12886,6 +12955,36 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(exit) = exit {
                     self.restore_state(exit);
+                }
+                if values.iter().any(|value| value.ty == Type::ByteArray)
+                    && !compare
+                        .ops
+                        .iter()
+                        .any(|op| matches!(op, ast::CmpOp::Is | ast::CmpOp::IsNot))
+                {
+                    if values
+                        .iter()
+                        .all(|value| matches!(value.ty, Type::Bytes | Type::ByteArray))
+                    {
+                        // Bytes and bytearrays compare by the bytes they hold.
+                        values = values.into_iter().map(Self::held_bytes).collect();
+                    } else if values
+                        .iter()
+                        .all(|value| value.ty == Type::ByteArray || self.dyn_word(value).is_some())
+                    {
+                        // A word compares with the bytearray object itself.
+                        values = values
+                            .into_iter()
+                            .map(|value| {
+                                if value.ty == Type::ByteArray {
+                                    self.coerce(value, Type::Dyn, expression)
+                                        .map(Self::dyn_object_view)
+                                } else {
+                                    Ok(value)
+                                }
+                            })
+                            .collect::<StdResult<_, _>>()?;
+                    }
                 }
                 if let Some(value) = self.special_comparison(&compare.ops, &values, expression)? {
                     return Ok(value);
@@ -13625,12 +13724,12 @@ impl<'a> Checker<'a> {
                 if let ast::Expr::Slice(slice) = &*subscript.slice {
                     return self.slice(list, slice, subscript.range());
                 }
-                if matches!(list.ty, Type::Str | Type::Bytes) {
+                if matches!(list.ty, Type::Str | Type::Bytes | Type::ByteArray) {
                     let index = self.expr_expected(&subscript.slice, Type::Int)?;
-                    let (ty, builtin) = if list.ty == Type::Str {
-                        (Type::Str, Builtin::StringGet)
-                    } else {
-                        (Type::Int, Builtin::BytesGet)
+                    let (ty, builtin) = match list.ty {
+                        Type::Str => (Type::Str, Builtin::StringGet),
+                        Type::Bytes => (Type::Int, Builtin::BytesGet),
+                        _ => (Type::Int, Builtin::ByteArrayGet),
                     };
                     return Ok(Expr {
                         ty,
@@ -14760,6 +14859,10 @@ impl<'a> Checker<'a> {
             && let ast::Expr::Call(inner) = &*method.value
             && inner.func.is_attribute_expr()
             && self.resolve(&inner.func).is_none()
+            // A receiver an enclosing member switch selects on is read from its local,
+            // and a call that may select among members is lowered as an operation.
+            && self.member_field(&method.value).is_none()
+            && !self.may_select(&method.value)
             && !call.arguments.args.iter().any(ast::Expr::is_starred_expr)
             && call.arguments.keywords.iter().all(|kw| kw.arg.is_some())
         {
@@ -16778,12 +16881,63 @@ impl<'a> Checker<'a> {
                 Some(value) => value,
                 None => self.expr(&attribute.value)?,
             };
+            // A bytearray method that returns a changed copy is the bytes method on
+            // the bytes it holds at the call, and its result a new bytearray.
+            if receiver.ty == Type::ByteArray
+                && matches!(
+                    attribute.attr.as_str(),
+                    "lower"
+                        | "upper"
+                        | "strip"
+                        | "lstrip"
+                        | "rstrip"
+                        | "replace"
+                        | "removeprefix"
+                        | "removesuffix"
+                        | "capitalize"
+                        | "title"
+                        | "swapcase"
+                        | "zfill"
+                        | "ljust"
+                        | "rjust"
+                        | "center"
+                        | "expandtabs"
+                        | "translate"
+                )
+            {
+                let held = Expr {
+                    ty: Type::Bytes,
+                    kind: ExprKind::Builtin(Builtin::Bytes, vec![receiver]),
+                };
+                let changed = self.call_with_binding(call, Some(held), None)?;
+                return Ok(if changed.ty == Type::Bytes {
+                    self.bytearray_copy(changed)
+                } else {
+                    changed
+                });
+            }
             // A bytearray method that only reads the buffer and returns no
             // bytearray is the bytes method on the bytes it holds at the call.
             let receiver = if receiver.ty == Type::ByteArray
                 && matches!(
                     attribute.attr.as_str(),
-                    "decode" | "hex" | "startswith" | "endswith" | "find" | "rfind" | "count"
+                    "decode"
+                        | "hex"
+                        | "startswith"
+                        | "endswith"
+                        | "find"
+                        | "rfind"
+                        | "index"
+                        | "rindex"
+                        | "count"
+                        | "isalnum"
+                        | "isalpha"
+                        | "isascii"
+                        | "isdigit"
+                        | "islower"
+                        | "isspace"
+                        | "istitle"
+                        | "isupper"
                 ) {
                 Expr {
                     ty: Type::Bytes,
@@ -18175,6 +18329,13 @@ impl<'a> Checker<'a> {
                 "the text of a set follows CPython's hash table order, which the native set does not keep; show sorted(...) of it",
             ));
         }
+        if name == "str" && args.len() == 1 && args[0].ty == Type::ByteArray {
+            // The text of a bytearray is its representation.
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(Builtin::Repr, args),
+            });
+        }
         if name == "str" && args.len() == 1 {
             return self.checked_string(args.into_iter().next().unwrap(), call, true);
         }
@@ -18933,6 +19094,8 @@ impl<'a> Checker<'a> {
                             )
                             || self.types.payload(arg.ty) == Some(Type::Exception)
                             || matches!(arg.ty, Type::IntEnum(_))
+                            || arg.ty == Type::ByteArray
+                                && !self.graph.modules[self.module].initializer_only
                             || (args.len() > 1
                                 && self.types.element(arg.ty).is_some_and(|element| {
                                     scalar(element) || matches!(element, Type::IntEnum(_))
@@ -18960,6 +19123,10 @@ impl<'a> Checker<'a> {
                                 ty: Type::Str,
                                 kind: ExprKind::Builtin(Builtin::StrEnumValue, vec![value]),
                             })
+                        } else if value.ty == Type::ByteArray {
+                            // The writer reads a bytearray as it is when it prints.
+                            self.coerce(value, Type::Dyn, call)
+                                .map(Self::dyn_object_view)
                         } else if matches!(value.ty, Type::Optional(_)) {
                             self.coerce(value, Type::ObjectValue, call)
                         } else {

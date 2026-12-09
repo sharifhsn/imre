@@ -478,6 +478,7 @@ impl Builtin {
                 PreservesLists,
             ),
             Self::BytesGet
+            | Self::ByteArrayGet
             | Self::WrapperAttributes(_)
             | Self::Chr(..)
             | Self::UnicodePropertyOfOrdinal(_)
@@ -1549,6 +1550,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_bytes_contains_int"
                 | "imre_hmac_compare_digest_str"
                 | "imre_bytearray_snapshot"
+                | "imre_bytearray_slice"
                 | "imre_byte_output_finish"
                 | "imre_bytes_get"
                 | "imre_bytes_get_index"

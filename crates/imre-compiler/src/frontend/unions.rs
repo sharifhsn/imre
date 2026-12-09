@@ -164,9 +164,9 @@ impl Checker<'_> {
             // The cast repeats the test that narrowed the slot and cannot fail. A
             // declared word narrowed to its last member has no such test behind
             // it: there the cast is the check that the declared set holds.
-            let annotation = self.word_annotations.get(&slot).map(|written| &**written);
+            let annotation = self.word_annotation(slot);
             return self
-                .dyn_cast_declared(value.clone(), ty, annotation)
+                .dyn_cast_declared(value.clone(), ty, annotation.as_deref())
                 .unwrap_or_else(|| Self::dyn_object_view(value));
         }
         let storage = self.types.payload(value.ty).unwrap_or(value.ty);

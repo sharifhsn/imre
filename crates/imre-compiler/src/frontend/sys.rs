@@ -880,6 +880,9 @@ fn len_argument_class(types: &Types, ty: Type) -> Option<(&'static str, Option<&
         // neither operation visits its elements.
         Type::ListInt | Type::List(_) => ("list", Some("list")),
         Type::Dict(_) => ("dict", Some("dict")),
+        Type::Set(_) if types.frozen_set_element(ty).is_some() => {
+            ("frozenset", Some("frozenset"))
+        }
         Type::Set(_) => ("set", Some("set")),
         Type::Tuple(_) => {
             let mut invalid = None;

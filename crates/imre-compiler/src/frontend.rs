@@ -1396,6 +1396,15 @@ fn lower_graph(
         &mut classes,
         &types,
     )?;
+    if needs_registered_entry {
+        *graph.registered_entry_site.borrow_mut() = registered_entry_site(
+            graph,
+            &definitions,
+            &suspended_bodies,
+            classes.declarations,
+            &types,
+        );
+    }
     for (id, methods) in classes.methods.iter().enumerate() {
         if let Some(method) = methods.get("__bool__")
             && method.returns != Type::Bool
@@ -2801,6 +2810,62 @@ enum PreparedBody {
 }
 
 type FunctionDefinition<'a> = (ModuleId, Cow<'a, ast::StmtFunctionDef>, Signature);
+
+/// The first definition that needs a Python frame, and why, as a located
+/// diagnostic. The conditions are those that make the solver require the frame.
+fn registered_entry_site(
+    graph: &SourceGraph,
+    definitions: &[FunctionDefinition<'_>],
+    suspended: &HashSet<usize>,
+    classes: &Classes,
+    types: &Types,
+) -> Option<String> {
+    definitions.iter().find_map(|(module, function, signature)| {
+        let source = &graph.modules[*module];
+        let parameter = signature.params.iter().enumerate().find(|(index, param)| {
+            param.ty == Type::PythonObject
+                && if signature.method.is_none() {
+                    !param.has_python_default() || signature.parameter_declaration(*index).is_some()
+                } else {
+                    signature.inferred_formal(*index)
+                }
+        });
+        if let Some((index, param)) = parameter {
+            // The declared type says why it has no native layout.
+            let declared = signature.parameter_declaration(index).and_then(|declaration| {
+                function
+                    .parameters
+                    .iter()
+                    .filter_map(|parameter| parameter.annotation())
+                    .find(|written| written.range() == declaration.annotation)
+                    .map(|written| (declaration.module, written))
+            });
+            if let Some((owner, written)) = declared
+                && let Err(refusal) = annotation(written, graph, owner, classes, types)
+            {
+                return Some(if refusal.starts_with(|first: char| first.is_ascii_digit()) {
+                    format!("{}:{refusal}", graph.modules[owner].path.display())
+                } else {
+                    refusal
+                });
+            }
+            let message = format!("parameter {:?} has no native type", param.name);
+            return Some(match declared {
+                Some((owner, written)) => graph.modules[owner].error(written, &message),
+                None => source.error(&function.name, &message),
+            });
+        }
+        if function.returns.is_none() && signature.returns == Type::PythonObject {
+            return Some(source.error(
+                &function.name,
+                "the inferred result of this function has no native type",
+            ));
+        }
+        suspended
+            .contains(&signature.id)
+            .then(|| source.error(&function.name, "this function requires a Python frame"))
+    })
+}
 
 fn lower_body(
     checker: Checker<'_>,

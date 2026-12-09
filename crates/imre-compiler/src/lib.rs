@@ -658,10 +658,20 @@ fn object_fallback(
     } else {
         "the checked program requires a registered entry"
     };
+    // A program refused only for its Python frame names the definition that needs it.
+    let registered_site = graph
+        .as_ref()
+        .filter(|g| !g.register_import_effects.get())
+        .and_then(|g| g.registered_entry_site.borrow().clone());
     let refusal_message = || {
-        refusal
-            .as_ref()
-            .map_or_else(|| registered_reason.to_owned(), ToString::to_string)
+        refusal.as_ref().map_or_else(
+            || {
+                registered_site
+                    .clone()
+                    .unwrap_or_else(|| registered_reason.to_owned())
+            },
+            ToString::to_string,
+        )
     };
     // A newly found checked provider can lower normally. If lowering fails, its
     // dependencies alone do not admit the caller to the object importer.

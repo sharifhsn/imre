@@ -7423,6 +7423,16 @@ impl Emitter<'_, '_> {
             Builtin::ExceptionName => {
                 self.call("imre_exception_name", Type::Str, &[&args[0].value])
             }
+            Builtin::ExceptionClassName => {
+                self.call("imre_exception_class_name", Type::Str, &[&args[0].value])
+            }
+            Builtin::UnicodeErrorField(field) => {
+                let word = self.checked_instruction(format!(
+                    "call i64 @imre_unicode_error_field(ptr {}, i32 {field})",
+                    args[0].value.operand
+                ));
+                self.unpack_word(word, returns)
+            }
             Builtin::ExceptionMessage => {
                 self.call("imre_exception_message", Type::Str, &[&args[0].value])
             }
@@ -11075,6 +11085,8 @@ declare void @imre_union_release(i64)
 declare i32 @imre_union_truthy(i64)
 declare ptr @imre_exception_message(ptr)
 declare ptr @imre_exception_name(ptr)
+declare ptr @imre_exception_class_name(ptr)
+declare i64 @imre_unicode_error_field(ptr, i32)
 declare ptr @imre_import_error_new(i32, ptr, ptr, i32, i64, i32, i64, i32, i64)
 declare ptr @imre_import_error_field(ptr, i32)
 declare void @imre_import_error_reset(ptr, ptr)

@@ -13892,6 +13892,27 @@ impl<'a> Checker<'a> {
                         ),
                     ));
                 }
+                if attribute.attr.as_str() == "__name__"
+                    && let ast::Expr::Call(call) = &*attribute.value
+                    && call.arguments.keywords.is_empty()
+                    && let [operand @ ast::Expr::Name(_)] = call.arguments.args.as_ref()
+                    && self.unshadowed_builtin(&call.func, "type")
+                {
+                    // The class of an exception value is known when the program runs.
+                    let state = self.local_state();
+                    if let Ok(value) = self.expr(operand)
+                        && matches!(
+                            value.ty,
+                            Type::Exception | Type::ImportException | Type::TimeoutExpired
+                        )
+                    {
+                        return Ok(Expr {
+                            ty: Type::Str,
+                            kind: ExprKind::Builtin(Builtin::ExceptionClassName, vec![value]),
+                        });
+                    }
+                    self.restore_state(state);
+                }
                 if let Some(class) = self.local_class(&attribute.value)? {
                     let value = match attribute.attr.as_str() {
                         "__name__" => class.name.as_str(),
@@ -14425,15 +14446,31 @@ impl<'a> Checker<'a> {
                     receiver.ty,
                     Type::Exception | Type::ImportException | Type::TimeoutExpired
                 ) {
-                    if receiver.ty == Type::Exception
-                        && matches!(
-                            attribute.attr.as_str(),
-                            "encoding" | "object" | "start" | "end" | "reason"
-                        )
-                    {
-                        return Err(
-                            self.scoped_builtin_error("Unicode exception attributes", attribute)
-                        );
+                    if receiver.ty == Type::Exception {
+                        // The codec, interval and reason of a Unicode error. The failed
+                        // input is str or bytes by the error's class.
+                        let field = match attribute.attr.as_str() {
+                            "encoding" => Some((0, Type::Str)),
+                            "start" => Some((2, Type::Int)),
+                            "end" => Some((3, Type::Int)),
+                            "reason" => Some((4, Type::Str)),
+                            "object" => {
+                                return Err(self.scoped_builtin_error(
+                                    "Unicode exception attributes",
+                                    attribute,
+                                ));
+                            }
+                            _ => None,
+                        };
+                        if let Some((field, ty)) = field {
+                            return Ok(Expr {
+                                ty,
+                                kind: ExprKind::Builtin(
+                                    Builtin::UnicodeErrorField(field),
+                                    vec![receiver],
+                                ),
+                            });
+                        }
                     }
                     if attribute.attr.as_str() == "args"
                         && let ExprKind::Local(slot) = receiver.kind

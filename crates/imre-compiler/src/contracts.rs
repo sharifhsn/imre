@@ -160,6 +160,7 @@ impl Builtin {
             | Self::ImportErrorField(_)
             | Self::ExceptionArgs
             | Self::ExceptionName
+            | Self::ExceptionClassName
             | Self::ExceptionFieldLen
             | Self::ExceptionFieldIndex
             | Self::ExceptionFormatterResult(_) => Contract::new(true, PreservesLists),
@@ -556,6 +557,7 @@ impl Builtin {
             | Self::JsonDecoderDecode
             | Self::JsonEncoderEncode(_)
             | Self::JsonErrorField(_)
+            | Self::UnicodeErrorField(_)
             | Self::HashRecord
             | Self::FractionHash(_, _)
             | Self::JsonGet { .. }
@@ -1452,6 +1454,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_exception_args"
                 | "imre_exception_message"
                 | "imre_exception_name"
+                | "imre_exception_class_name"
                 | "imre_import_error_reject_reset"
                 | "imre_exception_repr"
                 | "imre_json_iter"

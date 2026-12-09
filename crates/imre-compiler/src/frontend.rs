@@ -9312,7 +9312,10 @@ impl<'a> Checker<'a> {
                     }
                     if matches!(
                         assign.op,
-                        ast::Operator::BitOr | ast::Operator::BitAnd | ast::Operator::Sub
+                        ast::Operator::BitOr
+                            | ast::Operator::BitAnd
+                            | ast::Operator::Sub
+                            | ast::Operator::BitXor
                     ) && let Some(member) = self.types.frozen_set_element(left.ty)
                     {
                         // A frozen set has no in-place form: the name is rebound to
@@ -10923,18 +10926,39 @@ impl<'a> Checker<'a> {
 
     /// `left | right`, `left & right` or `left - right` of two sets with one member
     /// type. The result has the left operand's class.
-    fn set_algebra(&self, op: ast::Operator, left: Expr, right: Expr, member: Type) -> Expr {
+    fn set_algebra(&mut self, op: ast::Operator, left: Expr, right: Expr, member: Type) -> Expr {
         let frozen = self.types.frozen_set_element(left.ty).map(|_| left.ty);
-        let result = Expr {
-            ty: self.types.set(member),
-            kind: ExprKind::Builtin(
-                match op {
-                    ast::Operator::Sub => Builtin::KeyDifference,
-                    ast::Operator::BitAnd => Builtin::KeyIntersection,
-                    _ => Builtin::KeyUnion,
-                },
-                vec![left, right],
-            ),
+        let set = self.types.set(member);
+        let combined = |builtin, left, right| Expr {
+            ty: set,
+            kind: ExprKind::Builtin(builtin, vec![left, right]),
+        };
+        let result = match op {
+            ast::Operator::Sub => combined(Builtin::KeyDifference, left, right),
+            ast::Operator::BitAnd => combined(Builtin::KeyIntersection, left, right),
+            ast::Operator::BitXor => {
+                // The members of exactly one operand: the left's own, then the right's own.
+                let (first, second) = (self.hidden(left.ty), self.hidden(right.ty));
+                let own = |of, other| {
+                    combined(Builtin::KeyDifference, self.local(of), self.local(other))
+                };
+                Expr {
+                    ty: set,
+                    kind: ExprKind::Scope {
+                        body: vec![
+                            Statement::Assign(first, left),
+                            Statement::Assign(second, right),
+                        ],
+                        value: Box::new(combined(
+                            Builtin::KeyUnion,
+                            own(first, second),
+                            own(second, first),
+                        )),
+                        clear: vec![second, first],
+                    },
+                }
+            }
+            _ => combined(Builtin::KeyUnion, left, right),
         };
         match frozen {
             Some(ty) => Self::frozen(result, ty),
@@ -10952,7 +10976,7 @@ impl<'a> Checker<'a> {
         }
         let (left, right) = if matches!(
             binary.op,
-            ast::Operator::BitOr | ast::Operator::BitAnd | ast::Operator::Sub
+            ast::Operator::BitOr | ast::Operator::BitAnd | ast::Operator::Sub | ast::Operator::BitXor
         ) {
             let (left, left_key) = self.union_operand(&binary.left)?;
             let (right, right_key) = self.union_operand(&binary.right)?;

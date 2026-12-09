@@ -78,31 +78,46 @@ fn the_ordinary_check_still_stops_at_the_first_diagnostic() {
     );
 }
 
+/// The lines `--all-blockers` prints for `main.py` of another fixture directory, with
+/// that directory taken out of every path.
+fn listed(fixture_name: &str, flags: &[&str]) -> String {
+    let directory = fixture().with_file_name(fixture_name);
+    let output = Command::new(env!("CARGO_BIN_EXE_imre"))
+        .current_dir(&directory)
+        .arg("check")
+        .arg(directory.join("main.py"))
+        .args(flags)
+        .arg("--all-blockers")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let listed = String::from_utf8(output.stdout)
+        .unwrap()
+        .replace(&format!("{}/", directory.display()), "");
+    assert_eq!(
+        listed,
+        std::fs::read_to_string(directory.join("expected.txt")).unwrap()
+    );
+    listed
+}
+
 /// A refused module-level statement stops its module's initializer for the rest of the
 /// pass, and the readers of every later module value then report it as uninitialized.
 /// Those reports are not blockers: they are gone once the statement is taken out.
 #[test]
 fn a_stopped_initializer_does_not_list_the_readers_of_later_module_values() {
-    let directory = fixture().with_file_name("all_blockers_initializer");
-    let output = Command::new(env!("CARGO_BIN_EXE_imre"))
-        .arg("check")
-        .arg(directory.join("main.py"))
-        .arg("--all-blockers")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let prefix = format!("{}/", directory.display());
-    let listed = String::from_utf8(output.stdout)
-        .unwrap()
-        .replace(&prefix, "");
-    assert!(
-        !listed.contains("module value is not initialized"),
-        "{listed}"
-    );
-    assert_eq!(
-        listed,
-        std::fs::read_to_string(directory.join("expected.txt")).unwrap()
-    );
+    let listed = listed("all_blockers_initializer", &[]);
+    assert!(!listed.contains("module value is not initialized"));
+}
+
+/// A module of an installed package may leave a statement that needs Python objects to
+/// the Python runtime. The ordinary check then reports only a reader of its value. The
+/// listing names the statement and files the reader as a cascade of the value.
+#[test]
+fn a_reader_of_a_package_value_is_a_cascade_of_the_statement_that_binds_it() {
+    let listed = listed("all_blockers_package", &["--site-packages", "site"]);
+    assert!(!listed.contains("module value is not initialized"));
+    assert!(listed.starts_with("site/pkg/constant.py:4:10: Imre: frozenset requires"));
 }
 
 /// The site fills each module's bar by its share of definitions that compile, so the

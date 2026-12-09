@@ -150,12 +150,21 @@ pub fn all_blockers(
                 .chain(causes)
                 .map(|report| Diagnosed::parse(report)),
         );
+        // Not blockers of this pass, but each shows where an initializer stopped: the
+        // reports the checker may still settle, and the module-level operations that
+        // need Python objects.
         let provisional: Vec<Diagnosed> = capture
             .provisional
             .iter()
+            .chain(&capture.causes)
             .map(|report| Diagnosed::parse(report))
             .collect();
-        if !driver.take_out(&reports, &provisional) {
+        let deferred: Vec<Diagnosed> = capture
+            .deferred
+            .iter()
+            .map(|report| Diagnosed::parse(report))
+            .collect();
+        if !driver.take_out(&reports, &provisional, &deferred) {
             break false;
         }
         if passes == MAX_PASSES {
@@ -190,6 +199,9 @@ struct Capture {
     provisional: Vec<String>,
     /// Located causes of a refusal that the checker reports without a location.
     causes: Vec<String>,
+    /// Module-level operations left to the Python runtime, whose values have no fixed
+    /// storage in this pass.
+    deferred: Vec<String>,
 }
 
 struct LoadedModule {
@@ -263,6 +275,12 @@ fn check_once(
                 && let Some(module) = sole_start(&graph.modules, text)
             {
                 capture.primary = Some(format!("{}:{text}", module.path.display()));
+            }
+            for site in graph.deferred_initializers.take() {
+                let site = site.to_string();
+                if !capture.deferred.contains(&site) {
+                    capture.deferred.push(site);
+                }
             }
             for cause in graph.registered_causes.take() {
                 let cause = cause.to_string();
@@ -1601,33 +1619,62 @@ impl Driver {
     }
 
     /// Where the initializer of each module stopped in this pass: the start of its
-    /// first statement outside a function that holds a report.
+    /// first statement outside a function that holds a report, and which report.
     fn halts<'a>(
         &self,
         reports: impl Iterator<Item = &'a Diagnosed>,
-    ) -> BTreeMap<PathBuf, TextSize> {
+    ) -> BTreeMap<PathBuf, (TextSize, usize)> {
         let mut halts = BTreeMap::new();
-        for location in reports.flat_map(|report| &report.chain) {
-            let file = canonical(Path::new(&location.file));
-            let Some((text, body)) = self.parse(&file) else {
-                continue;
-            };
-            let Some(offset) = offset_at(&text, location.line, location.column) else {
-                continue;
-            };
-            let mut path = Vec::new();
-            statement_path(&body, offset, &mut path);
-            let Some(top) = path.first().map(|stmt| stmt.start()) else {
-                continue;
-            };
-            if !path.iter().any(|stmt| stmt.is_function_def_stmt()) {
-                halts
-                    .entry(file)
-                    .and_modify(|first: &mut TextSize| *first = top.min(*first))
-                    .or_insert(top);
+        for (index, report) in reports.enumerate() {
+            for location in &report.chain {
+                let file = canonical(Path::new(&location.file));
+                let Some((text, body)) = self.parse(&file) else {
+                    continue;
+                };
+                let Some(offset) = offset_at(&text, location.line, location.column) else {
+                    continue;
+                };
+                let mut path = Vec::new();
+                statement_path(&body, offset, &mut path);
+                let Some(top) = path.first().map(|stmt| stmt.start()) else {
+                    continue;
+                };
+                if path.iter().any(|stmt| stmt.is_function_def_stmt()) {
+                    continue;
+                }
+                let halt = halts.entry(file).or_insert((top, index));
+                if top < halt.0 {
+                    *halt = (top, index);
+                }
             }
         }
         halts
+    }
+
+    /// The module-level statements that hold one of `reports`, each with the first such
+    /// report.
+    fn statements<'a>(
+        &self,
+        reports: impl Iterator<Item = (usize, &'a Diagnosed)>,
+    ) -> BTreeMap<(PathBuf, TextSize), usize> {
+        let mut statements = BTreeMap::new();
+        for (index, report) in reports {
+            let Some(location) = report.chain.last() else {
+                continue;
+            };
+            let file = canonical(Path::new(&location.file));
+            let top = self.parse(&file).and_then(|(text, body)| {
+                let offset = offset_at(&text, location.line, location.column)?;
+                let mut path = Vec::new();
+                statement_path(&body, offset, &mut path);
+                let inside = path.iter().any(|stmt| stmt.is_function_def_stmt());
+                path.first().filter(|_| !inside).map(|stmt| stmt.start())
+            });
+            if let Some(top) = top {
+                statements.entry((file, top)).or_insert(index);
+            }
+        }
+        statements
     }
 
     /// The module and name of the module value that `name` is in `file`, through the
@@ -1655,8 +1702,8 @@ impl Driver {
         self.value_owner(&source, original, hops - 1)
     }
 
-    /// The module value read at `offset` of `file`: a name, or an attribute of an
-    /// imported module.
+    /// The module value read at `offset` of `file`: a name, an attribute of an imported
+    /// module, or the value whose attribute or method is used.
     fn value_read(
         &self,
         file: &Path,
@@ -1678,9 +1725,15 @@ impl Driver {
         );
         match read? {
             Expr::Name(name) => self.value_owner(file, name.id.as_str(), IMPORT_HOPS),
-            Expr::Attribute(attribute) => {
-                let Expr::Name(base) = &*attribute.value else {
-                    return None;
+            Expr::Attribute(outer) => {
+                // The leftmost name of `base.first.second` and the attribute next to it.
+                let mut attribute = outer;
+                let base = loop {
+                    match &*attribute.value {
+                        Expr::Name(base) => break base,
+                        Expr::Attribute(inner) => attribute = inner,
+                        _ => return None,
+                    }
                 };
                 let mut statements = Vec::new();
                 scope_statements(body, &mut statements);
@@ -1706,58 +1759,88 @@ impl Driver {
                             .flatten()
                     }),
                     _ => None,
-                })?;
-                self.value_owner(&module, attribute.attr.as_str(), IMPORT_HOPS)
+                });
+                // An attribute of a module, or else of a module value.
+                match module {
+                    Some(module) => self.value_owner(&module, attribute.attr.as_str(), IMPORT_HOPS),
+                    None => self.value_owner(file, base.id.as_str(), IMPORT_HOPS),
+                }
             }
             _ => None,
         }
     }
 
-    /// A module value reported as uninitialized because the initializer of its module
-    /// stopped, in this pass, at a refused statement: the one that binds it or an
-    /// earlier one. The report is gone once that statement is taken out; if it is not,
-    /// it comes back.
+    /// A module value reported as uninitialized because of its module's initializer in
+    /// this pass: the initializer stopped at a refused statement, the one that binds
+    /// the value or an earlier one, or it left the statement that binds the value to
+    /// the Python runtime. The report is gone once that statement is taken out; if it
+    /// is not, it comes back. Gives the report that names the statement.
     fn waits_on_initializer(
         &self,
         report: &Diagnosed,
-        halts: &BTreeMap<PathBuf, TextSize>,
-    ) -> bool {
+        halts: &BTreeMap<PathBuf, (TextSize, usize)>,
+        deferred: &BTreeMap<(PathBuf, TextSize), usize>,
+    ) -> Option<usize> {
         if report.message != UNINITIALIZED {
-            return false;
+            return None;
         }
-        let read = || {
-            let location = report.chain.last()?;
-            let file = canonical(Path::new(&location.file));
-            let (text, body) = self.parse(&file)?;
-            let offset = offset_at(&text, location.line, location.column)?;
-            let (owner, name) = self.value_read(&file, &body, offset)?;
-            let halt = *halts.get(&owner)?;
-            let (_, body) = self.parse(&owner)?;
-            let binding = body
-                .iter()
-                .find(|stmt| Bound::of(std::slice::from_ref(stmt)).names.contains(&name))?;
-            Some(binding.start() >= halt)
-        };
-        read().unwrap_or(false)
+        let location = report.chain.last()?;
+        let file = canonical(Path::new(&location.file));
+        let (text, body) = self.parse(&file)?;
+        let offset = offset_at(&text, location.line, location.column)?;
+        let (owner, name) = self.value_read(&file, &body, offset)?;
+        let (_, body) = self.parse(&owner)?;
+        let binding = body
+            .iter()
+            .find(|stmt| Bound::of(std::slice::from_ref(stmt)).names.contains(&name))?
+            .start();
+        match halts.get(&owner) {
+            Some(&(halt, shown_by)) if binding >= halt => Some(shown_by),
+            _ => deferred.get(&(owner, binding)).copied(),
+        }
     }
 
     /// Records the diagnostics of one pass and takes their constructs out of the
     /// sources. False when the pass left nothing that can be taken out.
-    fn take_out(&mut self, reports: &[Diagnosed], provisional: &[Diagnosed]) -> bool {
-        let halts = self.halts(reports.iter().chain(provisional));
-        let waiting: Vec<bool> = reports
+    fn take_out(
+        &mut self,
+        reports: &[Diagnosed],
+        provisional: &[Diagnosed],
+        deferred: &[Diagnosed],
+    ) -> bool {
+        let stopping = reports.len() + provisional.len();
+        let all: Vec<&Diagnosed> = reports.iter().chain(provisional).chain(deferred).collect();
+        let halts = self.halts(all[..stopping].iter().copied());
+        let deferred = self.statements(all.iter().copied().enumerate().skip(stopping));
+        let waiting: Vec<Option<usize>> = reports
             .iter()
-            .map(|report| self.waits_on_initializer(report, &halts))
+            .map(|report| self.waits_on_initializer(report, &halts, &deferred))
             .collect();
-        // A report that waits on another one is never the only report of its pass.
-        let all_wait = waiting.iter().all(|&waits| waits);
+        let mut listed: Vec<&Diagnosed> = reports
+            .iter()
+            .zip(&waiting)
+            .filter(|(_, waits)| waits.is_none())
+            .map(|(report, _)| report)
+            .collect();
+        // A module of a package may leave a statement that needs Python objects to the
+        // Python runtime, and then only the readers of its value are reported. The
+        // statement is what blocks them, so it is listed and taken out in their place.
+        let needed: BTreeSet<usize> = waiting
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&shown_by| shown_by >= reports.len())
+            .collect();
+        listed.extend(needed.into_iter().map(|shown_by| all[shown_by]));
+        // Reports that only wait on each other are taken as they are.
+        if listed.is_empty() {
+            listed = reports.iter().collect();
+        }
         // Every report describes the sources as they were checked, so place them all
         // before the first edit and its bookkeeping.
-        let findings: Vec<Finding> = reports
-            .iter()
-            .zip(waiting)
-            .filter(|(_, waits)| all_wait || !waits)
-            .filter_map(|(report, _)| self.place(report))
+        let findings: Vec<Finding> = listed
+            .into_iter()
+            .filter_map(|report| self.place(report))
             .collect();
         let mut edits = Vec::new();
         for finding in findings {

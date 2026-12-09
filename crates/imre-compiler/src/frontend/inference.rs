@@ -1607,6 +1607,7 @@ impl Inference {
             let globals = ModuleValues::for_initializers(!registered.is_empty(), self);
             let mut available = HashSet::new();
             let mut errors = Vec::new();
+            graph.deferred_initializers.borrow_mut().clear();
             let mut checked_callers = Vec::new();
             let mut completed_calls = classes.nonreturning_functions.clone();
             let initial_nonreturning = completed_calls.len();

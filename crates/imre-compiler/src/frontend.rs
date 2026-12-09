@@ -8199,6 +8199,12 @@ impl<'a> Checker<'a> {
         if !error.is_object() {
             return false;
         }
+        if self.module_scope {
+            self.graph
+                .deferred_initializers
+                .borrow_mut()
+                .push(diagnostic.clone().in_module(self.graph, self.module));
+        }
         if self.registered.is_some() {
             self.unrepresented
                 .borrow_mut()

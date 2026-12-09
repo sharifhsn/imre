@@ -219,7 +219,7 @@ impl ClauseLowering for GeneratorClauses<'_, '_> {
             .iter()
             .filter_map(|name| checker.names.get(name).copied())
             .collect::<HashSet<_>>();
-        for (slot, _) in &checker.narrowed.clone() {
+        for (slot, _) in checker.narrowed.clone().iter() {
             if !stable.contains(slot) {
                 checker.narrowed.remove_mut(slot);
             }
@@ -2550,7 +2550,7 @@ impl<'s> Checker<'s> {
         let scope = self.enter_comprehension(plan.collect_target_names::<Vec<_>>());
         // Suspended generators can observe later enclosing writes. Facts about
         // those mutable slots must be proved again inside the lazy body.
-        self.narrowed = assignments::Narrowed::new();
+        self.narrowed = self.narrowed.without_facts();
         first.evaluate.append(&mut first.acquire);
         // Only the outer iterable runs in the defining frame. The generator owns
         // the source sites for its filters, inner iterables and yielded value.

@@ -310,6 +310,18 @@ print(Session().closed)
 """,
         "finite unions support str | bytes and nullable exact types",
     ),
+    # A union of built-in types with no exact layout refused the parameter.
+    "parameter_declared_by_a_union": (
+        """def size(label: str | bytes | bytearray) -> int:
+    if isinstance(label, str):
+        return len(label)
+    return len(label.decode("ascii"))
+
+
+print(size("text"), size(b"bytes"), size(bytearray(b"buffer")))
+""",
+        "finite unions support str | bytes and nullable exact types",
+    ),
     # An object parameter only took None as a default.
     "scalar_default_for_object": (
         """def absent(value: object = 5) -> bool:
@@ -322,9 +334,92 @@ print(absent())
     ),
 }
 
+# name -> (source, note that `imre check` prints while it accepts the program,
+# refusal reported under --strict). An import in a function of a module that cannot
+# be found raises where it runs.
+NOTED: dict[str, tuple[str, str, str]] = {
+    "local_import_of_a_missing_module": (
+        """def load() -> int:
+    from absent_package.inner import VALUE
+
+    return VALUE
+
+
+print("loaded")
+""",
+        ":2:5: note: no module named 'absent_package' was found; "
+        "this import raises ModuleNotFoundError if it runs",
+        'cannot resolve first-party module "absent_package"',
+    ),
+}
+
 # name -> (source, refusal that remains without --strict). The boxed view of a word
 # does not consult these hooks, so their classes stay outside it.
 REFUSED: dict[str, tuple[str, str]] = {
+    # A word declared by a union holds only the members of the union: a value of
+    # another exact type is refused where it is passed or stored.
+    "argument_outside_the_union": (
+        """def size(label: str | bytes | bytearray) -> int:
+    return len(label)
+
+
+print(size(3))
+""",
+        "expected str | bytes | bytearray, got int; annotations are enforced contracts",
+    ),
+    "keyword_argument_outside_the_union": (
+        """def size(label: str | bytes | bytearray, extra: int = 0) -> int:
+    return len(label) + extra
+
+
+print(size(label=3.5))
+""",
+        "expected str | bytes | bytearray, got float; annotations are enforced contracts",
+    ),
+    "method_argument_outside_the_union": (
+        """class Box:
+    def __init__(self, payload: bytes | bytearray) -> None:
+        self.payload: bytes | bytearray = payload
+
+    def grow(self, more: bytes | bytearray) -> int:
+        return len(self.payload) + len(more)
+
+
+print(Box(b"x").grow("text"))
+""",
+        "expected bytes | bytearray, got str; annotations are enforced contracts",
+    ),
+    "store_outside_the_union": (
+        """def size(label: str | bytes | bytearray) -> int:
+    if isinstance(label, str):
+        label = 3.5
+    return len(label)
+
+
+print(size("text"))
+""",
+        "expected str | bytes | bytearray, got float; annotations are enforced contracts",
+    ),
+    # An operation that selects among the members names the member that lacks it.
+    "member_without_the_method": (
+        """def lower(label: str | bytes | int) -> str:
+    return label.lower()
+
+
+print(lower("Text"))
+""",
+        "(when the value declared `str | bytes | int` is `int`)",
+    ),
+    # A switch takes at most four members.
+    "more_members_than_a_switch_selects": (
+        """def text(value: int | float | str | bytes | bytearray) -> str:
+    return value.decode("ascii")
+
+
+print(text(b"bytes"))
+""",
+        "selects among at most 4 types and this value can be any of 5",
+    ),
     "truth_hook_in_a_subclass": (
         """class Base:
     n: int
@@ -477,6 +572,17 @@ def main() -> None:
             result = run([compiler, "check", str(path), "--strict"], temporary)
             assert result.returncode == 1 and refusal in result.stderr, (name, result)
             require_success(run([compiler, "check", str(path)], temporary))
+            checks += 1
+
+        for name, (source, note, refusal) in NOTED.items():
+            path = temporary / "noted" / f"{name}.py"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source, encoding="utf-8")
+            result = run([compiler, "check", str(path)], temporary)
+            assert result.returncode == 0 and note in result.stderr, (name, result)
+            result = run([compiler, "check", str(path), "--strict"], temporary)
+            assert result.returncode == 1 and refusal in result.stderr, (name, result)
+            assert "note:" not in result.stderr, (name, result)
             checks += 1
 
         for name, (source, refusal) in REFUSED.items():

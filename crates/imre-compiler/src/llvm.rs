@@ -5864,9 +5864,13 @@ impl Emitter<'_, '_> {
                 let value = self.own_operand(args.into_iter().next().unwrap());
                 return self.into_dyn(value);
             }
-            Builtin::DynCast { classes, expected } => {
+            Builtin::DynCast {
+                classes,
+                expected,
+                declared,
+            } => {
                 let value = self.own_operand(args.into_iter().next().unwrap());
-                return self.dyn_cast(value, returns, classes, expected);
+                return self.dyn_cast(value, returns, classes, expected, *declared);
             }
             Builtin::DynAttributeError(name)
             | Builtin::DynAbsent(name)
@@ -5946,7 +5950,7 @@ impl Emitter<'_, '_> {
                 Type::Str,
                 &[&args[0].value, &args[1].value],
             ),
-            Builtin::Chr => self.call("imre_chr", Type::Str, &[&args[0].value]),
+            Builtin::Chr(..) => self.call("imre_chr", Type::Str, &[&args[0].value]),
             Builtin::UnicodePropertyOfOrdinal(property) => self.call(
                 &format!("imre_unicode_{}_of_ordinal", property.name()),
                 Type::Str,

@@ -687,6 +687,7 @@ impl Checker<'_> {
             .collect();
         let signature = Signature {
             parameter_declarations: Arc::default(),
+            word_parameters: Arc::default(),
             id: 0,
             physical_frame: false,
             asynchronous: false,
@@ -762,6 +763,7 @@ impl Checker<'_> {
         } else {
             let signature = Signature {
                 parameter_declarations: Arc::default(),
+                word_parameters: Arc::default(),
                 id: 0,
                 physical_frame: false,
                 asynchronous: true,

@@ -1,0 +1,3 @@
+site/pkg/constant.py:6:11: Imre: sys.warnoptions requires native Python object operations
+site/pkg/utils.py:3:1: Imre: module "pkg.constant" has no static binding "OPTIONS" (cascade of OPTIONS)
+site/pkg/utils.py:7:16: Imre: name is not a local value; globals and first-class functions are unsupported (cascade of OPTIONS)

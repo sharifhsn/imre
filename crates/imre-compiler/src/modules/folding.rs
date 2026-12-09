@@ -33,6 +33,9 @@ pub(crate) enum Decision {
     /// A dropped declaration whose first initializer is the chained assignment at
     /// this range. That target's half of the split carries the annotation.
     DeclaredIn(TextRange),
+    /// An import that cannot complete: it raises where it runs, so no later
+    /// statement of the module executes.
+    Cut,
 }
 
 pub(crate) type Decisions = HashMap<TextRange, Decision>;
@@ -132,6 +135,9 @@ impl ModuleSyntax {
             (_, Some(Decision::Declaration | Decision::DeclaredIn(_) | Decision::Alias)) => {
                 ranges.push(statement.range());
             }
+            (_, Some(Decision::Cut)) => {
+                ranges.push(TextRange::new(statement.end(), self.parsed.syntax().end()));
+            }
             _ => {}
         };
         let mut stack: Vec<&ast::Stmt> = self.parsed.syntax().body.iter().collect();
@@ -172,8 +178,16 @@ impl ModuleSyntax {
         }
         let original = self.parsed.syntax();
         let mut body = Vec::with_capacity(original.body.len());
+        let mut cut = false;
         for statement in &original.body {
             expand(statement, &decisions, &mut |statement| match statement {
+                _ if cut => {}
+                ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_)
+                    if decisions.get(&statement.range()) == Some(&Decision::Cut) =>
+                {
+                    cut = true;
+                    body.push(statement.clone());
+                }
                 ast::Stmt::Assign(assign)
                     if decisions.get(&statement.range()) == Some(&Decision::Chained) =>
                 {
@@ -250,6 +264,37 @@ impl ModuleSyntax {
             body: body.into(),
         };
         self.folded = Some((Arc::new(module), Arc::new(decisions)));
+    }
+
+    /// End the module at the import statement at `at`, which cannot complete.
+    pub(crate) fn cut(&mut self, at: TextRange) {
+        let mut decisions = self
+            .folded
+            .take()
+            .map(|(_, decisions)| Arc::unwrap_or_clone(decisions))
+            .unwrap_or_default();
+        decisions.insert(at, Decision::Cut);
+        self.fold(decisions);
+    }
+
+    /// Whether a `try` statement of the module encloses the statement at `at`.
+    pub(crate) fn protected(&self, at: TextRange) -> bool {
+        fn within(body: &[ast::Stmt], at: TextRange) -> bool {
+            body.iter()
+                .filter(|statement| statement.range().contains_range(at))
+                .any(|statement| match statement {
+                    ast::Stmt::Try(_) => true,
+                    ast::Stmt::If(guard) => {
+                        within(&guard.body, at)
+                            || guard
+                                .elif_else_clauses
+                                .iter()
+                                .any(|clause| within(&clause.body, at))
+                    }
+                    _ => false,
+                })
+        }
+        within(&self.parsed.syntax().body, at)
     }
 
     /// Replace the parse with a re-parse of the same ranges, keeping the folded guards.

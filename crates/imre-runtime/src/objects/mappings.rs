@@ -1897,11 +1897,12 @@ impl Storage {
             _ => fail("SystemError", "expected a dictionary object"),
         }
     }
-    /// Length of a mapping or set retained through a boxed Python value.
+    /// Length of a mapping, set or bytearray retained through a boxed Python value.
     pub(super) fn mapping_or_set_len(&self) -> Option<usize> {
         match self {
             Self::Dictionary(mapping) => Some(mapping.tables.len()),
             Self::Set(set) => Some(set.tables.len()),
+            Self::ByteArray(bytes) => Some(bytes.len()),
             _ => None,
         }
     }

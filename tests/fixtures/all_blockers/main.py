@@ -16,9 +16,9 @@ def total(sides: list[int]) -> int:
 
 
 def label(side: int) -> str:
-    import string
-
-    return describe(Square(side))
+    text = describe(Square(side))
+    del side
+    return text
 
 
 def main() -> None:

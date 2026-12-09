@@ -386,7 +386,122 @@ impl Assigned {
     }
 }
 
-pub(super) type Narrowed = rpds::HashTrieMap<usize, Type>;
+/// Path-dependent facts about local slots. `exact` narrows a slot to one type. A
+/// universal word declared by a union of built-in types also has the set of members
+/// it can still hold: `declared` is fixed for the body, and `members` is the set on
+/// this path where it is smaller than declared and larger than one type.
+#[derive(Clone, Default)]
+pub(super) struct Narrowed {
+    exact: rpds::HashTrieMap<usize, Type>,
+    declared: rpds::HashTrieMap<usize, WordMembers>,
+    members: rpds::HashTrieMap<usize, WordMembers>,
+}
+
+impl Narrowed {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    /// The same slots with every path-dependent fact forgotten.
+    pub(super) fn without_facts(&self) -> Self {
+        Self {
+            declared: self.declared.clone(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn get(&self, slot: &usize) -> Option<&Type> {
+        self.exact.get(slot)
+    }
+
+    pub(super) fn contains_key(&self, slot: &usize) -> bool {
+        self.exact.contains_key(slot)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.members.is_empty()
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&usize, &Type)> {
+        self.exact.iter()
+    }
+
+    pub(super) fn insert_mut(&mut self, slot: usize, ty: Type) {
+        self.members.remove_mut(&slot);
+        self.exact.insert_mut(slot, ty);
+    }
+
+    pub(super) fn remove_mut(&mut self, slot: &usize) -> bool {
+        self.members.remove_mut(slot);
+        self.exact.remove_mut(slot)
+    }
+
+    pub(super) fn ptr_eq(&self, other: &Self) -> bool {
+        self.exact.ptr_eq(&other.exact) && self.members.ptr_eq(&other.members)
+    }
+
+    /// Declares the members of the universal word in `slot`.
+    pub(super) fn declare(&mut self, slot: usize, members: WordMembers) {
+        self.declared.insert_mut(slot, members);
+    }
+
+    /// The members the annotation of the universal word in `slot` declares.
+    pub(super) fn declared(&self, slot: usize) -> Option<WordMembers> {
+        self.declared.get(&slot).copied()
+    }
+
+    /// Whether any slot of this body is a universal word with declared members.
+    pub(super) fn has_words(&self) -> bool {
+        !self.declared.is_empty()
+    }
+
+    /// The members the universal word in `slot` can hold on this path.
+    pub(super) fn word(&self, slot: usize) -> Option<WordMembers> {
+        let declared = *self.declared.get(&slot)?;
+        Some(
+            match self.exact.get(&slot).and_then(|ty| WordMembers::of(*ty)) {
+                Some(one) => one,
+                None => self.members.get(&slot).copied().unwrap_or(declared),
+            },
+        )
+    }
+
+    /// Records that the declared word in `slot` holds one of `members` on this
+    /// path. One member is the exact type; the declared set is no fact at all.
+    pub(super) fn restrict(&mut self, slot: usize, members: WordMembers) {
+        let Some(&declared) = self.declared.get(&slot) else {
+            return;
+        };
+        self.exact.remove_mut(&slot);
+        self.members.remove_mut(&slot);
+        if let Some(ty) = members.single() {
+            self.exact.insert_mut(slot, ty);
+        } else if members != declared && !members.is_empty() {
+            self.members.insert_mut(slot, members);
+        }
+    }
+
+    /// Keeps the facts that hold on both paths. A declared word can hold on the
+    /// joined path what it can hold on either.
+    fn join(&mut self, other: &Self) {
+        if self.ptr_eq(other) {
+            return;
+        }
+        let words: Vec<(usize, WordMembers)> = self
+            .declared
+            .keys()
+            .filter_map(|&slot| Some((slot, self.word(slot)?.union(other.word(slot)?))))
+            .collect();
+        for (slot, ty) in &self.exact.clone() {
+            if other.exact.get(slot) != Some(ty) {
+                self.exact.remove_mut(slot);
+            }
+        }
+        for (slot, members) in words {
+            self.restrict(slot, members);
+        }
+    }
+}
 
 /// A successful pull can replace any local written while binding its target.
 pub(super) fn forget_binding_writes(facts: &mut Narrowed, binding: &[Statement]) {
@@ -404,13 +519,7 @@ pub(super) fn intersect(
     other_narrowed: &Narrowed,
 ) {
     assigned.intersect(other_assigned);
-    if !narrowed.ptr_eq(other_narrowed) {
-        for (slot, ty) in &narrowed.clone() {
-            if other_narrowed.get(slot) != Some(ty) {
-                narrowed.remove_mut(slot);
-            }
-        }
-    }
+    narrowed.join(other_narrowed);
 }
 
 /// Effects on Python namespaces along the current control-flow path.
@@ -807,6 +916,9 @@ impl Checker<'_> {
             self.boolean_operand(&expression.value, expected)?
         };
         let value = unpromoted(value);
+        if let Some(slot) = existing {
+            self.check_word_store(slot, &value, &*expression.value)?;
+        }
         let storage = existing.map_or(value.ty, |slot| self.locals[slot]);
         let stored = if value.ty == storage {
             self.keep_module_list_layout(&value);

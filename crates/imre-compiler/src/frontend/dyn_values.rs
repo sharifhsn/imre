@@ -85,6 +85,7 @@ impl Checker<'_> {
                 Builtin::DynCast {
                     classes: Vec::new(),
                     expected: "object".to_owned(),
+                    declared: false,
                 },
                 vec![value],
             ),
@@ -122,6 +123,7 @@ impl Checker<'_> {
                             | Type::Float
                             | Type::Str
                             | Type::Bytes
+                            | Type::ByteArray
                             | Type::None
                     )
             )
@@ -173,14 +175,27 @@ impl Checker<'_> {
     /// The checked cast of a universal word to `expected`, for the types whose
     /// membership the generated code or the runtime can decide from the word alone.
     pub(super) fn dyn_cast(&self, value: Expr, expected: Type) -> Option<Expr> {
+        self.dyn_cast_declared(value, expected, None)
+    }
+
+    /// The same cast for a word with declared members: a mismatch names the
+    /// annotation that declared them, since the value is none of its members.
+    pub(super) fn dyn_cast_declared(
+        &self,
+        value: Expr,
+        expected: Type,
+        annotation: Option<&str>,
+    ) -> Option<Expr> {
         debug_assert_eq!(value.ty, Type::Dyn);
-        let target = self.types.payload(expected).unwrap_or(expected);
+        let payload = self.types.payload(expected);
+        let target = payload.unwrap_or(expected);
         let (classes, name) = match target {
             Type::Int => (Vec::new(), "int".to_owned()),
             Type::Float => (Vec::new(), "float".to_owned()),
             Type::Bool => (Vec::new(), "bool".to_owned()),
             Type::Str => (Vec::new(), "str".to_owned()),
             Type::Bytes => (Vec::new(), "bytes".to_owned()),
+            Type::ByteArray if payload.is_none() => (Vec::new(), "bytearray".to_owned()),
             Type::None => (Vec::new(), "None".to_owned()),
             Type::Class(class) => {
                 let records = &self.classes.declarations;
@@ -193,7 +208,9 @@ impl Checker<'_> {
             }
             _ => return None,
         };
-        let expected_name = if target == expected || target == Type::None {
+        let expected_name = if let Some(annotation) = annotation {
+            annotation.to_owned()
+        } else if target == expected || target == Type::None {
             name
         } else {
             format!("{name} or None")
@@ -204,6 +221,7 @@ impl Checker<'_> {
                 Builtin::DynCast {
                     classes,
                     expected: expected_name,
+                    declared: annotation.is_some(),
                 },
                 vec![value],
             ),
@@ -249,7 +267,7 @@ impl Checker<'_> {
     /// the boxed view carries, and the class families the view is faithful for.
     pub(super) fn dyn_admits(&self, ty: Type) -> bool {
         match ty {
-            Type::Dyn | Type::ObjectValue => true,
+            Type::Dyn | Type::ObjectValue | Type::ByteArray => true,
             Type::Class(class) => self.object_value_supported(ty) || self.dyn_plain_family(class),
             Type::List(_)
             | Type::Set(_)

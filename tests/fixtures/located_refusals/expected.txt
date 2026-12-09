@@ -1,0 +1,8 @@
+cached_property_annotation.py cached_property_annotation.py:11:35: Imre: unsupported exact type annotation
+chr_ordering.py chr_ordering.py:5:13: Imre: ordering strings from chr() with possible surrogate values requires native Python object operations
+chr_ordering_import.py chr_ordering_names.py:2:13: Imre: ordering strings from chr() with possible surrogate values requires native Python object operations
+context_manager_annotation.py context_manager_annotation.py:8:30: Imre: unsupported exact type annotation
+generator_annotation.py generator_annotation.py:6:59: Imre: unsupported exact type annotation
+local_generator_annotation.py local_generator_annotation.py:7:44: Imre: unsupported exact type annotation
+local_generator_send.py local_generator_send.py:6:17: Imre: a native generator yields only in statement position; send() is unsupported
+method_generator_annotation.py method_generator_annotation.py:10:51: Imre: unsupported exact type annotation

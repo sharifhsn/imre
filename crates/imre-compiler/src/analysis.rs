@@ -4021,8 +4021,16 @@ impl Session {
         value: &Expr,
         rule: ScalarMatch,
     ) -> Option<crate::ir::Type> {
-        use ty_python_semantic::types::ProgramEnvironment;
-        let ty = self.inferred_layout_type(module, value)?;
+        use ty_python_semantic::types::{ProgramEnvironment, Type as Ty};
+        let mut ty = self.inferred_layout_type(module, value)?;
+        // A test narrows a scalar to an intersection such as `str & ~AlwaysFalsy`.
+        // Every value of it is a value of its one positive type and is stored as one.
+        if let Ty::Intersection(bounds) = ty {
+            let mut positive = bounds.iter_positive(&self.db);
+            if let (Some(only), None) = (positive.next(), positive.next()) {
+                ty = only;
+            }
+        }
         let env = ProgramEnvironment::from_file(self.db.program_file(self.files[module]));
         Self::scalar_layout(&self.db, &env, ty, rule)
     }

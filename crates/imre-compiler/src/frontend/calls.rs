@@ -918,6 +918,12 @@ impl Checker<'_> {
             let range = input.site().range();
             let value = check(checker, index, input)
                 .map_err(|error| error.expected_from(declaration(index), range))?;
+            if params[index].ty == Type::Dyn
+                && let Some((signature, skip)) = source_signature
+                && let Some(declaration) = signature.word_parameter(index + skip)
+            {
+                checker.check_word_argument(&value, declaration, range)?;
+            }
             // A mutable argument may acquire other element types through an
             // alias after this call. Keep the whole-scope check for that case.
             if let Some(declaration) = declaration(index)

@@ -17,9 +17,9 @@ def area_of(square: Square) -> int:
 
 
 def describe(square: Square) -> str:
-    import json
+    names = globals()
 
-    return json.dumps({"side": square.side})
+    return str(len(names) + square.side)
 
 
 def scale(square: Square, factor: int) -> Square:

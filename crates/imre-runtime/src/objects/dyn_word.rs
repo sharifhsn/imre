@@ -505,6 +505,7 @@ pub unsafe extern "C" fn imre_dyn_class_slow(word: usize) -> u32 {
                     Storage::Set(_) => CLASS_SET,
                     Storage::Exception(_) => CLASS_EXCEPTION,
                     Storage::Path { .. } | Storage::PurePath(_) => CLASS_PATH,
+                    Storage::ByteArray(_) => CLASS_BYTEARRAY,
                     _ => CLASS_OBJECT,
                 })
         },

@@ -1792,12 +1792,12 @@ imre check --all-blockers tests/fixtures/all_blockers/main.py
   "complete": true,
   "passes": 6,
   "blockers": [
-    {"file": "tests/fixtures/all_blockers/geometry.py", "line": 20, "column": 5,
-     "message": "unsupported statement in the Imre subset",
+    {"file": "tests/fixtures/all_blockers/geometry.py", "line": 20, "column": 13,
+     "message": "unknown function or unsupported builtin arguments",
      "module": "geometry", "definition": "describe", "cascade": false},
-    {"file": "tests/fixtures/all_blockers/geometry.py", "line": 22, "column": 12,
+    {"file": "tests/fixtures/all_blockers/geometry.py", "line": 22, "column": 20,
      "message": "name is not a local value; globals and first-class functions are unsupported",
-     "module": "geometry", "definition": "describe", "cascade": true, "cause": "json"}
+     "module": "geometry", "definition": "describe", "cascade": true, "cause": "names"}
   ],
   "modules": [
     {"path": "tests/fixtures/all_blockers/geometry.py", "module": "geometry", "lines": 17,
@@ -1813,6 +1813,7 @@ The mode runs the ordinary check, records what it reports, replaces the reported
 
 - **Granularity.** The unit is the innermost statement at the diagnostic. If the same place is reported again, the unit grows to the enclosing compound statement, the function body, the definition, and the class. When a module is refused as a whole, every import of it is taken out and each importing statement is listed as a cascade of that module.
 - **Cascades.** Removing code produces diagnostics of its own: a name is gone, a class lost a field or part of its constructor, the call that fixed a parameter type is gone. A diagnostic is marked `"cascade": true`, with a `cause`, when its statement reads a name, `self` attribute, import or base class that was taken out earlier or derives from one, or when it sits on a definition whose code, uses or members were taken out. The text output marks these lines `(cascade of CAUSE)`. Cascades are not counted as blockers.
+- **A stopped initializer.** A refused module-level statement stops its module's initializer for the rest of the pass, and each function that reads a module value bound from that statement on reports `module value is not initialized on this path`. Those reports are not listed. They are gone in the next pass, once the statement is taken out; a reader of the value that the statement itself bound is then listed as a cascade of that value. A module of an installed package can also leave a module-level statement that needs Python objects to the Python runtime; the ordinary check then reports only a function that reads the value the statement binds. The listing names the statement as the blocker and files its readers as cascades of the value.
 - **What the count under-reports.** One statement yields one blocker even if several things in it are refused; the second shows after the first is fixed. In the other direction, several blockers can share one cause: every statement that uses a parameter of an unsupported type is listed. A cascade hides whatever else is wrong with its statement. The cascade test is syntactic, so an independent problem in a statement that also mentions a removed name is filed as a cascade, and the reverse can happen when removed code changes an inferred type somewhere that does not name it. Code the checker never reaches (a module whose import was taken out and that nothing else imports) is not checked. Treat the count as a lower bound on the constructs left to support.
 - **Refusals of the whole program.** `the checked program requires a registered entry` and `imports must execute at their original statement sites` carry no location in an ordinary check. The mode lists what is behind them and takes it out: a function with no fixed calling convention or with a Python object as its inferred result, a module-level operation that needs Python objects, an import of a module that only the Python runtime initializes. A report that gives a line and column but no file is attributed to the one loaded module that has a type annotation, or failing that any expression, starting there. If a refusal remains with nothing to attribute it to, the run lists it without a location, sets `"complete": false`, exits 1, and stops; blockers behind it are missing.
 

@@ -155,6 +155,7 @@ impl Emitter<'_, '_> {
                     builtins.push(CLASS_STR);
                 }
                 InstanceType::Exact(Type::Bytes) => builtins.push(CLASS_BYTES),
+                InstanceType::Exact(Type::ByteArray) => builtins.push(CLASS_BYTEARRAY),
                 InstanceType::Exact(Type::None) => builtins.push(CLASS_NONE),
                 InstanceType::List => builtins.push(CLASS_LIST),
                 InstanceType::Dict => builtins.push(CLASS_DICT),
@@ -290,12 +291,22 @@ impl Emitter<'_, '_> {
         returns: Type,
         classes: &[usize],
         expected: &str,
+        declared: bool,
     ) -> Value {
         debug_assert_eq!(value.ty, Type::Dyn);
         if returns == Type::Dyn {
             return value;
         }
         let word = value.operand.clone();
+        if returns == Type::ByteArray {
+            // A bytearray is a runtime object: its class id tells it from the others.
+            let id = self.dyn_class(&word);
+            let holds = self.instruction(format!("icmp eq i32 {id}, {CLASS_BYTEARRAY}"));
+            self.dyn_require(&word, &holds, expected);
+            self.forget(&value);
+            let pointer = self.instruction(format!("and i64 {word}, -8"));
+            return self.decode_word(pointer, returns);
+        }
         if returns == Type::ObjectValue {
             self.dyn_runtime("imre_dyn_into_object");
             self.forget(&value);
@@ -364,6 +375,13 @@ impl Emitter<'_, '_> {
             self.dyn_require(&word, &holds, expected);
             self.forget(&value);
             return self.decode_word(converted, returns);
+        }
+        if declared && payload.is_none() {
+            // The runtime conversion names the result type and widens bool to int
+            // and int to float. A declared word must hold the member itself, and
+            // the mismatch names the annotation.
+            let holds = self.dyn_instance_test(&value, &[InstanceType::Exact(target)]);
+            self.dyn_require(&word, &holds, expected);
         }
         // The runtime owns every other check and consumes the word either way.
         self.dyn_runtime("imre_dyn_into_word");

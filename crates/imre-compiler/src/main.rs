@@ -352,7 +352,17 @@ fn run() -> Result<ExitCode, String> {
                 },
             )?;
         } else {
-            imre_compiler::check_file_with_options(&source_path, module_root.as_deref(), &options)?;
+            let mut notes = Vec::new();
+            let checked = imre_compiler::check_file_with_notes(
+                &source_path,
+                module_root.as_deref(),
+                &options,
+                &mut notes,
+            );
+            for note in &notes {
+                eprintln!("{note}");
+            }
+            checked?;
         }
         return Ok(ExitCode::SUCCESS);
     }

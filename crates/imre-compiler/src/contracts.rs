@@ -479,7 +479,7 @@ impl Builtin {
             ),
             Self::BytesGet
             | Self::WrapperAttributes(_)
-            | Self::Chr
+            | Self::Chr(..)
             | Self::UnicodePropertyOfOrdinal(_)
             | Self::Ord
             | Self::Random(_)

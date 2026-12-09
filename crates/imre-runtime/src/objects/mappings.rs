@@ -1949,6 +1949,10 @@ pub(super) struct FunctionCache {
     table: crate::ObjectOwner,
     hits: usize,
     misses: usize,
+    /// The capacity a decorator computed where its function was defined: -1 keeps
+    /// every result and 0 stores none, which is also the state before that point.
+    /// A cache whose capacity is a literal passes it with each call and leaves this 0.
+    capacity: i64,
 }
 
 impl FunctionCache {
@@ -1958,6 +1962,7 @@ impl FunctionCache {
             table: unsafe { crate::ObjectOwner::from_raw(imre_dict_new(key, value)) },
             hits: 0,
             misses: 0,
+            capacity: 0,
         }
     }
 
@@ -2021,6 +2026,9 @@ impl FunctionCache {
         match field {
             0 => self.hits,
             1 => self.misses,
+            2 => self.capacity.max(0) as usize,
+            4 => usize::from(self.capacity < 0),
+            5 => usize::from(self.capacity != 0),
             // SAFETY: the registry roots this private table and no callbacks occur.
             3 => unsafe {
                 self.table
@@ -2114,8 +2122,84 @@ pub unsafe extern "C" fn imre_cache_insert(
     drop(crate::finish(evicted, None));
 }
 
+/// Reads the capacity kept in the state, for a cache whose decorator computed it.
+///
 /// # Safety
-/// The caller roots a private cache; field is hits, misses or current size.
+/// Both the private state and its exact key are rooted through the lookup.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_cache_probe_configured(state: *const Object, key: usize) -> bool {
+    // SAFETY: lookup preserves both owners and does not invoke user code.
+    crate::finish(
+        unsafe {
+            object(state).0.with_mut(|s| {
+                let cache = s.cache_mut();
+                cache.probe(key, cache.capacity)
+            })
+        },
+        false,
+    )
+}
+
+/// Stores a result under the capacity kept in the state.
+///
+/// # Safety
+/// State, key and value are live and have the kinds passed to the constructor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_cache_insert_configured(
+    state: *const Object,
+    key: usize,
+    word: usize,
+) {
+    // SAFETY: eviction transfers owners out of the storage borrow.
+    let evicted = unsafe {
+        object(state).0.with_mut(|s| {
+            let cache = s.cache_mut();
+            match cache.capacity {
+                0 => Ok(None),
+                capacity => cache.insert(key, word, usize::try_from(capacity).unwrap_or(usize::MAX)),
+            }
+        })
+    };
+    drop(crate::finish(evicted, None));
+}
+
+/// Records the capacity a decorator computed: `maxsize=None` keeps every result
+/// and a negative size stores none, as in CPython.
+///
+/// # Safety
+/// The state is a live private cache and `capacity` a rooted integer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_cache_configure(state: *const Object, capacity: usize, unbounded: u32) {
+    let capacity = if unbounded != 0 {
+        -1
+    } else {
+        // SAFETY: the caller roots the integer for this read.
+        let size = unsafe { Int::borrow(capacity) };
+        match size.as_small() {
+            Some(size) => size.max(0),
+            None if num_traits::Signed::is_negative(size.big().as_ref()) => 0,
+            None => i64::MAX,
+        }
+    };
+    // SAFETY: this write stores a plain count.
+    unsafe { object(state).0.with_mut(|s| s.cache_mut().capacity = capacity) };
+}
+
+/// The capacity of a module function's cache as its wrapper reports it: -1 for
+/// `None`. A cache that no definition has configured yet stores nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_module_cache_capacity(id: usize) -> i64 {
+    FUNCTION_CACHES.with_borrow(|caches| {
+        caches.get(&id).map_or(0, |cache| {
+            // SAFETY: the registry roots this private state and the read is a plain count.
+            unsafe { cache.0.with(|s| s.cache().capacity) }
+        })
+    })
+}
+
+/// # Safety
+/// The caller roots a private cache; field is hits, misses, capacity, current
+/// size or whether the capacity is unbounded.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_cache_stat(state: *const Object, field: u32) -> usize {
     // SAFETY: this read returns a plain count.
@@ -2126,12 +2210,14 @@ pub unsafe extern "C" fn imre_cache_stat(state: *const Object, field: u32) -> us
 /// The state belongs to a wrapper with the specified key and value kinds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_cache_clear(state: *const Object, key: u32, value: u32) {
-    let empty = FunctionCache::new(key, value);
+    let mut empty = FunctionCache::new(key, value);
     // SAFETY: displaced entries drop after the new state is installed and the borrow ends.
     drop(unsafe {
-        object(state)
-            .0
-            .with_mut(|s| std::mem::replace(s.cache_mut(), empty))
+        object(state).0.with_mut(|s| {
+            let cache = s.cache_mut();
+            empty.capacity = cache.capacity;
+            std::mem::replace(cache, empty)
+        })
     });
 }
 

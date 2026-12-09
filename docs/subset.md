@@ -7,7 +7,10 @@ See the [standard library support table](stdlib.md) for module examples and nati
 ## Accepted source
 
 Module functions with annotated results can use `functools.cache` or
-`functools.lru_cache` with a literal capacity. The native cache accepts fixed
+`functools.lru_cache`. A literal capacity is part of the generated code. Any other
+`maxsize` expression of type `int`, `None` or `int | None` is evaluated once, where
+the function is defined, and kept in the cache; `cache_info().maxsize` then has type
+`int | None`. `typed` stays a literal. The native cache accepts fixed
 positional arguments with immutable key types, including `bool` and nullable
 ones such as `str | None`. Bounded caches evict the least
 recently used key; zero disables storage, and `None` keeps all results.

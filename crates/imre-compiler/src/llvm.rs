@@ -5546,20 +5546,57 @@ impl Emitter<'_, '_> {
             Builtin::CacheTable => self.call("imre_cache_table", returns, &[&args[0].value]),
             Builtin::CacheProbe(capacity) => {
                 let key = self.key_word(&args[1].value);
+                let state = &args[0].value.operand;
+                let probe = if *capacity == crate::types::CachePolicy::RUNTIME {
+                    self.output.local_helper(
+                        "imre_cache_probe_configured",
+                        "declare i1 @imre_cache_probe_configured(ptr, i64)\n",
+                    );
+                    format!("call i1 @imre_cache_probe_configured(ptr {state}, i64 {key})")
+                } else {
+                    format!("call i1 @imre_cache_probe(ptr {state}, i64 {key}, i64 {capacity})")
+                };
                 Value {
                     ty: returns,
-                    operand: self.checked_instruction(format!(
-                        "call i1 @imre_cache_probe(ptr {}, i64 {key}, i64 {capacity})",
-                        args[0].value.operand
-                    )),
+                    operand: self.checked_instruction(probe),
                     small_integer: false,
                 }
             }
             Builtin::CacheInsert(capacity) => {
                 let key = self.key_word(&args[1].value);
                 let value = self.word(&args[2].value);
-                self.checked_line(format!(
-                    "call void @imre_cache_insert(ptr {}, i64 {key}, i64 {value}, i64 {capacity})",
+                let state = &args[0].value.operand;
+                let insert = if *capacity == crate::types::CachePolicy::RUNTIME {
+                    self.output.local_helper(
+                        "imre_cache_insert_configured",
+                        "declare void @imre_cache_insert_configured(ptr, i64, i64)\n",
+                    );
+                    format!(
+                        "call void @imre_cache_insert_configured(ptr {state}, i64 {key}, i64 {value})"
+                    )
+                } else {
+                    format!(
+                        "call void @imre_cache_insert(ptr {state}, i64 {key}, i64 {value}, i64 {capacity})"
+                    )
+                };
+                self.checked_line(insert);
+                Value {
+                    ty: Type::None,
+                    operand: "0".into(),
+                    small_integer: false,
+                }
+            }
+            Builtin::CacheConfigure => {
+                self.output.local_helper(
+                    "imre_cache_configure",
+                    "declare void @imre_cache_configure(ptr, i64, i32)\n",
+                );
+                let (capacity, unbounded) = match args.get(1) {
+                    Some(size) => (self.word(&size.value), 0),
+                    None => ("0".to_owned(), 1),
+                };
+                self.line(format!(
+                    "call void @imre_cache_configure(ptr {}, i64 {capacity}, i32 {unbounded})",
                     args[0].value.operand
                 ));
                 Value {

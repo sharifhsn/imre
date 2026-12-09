@@ -84,8 +84,18 @@ pub(crate) struct CachedFunction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct CachePolicy {
     /// Negative represents an unbounded cache; negative Python sizes normalize to zero.
+    /// `RUNTIME` stands for a size the decorator computes where the function is defined.
     pub capacity: i64,
     pub typed: bool,
+}
+
+impl CachePolicy {
+    /// The capacity lives in the cache state, not in the generated code.
+    pub(crate) const RUNTIME: i64 = i64::MIN;
+
+    pub(crate) fn runtime(self) -> bool {
+        self.capacity == Self::RUNTIME
+    }
 }
 
 /// A dispatcher owns its original function and a private mutable registry.

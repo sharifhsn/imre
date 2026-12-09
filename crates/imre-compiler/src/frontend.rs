@@ -1060,7 +1060,7 @@ fn lower_graph(
                         if signature.asynchronous
                             || function.returns.is_none()
                             || !signature.params.iter().all(|p| {
-                                types.hashable_key(p.ty)
+                                function_caches::cache_parameter(&types, p.ty)
                                     && p.default.is_none()
                                     && matches!(
                                         p.kind,

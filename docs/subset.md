@@ -8,7 +8,8 @@ See the [standard library support table](stdlib.md) for module examples and nati
 
 Module functions with annotated results can use `functools.cache` or
 `functools.lru_cache` with a literal capacity. The native cache accepts fixed
-positional arguments with immutable key types. Bounded caches evict the least
+positional arguments with immutable key types, including `bool` and nullable
+ones such as `str | None`. Bounded caches evict the least
 recently used key; zero disables storage, and `None` keeps all results.
 `cache_clear()` resets entries and counters. `cache_info()` returns a fresh
 immutable `CacheInfo` tuple with named fields `hits`, `misses`, `maxsize`,

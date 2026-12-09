@@ -967,7 +967,14 @@ impl Checker<'_> {
             };
             receiver = unpacking::string(&template);
             for arg in &call.arguments.args {
-                let value = self.expr(arg)?;
+                let mut value = self.expr(arg)?;
+                if value.ty == Type::BuiltinClass {
+                    // A class formats as its repr.
+                    value = Expr {
+                        ty: Type::Str,
+                        kind: ExprKind::Builtin(Builtin::Repr, vec![value]),
+                    };
+                }
                 if !matches!(value.ty, Type::Int | Type::Str | Type::StrLiteral(_)) {
                     return Err(error(
                         self.source,
@@ -1519,6 +1526,13 @@ impl Checker<'_> {
             return Ok(Expr {
                 ty: Type::Str,
                 kind: ExprKind::Builtin(Builtin::StrEnumValue, vec![value]),
+            });
+        }
+        // A class formats as its repr, `<class 'module.Name'>`.
+        if value.ty == Type::BuiltinClass {
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(Builtin::Repr, vec![value]),
             });
         }
         if !matches!(

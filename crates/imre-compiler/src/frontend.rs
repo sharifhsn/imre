@@ -12261,8 +12261,20 @@ impl<'a> Checker<'a> {
                 }
                 let mut values = Vec::new();
                 let mut exit = None;
+                // `type(x) == C` and `x.__class__ is C`: the class name is a class value.
+                let class_test = matches!(
+                    compare.ops.as_ref(),
+                    [ast::CmpOp::Is | ast::CmpOp::IsNot | ast::CmpOp::Eq | ast::CmpOp::NotEq]
+                );
                 for (index, value) in compare.operands.iter().enumerate() {
-                    values.push(self.expr(value)?);
+                    let named = class_test
+                        && self.class_of_instance(&compare.operands[1 - index])
+                        && self.class_reference(value).is_some();
+                    values.push(if named {
+                        self.expr_expected(value, Type::BuiltinClass)?
+                    } else {
+                        self.expr(value)?
+                    });
                     if compare.ops.len() > 1 && index != 0 {
                         self.merge_exit(&mut exit);
                     }
@@ -13257,6 +13269,15 @@ impl<'a> Checker<'a> {
                     return self.class_attribute(attribute, class, None, None);
                 }
                 let receiver = self.expr(&attribute.value)?;
+                if attribute.attr.as_str() == "__class__"
+                    && let Type::Class(class) = receiver.ty
+                    && !self.rebinds_class_attribute(class)
+                {
+                    // `obj.__class__` is `type(obj)` when no class in the family rebinds it.
+                    return self.dispatch_record(class, receiver, attribute, |checker, layout, _| {
+                        Ok(checker.record_class_object(layout))
+                    });
+                }
                 if matches!(receiver.ty, Type::RegexPattern | Type::RegexBytesPattern) {
                     let member = match attribute.attr.as_str() {
                         "pattern" => Some((

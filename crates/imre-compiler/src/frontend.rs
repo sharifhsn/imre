@@ -3168,6 +3168,11 @@ fn signature(
             Some(Binding::Intrinsic(Intrinsic::WrapperAttributes(fields))) => {
                 Some(functools::wrapper_attributes(fields, types))
             }
+            // An integer constant of a native module, such as `logging.INFO`, is
+            // the same value whenever the argument is omitted.
+            Some(Binding::Intrinsic(
+                Intrinsic::LogLevel(value) | Intrinsic::IntConstant(value),
+            )) => Some(Expr::integer(value)),
             // A lambda object belongs to the function's executed header. A fixed
             // call must not construct it again when the argument is omitted.
             _ if method.is_none()

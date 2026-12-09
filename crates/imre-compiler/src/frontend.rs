@@ -3878,7 +3878,13 @@ fn word_members(
             _ => exact(ty),
         }
     }
-    collect(expression, graph, module, classes, types).filter(|members| members.len() > 1)
+    let members = collect(expression, graph, module, classes, types)?;
+    // An int is accepted where a float is declared, and stays an int.
+    let members = match (WordMembers::of(Type::Float), WordMembers::of(Type::Int)) {
+        (Some(float), Some(int)) if members.contains(float) => members.union(int),
+        _ => members,
+    };
+    (members.len() > 1).then_some(members)
 }
 
 fn annotation(

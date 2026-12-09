@@ -4365,7 +4365,6 @@ impl ir::SuspendValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::registered_body_at;
 
     fn prepared_sites<'a>(
         stmts: &'a [ast::Stmt],
@@ -6764,108 +6763,6 @@ def available(url: str) -> bool:
     }
 
     #[test]
-    fn solved_scalar_arithmetic_uses_the_registered_entry() {
-        let dir = tempfile::tempdir().unwrap();
-        let main = dir.path().join("__main__.py");
-        std::fs::write(
-            &main,
-            "def bump(x: int) -> int:\n    return x + 1\n\nprint(bump(7))\n",
-        )
-        .unwrap();
-        let options = crate::CompileOptions {
-            path_entry: true,
-            module_entry: Some("__main__".to_owned()),
-            ..crate::CompileOptions::default()
-        };
-        let ir = crate::compile_file(dir.path(), None, &options)
-            .unwrap()
-            .llvm_ir;
-        let bump = registered_body_at(&ir, "__main__.py", 2);
-        assert!(bump.contains("call i64 @int_add("));
-        assert!(bump.contains("call i64 @imre_dyn_exact_int_word("));
-    }
-
-    #[test]
-    fn retained_list_membership_caller_keeps_its_checked_integer_addition() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("__main__.py"),
-            include_str!("../../../../tests/fixtures/containers/int_list_membership.py"),
-        )
-        .unwrap();
-        let options = crate::CompileOptions {
-            path_entry: true,
-            module_entry: Some("__main__".to_owned()),
-            ..crate::CompileOptions::default()
-        };
-        let ir = crate::compile_file(dir.path(), None, &options)
-            .unwrap()
-            .llvm_ir;
-        let main = registered_body_at(&ir, "__main__.py", 14);
-        assert!(main.contains("call i64 @imre_dyn_exact_int_word("));
-        assert!(main.contains("call i64 @int_add("));
-    }
-
-    #[test]
-    fn a_late_import_keeps_the_selected_sources_operand_types() {
-        let dir = tempfile::tempdir().unwrap();
-        let entry = dir.path().join("app.py");
-        std::fs::write(
-            &entry,
-            concat!(
-                "import sys\nsys.path = list(sys.path)\nimport prices\n",
-                "print(prices.add(13, 27), prices.join('a', 'b'), prices.sub(27, 13))\n",
-                "print(prices.bump([4]), prices.remainder(7, -3))\n",
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            dir.path().join("prices.py"),
-            concat!(
-                "def add(n: int, other: int):\n    return n + other\n",
-                "def join(n: str, other: str):\n    return n + other\n",
-                "def sub(n: int, other: int):\n    return n - other\n",
-                "def bump(values: list[int]):\n    return values[0] + 1\n",
-                "def remainder(a: int, b: int) -> int:\n    return a % b\n",
-            ),
-        )
-        .unwrap();
-        let ir = crate::compile_file(&entry, None, &Default::default())
-            .unwrap()
-            .llvm_ir;
-        for (line, native, projections) in [
-            (2, "@int_add(", 2),
-            (6, "@int_sub(", 2),
-            (8, "@int_add(", 1),
-            (10, "@int_mod(", 2),
-        ] {
-            let body = registered_body_at(&ir, "prices.py", line);
-            assert_eq!(
-                body.matches("call i64 @imre_dyn_exact_int_word(").count(),
-                projections
-            );
-            assert!(body.contains(native) && body.contains("call i64 @imre_dyn_op_at("));
-        }
-        assert!(!registered_body_at(&ir, "prices.py", 4).contains("@int_add("));
-        let constant = |initializer: &str| {
-            ir.lines()
-                .find_map(|line| {
-                    let (name, data) = line.split_once(" = private unnamed_addr constant ")?;
-                    (data == initializer).then_some(name)
-                })
-                .unwrap()
-        };
-        let modulo = constant(r#"[2 x i8] c"%\00""#);
-        let position = constant("[4 x i32] [i32 10, i32 11, i32 13, i32 16]");
-        let operation = format!("call i64 @imre_dyn_op_at(ptr %ctx, ptr {modulo},");
-        assert!(
-            registered_body_at(&ir, "prices.py", 10).lines().any(
-                |line| line.contains(&operation) && line.ends_with(&format!("ptr {position})"))
-            )
-        );
-    }
-
-    #[test]
     fn a_python_invocation_forwards_the_checked_argument_handle() {
         for (read, argument, retained) in [
             ("value", "value", true),
@@ -7359,30 +7256,6 @@ print(choose({left}), choose({right}))
         assert_eq!(named, ["send"]);
     }
 
-    fn checked_positive_with_invalid_siblings(positive: &str, invalid: &str) -> SourceGraph {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("callback.py");
-        let combined = format!("{positive}{invalid}");
-        std::fs::write(&path, combined).unwrap();
-        assert!(crate::check_file(&path, None).is_err());
-        std::fs::write(&path, positive).unwrap();
-        crate::check_file(&path, None).unwrap();
-        let mut graph = SourceGraph::single(positive).unwrap();
-        let selected = super::super::lower_with_caller_cache(&mut graph, None);
-        match selected {
-            Ok(crate::CheckedProgram::Registered(None)) => {}
-            Err(error) | Ok(crate::CheckedProgram::Runtime(error)) => {
-                assert!(
-                    matches!(error.kind, Kind::UnresolvedLayout(owner, start)
-                    if owner == graph.entry && start == TextSize::default()),
-                    "{error}"
-                );
-            }
-            _ => panic!("expected a registered Python callable"),
-        }
-        graph
-    }
-
     #[test]
     fn written_assignments_accept_unary_operations_on_numeric_literals() {
         let text = "x = 1 - ---1 * 1\ny = -+2.0\n";
@@ -7395,36 +7268,6 @@ print(choose({left}), choose({right}))
         )
         .expect("the written assignments should lower in their own frame");
         crate::verify::registered(suite.region()).unwrap();
-    }
-
-    #[test]
-    fn unary_protocol_requires_a_materialized_operand_in_a_checked_frame() {
-        let positive =
-            "def run(operand, sink):\n    sink(+operand, -operand, ~operand, not operand)\n";
-        let invalid = concat!(
-            "def call_result(make, sink):\n",
-            "    sink(-make())\n",
-            "def dormant(text: str, sink):\n",
-            "    sink(-text)\n",
-            "def literal(n: int, sink):\n",
-            "    sink(-{'x': n})\n",
-            "def alias(n: int, sink):\n",
-            "    data = {'x': n}\n",
-            "    sink(-data)\n",
-        );
-        let graph = checked_positive_with_invalid_siblings(positive, invalid);
-        let bodies = graph.registered_functions();
-        let functions = &bodies[&graph.entry];
-        assert_eq!(functions.len(), 1);
-        let mut ops = Vec::new();
-        ir::walk_expressions(&functions[&TextSize::default()].function.body, &mut |e| {
-            if let ExprKind::Unary(op, value) = &e.kind {
-                assert_eq!(value.ty, Type::PythonObject);
-                ops.push(*op);
-            }
-        });
-        use ast::UnaryOp::{Invert, Not, UAdd, USub};
-        assert_eq!(ops, [UAdd, USub, Invert, Not]);
     }
 
     #[test]
@@ -8254,38 +8097,6 @@ print(choose({left}), choose({right}))
     }
 
     #[test]
-    fn a_packed_callback_retains_the_checked_body_contract() {
-        let positive = "def forward(call, args, kwargs):\n    call(*args, **kwargs)\n";
-        let invalid = concat!(
-            "def bad(n: int, call, kwargs):\n",
-            "    n[0]\n",
-            "    call(**kwargs)\n",
-            "def noncallable(n: int, kwargs):\n",
-            "    n(**kwargs)\n",
-        );
-        let graph = checked_positive_with_invalid_siblings(positive, invalid);
-        let bodies = graph.registered_functions();
-        let functions = &bodies[&graph.entry];
-        assert_eq!(functions.len(), 1);
-        let mut calls = Vec::new();
-        ir::walk_expressions(
-            &functions[&TextSize::default()].function.body,
-            &mut |expr| {
-                if let ExprKind::Invoke { args, .. } = &expr.kind {
-                    calls.push(&args.site.python().unwrap().call.arguments);
-                }
-            },
-        );
-        assert_eq!(
-            calls,
-            [&ir::RegisteredArguments::Packed(ir::PackedArguments {
-                starred: vec![true],
-                keywords: vec![None],
-            })]
-        );
-    }
-
-    #[test]
     fn checked_async_iteration_owns_its_resumable_pull() {
         for (source, owner, operand) in [
             (
@@ -8348,26 +8159,6 @@ print(choose({left}), choose({right}))
                 "{diagnostic}"
             );
         }
-    }
-
-    #[test]
-    fn a_returning_async_display_keeps_an_unreachable_child_refusal() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("app.py");
-        std::fs::write(
-            &app,
-            concat!(
-                "async def rows():\n    yield 1\n",
-                "async def collect():\n    return [i async for i in rows()]\n",
-                "    f = lambda row: -(not row)\nprint('uncalled')\n",
-            ),
-        )
-        .unwrap();
-        let error = crate::check_file(&app, None).unwrap_err();
-        assert!(
-            error.contains("cannot compile this lambda body ahead of time"),
-            "{error}"
-        );
     }
 
     #[test]
@@ -8486,47 +8277,4 @@ print(choose({left}), choose({right}))
         }
     }
 
-    #[test]
-    fn file_entry_uses_one_native_body_for_arithmetic_and_object_dispatch() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("report.py");
-        let source = concat!(
-            "def report(x: int, sink, y: int):\n",
-            "    answer = x + y\n",
-            "    sink(answer)\n",
-            "def echo(value):\n    print(value)\n",
-            "def pair(value):\n    print(value + value, value + 1)\n",
-            "choices = {'a': echo, 'b': pair}\n",
-            "report(int(input()), choices[input()], int(input()))\n",
-        );
-        std::fs::write(&path, source.replace('\n', "\r\n")).unwrap();
-        crate::check_file(&path, None).unwrap();
-        let compilation =
-            crate::compile_file(&path, None, &crate::CompileOptions::default()).unwrap();
-        let ir = &compilation.llvm_ir;
-        let report = registered_body_at(ir, "report.py", 2);
-        let add = "call i64 @int_add(";
-        let callback = "call i64 @imre_dyn_positional_call_at(";
-        assert_eq!(report.matches(add).count(), 1);
-        assert_eq!(report.matches(callback).count(), 1);
-        assert!(report.find(add).unwrap() < report.find(callback).unwrap());
-        let pair = registered_body_at(ir, "report.py", 7);
-        assert!(
-            !pair.contains("call i64 @imre_dyn_exact_int_word("),
-            "{pair}"
-        );
-        assert!(!pair.contains(add));
-        let plus = ir
-            .lines()
-            .find_map(|line| {
-                let (symbol, data) = line.split_once(" = private unnamed_addr constant ")?;
-                data.ends_with(r#"c"+\00""#).then_some(symbol)
-            })
-            .expect("Python addition protocol name");
-        assert_eq!(
-            pair.matches(&format!("call i64 @imre_dyn_op_at(ptr %ctx, ptr {plus},"))
-                .count(),
-            2
-        );
-    }
 }

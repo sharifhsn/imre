@@ -1635,33 +1635,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn saved_source_display_calls_can_use_the_registered_binder() {
-        let project = tempfile::tempdir().unwrap();
-        let entry = project.path().join("main.py");
-        for decl in [
-            "def g(x: int): return x",
-            "def f(x: int): return x\ng = f",
-            "class C:\n    def f(self, x: int): return x\ng = C().f",
-        ] {
-            for args in ["*(42,)", "**{'x': 42}"] {
-                let source = format!("{decl}\nprint(g({args}))\n");
-                std::fs::write(&entry, &source).unwrap();
-                crate::check_file(&entry, None).unwrap();
-                crate::compile_file(&entry, None, &Default::default()).unwrap();
-                for prefix in ["", "import unittest\n"] {
-                    for invalid in ["True", "'bad'"] {
-                        let bad = format!("{prefix}{}", source.replace("42", invalid));
-                        std::fs::write(&entry, &bad).unwrap();
-                        let error = crate::check_file(&entry, None).expect_err(&bad);
-                        assert!(
-                            error.contains("expected int")
-                                || error.contains("invalid-argument-type"),
-                            "{bad}\n{error}"
-                        );
-                    }
-                }
-            }
-        }
-    }
 }

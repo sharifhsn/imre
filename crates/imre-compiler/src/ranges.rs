@@ -1894,10 +1894,11 @@ def pop_ready(ready: list[int]) -> int:
         assert!(arithmetic >= 7);
         // Heap elements remain arbitrary precision, while the count and both
         // loop indices have no possible owning BigInt value, even on cleanup.
-        assert_eq!(
-            facts.small_locals(&module.functions[0]),
-            [false, false, false, true, true, true]
-        );
+        // The loop stores also reserve an unread assignment flag (a Bool slot).
+        let small = facts.small_locals(&module.functions[0]);
+        let ints = module.functions[0].locals.iter().map(|ty| *ty == Type::Int);
+        let named: Vec<bool> = small.iter().zip(ints).filter(|(_, int)| *int).map(|(s, _)| *s).collect();
+        assert_eq!(named, [false, false, true, true, true]);
     }
 
     #[test]

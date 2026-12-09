@@ -25,13 +25,45 @@ enum Spelling {
 pub(super) struct Pattern {
     spelling: Spelling,
     flags: i64,
-    regex: Regex,
-    cache: meta::Cache,
+    engine: Engine,
     slots: Vec<Option<NonMaxUsize>>,
     required: Vec<(Finder<'static>, Option<Vec<u8>>)>,
     anchored: Option<AnchoredCaptures>,
     final_newline_slot: Option<usize>,
     named_groups: Vec<(usize, StrOwner)>,
+}
+
+/// The one primitive every operation shares: search a subject from a position, anchored or
+/// not, and fill the capture slots of the pattern's compile-time layout.
+struct Engine {
+    regex: Regex,
+    cache: meta::Cache,
+}
+
+impl Engine {
+    fn new(regex: Regex) -> Self {
+        let cache = regex.create_cache();
+        Self { regex, cache }
+    }
+
+    fn search_slots(&mut self, input: &Input<'_>, slots: &mut [Option<NonMaxUsize>]) -> bool {
+        self.regex
+            .search_slots_with(&mut self.cache, input, slots)
+            .is_some()
+    }
+
+    fn slot_len(&self) -> usize {
+        self.regex.group_info().slot_len()
+    }
+
+    /// The slot index of a named group, with the synthetic groups included.
+    fn name_index(&self, name: &str) -> Option<usize> {
+        self.regex.group_info().to_index(PatternID::ZERO, name)
+    }
+
+    fn names(&self) -> impl Iterator<Item = Option<&str>> {
+        self.regex.group_info().pattern_names(PatternID::ZERO)
+    }
 }
 
 /// Every match must contain this literal; branches and optional repetitions do
@@ -102,8 +134,8 @@ impl Pattern {
             .configure(Regex::config().utf8_empty(text))
             .build_from_hir(&hir)
             .expect("validated fixed regex");
-        let cache = regex.create_cache();
-        let slots = vec![None; regex.group_info().slot_len()];
+        let engine = Engine::new(regex);
+        let slots = vec![None; engine.slot_len()];
         let prefixes = Extractor::new().extract(&hir);
         let first = prefixes
             .longest_common_prefix()
@@ -142,13 +174,9 @@ impl Pattern {
             })
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default();
-        let final_newline_slot = regex
-            .group_info()
-            .to_index(PatternID::ZERO, "imre.eol")
-            .map(|index| index * 2);
-        let named_groups = regex
-            .group_info()
-            .pattern_names(PatternID::ZERO)
+        let final_newline_slot = engine.name_index("imre.eol").map(|index| index * 2);
+        let named_groups = engine
+            .names()
             .enumerate()
             .filter_map(|(index, name)| {
                 name.filter(|_| final_newline_slot != Some(index * 2))
@@ -158,8 +186,7 @@ impl Pattern {
         Self {
             spelling,
             flags,
-            regex,
-            cache,
+            engine,
             slots,
             anchored,
             required,
@@ -184,11 +211,7 @@ impl Pattern {
         };
         loop {
             let input = Input::new(text).span(consumed..text.len());
-            if self
-                .regex
-                .search_slots_with(&mut self.cache, &input, &mut self.slots)
-                .is_none()
-            {
+            if !self.engine.search_slots(&input, &mut self.slots) {
                 break;
             }
             let start = self.slots[0].unwrap().get();
@@ -251,9 +274,7 @@ impl Pattern {
         {
             return found.is_some();
         }
-        self.regex
-            .search_slots_with(&mut self.cache, &input, &mut self.slots)
-            .is_some()
+        self.engine.search_slots(&input, &mut self.slots)
     }
 
     /// Hide the matcher's synthetic final-newline group and restore Python's visible endpoint.
@@ -300,13 +321,8 @@ impl Pattern {
                 Err(_) => start = at,
             }
         }
-        self.regex
-            .search_slots_with(
-                &mut self.cache,
-                &Input::new(bytes).span(start..bytes.len()),
-                &mut self.slots,
-            )
-            .is_some()
+        self.engine
+            .search_slots(&Input::new(bytes).span(start..bytes.len()), &mut self.slots)
     }
 }
 
@@ -996,11 +1012,9 @@ impl FindIter {
                     unreachable!()
                 };
                 let input = Input::new(self.text.as_str()).span(offset..self.text.len());
-                compiled.regex.search_slots_with(
-                    &mut compiled.cache,
-                    &input,
-                    &mut compiled.slots,
-                )?;
+                if !compiled.engine.search_slots(&input, &mut compiled.slots) {
+                    return None;
+                }
                 let start = compiled.slots[0].unwrap().get();
                 let char_start = if POSITIONED {
                     *char_offset + self.text[offset..start].chars().count()
@@ -1178,13 +1192,10 @@ impl<T: Subject> Match<T> {
                     let Storage::RegexPattern(pattern) = storage else {
                         unreachable!()
                     };
-                    let groups = pattern.regex.group_info();
                     if pattern.slots.len() <= 16 {
-                        groups
-                            .pattern_names(PatternID::ZERO)
-                            .position(|n| n == Some(name))
+                        pattern.engine.names().position(|n| n == Some(name))
                     } else {
-                        groups.to_index(PatternID::ZERO, name)
+                        pattern.engine.name_index(name)
                     }
                 })
             }
@@ -1405,13 +1416,8 @@ mod tests {
         for text in ["-  XY:é", "B:x", "bad A:x", long.as_str()] {
             let mut expected = vec![None; pattern.slots.len()];
             let found = pattern
-                .regex
-                .search_slots_with(
-                    &mut pattern.cache,
-                    &Input::new(text).anchored(Anchored::Yes),
-                    &mut expected,
-                )
-                .is_some();
+                .engine
+                .search_slots(&Input::new(text).anchored(Anchored::Yes), &mut expected);
             assert_eq!(pattern.match_start(text.as_bytes()), found);
             if found {
                 assert_eq!(pattern.slots, expected);

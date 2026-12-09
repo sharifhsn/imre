@@ -254,14 +254,12 @@ pub(super) fn slots(
                     continue;
                 };
                 overlaps = true;
-                let ast::Stmt::Assign(assign) =
-                    &classes.definitions[classes.ids[owner]].node.body[*ordinal]
-                else {
+                let Some((_, value, _)) = crate::classes::data_assignment(
+                    &classes.definitions[classes.ids[owner]].node.body[*ordinal],
+                ) else {
                     unreachable!()
                 };
-                if let Some(default) =
-                    value_type(graph, owner.module, classes, types, &assign.value)
-                {
+                if let Some(default) = value_type(graph, owner.module, classes, types, value) {
                     if ty == Type::None || types.payload(default) == Some(ty) {
                         ty = types.optional(default);
                     } else if default == Type::None {

@@ -1693,7 +1693,7 @@ impl Checker<'_> {
             } else {
                 self.placement_only
                     && self.graph.modules[self.module]
-                        .registered_values()
+                        .registered_values(&self.graph.session)
                         .operands(self.source, self.graph.python_optimization())
                         .direct_method(call)
                         .is_some()

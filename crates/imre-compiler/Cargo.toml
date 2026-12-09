@@ -53,7 +53,7 @@ zip = { version = "8", default-features = false }
 rustix = { version = "=1.1.5", features = ["fs"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.190"
+libc = "=0.2.191"
 object = { version = "=0.39.1", default-features = false, features = ["read_core", "std", "archive", "elf", "macho"] }
 
 [[bin]]

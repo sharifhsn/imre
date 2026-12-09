@@ -58,7 +58,7 @@ impl Session {
             places.symbol_by_name("__import__").is_some()
                 || places.symbol_by_name("__builtins__").is_some()
                 || index
-                    .use_def_map(scope)
+                    .use_def_map(&self.db, scope)
                     .definitions_with_usage()
                     .any(|(_, definition, _)| definition.kind(&self.db).is_import())
         }) && model.resolve_module(Some("__builtins__"), 0).is_none()

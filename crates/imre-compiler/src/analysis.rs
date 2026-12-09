@@ -109,7 +109,7 @@ impl RegisteredSourceError {
             Some(range) => Self::Local {
                 range,
                 attribute: CheckedDiagnostic::BuiltinAttribute(range)
-                    .covers(diagnostic.id().as_str(), range),
+                    .covers(legacy_rule(diagnostic.id().as_str()), range),
             },
             None => Self::Unlocated(diagnostic.primary_span().and_then(|span| span.range())),
         }
@@ -434,14 +434,22 @@ impl<'session> OperandTypes<'session> {
             })
     }
 
-    pub(crate) fn indexed_input(self, parsed: &ParsedModuleRef) -> IndexedFileInput {
+    /// The input of the parse that [`Self::parsed`] returns for this module.
+    pub(crate) fn indexed_input(self) -> IndexedFileInput {
         let db = &self.session.db;
-        let file = parsed.module().file();
+        let file = db
+            .program_file(self.session.files[self.module])
+            .python_file(db);
         IndexedFileInput {
-            path: file.path(db).clone(),
-            version: parsed.module().python_version(),
-            source: ruff_db::source::source_text(db, file),
+            path: file.file(db).path(db).clone(),
+            version: file.python_version(db),
+            source: ruff_db::source::source_text(db, file.file(db)),
         }
+    }
+
+    /// ty may defer a module's tokens and reparse its file on first use.
+    pub(crate) fn tokens<'a>(self, parsed: &'a ParsedModuleRef) -> &'a Tokens {
+        self.session.tokens(parsed)
     }
 
     pub(crate) fn matches_source(self, text: &str) -> bool {
@@ -603,7 +611,7 @@ impl<'session> OperandTypes<'session> {
         let db = &self.session.db;
         let file = self.session.files[self.module];
         let index = ty_python_core::semantic_index(db, db.program_file(file));
-        let [binding] = index.try_definitions(target.into())? else {
+        let [binding] = index.try_definitions(db, ruff_python_ast::AnyNodeRef::from(target))? else {
             return None;
         };
         let parsed = self.parsed();
@@ -908,10 +916,10 @@ impl<'session> OperandTypes<'session> {
         let Some(usage) = index.try_expression_use_id(original.into()) else {
             return false;
         };
-        index.use_def_map(scope).bindings_at_use(usage).any(|binding| {
+        index.use_def_map(db, scope).bindings_at_use(usage).any(|binding| {
             binding.binding.definition().is_some_and(|definition| {
                 matches!(definition.kind(db), ty_python_core::definition::DefinitionKind::NestedBindings(bindings)
-                    if bindings.visible_binding_sources(index, scope).next().is_some())
+                    if bindings.visible_binding_sources(db, index, scope).next().is_some())
             })
         })
     }
@@ -1363,7 +1371,7 @@ impl Session {
         }
         Some(
             index
-                .use_def_map(scope)
+                .use_def_map(&self.db, scope)
                 .definitions_with_usage()
                 .filter_map(move |(_, definition, _)| {
                     (definition.place(&self.db).as_symbol() == Some(id)).then_some(definition)
@@ -1428,7 +1436,7 @@ impl Session {
             .zip(index.try_expression_use_id(expression.into()))
             .is_some_and(|(scope, use_id)| {
                 !index
-                    .use_def_map(scope)
+                    .use_def_map(&self.db, scope)
                     .bindings_at_use(use_id)
                     .any(|binding| binding.binding.definition().is_some())
             })
@@ -1438,11 +1446,11 @@ impl Session {
     pub(crate) fn unannotated_module_store(&self, module: usize, target: &Expr) -> bool {
         let file = self.db.program_file(self.files[module]);
         let index = ty_python_core::semantic_index(&self.db, file);
-        let Some([definition]) = index.try_definitions(target.into()) else {
+        let Some([definition]) = index.try_definitions(&self.db, ruff_python_ast::AnyNodeRef::from(target)) else {
             return false;
         };
         !index
-            .use_def_map(FileScopeId::global())
+            .use_def_map(&self.db, FileScopeId::global())
             .declarations_at_binding(*definition)
             .any(|item| item.declaration.definition().is_some())
     }
@@ -1471,7 +1479,7 @@ impl Session {
         };
         places.symbol(symbol).is_local()
             && index
-                .use_def_map(outer)
+                .use_def_map(&self.db, outer)
                 .definitions_with_usage()
                 .filter(|(_, def, _)| def.place(&self.db).as_symbol() == Some(symbol))
                 .count()
@@ -1591,7 +1599,7 @@ impl Session {
                     }
                 })
                 && !index
-                    .use_def_map(scope)
+                    .use_def_map(&self.db, scope)
                     .definitions_with_usage()
                     .any(|(_, definition, _)| definition.kind(&self.db).is_import())
         };
@@ -1635,7 +1643,7 @@ impl Session {
         };
         let places = index.place_table(scope);
         let parsed = self.parsed(self.files[module]);
-        let definitions = index.use_def_map(scope);
+        let definitions = index.use_def_map(&self.db, scope);
         places
             .symbols()
             .filter(|symbol| symbol.is_declared())
@@ -1658,7 +1666,7 @@ impl Session {
         let index = ty_python_core::semantic_index(&self.db, self.db.program_file(file));
         let parsed = self.parsed(file);
         index
-            .use_def_map(FileScopeId::global())
+            .use_def_map(&self.db, FileScopeId::global())
             .definitions_with_usage()
             .any(|(_, definition, _)| {
                 definition.place(&self.db).as_symbol().is_some()
@@ -1711,7 +1719,7 @@ impl Session {
         };
         function.is_async
             || scope.is_generator_function(index)
-            || index.use_def_map(scope).end_of_scope_reachability()
+            || index.use_def_map(&self.db, scope).end_of_scope_reachability()
                 != ScopedReachabilityConstraintId::ALWAYS_FALSE
     }
 
@@ -1768,7 +1776,7 @@ impl Session {
     ) -> bool {
         let file = self.db.program_file(self.files[module]);
         let index = ty_python_core::semantic_index(&self.db, file);
-        let flow = index.use_def_map(scope);
+        let flow = index.use_def_map(&self.db, scope);
         let condition = |range: TextRange| {
             flow.range_reachability()
                 .filter(|(scope, _)| scope.contains_range(range))
@@ -2099,7 +2107,7 @@ pub(crate) fn check_native_syntax(
     keep_parser: bool,
     is_alternative: impl Fn(&Path) -> bool,
     module_errors: &mut HashMap<PathBuf, Box<crate::dynamic::ModuleSyntaxError>>,
-) -> Result<Option<ParsedModuleRef>, String> {
+) -> Result<Option<(ParsedModuleRef, Tokens)>, String> {
     let input = imre_ast::indentation::prepare(source);
     let cached = checked.and_then(|graph| {
         let session = &graph.session;
@@ -2199,7 +2207,13 @@ pub(crate) fn check_native_syntax(
         }
         return Ok(None);
     }
-    Ok(parsed.filter(|parsed| parsed.has_no_syntax_errors() && input.first_issue(None).is_none()))
+    // The caller can release this session before it reads the tokens.
+    Ok(parsed
+        .filter(|parsed| !parsed.has_syntax_errors() && input.first_issue(None).is_none())
+        .map(|parsed| {
+            let tokens = session.tokens(&parsed).clone();
+            (parsed, tokens)
+        }))
 }
 
 impl Session {
@@ -2404,6 +2418,14 @@ impl Session {
             "index-out-of-bounds",
             "unresolved-attribute",
         ] {
+            for lint in rule_family(registry, name) {
+                rules.disable(lint);
+            }
+        }
+        // Checks ty added after 0.0.15 for behaviour CPython only enforces at run time
+        // (TypeError on instantiation) or never (override compatibility). They would
+        // send programs that ran natively under the old pin to the general runtime.
+        for name in POST_PIN_STATIC_ONLY_RULES {
             rules.disable(registry.get(name).expect("registered ty lint"));
         }
         let db = Database {
@@ -2474,7 +2496,7 @@ impl Session {
     ) -> Result<(ParsedModuleRef, HashMap<TextSize, usize>), String> {
         Self::with_checked_input(path, source, |path, input| {
             let file = self.write_file(path, &input.text)?;
-            let checked = Self::checked_parse(self.parsed(file), path, source, input, kind)?;
+            let checked = Self::checked_parse(&self.db, self.parsed(file), path, source, input, kind)?;
             self.files.push(file);
             Ok(checked)
         })
@@ -2492,6 +2514,7 @@ impl Session {
     }
 
     fn checked_parse(
+        db: &dyn ruff_db::Db,
         parsed: ParsedModuleRef,
         path: &str,
         source: &str,
@@ -2506,14 +2529,15 @@ impl Session {
         }
         check_scope_syntax(source, parsed.syntax(), None)
             .map_err(|error| format!("{path}:{error}"))?;
-        check_handler_count(parsed.tokens()).map_err(|error| format!("{path}: {error}"))?;
+        let tokens = parsed.tokens(db);
+        check_handler_count(tokens).map_err(|error| format!("{path}: {error}"))?;
         // Source files additionally restrict form feeds in suite and replacement-field indentation.
         if kind != crate::SourceKind::Command {
-            check_form_feeds(source, parsed.tokens())
+            check_form_feeds(source, tokens)
                 .map_err(|error| format!("{path}: {error}"))?;
         }
         let mut limits = SuiteLimits {
-            tokens: parsed.tokens(),
+            tokens,
             scope_start: TextSize::default(),
             active_managers: 0,
             error: None,
@@ -2522,8 +2546,7 @@ impl Session {
         if let Some(error) = limits.error {
             return Err(format!("{path}: {error}"));
         }
-        let spreads = if parsed
-            .tokens()
+        let spreads = if tokens
             .iter()
             .any(|token| token.kind() == TokenKind::Star)
         {
@@ -2536,7 +2559,7 @@ impl Session {
         } else {
             HashMap::new()
         };
-        inferred_shapes::check(&parsed.syntax().body, parsed.tokens().len())
+        inferred_shapes::check(&parsed.syntax().body, tokens.len())
             .map_err(|error| format!("{path}: {error}"))?;
         Ok((parsed, spreads))
     }
@@ -2648,7 +2671,7 @@ impl Session {
                 let scope = index.expression_scope_id(identifier);
                 let place = index.place_table(scope).symbol_id(name)?.into();
                 let bound = index
-                    .use_def_map(scope)
+                    .use_def_map(&self.db, scope)
                     .definitions_with_usage()
                     .any(|(_, def, _)| {
                         def.place(&self.db) == place
@@ -2731,7 +2754,7 @@ impl Session {
         let file = self.file_at_path(path, &self.declarations)?;
         self.file_matches_parser_input(file, parser_input)
             .then(|| self.parsed(file))
-            .filter(|parsed| parsed.has_no_syntax_errors())
+            .filter(|parsed| !parsed.has_syntax_errors())
     }
 
     fn file_matches_parser_input(&self, file: File, text: &str) -> bool {
@@ -2740,6 +2763,11 @@ impl Session {
 
     fn parsed(&self, file: File) -> ParsedModuleRef {
         self.parsed_program_file(self.db.program_file(file))
+    }
+
+    /// ty may defer a module's tokens and reparse its file on first use.
+    pub(crate) fn tokens<'a>(&self, parsed: &'a ParsedModuleRef) -> &'a Tokens {
+        parsed.tokens(&self.db)
     }
 
     fn parsed_program_file(&self, file: ProgramFile<'_>) -> ParsedModuleRef {
@@ -2956,7 +2984,7 @@ impl Session {
         if owner.node(&parsed).range() != function.range() {
             return None;
         }
-        for (_, definition, _) in index.use_def_map(scope).definitions_with_usage() {
+        for (_, definition, _) in index.use_def_map(&self.db, scope).definitions_with_usage() {
             match definition.kind(&self.db) {
                 DefinitionKind::Assignment(a) if a.owner() == BindingsOwner::Definition => {
                     store(
@@ -2995,7 +3023,7 @@ impl Session {
             scope: FileScopeId,
         ) -> bool {
             index
-                .use_def_map(scope)
+                .use_def_map(db, scope)
                 .definitions_with_usage()
                 .any(|(_, definition, _)| match definition.kind(db) {
                     DefinitionKind::For(binding) => binding.is_async(),
@@ -3053,7 +3081,7 @@ impl Session {
         };
         let parsed = self.parsed(file);
         index
-            .use_def_map(scope)
+            .use_def_map(&self.db, scope)
             .reachable_symbol_bindings(symbol)
             .all(|binding| {
                 binding.binding.is_undefined_or(|def| {
@@ -3114,7 +3142,7 @@ impl Session {
                         .try_expression_use_id(root.into())
                         .is_some_and(|use_id| {
                             index
-                                .use_def_map(scope)
+                                .use_def_map(&self.db, scope)
                                 .bindings_at_use(use_id)
                                 .any(|binding| binding.binding.definition().is_none())
                         })
@@ -3354,7 +3382,7 @@ impl Session {
             return false;
         };
         index
-            .use_def_map(global)
+            .use_def_map(&self.db, global)
             .bindings_at_use(use_id)
             .all(|binding| binding.binding.definition().is_none())
     }
@@ -3373,7 +3401,7 @@ impl Session {
         let file = self.db.program_file(self.files[module]);
         let index = ty_python_core::semantic_index(&self.db, file);
         aliases.iter().all(|alias| {
-            let Some(binding) = index.try_definition(alias) else {
+            let Some(binding) = index.try_definition(&self.db, alias) else {
                 return false;
             };
             let scope = binding.file_scope(&self.db);
@@ -3382,7 +3410,7 @@ impl Session {
                 .as_symbol()
                 .is_some_and(|id| index.place_table(scope).symbol(id).is_local())
                 && index
-                    .use_def_map(scope)
+                    .use_def_map(&self.db, scope)
                     .definitions_with_usage()
                     .all(|(_, other, _)| other == binding || other.place(&self.db) != place)
         })
@@ -3432,7 +3460,7 @@ impl Session {
         let mut aliases = HashSet::new();
         for scope in index.scope_ids() {
             for (_, definition, _) in index
-                .use_def_map(scope.file_scope_id(&self.db))
+                .use_def_map(&self.db, scope.file_scope_id(&self.db))
                 .definitions_with_usage()
             {
                 let DefinitionKind::ImportFrom(import) = definition.kind(&self.db) else {
@@ -3634,7 +3662,7 @@ impl Session {
         if let Some(owner) = self.files.iter().position(|f| *f == file) {
             return Some(AnnotationClass::Linked(owner, location.range()));
         }
-        if !self.declarations.contains(&file) || !self.parsed(file).has_no_syntax_errors() {
+        if !self.declarations.contains(&file) || self.parsed(file).has_syntax_errors() {
             return unplaced();
         }
         let path = file.path(&self.db).as_system_path()?;
@@ -4243,7 +4271,7 @@ impl Session {
         let file = self.files[module];
         self.db.check_file(file).into_iter().find_map(|error| {
             let range = error.primary_span()?.range()?;
-            (error.id().is_lint_named("unresolved-import")
+            (is_legacy_rule(error.id().as_str(), "unresolved-import")
                 && range.end() <= function.start()
                 && signature_uses_guarded_import(&self.db, file, range, |r| r == function))
             .then(|| {
@@ -4269,13 +4297,9 @@ impl Session {
         .into_iter()
         .chain(CALL_ARGUMENT_RULES.iter().copied())
         {
-            rules.enable(
-                default_lint_registry()
-                    .get(name)
-                    .expect("registered ty lint"),
-                Severity::Error,
-                ty_python_semantic::lint::LintSource::Default,
-            );
+            for lint in rule_family(default_lint_registry(), name) {
+                rules.enable(lint, Severity::Error, ty_python_semantic::lint::LintSource::Default);
+            }
         }
         DiagnosticRules::get(&self.db)
             .set_rules(&mut self.db)
@@ -4451,7 +4475,7 @@ impl Session {
                                 .and_then(|r| r.declared_return(module, path, annotation.range()))
                             && !root.skipped.iter().any(|r| r.contains_range(operand))
                             && !index.is_in_type_checking_block(scope, operand)
-                            && dormant_operand(index, scope, operand, || {
+                            && dormant_operand(&self.db, index, scope, operand, || {
                                 excluded.iter().any(|r| r.range.contains_range(operand))
                             })
                         {
@@ -4502,7 +4526,7 @@ impl Session {
                         && function.decorator_list.is_empty()
                         && function.type_params.is_none()
                         && (function.returns.is_some() || parameters.len() != parameter_start)
-                        && let Some(definition) = index.try_definition(function)
+                        && let Some(definition) = index.try_definition(&self.db, function)
                     {
                         call_shapes.push(definition);
                     }
@@ -4516,7 +4540,7 @@ impl Session {
             || !class_files.is_empty()
             || program_files.iter().any(|&file| {
                 ty_python_core::semantic_index(&self.db, self.db.program_file(file))
-                    .use_def_map(FileScopeId::global())
+                    .use_def_map(&self.db, FileScopeId::global())
                     .definitions_with_usage()
                     .any(|(_, def, _)| {
                         matches!(def.kind(&self.db), DefinitionKind::AnnotatedAssignment(_))
@@ -4551,7 +4575,7 @@ impl Session {
                 let index = ty_python_core::semantic_index(&self.db, self.db.program_file(file));
                 if !index.scope_ids().any(|scope| {
                     index
-                        .use_def_map(scope.file_scope_id(&self.db))
+                        .use_def_map(&self.db, scope.file_scope_id(&self.db))
                         .definitions_with_usage()
                         .any(|(_, def, _)| {
                             matches!(def.kind(&self.db), DefinitionKind::AnnotatedAssignment(_))
@@ -4851,7 +4875,7 @@ fn first_global_item_write(
                 return false;
             };
             index
-                .use_def_map(scope)
+                .use_def_map(db, scope)
                 .end_of_scope_symbol_bindings(symbol)
                 .any(|binding| {
                     let Some(definition) = binding.binding.definition() else {
@@ -4888,7 +4912,7 @@ fn sole_global_name<'db>(
     let scope = FileScopeId::global();
     let symbol = index.place_table(scope).symbol_id(name.id.as_str())?;
     let mut definitions = index
-        .use_def_map(scope)
+        .use_def_map(model.db(), scope)
         .end_of_scope_symbol_bindings(symbol);
     let binding = definitions.next()?.binding.definition()?;
     definitions.next().is_none().then_some(binding)
@@ -4950,7 +4974,7 @@ fn function_layout_writes<'db>(
     let mut functions = Vec::new();
     for scope in index.scope_ids() {
         for (_, def, _) in index
-            .use_def_map(scope.file_scope_id(db))
+            .use_def_map(db, scope.file_scope_id(db))
             .definitions_with_usage()
         {
             let DefinitionKind::Assignment(assignment) = def.kind(db) else {
@@ -4991,6 +5015,49 @@ fn is_call_shape_rule(rule: &str) -> bool {
     !matches!(rule, "invalid-argument-type" | "no-matching-overload")
         && CALL_ARGUMENT_RULES.contains(&rule)
 }
+
+/// ty 1.x renamed and split rules that Imre's diagnostic handling is keyed on. Map each
+/// current rule to the family name used throughout this module, so a split rule (for
+/// example `missing-union-attribute`, once part of `unresolved-attribute`) keeps the
+/// handling its family had.
+pub(crate) fn legacy_rule(name: &str) -> &str {
+    match name {
+        "import-not-found" | "missing-module-member" => "unresolved-import",
+        "missing-attribute" | "missing-union-attribute" => "unresolved-attribute",
+        "invalid-explicit-return" | "invalid-implicit-return" | "invalid-generator-return-type" => {
+            "invalid-return-type"
+        }
+        "invalid-implicit-return-in-function-with-stub-body" => "empty-body",
+        "not-callable" => "call-non-callable",
+        "abstract-method-call" => "call-abstract-method",
+        other => other,
+    }
+}
+
+/// Whether a diagnostic id belongs to the legacy rule family `name`.
+pub(crate) fn is_legacy_rule(id: &str, name: &str) -> bool {
+    legacy_rule(id) == name
+}
+
+/// Every registered rule in the legacy family `name`.
+fn rule_family(registry: &LintRegistry, name: &str) -> Vec<ty_python_semantic::lint::LintId> {
+    let family: Vec<_> = registry
+        .lints()
+        .iter()
+        .copied()
+        .filter(|lint| legacy_rule(lint.name().as_str()) == name)
+        .collect();
+    assert!(!family.is_empty(), "no registered ty lint in family {name}");
+    family
+}
+
+const POST_PIN_STATIC_ONLY_RULES: &[&str] = &[
+    "abstract-class-instantiation",
+    "incompatible-attribute-override",
+    "incompatible-method-override",
+    "incompatible-mutable-override",
+    "incompatible-property-override",
+];
 
 const CALL_ARGUMENT_RULES: &[&str] = &[
     "invalid-argument-type",
@@ -5118,7 +5185,7 @@ impl CheckedDiagnostic {
 
 /// Files made only of imports and scalar bindings have no call or return sites.
 /// Other files can still resolve the names these modules export.
-fn fallback_data_module(parsed: &ParsedModuleRef) -> bool {
+fn fallback_data_module(db: &dyn ruff_db::Db, parsed: &ParsedModuleRef) -> bool {
     fn binding(stmt: &Stmt) -> bool {
         let valid_alias = |alias: &ruff_python_ast::Alias| {
             let bound = alias.asname.as_ref().unwrap_or(&alias.name);
@@ -5148,7 +5215,7 @@ fn fallback_data_module(parsed: &ParsedModuleRef) -> bool {
         }
     }
 
-    parsed.has_no_syntax_errors()
+    !parsed.has_syntax_errors()
         && parsed.syntax().body.iter().all(|stmt| {
             if let Stmt::Try(guard) = stmt {
                 let [ruff_python_ast::ExceptHandler::ExceptHandler(handler)] =
@@ -5169,7 +5236,7 @@ fn fallback_data_module(parsed: &ParsedModuleRef) -> bool {
         })
         // Suppression comments can have diagnostics of their own.
         && !parsed
-            .tokens()
+            .tokens(db)
             .iter()
             .any(|token| token.kind() == TokenKind::Comment)
 }
@@ -5184,8 +5251,9 @@ struct CheckedError {
 
 /// The fixed report already has the declaration and the checked operand. Straight-line
 /// dead code has an unconditional constraint in the owner's existing use-def map.
-fn dormant_operand(
-    index: &ty_python_core::SemanticIndex<'_>,
+fn dormant_operand<'db>(
+    db: &'db dyn ty_python_core::Db,
+    index: &ty_python_core::SemanticIndex<'db>,
     scope: FileScopeId,
     operand: TextRange,
     excluded: impl FnOnce() -> bool,
@@ -5193,7 +5261,7 @@ fn dormant_operand(
     use ty_python_core::reachability_constraints::ScopedReachabilityConstraintId as Reachability;
     let mut conditional = false;
     for (scope, _) in index.ancestor_scopes(scope) {
-        for (range, condition) in index.use_def_map(scope).range_reachability() {
+        for (range, condition) in index.use_def_map(db, scope).range_reachability() {
             if range.contains_range(operand) {
                 if condition == Reachability::ALWAYS_FALSE {
                     return true;
@@ -5297,7 +5365,10 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
     let parse =
         || ruff_db::parsed::parsed_module(db, db.program_file(file).python_file(db)).load(db);
     let fallback = (!full).then(parse);
-    if fallback.as_ref().is_some_and(fallback_data_module) {
+    if fallback
+        .as_ref()
+        .is_some_and(|parsed| fallback_data_module(db, parsed))
+    {
         return Vec::new();
     }
     let skipped = checked.skipped(db);
@@ -5305,7 +5376,21 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
     source_diagnostics(db, file)
         .iter()
         .filter(|diagnostic| {
-            let rule = diagnostic.id().as_str();
+            let rule = legacy_rule(diagnostic.id().as_str());
+            // ty 1.x also reports a parameter repeated through a `**` mapping spread.
+            // CPython raises TypeError when the call binds; ty 0.0.15 never reported it.
+            if rule == "parameter-already-assigned"
+                && diagnostic
+                    .primary_span()
+                    .and_then(|span| span.range())
+                    .is_some_and(|range| {
+                        ruff_db::source::source_text(db, file)
+                            .get(range.start().to_usize()..)
+                            .is_some_and(|text| text.starts_with("**"))
+                    })
+            {
+                return false;
+            }
             if checks == FileChecks::Full
                 && matches!(
                     rule,
@@ -5331,7 +5416,7 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
             diagnostic.severity() >= Severity::Error
                 && !correlated_calls::explains(db, file, diagnostic)
                 && fallback.as_ref().is_none_or(|parsed| {
-                    diagnostic.id().as_str() != "invalid-assignment"
+                    legacy_rule(diagnostic.id().as_str()) != "invalid-assignment"
                         || checked.first_party(db)
                             && diagnostic
                                 .primary_span()
@@ -5352,19 +5437,19 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
                             || (rule == "invalid-assignment" && weak_proxy_field(db, file, range))
                             // ty also reports implicit None returns at the annotation span.
                             || (checks != FileChecks::DeclaredSignatures
-                                && diagnostic.id().is_lint_named("invalid-return-type")
+                                && is_legacy_rule(diagnostic.id().as_str(), "invalid-return-type")
                                 && diagnostic.headline_message()
                                     == "Return type does not match returned value"
                                 && contextmanager_annotation(db, file, range))
                             || overloads
                                 .iter()
-                                .any(|scope| scope.covers(diagnostic.id().as_str(), range))
+                                .any(|scope| scope.covers(legacy_rule(diagnostic.id().as_str()), range))
                     })
         })
         .filter_map(|diagnostic| {
             let range = primary_range(diagnostic, file);
             let declaration = match checked.declarations(db) {
-                Some(sources) if diagnostic.id().is_lint_named("invalid-argument-type") => {
+                Some(sources) if is_legacy_rule(diagnostic.id().as_str(), "invalid-argument-type") => {
                     let parameter = declared_parameter(diagnostic, sources.parameters(db));
                     if parameter.is_none()
                         && !has_declared_nominal_target(
@@ -5378,7 +5463,7 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
                     }
                     parameter
                 }
-                Some(sources) if diagnostic.id().is_lint_named("invalid-assignment") => {
+                Some(sources) if is_legacy_rule(diagnostic.id().as_str(), "invalid-assignment") => {
                     let declaration = range.and_then(|range| {
                         stores::assignment_declaration(
                             db,
@@ -5402,7 +5487,7 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
                 }
                 _ if checks == FileChecks::DeclaredSignatures
                     && matches!(
-                        diagnostic.id().as_str(),
+                        legacy_rule(diagnostic.id().as_str()),
                         "invalid-return-type" | "empty-body"
                     ) =>
                 {
@@ -5410,10 +5495,10 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
                     checked.result_scopes(db).binary_search(&scope).ok()?;
                     None
                 }
-                Some(_) if diagnostic.id().is_lint_named("invalid-parameter-default") => None,
-                Some(_) if is_call_shape_rule(diagnostic.id().as_str()) && range.is_some() => None,
+                Some(_) if is_legacy_rule(diagnostic.id().as_str(), "invalid-parameter-default") => None,
+                Some(_) if is_call_shape_rule(legacy_rule(diagnostic.id().as_str())) && range.is_some() => None,
                 Some(_)
-                    if diagnostic.id().is_lint_named("unresolved-import")
+                    if is_legacy_rule(diagnostic.id().as_str(), "unresolved-import")
                         && signature_uses_guarded_import(db, file, range?, |function| {
                             !skipped.iter().any(|r| r.contains_range(function))
                         }) =>
@@ -5423,7 +5508,7 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
                 Some(_) => return None,
                 // A reached installed function contributes only its own explicit return sites.
                 None if checks == FileChecks::DeclaredSignatures => return None,
-                None if diagnostic.id().is_lint_named("invalid-argument-type") =>
+                None if is_legacy_rule(diagnostic.id().as_str(), "invalid-argument-type") =>
                 {
                     parameter_labels(diagnostic).find_map(|(owner, range)| {
                         use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
@@ -5495,7 +5580,7 @@ fn signature_uses_guarded_import(
         {
             return false;
         }
-        let Some(import) = index.try_definition(alias) else {
+        let Some(import) = index.try_definition(db, alias) else {
             return false;
         };
         let scope = import.file_scope(db);
@@ -5513,7 +5598,7 @@ fn signature_uses_guarded_import(
             // Postponed names may have no use ID. Navigation includes earlier
             // assignments too, so require a binding still live at scope exit.
             index
-                .use_def_map(scope)
+                .use_def_map(db, scope)
                 .end_of_scope_bindings(import.place(db))
                 .any(|b| b.binding.definition() == Some(import))
                 && definitions_for_name(
@@ -5764,7 +5849,7 @@ fn has_declared_nominal_target(
     if class_files.is_empty() {
         return false;
     }
-    let assignment = diagnostic.id().is_lint_named("invalid-assignment");
+    let assignment = is_legacy_rule(diagnostic.id().as_str(), "invalid-assignment");
     if assignment
         && diagnostic
             .annotations()
@@ -5922,7 +6007,7 @@ fn declared_nominal_place<'db>(
     let Some(use_id) = index.try_expression_use_id(receiver.into()) else {
         return false;
     };
-    let map = index.use_def_map(scope);
+    let map = index.use_def_map(db, scope);
     map.bindings_at_use(use_id)
         .filter_map(|entry| entry.binding.definition())
         .any(|binding| {
@@ -5953,6 +6038,7 @@ fn primary_range(diagnostic: &Diagnostic, file: File) -> Option<TextRange> {
 pub(crate) fn explicit_returns(
     function: &ruff_python_ast::StmtFunctionDef,
 ) -> Vec<&ruff_python_ast::StmtReturn> {
+    use ruff_python_ast::statement_visitor::StatementVisitor;
     let mut exits = ruff_python_ast::helpers::ReturnStatementVisitor::default();
     exits.visit_body(&function.body);
     exits.returns
@@ -7009,6 +7095,22 @@ impl Db for Database {
         Program::from_settings(self, &self.settings).program_file(self, file)
     }
 
+    /// ty only reads this as pytest's conftest cutoff. Keep the previous pin's
+    /// cutoff: the shortest first-party search root containing the file. A file
+    /// outside every root is its own cutoff, so no conftest is collected for it.
+    fn project_root(&self, file: File) -> &SystemPath {
+        let path = file.path(self).as_system_path();
+        path.and_then(|path| {
+            self.settings
+                .search_paths
+                .first_party_roots()
+                .filter(|root| path.starts_with(*root))
+                .min_by_key(|root| root.components().count())
+        })
+        .or(path)
+        .unwrap_or(SystemPath::new("/"))
+    }
+
     fn python_version_with_source(&self, _file: File) -> &PythonVersionWithSource {
         &self.settings.python_version
     }
@@ -7084,7 +7186,7 @@ mod diagnostic_mode_tests {
             )
             .unwrap();
         let missing = session.check_scopes(None, &[]).unwrap_err();
-        assert!(missing.contains("unresolved-import"), "{missing}");
+        assert!(missing.contains("import-not-found"), "{missing}");
         session
             .add(
                 &root.join("pkg/child.py"),

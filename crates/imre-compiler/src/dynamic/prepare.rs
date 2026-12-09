@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use super::ModuleSyntaxError;
 use super::emit::{ModuleOrigin, PhysicalFile, PreparedBody, RegisteredBodies};
-use crate::frontend::module_source::ParsedModule;
+use crate::frontend::module_source::{CheckedSyntax, ModuleParse, ParsedModule};
 use crate::ir::PhysicalModuleKind;
 use crate::modules::{CheckedInitializers, ModuleId};
 
@@ -15,7 +15,8 @@ pub(crate) type ModuleSource<'a> = (String, PathBuf, Cow<'a, str>);
 pub(super) enum Shipped<'a> {
     Checked(Result<(), String>),
     Archived(&'a str),
-    Parsed(ruff_db::parsed::ParsedModuleRef),
+    /// The syntax session can be released before preparation reads these tokens.
+    Parsed(ruff_db::parsed::ParsedModuleRef, ruff_python_ast::token::Tokens),
 }
 
 #[derive(Default)]
@@ -109,7 +110,7 @@ pub(super) fn units<'a>(
             let scanned = scanned_modules.remove(&unit);
             let discovered = entry_source
                 .take()
-                .or_else(|| file.map(|file| file.parsed(registrations.modules)));
+                .or_else(|| file.map(|file| registrations.checked_source(file)));
             let zip = archive_members.get(path);
             let physical = physical_files.get(path).filter(|_| !builtin);
             let types = layouts.iter_mut().find_map(|facts| facts.take(unit));
@@ -165,7 +166,9 @@ pub(super) fn units<'a>(
                     )
                 } else {
                     let parsed = match &shipped {
-                        Some(Shipped::Parsed(parsed)) => Some(Cow::Borrowed(&**parsed)),
+                        Some(Shipped::Parsed(syntax, tokens)) => {
+                            Some(ModuleParse::Borrowed(CheckedSyntax { syntax, tokens }))
+                        }
                         _ => None,
                     };
                     (Cow::Borrowed(source.as_ref()), parsed)
@@ -177,11 +180,13 @@ pub(super) fn units<'a>(
                 let (syntax, normalized) = if let Some(scanned) = scanned {
                     match (scanned.parsed, syntax) {
                         (Some(super::ScannedParser::Owned(parsed)), None) => {
-                            (Some(Cow::Owned(parsed)), Some(scanned.lowered))
+                            (Some(ModuleParse::Owned(parsed)), Some(scanned.lowered))
                         }
-                        (Some(super::ScannedParser::Declaration(parser)), None) => {
-                            declaration = parser;
-                            (Some(Cow::Borrowed(&*declaration)), Some(scanned.lowered))
+                        (Some(super::ScannedParser::Declaration(parser, tokens)), None) => {
+                            declaration = (parser, tokens);
+                            let (syntax, tokens) = &declaration;
+                            let parser = CheckedSyntax { syntax, tokens };
+                            (Some(ModuleParse::Borrowed(parser)), Some(scanned.lowered))
                         }
                         (Some(super::ScannedParser::Indexed(input)), syntax) => {
                             indexed_input = Some(input);
@@ -195,15 +200,21 @@ pub(super) fn units<'a>(
                 };
                 // Indexed parses of one physical Python input share source-order node IDs.
                 let normalized = normalized.filter(|_| {
-                    syntax.as_deref().map_or(standalone, |original| {
+                    syntax.as_ref().map_or(standalone, |original| {
                         types.zip(indexed.as_ref()).is_none_or(|(types, indexed)| {
-                            std::ptr::eq(&**indexed, original)
+                            std::ptr::eq(indexed.syntax(), original.syntax())
                                 || indexed_input
-                                    .is_some_and(|input| input == types.indexed_input(indexed))
+                                    .is_some_and(|input| input == types.indexed_input())
                         })
                     })
                 });
-                let parser = indexed.as_deref().map(Cow::Borrowed).or(syntax);
+                let parser = types
+                    .zip(indexed.as_ref())
+                    .map(|(types, syntax)| {
+                        let tokens = types.tokens(syntax);
+                        ModuleParse::Borrowed(CheckedSyntax { syntax, tokens })
+                    })
+                    .or(syntax);
                 let module = ParsedModule::with_parser(path, text, parser)?;
                 let checked_source = file.map(|file| file.module(registrations.modules));
                 let initializer = file.zip(checked_source).and_then(|(file, source)| {

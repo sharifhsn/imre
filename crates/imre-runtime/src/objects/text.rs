@@ -1226,18 +1226,25 @@ fn search_start(source: &str, start: Option<&Int>) -> Option<(usize, usize)> {
 /// Returns the first matching Unicode-scalar position, or -1 when absent.
 ///
 /// # Safety
-/// Both strings are rooted native string owners. A nonzero start is a rooted Int.
+/// Both strings are rooted native string owners. A nonzero start or end is a
+/// rooted Int; zero means the bound was not given.
 /// The returned canonical Int is owned and reports Unicode-scalar offsets.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_find(
     value: *const Str,
     needle: *const Str,
     start: usize,
+    end: usize,
 ) -> usize {
-    // SAFETY: strings and a nonzero optional integer are rooted ABI arguments.
+    // SAFETY: strings and nonzero optional integers are rooted ABI arguments.
     let (source, needle) = unsafe { (&*value, &*needle) };
     // SAFETY: a nonzero start is an exact canonical integer handle.
     let start = (start != 0).then(|| unsafe { Int::borrow(start) });
+    // SAFETY: a nonzero end is an exact canonical integer handle.
+    let end = (end != 0).then(|| unsafe { Int::borrow(end) });
+    if end.is_some() {
+        return find_text(source, needle, start.as_deref(), end.as_deref(), false).into_raw();
+    }
     if source.len() >= crate::string_cursor::MIN_BYTES
         && let Some(at) = start.as_deref().and_then(Int::as_small)
         && at > 0

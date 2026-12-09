@@ -5618,6 +5618,9 @@ impl Emitter<'_, '_> {
             }
             Builtin::HashStr => self.call("imre_string_hash", returns, &[&args[0].value]),
             Builtin::HashBytes => self.call("imre_bytes_hash", returns, &[&args[0].value]),
+            Builtin::HashFrozenStrings => {
+                self.call("imre_frozen_strings_hash", returns, &[&args[0].value])
+            }
             Builtin::FractionHash(numerator, denominator) => {
                 let [n, d] = [numerator, denominator].map(|index| {
                     let pointer = self.field_pointer(&args[0].value, *index);
@@ -10533,6 +10536,7 @@ declare ptr @imre_module_cache(i64, i32, i32)
 declare i64 @imre_document(i32, i64, i64, i64)
 declare i64 @imre_string_hash(ptr)
 declare i64 @imre_bytes_hash(ptr)
+declare i64 @imre_frozen_strings_hash(ptr)
 declare void @imre_prepare_record_key(ptr)
 declare i64 @imre_projected_hash(ptr)
 declare i64 @imre_fraction_hash(i64, i64)

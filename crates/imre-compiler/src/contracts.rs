@@ -661,6 +661,7 @@ impl Builtin {
             | Self::ModuleCache(_)
             | Self::HashStr
             | Self::HashBytes
+            | Self::HashFrozenStrings
             | Self::SequenceGetInBounds
             | Self::ListGetBoundedInBounds { .. }
             | Self::ListSum

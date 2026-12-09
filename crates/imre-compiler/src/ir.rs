@@ -2789,6 +2789,8 @@ pub(crate) enum Builtin {
     EmptyPartial,
     HashStr,
     HashBytes,
+    /// `hash(frozenset[str])`, by CPython's frozenset algorithm.
+    HashFrozenStrings,
     HashRecord,
     FractionHash(usize, usize),
     /// A dictionary with a read-only JSON receiver and a literal string key.

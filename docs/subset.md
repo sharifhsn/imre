@@ -1289,7 +1289,8 @@ list of records uses identity and then `__eq__`; `bool` falls back from
 `__bool__` to `__len__`; `hash`, `len`, `int`, `float`, `bytes`, `abs`,
 `round`, `reversed`, `format` and f-string format specifications call the
 method. `hash` of a fixed tuple of integers, booleans, strings and bytes is
-stable for equal tuples but is not CPython's value. An operator with no
+stable for equal tuples but is not CPython's value. `hash` of a
+`frozenset[str]` is CPython's value for the same string hashes. An operator with no
 applicable method for the operand types is a compile-time diagnostic, not a
 runtime `TypeError`. Records with a user-defined `__eq__` or `__hash__` are
 not dictionary keys or set members, `list.index` and container equality do

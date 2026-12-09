@@ -17453,6 +17453,7 @@ impl<'a> Checker<'a> {
                 }
                 Type::Str | Type::StrLiteral(_) => Builtin::HashStr,
                 Type::Bytes => Builtin::HashBytes,
+                Type::FrozenStrings => Builtin::HashFrozenStrings,
                 Type::Class(id) if self.fraction_class(id) => {
                     let fields = &self.classes.declarations.definitions[id].fields;
                     let index = |name| fields.iter().position(|field| field.name == name).unwrap();
@@ -17574,6 +17575,22 @@ impl<'a> Checker<'a> {
             && value.ty == Type::FrozenStrings
         {
             return Ok(value.clone());
+        }
+        // `frozenset((a, b))`: a tuple display of strings holds what a list of them does.
+        if name == "frozenset"
+            && let [value] = args.as_slice()
+            && let ExprKind::Tuple(items) = &value.kind
+            && !items.is_empty()
+            && items.iter().all(|item| item.ty == Type::Str)
+        {
+            let list = Expr {
+                ty: self.types.list(Type::Str),
+                kind: ExprKind::List(items.clone()),
+            };
+            return Ok(Expr {
+                ty: Type::FrozenStrings,
+                kind: ExprKind::Builtin(Builtin::FreezeStrings, vec![list]),
+            });
         }
         if name == "frozenset"
             && args.len() == 1

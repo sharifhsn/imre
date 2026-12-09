@@ -3284,6 +3284,37 @@ pub unsafe extern "C" fn imre_set_len(value: *const Object) -> usize {
     // SAFETY: only the copied length escapes storage.
     Int::from_usize(unsafe { object(value).0.with(|s| s.set().tables.len()) }).into_raw()
 }
+/// CPython's `frozenset.__hash__`: an order-independent mix of the element hashes
+/// and the length.
+///
+/// # Safety
+/// `value` is a rooted set of exact strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_frozen_strings_hash(value: *const Object) -> usize {
+    fn shuffle(hash: u64) -> u64 {
+        ((hash ^ 89_869_747) ^ (hash << 16)).wrapping_mul(3_644_798_167)
+    }
+    // SAFETY: string hashing runs no callback, and only the mixed hash escapes storage.
+    let hash = unsafe {
+        object(value).0.with(|storage| {
+            let set = storage.set();
+            let mut hash = 0_u64;
+            if let Tables::Str(table) = &set.tables {
+                for entry in table.entries.iter().flatten() {
+                    hash ^= shuffle(crate::python_hash::text(entry.key.as_str()) as u64);
+                }
+            } else {
+                debug_assert_eq!(set.tables.len(), 0);
+            }
+            hash ^= (set.tables.len() as u64 + 1).wrapping_mul(1_927_868_237);
+            hash ^= (hash >> 11) ^ (hash >> 25);
+            hash = hash.wrapping_mul(69_069).wrapping_add(907_133_923);
+            if hash == u64::MAX { 590_923_713 } else { hash as i64 }
+        })
+    };
+    Int::from(hash).into_raw()
+}
+
 /// Collect matching Unicode characters in encounter order, acquiring only selected keys.
 ///
 /// # Safety

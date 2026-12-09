@@ -443,18 +443,8 @@ impl Checker<'_> {
         for (ordinal, stmt) in class.node.body.iter().enumerate() {
             let (name, binding) = match stmt {
                 ast::Stmt::Expr(_) if ordinal == 0 => ("__doc__", initial_doc.as_ref()),
-                ast::Stmt::Assign(assign)
-                    if let [ast::Expr::Name(target)] = assign.targets.as_slice() =>
-                {
-                    (
-                        target.id.as_str(),
-                        class.static_bindings.get(target.id.as_str()),
-                    )
-                }
                 _ => {
-                    let Some((target, _)) =
-                        crate::classes::constant_declaration(self.graph, self.module, stmt)
-                    else {
+                    let Some((target, _, _)) = crate::classes::data_assignment(stmt) else {
                         continue;
                     };
                     (
@@ -469,11 +459,12 @@ impl Checker<'_> {
                 Some(ClassValue::Runtime { owner, ordinal: at })
                     if *owner == definition
                         && *at == ordinal
-                        && let ast::Stmt::Assign(assign) = stmt =>
+                        && let Some((_, source, annotation)) =
+                            crate::classes::data_assignment(stmt) =>
                 {
-                    if class_scoped_child(&assign.value)
-                        && !(matches!(&*assign.value, ast::Expr::DictComp(_))
-                            && !ast::helpers::any_over_expr(&assign.value, |expr| {
+                    if class_scoped_child(source)
+                        && !(matches!(source, ast::Expr::DictComp(_))
+                            && !ast::helpers::any_over_expr(source, |expr| {
                                 expr.as_name_expr().is_some_and(|n| {
                                     self.shadowing_locals.contains(n.id.as_str())
                                         || n.id == "__class__"
@@ -482,27 +473,46 @@ impl Checker<'_> {
                     {
                         return Err(error(
                             self.source,
-                            assign.value.as_ref(),
+                            source,
                             "nested scopes in a class initializer are unsupported",
                         ));
                     }
-                    let value = self.expr(&assign.value)?;
+                    // `NAME: T = value` declares the attribute's type: the value, an
+                    // override in a subclass and a store through an instance all have it.
+                    let declared = annotation
+                        .and_then(|annotation| {
+                            crate::classes::declared_data_type(self.graph, self.module, annotation)
+                        })
+                        .map(|annotation| {
+                            annotation_in_class(
+                                annotation,
+                                self.graph,
+                                self.module,
+                                self.classes.declarations,
+                                self.types,
+                                Some(class_id),
+                            )
+                        })
+                        .transpose()?;
+                    let declared = declared.or_else(|| self.inherited_data_type(class_id, name));
+                    let value = match declared {
+                        Some(ty) => self.expr_in_context(
+                            source,
+                            ty,
+                            |_, _| false,
+                            |checker, value, ty, site| checker.coerce(value, ty, site),
+                            None,
+                        )?,
+                        None => self.expr(source)?,
+                    };
                     if !class_data_type(value.ty, self.types) {
                         return Err(error(
                             self.source,
-                            assign.value.as_ref(),
+                            source,
                             "a shared class attribute requires plain scalar or container values",
                         ));
                     }
                     value
-                }
-                Some(ClassValue::Runtime { owner, ordinal: at })
-                    if *owner == definition
-                        && *at == ordinal
-                        && let Some((_, literal)) =
-                            crate::classes::constant_declaration(self.graph, self.module, stmt) =>
-                {
-                    self.expr(literal)?
                 }
                 Some(ClassValue::String(text)) => unpacking::string(text),
                 Some(ClassValue::Strings { owner, ordinal, .. }) => {
@@ -1008,10 +1018,14 @@ fn class_data_type(ty: Type, types: &Types) -> bool {
         | Type::Str
         | Type::Bytes
         | Type::IntEnum(_)
-        | Type::ListInt => true,
+        | Type::ListInt
+        | Type::FrozenStrings
+        // An instance is shared by reference, like one a module value holds.
+        | Type::Class(_) => true,
         Type::List(_) => types.element(ty).is_some_and(|t| class_data_type(t, types)),
         Type::Set(_) => types
             .set_element(ty)
+            .or_else(|| types.frozen_set_element(ty))
             .is_some_and(|t| class_data_type(t, types)),
         Type::Tuple(_) if types.tuple_origin(ty).is_none() => types
             .fields(ty)

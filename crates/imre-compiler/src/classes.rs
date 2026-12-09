@@ -907,6 +907,8 @@ fn collect_class<'syntax>(
                     static_bindings.remove(name);
                 }
                 (ClassValue::Runtime { .. }, ast::Stmt::Assign(_)) => {}
+                (ClassValue::Runtime { .. }, ast::Stmt::AnnAssign(assign))
+                    if assign.value.is_some() && dataclass.is_none() => {}
                 (ClassValue::String(_), ast::Stmt::Assign(assign))
                     if matches!(&*assign.value, ast::Expr::StringLiteral(_)) => {}
                 (
@@ -1051,6 +1053,56 @@ fn collect_class<'syntax>(
                 if field.value.is_some() {
                     class_bindings.insert(name.to_owned());
                 }
+            }
+            // `NAME: T = value` in an ordinary class binds the same class attribute as
+            // `NAME = value`. The annotation declares its type and is not evaluated here.
+            ast::Stmt::AnnAssign(field)
+                if !is_enum
+                    && dataclass.is_none()
+                    && !exception_layout
+                    && field.simple
+                    && let (Some(name), Some(value)) =
+                        (field.target.as_name_expr(), field.value.as_deref())
+                    && !name.id.starts_with("__")
+                    && let Some(binding) = constants::value(
+                        graph,
+                        definition,
+                        ordinal,
+                        value,
+                        &class_bindings,
+                        &static_bindings,
+                    )?
+                    .filter(|value| match value {
+                        ClassValue::Binding(Binding::Definition(id)) => {
+                            !exceptions.contains_key(id)
+                        }
+                        _ => true,
+                    })
+                    .or_else(|| {
+                        (constants::runtime_expression(value)
+                            && exceptions::alias(graph, definition.module, value, exceptions)
+                                .is_none())
+                        .then_some(ClassValue::Runtime {
+                            owner: definition,
+                            ordinal,
+                        })
+                    }) =>
+            {
+                let member = name.id.as_str();
+                if !names.insert(member.to_owned())
+                    || base.is_some_and(|(_, b)| {
+                        b.fields.iter().any(|f| f.name == member)
+                            || b.methods.iter().any(|m| m.name.as_str() == member)
+                            || b.exception_aliases.contains_key(member)
+                    })
+                {
+                    return Err(
+                        module.diagnostic(name, "duplicate or reserved static class binding")
+                    );
+                }
+                abstract_methods.remove(member);
+                class_bindings.insert(member.to_owned());
+                static_bindings.insert(member.to_owned(), binding);
             }
             // The immutable CPython constructors initialize the member table, including
             // HTTPMethod's custom repr. Category properties keep their original bodies.
@@ -1451,12 +1503,15 @@ fn collect_class<'syntax>(
                 }
                 class_bindings.insert(name.id.to_string());
             }
-            // `__radd__ = __add__` gives one operator method a second protocol name.
+            // `__radd__ = __add__` gives one operator method a second protocol name, and
+            // `__str__ = __repr__` makes the representation the text as well. The reverse
+            // stays refused: a representation is found by its `def`.
             ast::Stmt::Assign(assign)
                 if let [ast::Expr::Name(name)] = assign.targets.as_slice()
                     && let ast::Expr::Name(source) = &*assign.value
-                    && crate::frontend::special_methods::template(name.id.as_str())
-                    && crate::frontend::special_methods::template(source.id.as_str())
+                    && ((crate::frontend::special_methods::template(name.id.as_str())
+                        && crate::frontend::special_methods::template(source.id.as_str()))
+                        || (name.id.as_str() == "__str__" && source.id.as_str() == "__repr__"))
                     && let Some(index) = methods
                         .iter()
                         .position(|method| method.name.as_str() == source.id.as_str())
@@ -2230,6 +2285,55 @@ struct InitializerFields<'a> {
     /// words for the fields it is not proved to set.
     ordinary: bool,
     progress: InitializerProgress,
+}
+
+/// The name, value and annotation of a class-body statement that binds class data:
+/// `NAME = value`, or `NAME: T = value`, which binds the same attribute.
+pub(crate) fn data_assignment(
+    statement: &ast::Stmt,
+) -> Option<(&ast::ExprName, &ast::Expr, Option<&ast::Expr>)> {
+    match statement {
+        ast::Stmt::Assign(assign) => match assign.targets.as_slice() {
+            [ast::Expr::Name(name)] => Some((name, &assign.value, None)),
+            _ => None,
+        },
+        ast::Stmt::AnnAssign(assign) => Some((
+            assign.target.as_name_expr()?,
+            assign.value.as_deref()?,
+            Some(&assign.annotation),
+        )),
+        _ => None,
+    }
+}
+
+/// The type an annotation declares for class data, with `ClassVar[...]` and `Final[...]`
+/// taken off. A bare `ClassVar` or `Final` declares none: the value decides.
+pub(crate) fn declared_data_type<'a>(
+    graph: &SourceGraph,
+    module: crate::modules::ModuleId,
+    annotation: &'a ast::Expr,
+) -> Option<&'a ast::Expr> {
+    let (marker, inner) = match annotation {
+        ast::Expr::Subscript(subscript) => (&*subscript.value, Some(&*subscript.slice)),
+        marker => (marker, None),
+    };
+    let resolved = graph.resolve_type(module, marker);
+    let postponed = resolved.is_none()
+        && imre_ast::future_annotations(&graph.modules[module].parsed.syntax().body);
+    let written = |expected: &str| {
+        postponed
+            && match marker {
+                ast::Expr::Name(name) => name.id == expected,
+                ast::Expr::Attribute(attribute) => attribute.attr.as_str() == expected,
+                _ => false,
+            }
+    };
+    let wrapper = matches!(
+        resolved,
+        Some(Binding::Intrinsic(Intrinsic::ClassVar | Intrinsic::Final))
+    ) || written("ClassVar")
+        || written("Final");
+    if wrapper { inner } else { Some(annotation) }
 }
 
 /// `NAME: Final = 0`, `NAME: Final[int] = 0` and `NAME: ClassVar[int] = 0` declare class

@@ -202,6 +202,19 @@ pub(crate) struct Field {
     pub(crate) compare: bool,
 }
 
+const PRESENCE: &str = "<bound ";
+
+/// The hidden field that records whether `name` has been assigned. A class has
+/// one for each field its `__init__` is not proved to set before the instance
+/// can be seen; allocation leaves it zero and every store to the field sets it.
+pub(crate) fn presence_field(name: &str) -> String {
+    format!("{PRESENCE}{name}>")
+}
+
+pub(crate) fn is_presence_field(name: &str) -> bool {
+    name.starts_with(PRESENCE)
+}
+
 fn private_name(name: &str) -> bool {
     name.starts_with("__") && !name.ends_with("__")
 }
@@ -1863,6 +1876,7 @@ fn collect_class<'syntax>(
     }
     let base_exposes_self = base.is_some_and(|(_, parent)| parent.init_exposes_self);
     let mut init_exposes_self = base_exposes_self;
+    let mut unbound = Vec::new();
     if let Some(initializer) = initializer
         && method_origins[initializer] == definition
         // An object-backed class can create new instance fields in its initializer.
@@ -1873,7 +1887,7 @@ fn collect_class<'syntax>(
         if open_parameter_field && fields.is_empty() && base.is_none() && !exception_layout {
             return Ok(None);
         }
-        init_exposes_self |= check_initializer(
+        let (exposes, presence) = check_initializer(
             module,
             &methods[initializer],
             InitializerFields {
@@ -1887,6 +1901,11 @@ fn collect_class<'syntax>(
                     inherited_fields
                 },
                 exposes_self: base_exposes_self,
+                // Generated value behavior (dataclass comparison, repr, enum members)
+                // reads every field without a presence test, so those classes keep
+                // the straight-line rules.
+                ordinary: !graph.strict() && !exception_layout && dataclass.is_none() && !is_enum,
+                progress: InitializerProgress::default(),
             },
             exception_layout,
             &mut init_hooks,
@@ -1903,6 +1922,30 @@ fn collect_class<'syntax>(
             },
             |name| hook_writes(name, None),
         )?;
+        init_exposes_self |= exposes;
+        unbound = presence;
+    }
+    // A field the initializer is not proved to set is followed by its presence word.
+    for name in unbound {
+        let name = presence_field(&name);
+        if fields.iter().any(|field| field.name == name) {
+            continue;
+        }
+        fields.push(Field {
+            module: definition.module,
+            name,
+            annotation: ast::Expr::Name(ast::ExprName {
+                node_index: ast::AtomicNodeIndex::NONE,
+                range: ruff_text_size::TextRange::default(),
+                id: ast::name::Name::new_static("bool"),
+                ctx: ast::ExprContext::Load,
+            }),
+            weak_proxy: false,
+            default: None,
+            kw_only: false,
+            repr: false,
+            compare: false,
+        });
     }
     // Finish validating the declaration before constructing its Python namespace.
     if builds_python_namespace {
@@ -2139,6 +2182,10 @@ struct InitializerFields<'a> {
     exposes_self: bool,
     inherited: &'a [Field],
     bindings: &'a HashMap<String, ClassValue>,
+    /// Accept an initializer the straight-line rules do not cover, with presence
+    /// words for the fields it is not proved to set.
+    ordinary: bool,
+    progress: InitializerProgress,
 }
 
 /// `NAME: Final = 0`, `NAME: Final[int] = 0` and `NAME: ClassVar[int] = 0` declare class
@@ -2359,24 +2406,124 @@ fn assigned_fields<'a>(
     Some(Some(available.difference(initialized).copied().collect()))
 }
 
+/// What the statement-by-statement rules of [`scan_initializer`] had established
+/// when they stopped.
+#[derive(Default)]
+struct InitializerProgress {
+    /// The fields assigned by the statements checked so far.
+    proven: HashSet<String>,
+    /// Whether those statements include the base initializer call.
+    called_super: bool,
+    /// Own fields still unset at a call of a base initializer that exposes self.
+    late: Vec<String>,
+}
+
+impl InitializerProgress {
+    fn record(&mut self, initialized: &HashSet<&str>, called_super: bool) {
+        self.proven = initialized.iter().map(|name| (*name).to_owned()).collect();
+        self.called_super = called_super;
+    }
+}
+
 /// Checks that a constructor initializes the layout before user code can see it,
-/// and reports whether the initialized instance escapes to a callback.
+/// and reports whether the initialized instance escapes to a callback, together
+/// with the fields that need a presence word.
+///
+/// Under `layout.ordinary` an initializer that the straight-line rules do not cover
+/// is still accepted: its statements from the first uncovered one on run as an
+/// ordinary method body. An inherited field keeps what its own class established:
+/// the base initializer has run by then, or the field carries a presence word.
+/// Each of the class's own fields that the covered statements do not set gets a
+/// presence word, and every read of it tests that word.
 fn check_initializer(
     module: &SourceModule,
     initializer: &ast::StmtFunctionDef,
-    layout: InitializerFields<'_>,
+    mut layout: InitializerFields<'_>,
+    exception_layout: bool,
+    hooks: &mut init_hooks::Hooks,
+    direct_base: impl Fn(&ast::ExprCall) -> bool,
+    lookup: impl Fn(&str) -> Option<Result<Vec<String>, String>>,
+) -> Result<(bool, Vec<String>), String> {
+    let result = scan_initializer(
+        module,
+        initializer,
+        &mut layout,
+        exception_layout,
+        hooks,
+        direct_base,
+        lookup,
+    );
+    let InitializerFields {
+        declared: fields,
+        inherited,
+        ordinary,
+        progress,
+        ..
+    } = layout;
+    let failure = match result {
+        // A base initializer that exposes self ran before the late fields were set.
+        Ok(exposes) => return Ok((exposes || !progress.late.is_empty(), progress.late)),
+        Err(failure) if !ordinary => return Err(failure),
+        Err(failure) => failure,
+    };
+    let guarded = |name: &str| {
+        is_presence_field(name)
+            || inherited
+                .iter()
+                .any(|field| field.name == presence_field(name))
+    };
+    // Python raises TypeError when `__init__` returns a value, a generator or a
+    // coroutine; an ordinary method body would return it silently.
+    if initializer.is_async
+        || crate::analysis::explicit_returns(initializer)
+            .iter()
+            .any(|exit| {
+                exit.value
+                    .as_deref()
+                    .is_some_and(|value| !value.is_none_literal_expr())
+            })
+        || ruff_python_ast::helpers::any_over_body(&initializer.body, |expr| {
+            matches!(expr, ast::Expr::Yield(_) | ast::Expr::YieldFrom(_))
+        })
+    {
+        return Err(failure);
+    }
+    // Nothing would establish an inherited field that has no presence word.
+    if !progress.called_super && inherited.iter().any(|field| !guarded(&field.name)) {
+        return Err(failure);
+    }
+    let mut unbound = fields
+        .iter()
+        .skip(inherited.len())
+        .filter(|field| {
+            !progress.proven.contains(&field.name) && !progress.late.contains(&field.name)
+        })
+        .map(|field| field.name.clone())
+        .collect::<Vec<_>>();
+    unbound.extend(progress.late);
+    Ok((true, unbound))
+}
+
+/// The straight-line rules of [`check_initializer`]. `layout.progress` records what
+/// the statements before the first failure establish.
+fn scan_initializer(
+    module: &SourceModule,
+    initializer: &ast::StmtFunctionDef,
+    layout: &mut InitializerFields<'_>,
     exception_layout: bool,
     hooks: &mut init_hooks::Hooks,
     direct_base: impl Fn(&ast::ExprCall) -> bool,
     lookup: impl Fn(&str) -> Option<Result<Vec<String>, String>>,
 ) -> Result<bool, String> {
-    let InitializerFields {
+    let &mut InitializerFields {
         constructor_fields,
         properties,
         declared: fields,
         exposes_self: base_exposes_self,
         inherited,
         bindings,
+        ordinary,
+        ref mut progress,
     } = layout;
     let receiver = initializer
         .parameters
@@ -2399,6 +2546,7 @@ fn check_initializer(
     let mut called_exception_base = false;
     let mut setter_called = false;
     for (index, statement) in initializer.body.iter().enumerate() {
+        progress.record(&initialized, called_super);
         // A fully initialized receiver can run ordinary methods and conditional calls.
         // Keep receiver writes and explicit initialization under the layout checks below.
         if !exception_layout
@@ -2547,7 +2695,18 @@ fn check_initializer(
                         .skip(inherited.len())
                         .any(|f| !initialized.contains(f.name.as_str()))
                 {
-                    return Err(module.error(call, "initialize subclass fields before calling a base initializer that exposes self"));
+                    if !ordinary {
+                        return Err(module.error(call, "initialize subclass fields before calling a base initializer that exposes self"));
+                    }
+                    // The base initializer can show the instance to other code
+                    // before these fields are set: each gets a presence word.
+                    progress.late.extend(
+                        fields
+                            .iter()
+                            .skip(inherited.len())
+                            .filter(|f| !initialized.contains(f.name.as_str()))
+                            .map(|f| f.name.clone()),
+                    );
                 }
                 for argument in call
                     .arguments
@@ -2669,6 +2828,7 @@ fn check_initializer(
             }
         }
     }
+    progress.record(&initialized, called_super);
     if !inherited.is_empty() && !called_super && !called_exception_base {
         return Err(module.error(initializer, "an explicit subclass initializer must call super().__init__ to initialize inherited fields"));
     }
@@ -2807,6 +2967,13 @@ mod review_tests {
         Classes::collect(&SourceGraph::single(source).unwrap()).is_ok()
     }
 
+    /// Under `--strict`, which keeps the straight-line `__init__` rules.
+    fn collects_strictly(source: &str) -> bool {
+        let mut graph = SourceGraph::single(source).unwrap();
+        graph.strict = true;
+        Classes::collect(&graph).is_ok()
+    }
+
     macro_rules! fixture {
         ($name:literal) => {
             include_str!(concat!("../../../tests/fixtures/class_review/", $name))
@@ -2823,8 +2990,29 @@ mod review_tests {
             fixture!("u05_base_setter_before_super.py"),
             fixture!("u06_getter_before_fields.py"),
         ] {
-            assert!(!collects(source), "{source}");
+            assert!(!collects_strictly(source), "{source}");
         }
+        // Otherwise the fields the setter or getter reads carry a presence word and
+        // the read raises AttributeError, as it does in Python.
+        for source in [
+            fixture!("u01_setter_before_fields_literal.py"),
+            fixture!("u02_setter_before_fields_params.py"),
+            fixture!("u03_setter_reads_unassigned_int.py"),
+            fixture!("u04_setter_in_branch.py"),
+            fixture!("u06_getter_before_fields.py"),
+        ] {
+            let graph = SourceGraph::single(source).unwrap();
+            let classes = Classes::collect(&graph).unwrap();
+            assert!(
+                classes.definitions[0]
+                    .fields
+                    .iter()
+                    .any(|field| is_presence_field(&field.name)),
+                "{source}"
+            );
+        }
+        // A base without presence words must have run its initializer first.
+        assert!(!collects(fixture!("u05_base_setter_before_super.py")));
         for source in [
             fixture!("a08_property_setter_in_branch.py"),
             fixture!("a09_inherited_property_setter_in_init.py"),

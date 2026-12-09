@@ -1348,6 +1348,15 @@ impl Emitter<'_, '_> {
     /// root and the checked unboxed predicate cannot run user code.
     fn selected_list_field(&mut self, expression: &Expr) -> Option<Value> {
         let getter = borrows::getters::selected(expression, &self.module.functions)?;
+        // Selecting between two addresses would test both fields; a field that may be
+        // unbound must be tested only when it is the one read.
+        if let Type::Class(class) = self.locals[getter.root]
+            && [getter.yes, getter.no]
+                .iter()
+                .any(|field| self.module.types.field_presence(class, *field).is_some())
+        {
+            return None;
+        }
         let test = self.expr(&getter.test);
         let record = self.borrow_slot(getter.root);
         let yes = self.field_pointer(&record, getter.yes);
@@ -9601,7 +9610,49 @@ impl Emitter<'_, '_> {
         self.store(slot, &record);
     }
 
+    /// The address of a field about to be read.
     fn field_pointer(&mut self, receiver: &Value, field: usize) -> String {
+        self.require_bound(receiver, field);
+        self.raw_field_pointer(receiver, field)
+    }
+
+    /// A field that `__init__` is not proved to assign is followed by a presence
+    /// word: zero from allocation, one after the first store. Reading the field
+    /// while the word is zero raises `AttributeError`, as CPython does.
+    fn require_bound(&mut self, receiver: &Value, field: usize) {
+        let Type::Class(class) = receiver.ty else {
+            return;
+        };
+        let Some((presence, name)) = self.module.types.field_presence(class, field) else {
+            return;
+        };
+        let pointer = self.raw_field_pointer(receiver, presence);
+        let word = self.instruction(format!("load i64, ptr {pointer}"));
+        let unbound = self.instruction(format!("icmp eq i64 {word}, 0"));
+        let (missing, bound) = (self.label(), self.label());
+        self.body
+            .conditional(&unbound, &missing, &bound, Some(false));
+        self.start(&missing);
+        // The runtime names the concrete class of the instance, which may be an heir
+        // of the class this read was compiled for.
+        self.output.local_helper(
+            "imre_record_unbound_field",
+            "declare void @imre_record_unbound_field(ptr, ptr, i64, ptr, i64)\n",
+        );
+        let owner = self.module.class_metadata[class].name.clone();
+        let (owner_length, name_length) = (owner.len(), name.len());
+        let owner = self.byte_array(owner.into_bytes());
+        let name = self.byte_array(name.into_bytes());
+        self.checked_line(format!(
+            "call void @imre_record_unbound_field(ptr {}, ptr @{owner}, i64 {owner_length}, ptr @{name}, i64 {name_length})",
+            receiver.operand
+        ));
+        self.jump(&bound);
+        self.start(&bound);
+    }
+
+    /// The address of a field whose value is not read: a store, or a presence word.
+    fn raw_field_pointer(&mut self, receiver: &Value, field: usize) -> String {
         let name = self.output.record_type(receiver.ty);
         self.instruction(format!(
             "getelementptr inbounds %{name}, ptr {}, i32 0, i32 {field}",
@@ -9668,7 +9719,7 @@ impl Emitter<'_, '_> {
 
     /// Transfers an already-owned field and then releases the previous word.
     fn replace_field(&mut self, receiver: &Value, field: usize, value: &Value) {
-        let pointer = self.field_pointer(receiver, field);
+        let pointer = self.raw_field_pointer(receiver, field);
         let old = self.field_value(&pointer, value.ty);
         let operand = if matches!(storage_type(value.ty), "ptr" | "double") {
             value.operand.clone()
@@ -9685,6 +9736,12 @@ impl Emitter<'_, '_> {
             self.void_call("release_int", &[&old]);
         } else {
             self.release(&old);
+        }
+        if let Type::Class(class) = receiver.ty
+            && let Some((presence, _)) = self.module.types.field_presence(class, field)
+        {
+            let presence = self.raw_field_pointer(receiver, presence);
+            self.line(format!("store i64 1, ptr {presence}"));
         }
     }
 

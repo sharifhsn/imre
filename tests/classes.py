@@ -430,6 +430,30 @@ Cell(1).copy({"unknown": 2})
 }
 
 
+# Refusals of the straight-line `__init__` rules, which --strict keeps. Without it
+# fixtures/classes/initializer_shapes.py runs the same shapes against CPython.
+STRICT_INITIALIZERS = {
+    "constructor_return",
+    "constructor_self_escape",
+    "constructor_self_read",
+    "constructor_side_effect",
+    "constructor_uninitialized_container",
+    "constructor_uninitialized_index",
+    "duplicate_initialization",
+    "inferred_field_reads_itself",
+    "init_alias_partial_self",
+    "init_assert_unset_field",
+    "init_rebind_self",
+    "missing_field",
+    "partially_initialized_self_in_class_data_store",
+    "undeclared_initialization",
+    "unused_imported_bad_class",
+}
+
+# `getattr` by a constant name on a temporary of a fixed class reads the field.
+# --strict keeps the refusal.
+STRICT_LOOKUPS = {"dynamic_lookup"}
+
 CHECKED = {
     "missing_method_annotation": CELL.replace("amount: int", "amount"),
     "untyped_constructor": CELL.replace("def __init__(self, value: int)", "def __init__(self, value)"),
@@ -564,7 +588,7 @@ def main() -> None:
         verify_upstream_definitions()
         class_sources = write_class_data_sources(project, PROJECT / "benchmarks/cpython_stdlib/full")
         runtime_type_errors = ("inherited_copy_reduction.py", "copy_custom_getstate.py", "abc_meta_with_keywords.py")
-        for relative in ["ownership.py", "record_reuse.py", "record_reuse_list.py", "imported/main.py", "string_literals.py", "constant_strings.py", "reassigned_class_string.py", "class_namespace.py", "factory_identity.py", "factory_default.py", "mutable_class_tuple.py", "nested_class_body.py", "class_data_setup.py", "class_scope_default.py", "string_enum_members.py", "string_enum_storage.py", "ordinary_enums.py", "enum_exhaustion.py", "conditional_lists.py", "conditional_methods/main.py", "uv_variant.py", "fixed_lineage.py", "class_ids.py", "class_id_mixins.py", "class_unions.py", "class_union_values.py", "class_union_stores.py", "class_union_nested_tests.py", "class_union_mixin_tests.py", "class_union_reprs.py", "class_union_equality.py", "multiple_storage_bases.py", "cooperative_super.py", *LEAKED_CYCLES, "object_base.py", "super_subclass.py", "local_super_subclass.py", "published_local_class.py", "instance_layout.py", "subclass_guard_fields.py", "property_setters.py", "initializer_hook.py", "constructor_fields.py", "constructor_locals.py", "direct_base_initializer.py", "weak_proxy.py", "shallow_copy_protocol.py", "implicit_copy.py", "plain_shallow_copy.py", *runtime_type_errors, "abstract_context_manager.py", "contextlib_exitstack.py", "abc_metaclass.py", "mapping_abc.py", "mapping_alias.py", "mapping_class_values.py", "collections_storage_bases.py", "local_collections_storage.py", "nested_class_with_type_params.py", "generic_parameter_tuple.py", *class_sources]:
+        for relative in ["ownership.py", "record_reuse.py", "record_reuse_list.py", "imported/main.py", "string_literals.py", "constant_strings.py", "reassigned_class_string.py", "class_namespace.py", "factory_identity.py", "factory_default.py", "mutable_class_tuple.py", "nested_class_body.py", "class_data_setup.py", "class_scope_default.py", "string_enum_members.py", "string_enum_storage.py", "ordinary_enums.py", "enum_exhaustion.py", "conditional_lists.py", "conditional_methods/main.py", "uv_variant.py", "fixed_lineage.py", "class_ids.py", "class_id_mixins.py", "class_unions.py", "class_union_values.py", "class_union_stores.py", "class_union_nested_tests.py", "class_union_mixin_tests.py", "class_union_reprs.py", "class_union_equality.py", "multiple_storage_bases.py", "cooperative_super.py", "ordinary_init.py", "unbound_fields.py", "unbound_field_receivers.py", "initializer_shapes.py", *LEAKED_CYCLES, "object_base.py", "super_subclass.py", "local_super_subclass.py", "published_local_class.py", "instance_layout.py", "subclass_guard_fields.py", "property_setters.py", "initializer_hook.py", "constructor_fields.py", "constructor_locals.py", "direct_base_initializer.py", "weak_proxy.py", "shallow_copy_protocol.py", "implicit_copy.py", "plain_shallow_copy.py", *runtime_type_errors, "abstract_context_manager.py", "contextlib_exitstack.py", "abc_metaclass.py", "mapping_abc.py", "mapping_alias.py", "mapping_class_values.py", "collections_storage_bases.py", "local_collections_storage.py", "nested_class_with_type_params.py", "generic_parameter_tuple.py", *class_sources]:
             if args.sanitize and relative in LEAKED_CYCLES:
                 # LeakSanitizer reports the cycles these programs deliberately abandon.
                 continue
@@ -602,7 +626,9 @@ def main() -> None:
         for name, files in rejected.items():
             case = temporary / name
             write_files(case, files)
-            result = run([compiler, "check", str(case / "main.py")], temporary)
+            # Without --strict these initializers compile; a read of an unbound field raises.
+            strict = ["--strict"] if name in STRICT_INITIALIZERS | STRICT_LOOKUPS else []
+            result = run([compiler, "check", *strict, str(case / "main.py")], temporary)
             assert result.returncode > 0 and result.stderr, (name, result.stdout, result.stderr)
             assert "panicked" not in result.stderr and "AddressSanitizer" not in result.stderr, (name, result.stderr)
             if name in INVALID_OBJECT_BASES:

@@ -1191,7 +1191,12 @@ class Values:
             "[self for self in self.values]",
         ] {
             let source = accepted.replace("[self for self in range(3)]", value);
-            let diagnostic = check(&source).unwrap_err();
+            // Without `--strict` the read of the unassigned field raises when it runs.
+            let strict = CompileOptions {
+                strict: true,
+                ..Default::default()
+            };
+            let diagnostic = compile(&source, &strict).unwrap_err();
             assert!(
                 diagnostic.contains("self before construction"),
                 "{diagnostic}"

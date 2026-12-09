@@ -188,6 +188,9 @@ struct Storage {
     class_ancestors: Vec<Vec<usize>>,
     /// For each class, the ancestors whose layout is a prefix of its own.
     class_views: Vec<Vec<usize>>,
+    /// For each class and field: the presence field of a field that may be
+    /// unbound, and the name of the field for the `AttributeError` a read then raises.
+    field_presence: Vec<Vec<Option<(usize, String)>>>,
 }
 
 /// Only an unannotated allocation with exclusively string appends needs a
@@ -654,6 +657,21 @@ impl Types {
                 .get(&class)
                 .map_or(&[][..], Vec::as_slice)
         })
+    }
+
+    pub(crate) fn set_field_presence(&self, presence: Vec<Vec<Option<(usize, String)>>>) {
+        self.0.borrow_mut().field_presence = presence;
+    }
+
+    /// The presence field to test before reading `field` of `class`, when
+    /// the class's `__init__` is not proved to assign that field.
+    pub(crate) fn field_presence(&self, class: usize, field: usize) -> Option<(usize, String)> {
+        self.0
+            .borrow()
+            .field_presence
+            .get(class)?
+            .get(field)?
+            .clone()
     }
 
     /// Numbers every class in preorder over the storage hierarchy, children in

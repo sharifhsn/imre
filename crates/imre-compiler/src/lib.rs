@@ -460,13 +460,14 @@ fn check_with(
             }
             graph.session.explicit_check = true;
             let checked = checked_lower_with(graph, cache, call_error);
-            if checked.is_ok() {
-                let notes = graph.notes.borrow();
-                for (_, _, note) in notes.iter() {
-                    eprintln!("{note}");
-                }
-                if !notes.is_empty() {
-                    eprintln!("{}", frontend::missing_codecs_note());
+            // What an accepted program does differently from CPython, after the import notes.
+            if checked.is_ok()
+                && let Some(notes) = notes.as_deref_mut()
+            {
+                let located = graph.notes.borrow();
+                notes.extend(located.iter().map(|(_, _, note)| note.clone()));
+                if !located.is_empty() {
+                    notes.push(frontend::missing_codecs_note());
                 }
             }
             checked

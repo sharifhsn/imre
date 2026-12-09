@@ -7232,10 +7232,10 @@ impl<'a> Checker<'a> {
         reversed: bool,
         check: impl FnMut(&mut Self, &ast::Expr) -> Result<Expr, String>,
     ) -> Result<Expr, String> {
-        let reads = self.conditional_field_reads(value);
-        self.with_present_reads(reads, |checker| {
-            checker.conditional_arms(value, reversed, check)
-        })
+        let proved = self.prove_conditional_field_reads(value);
+        let result = self.conditional_arms(value, reversed, check);
+        self.present_reads.truncate(proved);
+        result
     }
 
     fn conditional_arms(
@@ -8587,8 +8587,7 @@ impl<'a> Checker<'a> {
         for (index, statement) in statements.iter().enumerate() {
             self.assigned.enter_frame_statement(statement);
             if statement.is_if_stmt() {
-                let reads = self.suite_field_reads(&statements[index..]);
-                self.present_reads.extend(reads);
+                self.prove_suite_field_reads(&statements[index..]);
             }
             let mut fresh = None;
             if let ast::Stmt::Assign(assignment) = statement
@@ -11122,6 +11121,29 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The operands of `values.insert(index, value)`, kept out of the frame of the method lowering.
+    fn list_insert_operands(
+        &mut self,
+        call: &ast::ExprCall,
+        receiver: &Expr,
+        element: Type,
+        args: &mut Vec<Expr>,
+    ) -> Result<(), String> {
+        self.keep_module_list_layout(receiver);
+        args.push(self.integer_index(&call.arguments.args[0])?);
+        let arg = &call.arguments.args[1];
+        args.push(
+            if let Some(owner) = self.inferred_storage(receiver)
+                && !self.checked_call_contracts
+            {
+                self.inserted_operand(&owner, false, arg, element)?
+            } else {
+                self.expr_expected(arg, element)?
+            },
+        );
+        Ok(())
+    }
+
     fn binary_operation(&mut self, binary: &ast::ExprBinOp) -> Result<Expr, String> {
         let arithmetic = matches!(
             binary.op,
@@ -12749,28 +12771,8 @@ impl<'a> Checker<'a> {
                 if let Some((left, op, right)) = self.identity_test(expression) {
                     return self.identity_comparison(left, right, op, expression);
                 }
-                if !self.float_sum_comparison
-                    && let [left, right] = &compare.operands[..]
-                    && !matches!(compare.ops[0], ast::CmpOp::In | ast::CmpOp::NotIn)
-                    && (Self::sum_call_site(left) || Self::sum_call_site(right))
-                {
-                    // An empty sum compares as 0 or as 0.0 alike against a float.
-                    self.admit_float_sums([left, right]);
-                    self.float_sum_comparison = true;
-                    let value = self.expr(expression);
-                    self.float_sum_comparison = false;
-                    let value = value?;
-                    if let ExprKind::Compare(values, _) = &value.kind
-                        && let [lowered_left, lowered_right] = values.as_slice()
-                    {
-                        self.float_sum_operands(left, lowered_left, right, lowered_right)?;
-                    } else if [left, right]
-                        .iter()
-                        .any(|operand| self.float_sums_taken.contains(&operand.range()))
-                    {
-                        return Err(error(self.source, expression, iterables::FLOAT_SUM_CONTEXT));
-                    }
-                    return Ok(value);
+                if !self.float_sum_comparison && Self::compares_a_sum(compare) {
+                    return self.float_sum_comparison(expression, compare);
                 }
                 if compare.ops.len() == 1
                     && matches!(compare.ops[0], ast::CmpOp::In | ast::CmpOp::NotIn)
@@ -17926,18 +17928,7 @@ impl<'a> Checker<'a> {
                         && matches!(receiver.ty, Type::ListInt | Type::List(_))
                         && !self.types.is_value_struct(element) =>
                 {
-                    self.keep_module_list_layout(&receiver);
-                    args.push(self.integer_index(&call.arguments.args[0])?);
-                    let arg = &call.arguments.args[1];
-                    args.push(
-                        if let Some(owner) = self.inferred_storage(&receiver)
-                            && !self.checked_call_contracts
-                        {
-                            self.inserted_operand(&owner, false, arg, element)?
-                        } else {
-                            self.expr_expected(arg, element)?
-                        },
-                    );
+                    self.list_insert_operands(call, &receiver, element, &mut args)?;
                     (Builtin::ListInsert, Type::None)
                 }
                 // The runtime compares these members without running user code.

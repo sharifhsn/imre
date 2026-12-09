@@ -679,41 +679,37 @@ impl<'k> Checker<'k> {
         }
     }
 
-    /// Lower with the field reads that a walk proved present.
-    pub(super) fn with_present_reads<T>(
-        &mut self,
-        reads: Vec<TextRange>,
-        lower: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        let depth = self.present_reads.len();
-        self.present_reads.extend(reads);
-        let result = lower(self);
-        self.present_reads.truncate(depth);
-        result
-    }
-
-    pub(super) fn boolean_field_reads(&self, boolean: &ast::ExprBoolOp) -> Vec<TextRange> {
-        if !boolean.values.iter().any(tests_a_field) {
-            return Vec::new();
+    /// Add the field reads that the tests of a boolean chain prove present.
+    /// The caller truncates `present_reads` to the returned length when the
+    /// chain is lowered. These three keep their work out of the frames of the
+    /// recursive lowering functions that call them.
+    pub(super) fn prove_boolean_field_reads(&mut self, boolean: &ast::ExprBoolOp) -> usize {
+        let proved = self.present_reads.len();
+        if boolean.values.iter().any(tests_a_field) {
+            let mut walk = self.field_walk();
+            walk.boolean(boolean, true);
+            let reads = walk.reads;
+            self.present_reads.extend(reads);
         }
-        let mut walk = self.field_walk();
-        walk.boolean(boolean, true);
-        walk.reads
+        proved
     }
 
-    pub(super) fn conditional_field_reads(&self, value: &ast::ExprIf) -> Vec<TextRange> {
-        if !tests_a_field(&value.test) {
-            return Vec::new();
+    pub(super) fn prove_conditional_field_reads(&mut self, value: &ast::ExprIf) -> usize {
+        let proved = self.present_reads.len();
+        if tests_a_field(&value.test) {
+            let mut walk = self.field_walk();
+            walk.conditional(value);
+            let reads = walk.reads;
+            self.present_reads.extend(reads);
         }
-        let mut walk = self.field_walk();
-        walk.conditional(value);
-        walk.reads
+        proved
     }
 
-    /// An `if` that tests a field, with the statements that follow it in its suite.
-    pub(super) fn suite_field_reads(&self, statements: &[ast::Stmt]) -> Vec<TextRange> {
+    /// An `if` that tests a field, with the statements that follow it in its
+    /// suite. The reads stay proved until the suite has been lowered.
+    pub(super) fn prove_suite_field_reads(&mut self, statements: &[ast::Stmt]) {
         let Some(ast::Stmt::If(first)) = statements.first() else {
-            return Vec::new();
+            return;
         };
         if !tests_a_field(&first.test)
             && !first
@@ -721,10 +717,11 @@ impl<'k> Checker<'k> {
                 .iter()
                 .any(|clause| clause.test.as_ref().is_some_and(tests_a_field))
         {
-            return Vec::new();
+            return;
         }
         let mut walk = self.field_walk();
         walk.statements(statements);
-        walk.reads
+        let reads = walk.reads;
+        self.present_reads.extend(reads);
     }
 }

@@ -32,8 +32,8 @@ impl Checker<'_> {
             return self.conditional_with(value, false, Self::condition);
         }
         if let ast::Expr::BoolOp(boolean) = expression {
-            let reads = self.boolean_field_reads(boolean);
-            return self.with_present_reads(reads, |cx| cx.with_fixed_site(boolean.range(), |cx| {
+            let proved = self.prove_boolean_field_reads(boolean);
+            let result = self.with_fixed_site(boolean.range(), |cx| {
                 let and = boolean.op == ast::BoolOp::And;
                 let mut values = Vec::new();
                 let mut exits = assignments::BooleanExits::default();
@@ -59,7 +59,9 @@ impl Checker<'_> {
                         kind: ExprKind::Boolean(and, values),
                     },
                 ))
-            }));
+            });
+            self.present_reads.truncate(proved);
+            return result;
         }
         // A fixed callable signature checks the arguments. The frame tests the
         // actual Python result, which can implement its own truth protocol.
@@ -249,10 +251,10 @@ impl Checker<'_> {
         expected: Option<Type>,
         class_skip: bool,
     ) -> Result<Expr, String> {
-        let reads = self.boolean_field_reads(boolean);
-        self.with_present_reads(reads, |checker| {
-            checker.boolean_operands(boolean, expected, class_skip)
-        })
+        let proved = self.prove_boolean_field_reads(boolean);
+        let result = self.boolean_operands(boolean, expected, class_skip);
+        self.present_reads.truncate(proved);
+        result
     }
 
     fn boolean_operands(

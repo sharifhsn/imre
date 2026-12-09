@@ -280,6 +280,41 @@ impl Checker<'_> {
         }
     }
 
+    /// A two-operand comparison other than membership with a `sum(...)` call on a side.
+    pub(super) fn compares_a_sum(compare: &ast::ExprCompare) -> bool {
+        matches!(&compare.operands[..], [left, right]
+            if !matches!(compare.ops[0], ast::CmpOp::In | ast::CmpOp::NotIn)
+                && (Self::sum_call_site(left) || Self::sum_call_site(right)))
+    }
+
+    /// An empty sum compares as 0 or as 0.0 alike against a float, so lower the
+    /// comparison with its sums admitted and then require the float on the other side.
+    pub(super) fn float_sum_comparison(
+        &mut self,
+        expression: &ast::Expr,
+        compare: &ast::ExprCompare,
+    ) -> Result<Expr, String> {
+        let [left, right] = &compare.operands[..] else {
+            unreachable!("checked by compares_a_sum")
+        };
+        self.admit_float_sums([left, right]);
+        self.float_sum_comparison = true;
+        let value = self.expr(expression);
+        self.float_sum_comparison = false;
+        let value = value?;
+        if let ExprKind::Compare(values, _) = &value.kind
+            && let [lowered_left, lowered_right] = values.as_slice()
+        {
+            self.float_sum_operands(left, lowered_left, right, lowered_right)?;
+        } else if [left, right]
+            .iter()
+            .any(|operand| self.float_sums_taken.contains(&operand.range()))
+        {
+            return Err(error(self.source, expression, FLOAT_SUM_CONTEXT));
+        }
+        Ok(value)
+    }
+
     /// A float sum that relied on its place in `+`, `-`, `*` or a comparison
     /// needs a float on the other side, and not another such sum.
     pub(super) fn float_sum_operands(

@@ -991,18 +991,14 @@ async def invalid(values: list[int]) -> int:
     #[test]
     fn unrelated_guard_keeps_context_for_bound_method_inference() {
         let source = "from typing import Callable\nclass Row:\n    tag: str | None\n    def __init__(self) -> None:\n        self.tag = None\n    def apply(self, value):\n        return value\ndef choose(rows: list[Row]) -> list[Callable[[int], int]]:\n    return [r.apply for r in rows if r.tag is not None]\n";
-        // Both forms must infer the method before the existing aggregate
-        // storage restriction rejects the program.
+        // Both forms must infer the method; the list then stores bound methods.
         for program in [
             source.to_owned(),
             source.replace(" if r.tag is not None", ""),
         ] {
             let (result, lowered) =
                 super::super::caller_cache::observe_lowerings(|| check(&program));
-            assert_eq!(
-                result.unwrap_err(),
-                "callable values cannot be stored in containers or tuples"
-            );
+            result.unwrap();
             assert!(
                 !lowered.iter().any(|name| name == "__init__"),
                 "{lowered:?}"

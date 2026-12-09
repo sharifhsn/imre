@@ -216,6 +216,36 @@ def main() -> None:
                 and "AddressSanitizer" not in result.stderr
             ), (name, result.stderr)
             checks += 1
+
+        # A codec named when the program runs is looked up in a registry that holds
+        # fewer codecs than CPython, so check says so; a literal name gets a note
+        # only when the registry lacks it, and --strict refuses the calls instead.
+        noted = temporary / "codec_notes"
+        write_files(
+            noted,
+            {
+                "main.py": "def convert(data: bytes, name: str) -> str:\n"
+                "    return data.decode(name)\n\n\n"
+                "def main() -> None:\n"
+                '    print(convert(b"a", "ascii"))\n'
+                '    print("a".encode("cp1250"))\n'
+                '    print("a".encode("utf-16"), b"a".decode("latin-1"))\n'
+                '    print(b"a".decode("utf-16"))\n\n\n'
+                "main()\n"
+            },
+        )
+        command = [compiler, "check", str(noted / "main.py"), "--module-root", str(noted)]
+        result = run(command, temporary)
+        assert result.returncode == 0, result
+        notes = [line for line in result.stderr.splitlines() if "note:" in line]
+        assert len(notes) == 4, notes
+        assert "main.py:2:24: Imre: note: this codec is named when the program runs" in notes[0], notes
+        assert "main.py:7:22: Imre: note: this build lacks the codec 'cp1250'" in notes[1], notes
+        assert "main.py:9:23: Imre: note: this build lacks the codec 'utf-16'" in notes[2], notes
+        assert notes[3].startswith("Imre: note: standard codecs this build lacks: big5hkscs, "), notes
+        result = run([*command[:2], "--strict", *command[2:]], temporary)
+        assert result.returncode > 0 and "note:" not in result.stderr, result
+        checks += 1
     print(
         f"Passed {checks} bytes and binary-file checks ({len(rejected)} rejections; optimization levels {args.opt_levels}; ASan={args.sanitize})"
     )

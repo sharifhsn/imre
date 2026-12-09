@@ -3601,6 +3601,8 @@ pub(crate) struct SourceGraph {
     /// Import proofs belong to source resolution and survive representation changes.
     checked_builtin_imports: Vec<(ModuleId, TextRange)>,
     checked_diagnostics: std::cell::RefCell<Vec<Vec<CheckedDiagnostic>>>,
+    /// Located remarks that `imre check` prints after a program passes.
+    pub(crate) notes: std::cell::RefCell<std::collections::BTreeSet<(PathBuf, u32, String)>>,
     /// Execute import effects in Python once the application passes admission.
     pub(crate) register_import_effects: std::cell::Cell<bool>,
     /// The first definition that needs a Python frame, as a located diagnostic.
@@ -5639,6 +5641,7 @@ impl<'a> Loader<'a> {
             empty_keywords: empty_keywords::EmptyKeywords::default(),
             checked_builtin_imports: self.checked_builtin_imports,
             checked_diagnostics: std::cell::RefCell::new(vec![Vec::new(); self.modules.len()]),
+            notes: Default::default(),
             register_import_effects: std::cell::Cell::new(
                 self.modules.iter().any(|m| m.initializer_only && m.bundled),
             ),

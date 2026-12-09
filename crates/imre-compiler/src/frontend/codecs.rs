@@ -35,6 +35,112 @@ pub(super) fn writer(op: Writer, ty: Type, args: Vec<Expr>) -> Expr {
     }
 }
 
+/// CPython's standard text codecs that the runtime registry
+/// (`imre-runtime`, `objects/codecs.rs`) does not hold. A call that names one
+/// raises `LookupError` where CPython converts.
+const MISSING_CODECS: [&str; 88] = [
+    "big5hkscs",
+    "cp037",
+    "cp1006",
+    "cp1026",
+    "cp1125",
+    "cp1140",
+    "cp1250",
+    "cp1253",
+    "cp1254",
+    "cp1255",
+    "cp1256",
+    "cp1257",
+    "cp1258",
+    "cp273",
+    "cp500",
+    "cp720",
+    "cp737",
+    "cp775",
+    "cp850",
+    "cp852",
+    "cp855",
+    "cp856",
+    "cp857",
+    "cp858",
+    "cp860",
+    "cp861",
+    "cp862",
+    "cp863",
+    "cp864",
+    "cp865",
+    "cp866",
+    "cp869",
+    "cp874",
+    "cp875",
+    "cp932",
+    "cp949",
+    "cp950",
+    "euc_jis_2004",
+    "euc_jisx0213",
+    "euc_kr",
+    "gb18030",
+    "gb2312",
+    "gbk",
+    "hp_roman8",
+    "hz",
+    "iso2022_jp",
+    "iso2022_jp_1",
+    "iso2022_jp_2",
+    "iso2022_jp_2004",
+    "iso2022_jp_3",
+    "iso2022_jp_ext",
+    "iso2022_kr",
+    "iso8859_10",
+    "iso8859_11",
+    "iso8859_13",
+    "iso8859_14",
+    "iso8859_16",
+    "iso8859_3",
+    "iso8859_4",
+    "iso8859_5",
+    "iso8859_6",
+    "iso8859_7",
+    "iso8859_8",
+    "iso8859_9",
+    "johab",
+    "koi8_t",
+    "kz1048",
+    "mac_arabic",
+    "mac_croatian",
+    "mac_cyrillic",
+    "mac_farsi",
+    "mac_greek",
+    "mac_iceland",
+    "mac_latin2",
+    "mac_roman",
+    "mac_romanian",
+    "mac_turkish",
+    "palmos",
+    "ptcp154",
+    "punycode",
+    "raw_unicode_escape",
+    "shift_jis_2004",
+    "shift_jisx0213",
+    "tis_620",
+    "unicode_escape",
+    "utf_16",
+    "utf_32",
+    "utf_7",
+];
+
+/// The closing line of the codec notes of a check.
+pub(crate) fn missing_codecs_note() -> String {
+    format!(
+        "Imre: note: standard codecs this build lacks: {} ({} only when decoding; str.encode has them)",
+        MISSING_CODECS.join(", "),
+        DECODE_ONLY_MISSING.join(" and ")
+    )
+}
+
+/// `str.encode` writes these with a byte-order mark; `bytes.decode` does not read them yet.
+const DECODE_ONLY_MISSING: [&str; 2] = ["utf_16", "utf_32"];
+
 fn argument_type(types: &Types, ty: Type) -> Option<String> {
     Some(match ty {
         Type::Int | Type::Float | Type::Bool | Type::None | Type::Bytes => ty.to_string(),
@@ -195,6 +301,7 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(direct, values),
             }));
         }
+        self.codec_note(encoding.map(|index| roles[index].1), true);
         let mut order = vec![object];
         for (option, default) in [(encoding, "utf-8"), (errors, "strict")] {
             order.push(option.unwrap_or_else(|| {
@@ -216,6 +323,44 @@ impl Checker<'_> {
 
     /// The shared `(encoding="utf-8", errors="strict")` binding of `str.encode` and
     /// `bytes.decode`, with CPython's argument errors.
+    /// Note a codec that the registry may not hold: one named when the program
+    /// runs, or a literal name on the missing list.
+    fn codec_note(&self, encoding: Option<&ast::Expr>, decoding: bool) {
+        let Some(encoding) = encoding else {
+            return;
+        };
+        if self.graph.strict() || self.registered.is_some() {
+            return;
+        }
+        let text = match encoding {
+            ast::Expr::StringLiteral(name) => {
+                let name = name.value.to_str();
+                let spelled = name.to_ascii_lowercase().replace(['-', ' '], "_");
+                if !MISSING_CODECS.contains(&spelled.as_str())
+                    || (!decoding && DECODE_ONLY_MISSING.contains(&spelled.as_str()))
+                {
+                    return;
+                }
+                format!(
+                    "note: this build lacks the codec '{name}'; the call raises LookupError where CPython converts"
+                )
+            }
+            _ => format!(
+                "note: this codec is named when the program runs; this build lacks {} of CPython's standard text codecs, and naming one of them raises LookupError where CPython converts",
+                MISSING_CODECS.len() - if decoding { 0 } else { DECODE_ONLY_MISSING.len() }
+            ),
+        };
+        let path = &self.graph.modules[self.module].path;
+        let note = Diagnostic::at(self.source, encoding, text)
+            .with_path(path)
+            .to_string();
+        // Ordered by file and position, and printed once however often the site is lowered.
+        self.graph
+            .notes
+            .borrow_mut()
+            .insert((path.clone(), encoding.start().to_u32(), note));
+    }
+
     fn codec_options(
         &mut self,
         receiver: Expr,
@@ -223,6 +368,16 @@ impl Checker<'_> {
         method: &str,
         returns: Type,
     ) -> Result<Expr, String> {
+        self.codec_note(
+            call.arguments.args.first().or_else(|| {
+                call.arguments
+                    .keywords
+                    .iter()
+                    .find(|keyword| keyword.arg.as_deref() == Some("encoding"))
+                    .map(|keyword| &keyword.value)
+            }),
+            method == "decode",
+        );
         let mut values = vec![receiver];
         for node in &call.arguments.args {
             values.push(Self::string_value(self.expr(node)?));

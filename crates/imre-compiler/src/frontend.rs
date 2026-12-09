@@ -50,6 +50,7 @@ mod class_data;
 mod closed_calls;
 mod cmp_keys;
 mod codecs;
+pub(crate) use codecs::missing_codecs_note;
 mod comprehensions;
 mod consuming_lists;
 mod contexts;

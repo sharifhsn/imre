@@ -436,7 +436,17 @@ fn check_with(
         cache,
         |graph, cache, call_error| {
             graph.session.explicit_check = true;
-            checked_lower_with(graph, cache, call_error)
+            let checked = checked_lower_with(graph, cache, call_error);
+            if checked.is_ok() {
+                let notes = graph.notes.borrow();
+                for (_, _, note) in notes.iter() {
+                    eprintln!("{note}");
+                }
+                if !notes.is_empty() {
+                    eprintln!("{}", frontend::missing_codecs_note());
+                }
+            }
+            checked
         },
     )
     .map(drop)

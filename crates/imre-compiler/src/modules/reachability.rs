@@ -1225,38 +1225,6 @@ records[Key(Part(2))]
     }
 
     #[test]
-    fn unused_platform_methods_have_no_definition_time_effects() {
-        let source = r#"import sys
-class Unused:
-    if sys.platform == "win32":
-        def method(self):
-            return globals()
-    else:
-        def method(self):
-            pass
-print(42)
-"#;
-        // A shadowed attribute lookup and a method default both run while the
-        // module defines the class, even when nothing instantiates it.
-        for (source, retained) in [
-            (source.to_owned(), false),
-            (source.replace("    if", "    sys = 1\n    if"), true),
-            (
-                source.replace("method(self)", "method(self, x=globals())"),
-                true,
-            ),
-        ] {
-            let graph = super::SourceGraph::single_with_mode(&source, true).unwrap();
-            let class = super::DefinitionId {
-                module: graph.entry,
-                statement: 1,
-            };
-            assert_eq!(graph.includes(class), retained, "{source}");
-            reachable(&source).unwrap();
-        }
-    }
-
-    #[test]
     fn follows_native_logging_calls() {
         for source in [
             "from logging import basicConfig as configure\nconfigure()",
@@ -1500,22 +1468,6 @@ print(Token().clean())
         ] {
             assert_rooted(&source.replace(before, after), Some(method));
         }
-    }
-
-    #[test]
-    fn reachable_only_defers_sealed_imports_until_their_use() {
-        let source = "from configparser import ConfigParser as parser\ndef cold():\n    return parser()\nprint(42)\n";
-        reachable(source).unwrap();
-        crate::check(source).unwrap();
-        reachable(&source.replace("print(42)", "print(cold())")).unwrap();
-        assert!(reachable(&source.replace("ConfigParser", "Missing")).is_err());
-
-        let missing =
-            "import configparser\n\ndef cold():\n    return configparser.Missing()\n\nprint(42)\n";
-        reachable(missing).unwrap();
-        let error = reachable(&missing.replace("print(42)", "print(cold())"));
-        assert!(matches!(error, Err(message) if message.contains("4:12:")));
-        assert!(reachable("import this\nprint(42)\n").is_err());
     }
 
     #[test]

@@ -90,6 +90,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "bincode"
+version = "1.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f45e9417d87227c7a56d22e471c6206462cba514c7590c09aff4cf6d1ddcad"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -109,6 +118,9 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "bitvec"
@@ -118,6 +130,7 @@ checksum = "ddcec3d12c579d40898fe0a9a358a803c23e9c52ca3c425707f81c9436211837"
 dependencies = [
  "funty",
  "radium",
+ "serde",
  "tap",
  "wyz",
 ]
@@ -271,6 +284,7 @@ dependencies = [
  "get-size2",
  "itoa",
  "ryu",
+ "serde_core",
 ]
 
 [[package]]
@@ -321,6 +335,7 @@ dependencies = [
  "castaway",
  "cfg-if",
  "itoa",
+ "serde",
  "static_assertions",
  "zmij",
 ]
@@ -736,6 +751,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2e102e6eb644d3e0b186fc161e4460417880a0a0b87d235f2e5b8fb30f2e9e0"
 
 [[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
+name = "globset"
+version = "0.4.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71217a07f20b48b4938c14203b77b610f8a7fa6762c3f75394a10c5f31e5aee0"
+dependencies = [
+ "aho-corasick",
+ "bstr",
+ "log",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "hash32"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -759,6 +793,8 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -1685,7 +1721,7 @@ dependencies = [
 [[package]]
 name = "ruff_annotate_snippets"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "anstyle",
  "memchr",
@@ -1693,9 +1729,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruff_cache"
+version = "0.0.23"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
+dependencies = [
+ "char_str",
+ "filetime",
+ "glob",
+ "globset",
+ "itertools",
+ "regex",
+ "seahash",
+]
+
+[[package]]
 name = "ruff_db"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "anstyle",
  "arc-swap",
@@ -1732,7 +1782,7 @@ dependencies = [
 [[package]]
 name = "ruff_diagnostics"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "get-size2",
  "is-macro",
@@ -1742,17 +1792,18 @@ dependencies = [
 [[package]]
 name = "ruff_index"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "get-size2",
  "ruff_macros",
  "salsa",
+ "serde",
 ]
 
 [[package]]
 name = "ruff_macros"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "heck",
  "itertools",
@@ -1766,7 +1817,7 @@ dependencies = [
 [[package]]
 name = "ruff_memory_usage"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "get-size2",
 ]
@@ -1774,7 +1825,7 @@ dependencies = [
 [[package]]
 name = "ruff_notebook"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "anyhow",
  "rand 0.10.3",
@@ -1790,7 +1841,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_ast"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "aho-corasick",
  "arrayvec",
@@ -1800,11 +1851,13 @@ dependencies = [
  "get-size2",
  "is-macro",
  "memchr",
+ "ruff_cache",
  "ruff_python_trivia",
  "ruff_source_file",
  "ruff_text_size",
  "rustc-hash",
  "salsa",
+ "serde",
  "thin-vec",
  "thiserror",
 ]
@@ -1812,7 +1865,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_codegen"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "ruff_python_ast",
  "ruff_python_literal",
@@ -1824,7 +1877,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_edits"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "ruff_python_ast",
  "ruff_source_file",
@@ -1834,7 +1887,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_importer"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "ruff_diagnostics",
  "ruff_python_ast",
@@ -1847,7 +1900,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_literal"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "bitflags",
  "icu_normalizer",
@@ -1859,7 +1912,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_parser"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "bitflags",
  "bstr",
@@ -1881,7 +1934,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_stdlib"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "bitflags",
  "unicode-ident",
@@ -1890,7 +1943,7 @@ dependencies = [
 [[package]]
 name = "ruff_python_trivia"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "bstr",
  "itertools",
@@ -1905,7 +1958,7 @@ dependencies = [
 [[package]]
 name = "ruff_ranged_value"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "ruff_db",
  "ruff_python_ast",
@@ -1917,7 +1970,7 @@ dependencies = [
 [[package]]
 name = "ruff_source_file"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "get-size2",
  "memchr",
@@ -1928,7 +1981,7 @@ dependencies = [
 [[package]]
 name = "ruff_text_size"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "get-size2",
  "serde",
@@ -1937,7 +1990,7 @@ dependencies = [
 [[package]]
 name = "ruff_unicode_names2"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "phf 0.14.0",
  "ruff_unicode_names2_generator",
@@ -1946,7 +1999,7 @@ dependencies = [
 [[package]]
 name = "ruff_unicode_names2_generator"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "phf_codegen 0.14.0",
  "rand 0.10.3",
@@ -2056,6 +2109,12 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "seahash"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
 
 [[package]]
 name = "semver"
@@ -2190,6 +2249,9 @@ name = "smallvec"
 version = "1.16.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "spin"
@@ -2309,6 +2371,9 @@ name = "thin-vec"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "thiserror"
@@ -2445,7 +2510,7 @@ checksum = "0d15f4f5898bcfc5d8a8e45ed30b2f108d710c1a2e5489dbf80e078f707181bc"
 [[package]]
 name = "ty_combine"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "ordermap",
  "ruff_db",
@@ -2456,7 +2521,7 @@ dependencies = [
 [[package]]
 name = "ty_module_resolver"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "anyhow",
  "camino",
@@ -2482,8 +2547,9 @@ dependencies = [
 [[package]]
 name = "ty_python_core"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
+ "bincode",
  "bitflags",
  "bitvec",
  "char_str",
@@ -2498,6 +2564,7 @@ dependencies = [
  "ruff_text_size",
  "rustc-hash",
  "salsa",
+ "serde",
  "smallvec",
  "static_assertions",
  "thin-vec",
@@ -2510,7 +2577,7 @@ dependencies = [
 [[package]]
 name = "ty_python_semantic"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "bitflags",
  "char_str",
@@ -2555,7 +2622,7 @@ dependencies = [
 [[package]]
 name = "ty_site_packages"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "camino",
  "colored",
@@ -2576,7 +2643,7 @@ dependencies = [
 [[package]]
 name = "ty_static"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "ruff_macros",
 ]
@@ -2584,7 +2651,7 @@ dependencies = [
 [[package]]
 name = "ty_vendored"
 version = "0.0.23"
-source = "git+https://github.com/astral-sh/ruff.git?rev=56e6969d5eb893c8056deea953274a6464874eda#56e6969d5eb893c8056deea953274a6464874eda"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "path-slash",
  "ruff_db",

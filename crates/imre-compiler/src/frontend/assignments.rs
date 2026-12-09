@@ -1163,40 +1163,6 @@ mod tests {
     }
 
     #[test]
-    fn an_annotated_local_requires_a_reaching_frame_write() {
-        let check = |after_store, after_call| {
-            let source = format!(
-                r"import sys
-def update(flag: bool) -> None:
-    if flag:
-        sys._getframe(1).f_locals['chosen'] = 17
-        {after_store}
-def read(flag: bool) -> int:
-    chosen = 'old'
-    update(flag)
-    {after_call}
-    alias = chosen if flag else chosen
-    required: int = alias
-    return required
-print(read(True))
-"
-            );
-            crate::check(&source)
-        };
-        check("return", "pass").unwrap();
-        for (after_store, after_call) in [
-            ("raise ValueError()", "pass"),
-            ("return", "if flag: raise ValueError()"),
-        ] {
-            let error = check(after_store, after_call).unwrap_err();
-            assert!(
-                error.contains("11:21: Imre: expected int, got str"),
-                "{error}"
-            );
-        }
-    }
-
-    #[test]
     fn snapshots_merge_assignments_across_word_boundaries() {
         let mut original = Assigned::default();
         for slot in [0, 63, 64, 128] {

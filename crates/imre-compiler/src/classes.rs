@@ -3250,7 +3250,26 @@ mod review_tests {
     #[test]
     fn zero_argument_super_exposes_the_receiver() {
         let source = "class Base:\n    def compute(self) -> int:\n        return 1\nclass Child(Base):\n    def __init__(self) -> None:\n        self.first = super().compute()\n        self.second = 2\n";
-        assert!(!collects(source));
+        // The straight-line rules refuse it.
+        assert!(!collects_strictly(source));
+        // An ordinary initializer runs from the call on as a method body, so
+        // neither field is proved set while a base method holds the receiver.
+        let graph = SourceGraph::single(source).unwrap();
+        let classes = Classes::collect(&graph).unwrap();
+        let child = classes
+            .definitions
+            .iter()
+            .find(|class| class.name == "Child")
+            .unwrap();
+        for field in ["first", "second"] {
+            assert!(
+                child
+                    .fields
+                    .iter()
+                    .any(|candidate| candidate.name == presence_field(field)),
+                "{field}"
+            );
+        }
     }
 
     /// Layouts do not mangle names, so a private name that a base also holds is

@@ -2533,6 +2533,8 @@ pub(crate) enum Builtin {
     CodecLookup,
     CodecName,
     StrEncodeOptions,
+    /// `bytes.decode(encoding, errors)` with both names read at run time.
+    BytesDecodeOptions,
     CodecEncode,
     CodecDecode,
     Socket(SocketOp),

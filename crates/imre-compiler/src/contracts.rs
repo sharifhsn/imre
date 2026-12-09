@@ -502,6 +502,7 @@ impl Builtin {
             | Self::BinasciiUnhexlify
             | Self::CodecLookup
             | Self::StrEncodeOptions
+            | Self::BytesDecodeOptions
             | Self::CodecEncode
             | Self::CodecDecode
             | Self::BytesIoValue
@@ -1586,6 +1587,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_binascii_unhexlify"
                 | "imre_codec_lookup"
                 | "imre_str_encode_options"
+                | "imre_bytes_decode_options"
                 | "imre_codec_encode"
                 | "imre_codec_decode"
                 | "imre_bytes_io_value"

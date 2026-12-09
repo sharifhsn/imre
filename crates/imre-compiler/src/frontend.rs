@@ -16606,6 +16606,16 @@ impl<'a> Checker<'a> {
             ) {
                 return self.task_method(receiver, attribute, call);
             }
+            let receiver = if receiver.ty == Type::ByteArray && attribute.attr.as_str() == "decode"
+            {
+                // Decoding reads the buffer as it is now.
+                Expr {
+                    ty: Type::Bytes,
+                    kind: ExprKind::Builtin(Builtin::Bytes, vec![receiver]),
+                }
+            } else {
+                receiver
+            };
             if receiver.ty == Type::ByteArray {
                 let mut args = vec![receiver];
                 let method = match (
@@ -16693,19 +16703,13 @@ impl<'a> Checker<'a> {
                         });
                     }
                 }
-                if !call.arguments.args.is_empty()
-                    || call
-                        .arguments
-                        .keywords
-                        .iter()
-                        .any(|kw| kw.arg.as_deref() == Some("encoding"))
-                {
-                    let params = [
-                        parameter("encoding", Type::Str, None),
-                        parameter("errors", Type::Str, Some(unpacking::string("strict"))),
-                    ];
-                    self.arguments(call, &params, Some(receiver))?;
-                    return Err(self.scoped_builtin_error("bytes.decode", call));
+                if !call.arguments.is_empty() {
+                    if self.graph.strict() {
+                        // The registry holds fewer codecs than CPython.
+                        return Err(self.scoped_builtin_error("bytes.decode", call));
+                    }
+                    // Any other codec or error handler is looked up by name at run time.
+                    return self.bytes_decode(receiver, call);
                 }
             }
             if receiver.ty == Type::CodecInfo {
@@ -17655,6 +17659,14 @@ impl<'a> Checker<'a> {
             && self.resolve(&call.func).is_none()
         {
             return self.ascii_call(call);
+        }
+        if name == "str"
+            && self.registered.is_none()
+            && !self.graph.strict()
+            && self.unshadowed_builtin(&call.func, "str")
+            && let Some(decoded) = self.str_decoding_call(call)?
+        {
+            return Ok(decoded);
         }
         let keywords = self.reject_builtin_keywords(call);
         if name == "bool" {

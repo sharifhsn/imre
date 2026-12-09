@@ -6770,6 +6770,11 @@ impl Emitter<'_, '_> {
                 Type::Bytes,
                 &[&args[0].value, &args[1].value, &args[2].value],
             ),
+            Builtin::BytesDecodeOptions => self.call(
+                "imre_bytes_decode_options",
+                Type::Str,
+                &[&args[0].value, &args[1].value, &args[2].value],
+            ),
             Builtin::CodecEncode | Builtin::CodecDecode => self.call(
                 if matches!(builtin, Builtin::CodecEncode) {
                     "imre_codec_encode"
@@ -10834,6 +10839,7 @@ declare ptr @imre_bytes_concat(ptr, ptr)
 declare ptr @imre_bytes_repeat(ptr, i64)
 declare ptr @imre_str_encode(ptr)
 declare ptr @imre_str_encode_options(ptr, ptr, ptr)
+declare ptr @imre_bytes_decode_options(ptr, ptr, ptr)
 declare ptr @imre_bytes_decode_splitlines(ptr)
 declare ptr @imre_bytes_hex(ptr)
 declare ptr @imre_bytes_decode(ptr)

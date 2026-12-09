@@ -305,6 +305,42 @@ pub unsafe extern "C" fn imre_record_class_id(payload: *const usize) -> u32 {
     unsafe { descriptor(payload).class_id }
 }
 
+/// Raises the `AttributeError` of a read of a declared field that no assignment has
+/// bound yet. The message names the concrete class of the instance, as Python does.
+///
+/// # Safety
+/// `payload` is a live native record rooted by the caller. Both texts are valid
+/// UTF-8 emitted by the compiler; `class` names the class the read was compiled
+/// for and serves a record without source-class metadata.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_record_unbound_field(
+    payload: *const usize,
+    class: *const u8,
+    class_len: usize,
+    field: *const u8,
+    field_len: usize,
+) {
+    // SAFETY: the caller roots the record, whose descriptor and semantics are
+    // immutable metadata, and passes two readable static identifiers.
+    unsafe {
+        let text = |data: *const u8, length: usize| {
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(data, length))
+        };
+        let class = match descriptor(payload).semantics.as_ref() {
+            Some(semantics) => text(semantics.name, semantics.name_len),
+            None => text(class, class_len),
+        };
+        super::exceptions::Error::new(
+            super::exceptions::Kind::AttributeError,
+            format!(
+                "'{class}' object has no attribute '{}'",
+                text(field, field_len)
+            ),
+        )
+        .raise();
+    }
+}
+
 /// Test the original record type even when a tuple annotation has erased its shape.
 ///
 /// # Safety

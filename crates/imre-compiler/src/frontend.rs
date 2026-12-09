@@ -636,6 +636,26 @@ impl<'a> ClassInfo<'a> {
                 })
                 .collect(),
         );
+        types.set_field_presence(
+            declarations
+                .definitions
+                .iter()
+                .map(|class| {
+                    class
+                        .fields
+                        .iter()
+                        .map(|field| {
+                            let presence = crate::classes::presence_field(&field.name);
+                            let index = class
+                                .fields
+                                .iter()
+                                .position(|other| other.name == presence)?;
+                            Some((index, field.name.clone()))
+                        })
+                        .collect()
+                })
+                .collect(),
+        );
     }
 }
 
@@ -4881,6 +4901,16 @@ impl<'a> Checker<'a> {
             );
         }
         Ok(slot)
+    }
+
+    /// A value read from where it is stored: a local, a field of one, or a
+    /// narrowed optional of one. Reading it twice evaluates nothing twice.
+    fn stored_place(expr: &Expr) -> bool {
+        match &expr.without_location().kind {
+            ExprKind::Local(_) => true,
+            ExprKind::Unwrap(inner) | ExprKind::Field(inner, _) => Self::stored_place(inner),
+            _ => false,
+        }
     }
 
     fn hidden(&mut self, ty: Type) -> usize {
@@ -17523,6 +17553,78 @@ impl<'a> Checker<'a> {
             self.reject_builtin_keywords(call)?;
             let key = self.coerce(key.clone(), Type::Str, &call.arguments.args[1])?;
             return Ok(self.implementation_hasattr(receiver.clone(), key));
+        }
+        // A fixed class answers for its own fields: one that `__init__` is not
+        // proved to assign has a presence word, every other one is always set.
+        if name == "hasattr"
+            && let [receiver, key] = args.as_slice()
+            && let Type::Class(class) = receiver.ty
+            && let ExprKind::Str(member) = &key.kind
+            && Self::stored_place(receiver)
+            && call.arguments.keywords.is_empty()
+            && self.unshadowed_builtin(&call.func, name)
+            && let Some((field, _)) = self.declared_field(class, member)
+        {
+            return Ok(match self.types.field_presence(class, field) {
+                Some((presence, _)) => Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Field(Box::new(receiver.clone()), presence),
+                },
+                None => Expr::boolean(true),
+            });
+        }
+        // `getattr` by a constant name on a fixed class reads the field. A default
+        // answers only for a field that `__init__` may leave unset. Generated
+        // initializers keep their own rule below.
+        if name == "getattr"
+            && let [receiver, key, rest @ ..] = args.as_slice()
+            && rest.len() <= 1
+            && let Type::Class(class) = receiver.ty
+            && let ExprKind::Str(member) = &key.kind
+            && Self::stored_place(receiver)
+            && call.arguments.keywords.is_empty()
+            && !self.graph.strict()
+            && !self.classes.declarations.definitions[class].generated_initializer
+            && self.unshadowed_builtin(&call.func, name)
+            && let Some((field, ty)) = self.declared_field(class, member)
+        {
+            let read = Expr {
+                ty,
+                kind: ExprKind::Field(Box::new(receiver.clone()), field),
+            };
+            match (rest.first(), self.types.field_presence(class, field)) {
+                (None, _) => return Ok(read),
+                // The default is an argument: it is evaluated before the lookup.
+                (Some(default), None) => {
+                    let held = self.hidden(default.ty);
+                    return Ok(Expr::scope(
+                        vec![Statement::Assign(held, default.clone())],
+                        read,
+                        vec![held],
+                    ));
+                }
+                (Some(default), Some((presence, _))) if default.ty == ty => {
+                    let held = self.hidden(ty);
+                    let bound = Expr {
+                        ty: Type::Bool,
+                        kind: ExprKind::Field(Box::new(receiver.clone()), presence),
+                    };
+                    return Ok(Expr::scope(
+                        vec![Statement::Assign(held, default.clone())],
+                        Expr {
+                            ty,
+                            kind: ExprKind::Conditional(
+                                Box::new(bound),
+                                Box::new(read),
+                                Box::new(self.local(held)),
+                            ),
+                        },
+                        vec![held],
+                    ));
+                }
+                // A default of another type would make the result a union.
+                _ => {}
+            }
         }
         if matches!(
             (name, args.len()),

@@ -63,6 +63,8 @@ def select(rows: list[Row]) -> dict[int, str]:
 REJECTED["dict_key_invalidates_field"] = FIELD_CASE + "    return {invalidate(r): r.tag for r in rows if r.tag is not None}\n"
 REJECTED["last_filter_invalidates_field"] = FIELD_CASE + "    return {0: r.tag for r in rows if r.tag is not None if invalidate(r)}\n"
 
+STRICT_INITIALIZERS = {"constructor_partial_self_body", "constructor_partial_self_iterable"}
+
 CHECKED = {
     "heterogeneous_source": 'values = [value for value in [1, "wrong"]]\n',
     "direct_helper_recursion": "def recursive(value: int) -> list[int]:\n    return [recursive(value)[0] for item in range(0)]\nrecursive(1)\n",
@@ -293,8 +295,10 @@ def main() -> None:
         for name, files in rejected.items():
             case = temporary / "rejected" / name
             write_files(case, files)
+            # Without --strict an initializer may read a field it has not assigned: the read raises.
+            strict = ["--strict"] if name in STRICT_INITIALIZERS else []
             result = run(
-                [compiler, "check", str(case / "main.py"), "--module-root", str(case)],
+                [compiler, "check", *strict, str(case / "main.py"), "--module-root", str(case)],
                 temporary,
             )
             assert result.returncode > 0 and result.stderr, (name, result)

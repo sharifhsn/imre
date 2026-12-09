@@ -130,7 +130,13 @@ impl Checker<'_> {
     fn dyn_names(&self, stored_only: bool) -> Vec<String> {
         let mut names = BTreeSet::new();
         for (class, definition) in self.classes.declarations.definitions.iter().enumerate() {
-            names.extend(definition.fields.iter().map(|field| field.name.clone()));
+            names.extend(
+                definition
+                    .fields
+                    .iter()
+                    .filter(|field| !crate::classes::is_presence_field(&field.name))
+                    .map(|field| field.name.clone()),
+            );
             if !stored_only {
                 names.extend(self.classes.methods[class].keys().cloned());
                 names.extend(definition.static_bindings.keys().cloned());
@@ -179,13 +185,28 @@ impl Checker<'_> {
     /// `hasattr` for one name on the word in `slot`: a class of the program answers,
     /// or the runtime decides that the value lacks the name.
     fn dyn_has(&self, slot: usize, name: &str) -> Expr {
-        let classes = self.dyn_member_classes(name);
+        // A field that `__init__` may leave unbound answers with its presence word.
+        let (unproved, classes): (Vec<_>, Vec<_>) = self
+            .dyn_member_classes(name)
+            .into_iter()
+            .partition(|&class| self.dyn_presence(class, name).is_some());
         let test = self.dyn_class_test(self.local(slot), &classes);
-        let miss = Expr::scope(
+        let mut miss = Expr::scope(
             vec![Statement::Expr(self.dyn_absent(slot, name))],
             Self::dyn_flag(false),
             Vec::new(),
         );
+        for class in unproved.into_iter().rev() {
+            let bound = self.dyn_presence(class, name).expect("partitioned above");
+            miss = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Conditional(
+                    Box::new(self.dyn_class_test(self.local(slot), &[class])),
+                    Box::new(self.dyn_bound(slot, class, bound)),
+                    Box::new(miss),
+                ),
+            };
+        }
         Expr {
             ty: Type::Bool,
             kind: ExprKind::Conditional(
@@ -193,6 +214,21 @@ impl Checker<'_> {
                 Box::new(Self::dyn_flag(true)),
                 Box::new(miss),
             ),
+        }
+    }
+
+    /// The presence field of a stored field that `__init__` is not proved to assign.
+    fn dyn_presence(&self, class: usize, name: &str) -> Option<usize> {
+        let (field, _) = self.declared_field(class, name)?;
+        Some(self.types.field_presence(class, field)?.0)
+    }
+
+    /// Whether the instance of `class` in `slot` has assigned the field that
+    /// `presence` guards.
+    fn dyn_bound(&self, slot: usize, class: usize, presence: usize) -> Expr {
+        Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Field(Box::new(self.dyn_view(slot, class)), presence),
         }
     }
 
@@ -471,9 +507,29 @@ impl Checker<'_> {
                             Vec::new(),
                         )
                     });
-                    let alternatives = self
+                    let mut alternatives = self
                         .dyn_named_reads(slot, &member, true, call)?
                         .expect("an undecided read has an arm for every class");
+                    // An unbound field yields the default, as a missing attribute does.
+                    if let Some(held) = default {
+                        for (class, value) in &mut alternatives {
+                            let Some(presence) = self.dyn_presence(*class, &member) else {
+                                continue;
+                            };
+                            let read = match self.coerce(value.clone(), Type::Dyn, call) {
+                                Ok(read) => read,
+                                Err(_) => self.dyn_undecided(slot, &member, Type::Dyn),
+                            };
+                            *value = Expr {
+                                ty: Type::Dyn,
+                                kind: ExprKind::Conditional(
+                                    Box::new(self.dyn_bound(slot, *class, presence)),
+                                    Box::new(read),
+                                    Box::new(self.local(held)),
+                                ),
+                            };
+                        }
+                    }
                     let found = self.dyn_select(slot, alternatives, miss, &member, call)?;
                     // A field the universal word cannot carry is not read by name.
                     let found = match self.coerce(found, Type::Dyn, call) {
@@ -564,8 +620,13 @@ impl Checker<'_> {
             return self.dyn_computed_builtin(call, name, args);
         };
         let member = member.as_str();
-        let Some(word) = self.dyn_word(&args[0]) else {
-            return Ok(None);
+        let word = match self.dyn_word(&args[0]) {
+            Some(word) => word,
+            // A fixed class asked for a name it does not declare: an heir may.
+            None if matches!(args[0].ty, Type::Class(_)) && !self.graph.strict() => {
+                Self::into_dyn(args[0].clone())
+            }
+            None => return Ok(None),
         };
         match name {
             "hasattr" => {
@@ -573,31 +634,11 @@ impl Checker<'_> {
                     return Ok(None);
                 }
                 let slot = self.hidden(Type::Dyn);
-                let classes = self.dyn_member_classes(member);
-                let test = self.dyn_class_test(self.local(slot), &classes);
-                // No class of the program answers: the runtime decides the rest.
-                let miss = Expr::scope(
-                    vec![Statement::Expr(self.dyn_absent(slot, member))],
-                    Expr {
-                        ty: Type::Bool,
-                        kind: ExprKind::Bool(false),
-                    },
-                    Vec::new(),
-                );
-                let found = Expr {
-                    ty: Type::Bool,
-                    kind: ExprKind::Bool(true),
-                };
+                // A class of the program answers, with its presence word where
+                // `__init__` may leave the field unset; the runtime decides the rest.
                 Ok(Some(Expr::scope(
                     vec![Statement::Assign(slot, word)],
-                    Expr {
-                        ty: Type::Bool,
-                        kind: ExprKind::Conditional(
-                            Box::new(test),
-                            Box::new(found),
-                            Box::new(miss),
-                        ),
-                    },
+                    self.dyn_has(slot, member),
                     vec![slot],
                 )))
             }
@@ -631,13 +672,30 @@ impl Checker<'_> {
                 let mut alternatives = Vec::new();
                 for class in classes {
                     let view = self.dyn_view(slot, class);
-                    let value = match self.declared_field(class, member) {
+                    let mut value = match self.declared_field(class, member) {
                         Some((field, ty)) => Expr {
                             ty,
                             kind: ExprKind::Field(Box::new(view), field),
                         },
                         None => self.record_primitive(view, member, &[], call)?,
                     };
+                    // An unset field yields the default, as a missing attribute does.
+                    if let (Some(presence), Some(default)) =
+                        (self.dyn_presence(class, member), args.get(2))
+                    {
+                        if value.ty != default.ty {
+                            return Ok(None);
+                        }
+                        let held = *clear.last().expect("the default is held");
+                        value = Expr {
+                            ty: value.ty,
+                            kind: ExprKind::Conditional(
+                                Box::new(self.dyn_bound(slot, class, presence)),
+                                Box::new(value),
+                                Box::new(self.local(held)),
+                            ),
+                        };
+                    }
                     alternatives.push((class, value));
                 }
                 let value = self.dyn_select(slot, alternatives, miss, member, call)?;

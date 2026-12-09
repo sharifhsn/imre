@@ -1014,6 +1014,10 @@ impl Checker<'_> {
     }
 
     pub(super) fn declared_field(&self, class: usize, name: &str) -> Option<(usize, Type)> {
+        // A presence word is storage of the layout, not an attribute of the class.
+        if crate::classes::is_presence_field(name) {
+            return None;
+        }
         let field = self.classes.declarations.definitions[class]
             .fields
             .iter()

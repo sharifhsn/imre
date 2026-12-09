@@ -1400,7 +1400,6 @@ fn lower_graph(
         *graph.registered_entry_site.borrow_mut() = registered_entry_site(
             graph,
             &definitions,
-            &suspended_bodies,
             classes.declarations,
             &types,
         );
@@ -2811,12 +2810,11 @@ enum PreparedBody {
 
 type FunctionDefinition<'a> = (ModuleId, Cow<'a, ast::StmtFunctionDef>, Signature);
 
-/// The first definition that needs a Python frame, and why, as a located
-/// diagnostic. The conditions are those that make the solver require the frame.
+/// The first parameter that makes its function need a Python frame, as a located
+/// diagnostic. The solver records the other causes in `registered_causes`.
 fn registered_entry_site(
     graph: &SourceGraph,
     definitions: &[FunctionDefinition<'_>],
-    suspended: &HashSet<usize>,
     classes: &Classes,
     types: &Types,
 ) -> Option<String> {
@@ -2830,7 +2828,7 @@ fn registered_entry_site(
                     signature.inferred_formal(*index)
                 }
         });
-        if let Some((index, param)) = parameter {
+        parameter.map(|(index, param)| {
             // The declared type says why it has no native layout.
             let declared = signature.parameter_declaration(index).and_then(|declaration| {
                 function
@@ -2843,27 +2841,21 @@ fn registered_entry_site(
             if let Some((owner, written)) = declared
                 && let Err(refusal) = annotation(written, graph, owner, classes, types)
             {
-                return Some(if refusal.starts_with(|first: char| first.is_ascii_digit()) {
+                return if refusal.starts_with(|first: char| first.is_ascii_digit()) {
                     format!("{}:{refusal}", graph.modules[owner].path.display())
                 } else {
                     refusal
-                });
+                };
             }
-            let message = format!("parameter {:?} has no native type", param.name);
-            return Some(match declared {
+            let message = format!(
+                "parameter {:?} has no native type; the checked program requires a registered entry",
+                param.name
+            );
+            match declared {
                 Some((owner, written)) => graph.modules[owner].error(written, &message),
                 None => source.error(&function.name, &message),
-            });
-        }
-        if function.returns.is_none() && signature.returns == Type::PythonObject {
-            return Some(source.error(
-                &function.name,
-                "the inferred result of this function has no native type",
-            ));
-        }
-        suspended
-            .contains(&signature.id)
-            .then(|| source.error(&function.name, "this function requires a Python frame"))
+            }
+        })
     })
 }
 

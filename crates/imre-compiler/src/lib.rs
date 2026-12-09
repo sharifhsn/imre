@@ -664,7 +664,10 @@ fn object_fallback(
     let registered_site = graph
         .as_ref()
         .filter(|g| !g.register_import_effects.get())
-        .and_then(|g| g.registered_entry_site.borrow().clone());
+        .and_then(|g| {
+            let site = g.registered_entry_site.borrow().clone();
+            site.or_else(|| g.registered_causes.borrow().first().map(ToString::to_string))
+        });
     let refusal_message = || {
         refusal.as_ref().map_or_else(
             || {

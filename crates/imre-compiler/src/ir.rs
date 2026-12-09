@@ -2267,7 +2267,8 @@ pub(crate) enum Builtin {
     ObjectCall(ObjectCall, usize, ruff_text_size::TextRange),
     InputSelectStdout,
     InputFinish,
-    Chr,
+    /// The source module and call site locate a refusal of a possible surrogate.
+    Chr(usize, ruff_text_size::TextRange),
     UnicodePropertyOfOrdinal(UnicodeProperty),
     Ord,
     IntegerPower,

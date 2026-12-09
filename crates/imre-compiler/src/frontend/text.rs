@@ -103,7 +103,7 @@ impl Checker<'_> {
             let kind = if matches!(
                 property,
                 ir::UnicodeProperty::Category | ir::UnicodeProperty::Bidirectional
-            ) && let ExprKind::Builtin(Builtin::Chr, ordinal) = value.kind
+            ) && let ExprKind::Builtin(Builtin::Chr(..), ordinal) = value.kind
             {
                 ExprKind::Builtin(Builtin::UnicodePropertyOfOrdinal(property), ordinal)
             } else {

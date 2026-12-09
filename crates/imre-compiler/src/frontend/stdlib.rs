@@ -771,7 +771,9 @@ impl Checker<'_> {
     }
 
     fn sortable_key(&self, ty: Type, node: &impl Ranged) -> Result<(), String> {
-        if self.types.ordered_key(ty) {
+        // Floats order by `<`. Only NaN keys, which CPython leaves wherever its
+        // merges put them, can end up elsewhere.
+        if self.types.ordered_key(ty) || ty == Type::Float {
             Ok(())
         } else if ty == Type::PythonObject || ty.is_path() {
             Err(self.scoped_builtin_error("comparing Python sort keys", node))
@@ -779,7 +781,7 @@ impl Checker<'_> {
             Err(error(
                 self.source,
                 node,
-                "sorted keys require int, bool, str, bytes, or fixed tuples of ordered scalar fields",
+                "sorted keys require int, bool, float, str, bytes, or fixed tuples of ordered scalar fields",
             ))
         }
     }

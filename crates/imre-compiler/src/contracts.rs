@@ -979,7 +979,9 @@ impl Builtin {
                 result == Type::None
                     && matches!(args, [values, keys, reverse]
                         if types.element(values.ty).is_some()
-                            && types.element(keys.ty).is_some_and(|ty| types.ordered_key(ty))
+                            && types
+                                .element(keys.ty)
+                                .is_some_and(|ty| types.ordered_key(ty) || ty == Type::Float)
                             && reverse.ty == Type::Bool)
             }
             Self::RecordCopy => matches!(result, Type::Class(_)) && signature(&[result], result),

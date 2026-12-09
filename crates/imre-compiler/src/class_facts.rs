@@ -925,10 +925,12 @@ print(Square.unit().area(), Colour.RED.value, Point(1).shifted(), Both("b").shou
     /// One program with a refused class still compares the classes before it.
     #[test]
     fn a_refused_class_is_reported_not_skipped() {
-        let graph = SourceGraph::single(include_str!(
+        let mut graph = SourceGraph::single(include_str!(
             "../../../tests/fixtures/class_review/f05_refused_class_silences_check.py"
         ))
         .unwrap();
+        // The loop in `Refused.__init__` is a refusal only of the straight-line rules.
+        graph.strict = true;
         let lines = check(&graph);
         assert!(
             lines

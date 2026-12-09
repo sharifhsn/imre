@@ -73,8 +73,9 @@ impl Checker<'_> {
     }
 }
 
-/// A callable signature is not a storage edge, but a callable value may own a
-/// bound receiver. Such values cannot enter heap aggregates in this milestone.
+/// Whether this layout holds a callable record, which may own a bound receiver or
+/// the captures of a closure. Containers, fields and module values store such
+/// records like any other counted value; a few declaration readers still exclude them.
 pub(super) fn contains_callable(ty: Type, types: &Types) -> bool {
     // The declaration reader boxes only owners it has proven to be noncapturing.
     if matches!(ty, Type::AnnotationValue(_)) || types.constructor_base(ty).is_some() {
@@ -87,32 +88,6 @@ pub(super) fn contains_callable(ty: Type, types: &Types) -> bool {
             .any(|ty| contains_callable(ty, types))
 }
 
-pub(super) fn invalid_aggregate(ty: Type, types: &Types) -> bool {
-    if matches!(
-        ty,
-        Type::Callable(_) | Type::ForwardRef(_) | Type::AnnotationValue(_) | Type::CmpKey(..)
-    ) || types.is_partial_frame(ty)
-        || types.is_dispatch_registry(ty)
-    {
-        false
-    } else if matches!(ty, Type::VarTuple(_)) {
-        // A completed display cannot acquire a reference to itself. Its fields
-        // own the same callable records as locals; mutable containers and class
-        // fields still reject storing the tuple through contains_callable().
-        types
-            .children(ty)
-            .into_iter()
-            .any(|field| invalid_aggregate(field, types))
-    } else if let Some(payload) = types.payload(ty) {
-        invalid_aggregate(payload, types)
-    } else {
-        types
-            .children(ty)
-            .into_iter()
-            .any(|ty| contains_callable(ty, types))
-    }
-}
-
 /// Ordinary dictionary values use the synchronous positional callable ABI.
 pub(super) fn handler_signature(ty: Type, types: &Types) -> Option<Type> {
     let (key, item) = types.mapping(ty)?;
@@ -122,23 +97,17 @@ pub(super) fn handler_signature(ty: Type, types: &Types) -> Option<Type> {
     types.with_callback_signature(item, |_, _| item)
 }
 
-#[derive(Default)]
-pub(super) struct DictionaryWrites {
-    pub(super) display: bool,
-    pub(super) needs_targets: bool,
-}
+/// Handler dictionary item types that receive a value other than a plain source function.
+pub(super) type StoredHandlers = HashSet<Type>;
 
-/// Check inferred displays and annotations while visiting the function's call and frame uses.
+/// Visit the function's call and frame uses, noting which handler dictionaries
+/// store a bound method, closure or adapter.
 pub(super) fn validate_storage(
     function: &ir::Function,
     types: &Types,
-    dictionaries: &mut HashMap<Type, DictionaryWrites>,
+    dictionaries: &mut StoredHandlers,
     mut visit: impl FnMut(&Expr),
-) -> std::result::Result<(), String> {
-    let unsupported = |ty| invalid_aggregate(ty, types) && handler_signature(ty, types).is_none();
-    // The declared return layout alone stores no value. Actual returned values
-    // are visited below; a function that only raises need not allocate that layout.
-    let mut invalid = function.locals.iter().copied().any(unsupported);
+) {
     let signature =
         |dict| handler_signature(dict, types).filter(|&item| !types.is_plain_callback(item));
     // A source singleton has no bound receiver. A cached adapter owns extra
@@ -152,7 +121,7 @@ pub(super) fn validate_storage(
             if let Some(item) = signature(dict)
                 && !fixed(value)
             {
-                dictionaries.entry(item).or_default().needs_targets = true;
+                dictionaries.insert(item);
             }
         };
         let value = match node {
@@ -167,13 +136,10 @@ pub(super) fn validate_storage(
         // A framed call's sole operand is its private argument record.
         if !matches!(parent.map(|p| &p.kind), Some(ExprKind::Builtin(op, _)) if op.takes_call_frame())
         {
-            invalid |= unsupported(value.ty);
             match &value.kind {
-                ExprKind::Dict(entries) if !entries.is_empty() => {
-                    if let Some(item) = signature(value.ty) {
-                        let writes = dictionaries.entry(item).or_default();
-                        writes.display = true;
-                        writes.needs_targets |= entries.iter().any(|entry| !fixed(&entry.value));
+                ExprKind::Dict(entries) => {
+                    for entry in entries {
+                        insert(value.ty, &entry.value);
                     }
                 }
                 ExprKind::Builtin(Builtin::DictSetDefault, args) => insert(args[0].ty, &args[2]),
@@ -181,11 +147,6 @@ pub(super) fn validate_storage(
             }
         }
     });
-    if invalid {
-        Err("callable values cannot be stored in containers or tuples".into())
-    } else {
-        Ok(())
-    }
 }
 
 /// Synchronous or cold indirect calls both have a closed possible target set.
@@ -331,6 +292,27 @@ impl<'a> Checker<'a> {
             },
         );
         id
+    }
+
+    /// A callable of this signature that raises as calling None does. The caller
+    /// selects it in place of an absent value, so its arguments are evaluated first.
+    pub(super) fn absent_callable(&self, signature: Type) -> Option<Expr> {
+        let (params, returns) = self
+            .types
+            .with_callback_signature(signature, |params, returns| (params.to_vec(), returns))?;
+        let result = calls::type_error(
+            returns,
+            Vec::new(),
+            "'NoneType' object is not callable".to_owned(),
+        );
+        let id = self.returning_adapter(params, returns, result, HashSet::new());
+        Some(Expr {
+            ty: signature,
+            kind: ExprKind::Callable {
+                function: id,
+                receiver: None,
+            },
+        })
     }
 
     /// Expose str.join or a bound string's join as an exact native callback.

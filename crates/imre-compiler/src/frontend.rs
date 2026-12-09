@@ -470,9 +470,7 @@ impl<'a> ClassInfo<'a> {
                                     .or_default()
                                     .push((field_index, default));
                             }
-                            if callables::contains_callable(ty, types) {
-                                Err(invalid("class fields cannot contain callable values"))
-                            } else if class.toml_hash && ty == Type::JsonObject {
+                            if class.toml_hash && ty == Type::JsonObject {
                                 // The constructor accepts its declared default. The hash reads
                                 // these fields together using the stored TOML representation.
                                 Ok(documents::MAP)
@@ -632,6 +630,26 @@ impl<'a> ClassInfo<'a> {
                         .iter()
                         .copied()
                         .filter(|&base| declarations.views_as(id, base))
+                        .collect()
+                })
+                .collect(),
+        );
+        types.set_field_presence(
+            declarations
+                .definitions
+                .iter()
+                .map(|class| {
+                    class
+                        .fields
+                        .iter()
+                        .map(|field| {
+                            let presence = crate::classes::presence_field(&field.name);
+                            let index = class
+                                .fields
+                                .iter()
+                                .position(|other| other.name == presence)?;
+                            Some((index, field.name.clone()))
+                        })
                         .collect()
                 })
                 .collect(),
@@ -1002,6 +1020,7 @@ fn lower_graph(
                             module_id,
                             &mut function,
                             classes.declarations,
+                            None,
                         )
                     };
                     let mut signature = match signature(
@@ -2296,35 +2315,15 @@ fn lower_graph(
     let mut validate_calls = |functions: &[ir::Function]| -> StdResult<(), Diagnostic> {
         typing::validate_functions(functions, &entry, &types, graph, &callable_definitions)?;
         let mut indirect = Vec::new();
-        let mut storage = Ok(());
-        let mut dictionaries = HashMap::new();
-        // A checked direct call supplies every formal. An uncalled declaration
-        // cannot establish an ABI for its dictionary merely by naming the type.
-        let mut uncalled = functions
-            .iter()
-            .enumerate()
-            .filter_map(|(id, function)| {
-                function
-                    .params
-                    .iter()
-                    .any(|&slot| {
-                        callables::handler_signature(function.locals[slot], &types)
-                            .is_some_and(|item| !types.is_plain_callback(item))
-                    })
-                    .then_some(id)
-            })
-            .collect::<HashSet<_>>();
+        let mut dictionaries = callables::StoredHandlers::new();
         let mut keyword_handler = false;
         for (slot, function) in functions.iter().chain([&entry]).enumerate() {
-            let checked = callables::validate_storage(
+            callables::validate_storage(
                 function,
                 &types,
                 &mut dictionaries,
                 |value| {
                     match &value.kind {
-                        ExprKind::Call(id, _) if !uncalled.is_empty() => {
-                            uncalled.remove(id);
-                        }
                         ExprKind::Invoke { callable, args }
                             if args.site.python().is_some()
                                 && matches!(&callable.kind, ExprKind::Builtin(Builtin::DictGet, values)
@@ -2346,28 +2345,26 @@ fn lower_graph(
                     }
                 },
             );
-            storage = storage.and(checked);
         }
         // An invalid coroutine adapter precedes a storage error anywhere in the program.
         callable_targets.deduplicate();
         callables::validate_targets(functions, &types, &callable_targets.constructed)?;
-        storage?;
-        if !uncalled.is_empty()
-            || dictionaries.into_iter().any(|(ty, writes)| {
-                if !writes.needs_targets {
-                    return false;
-                }
-                !writes.display
-                    || !callable_targets.plain_sources(ty, |id| {
-                        callable_definitions
-                            .get(id)
-                            .and_then(|definition| signatures.get(definition))
-                            .is_some_and(|signature| signature.id == id && !signature.asynchronous)
-                            && types.cache_adapter(id).is_none()
-                    })
+        // A handler dictionary holds callable records of one positional signature:
+        // functions, bound methods and closures. A cached adapter, a wrapper link or
+        // a builtin entry point of that signature does not use the record's ABI.
+        if dictionaries.into_iter().any(|ty| {
+            !callable_targets.closed_sources(ty, |id| {
+                types.cache_adapter(id).is_none()
+                    && callable_definitions
+                        .get(id)
+                        .and_then(|definition| signatures.get(definition))
+                        .is_none_or(|signature| !signature.asynchronous)
             })
-        {
-            return Err("callable values cannot be stored in containers or tuples".into());
+        }) {
+            return Err(
+                "a handler dictionary cannot store a cached, wrapped, builtin or asynchronous callable"
+                    .into(),
+            );
         }
         for (slot, signature) in indirect {
             if let Some(targets) = callable_targets.constructed.get(&signature) {
@@ -4890,6 +4887,16 @@ impl<'a> Checker<'a> {
         Ok(slot)
     }
 
+    /// A value read from where it is stored: a local, a field of one, or a
+    /// narrowed optional of one. Reading it twice evaluates nothing twice.
+    fn stored_place(expr: &Expr) -> bool {
+        match &expr.without_location().kind {
+            ExprKind::Local(_) => true,
+            ExprKind::Unwrap(inner) | ExprKind::Field(inner, _) => Self::stored_place(inner),
+            _ => false,
+        }
+    }
+
     fn hidden(&mut self, ty: Type) -> usize {
         let slot = self.locals.len();
         self.locals.push(ty);
@@ -6118,20 +6125,30 @@ impl<'a> Checker<'a> {
                 if let Some(field) = self.partial_attribute(&receiver, attribute.attr.as_str()) {
                     return self.coerce(field, expected, expression);
                 }
-                if let Type::Class(class)
-                | Type::IntEnum(class)
-                | Type::StrEnum(class)
-                | Type::Enum(class) = receiver.ty
-                {
-                    let value =
-                        self.class_attribute(attribute, class, Some(receiver), Some(concrete))?;
-                    return coerce(self, value, expected, expression);
+                // A callable stored in a field is an ordinary value read below.
+                let stored = matches!(receiver.ty, Type::Class(class)
+                    if self.declared_field(class, attribute.attr.as_str()).is_some()
+                        && !self.classes.methods[class].contains_key(attribute.attr.as_str()));
+                if !stored {
+                    if let Type::Class(class)
+                    | Type::IntEnum(class)
+                    | Type::StrEnum(class)
+                    | Type::Enum(class) = receiver.ty
+                    {
+                        let value = self.class_attribute(
+                            attribute,
+                            class,
+                            Some(receiver),
+                            Some(concrete),
+                        )?;
+                        return coerce(self, value, expected, expression);
+                    }
+                    return Err(error(
+                        self.source,
+                        expression,
+                        "expected a fixed bound method",
+                    ));
                 }
-                return Err(error(
-                    self.source,
-                    expression,
-                    "expected a fixed bound method",
-                ));
             }
         }
         let value = match expression {
@@ -6298,11 +6315,6 @@ impl<'a> Checker<'a> {
                     declaration,
                     ExprKind::Tuple,
                 )?;
-                if self.registered_local_start.is_none()
-                    && callables::invalid_aggregate(value.ty, self.types)
-                {
-                    self.require_registered_operation(tuple)?;
-                }
                 value
             }
             ast::Expr::BinOp(binary)
@@ -9227,6 +9239,13 @@ impl<'a> Checker<'a> {
             && context_methods.is_none()
             && !file
         {
+            if let Type::Class(class) = manager.ty
+                && let Some(pack) = self.closing_record(class)
+            {
+                return Ok(Continue(
+                    self.enter_record_context(out, item, pack, manager)?,
+                ));
+            }
             let failure = error(
                 self.source,
                 &item.context_expr,
@@ -11168,6 +11187,9 @@ impl<'a> Checker<'a> {
                 return Ok(self.local(slot));
             }
             if binding.is_bound() {
+                if let Some(reason) = binding.closure_refusal() {
+                    return Err(reason.to_owned().into());
+                }
                 // A value read needs the callable created by this execution of def,
                 // including its particular closure and its Python identity.
                 let failure = self.scoped_builtin_error("a local function value", expression);
@@ -11852,11 +11874,6 @@ impl<'a> Checker<'a> {
                 let ty = self
                     .types
                     .tuple(values.iter().map(|value| value.ty).collect());
-                if self.registered_local_start.is_none()
-                    && callables::invalid_aggregate(ty, self.types)
-                {
-                    self.require_registered_operation(tuple)?;
-                }
                 (ty, ExprKind::Tuple(values))
             }
             ast::Expr::UnaryOp(unary) => {
@@ -17580,6 +17597,78 @@ impl<'a> Checker<'a> {
             self.reject_builtin_keywords(call)?;
             let key = self.coerce(key.clone(), Type::Str, &call.arguments.args[1])?;
             return Ok(self.implementation_hasattr(receiver.clone(), key));
+        }
+        // A fixed class answers for its own fields: one that `__init__` is not
+        // proved to assign has a presence word, every other one is always set.
+        if name == "hasattr"
+            && let [receiver, key] = args.as_slice()
+            && let Type::Class(class) = receiver.ty
+            && let ExprKind::Str(member) = &key.kind
+            && Self::stored_place(receiver)
+            && call.arguments.keywords.is_empty()
+            && self.unshadowed_builtin(&call.func, name)
+            && let Some((field, _)) = self.declared_field(class, member)
+        {
+            return Ok(match self.types.field_presence(class, field) {
+                Some((presence, _)) => Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Field(Box::new(receiver.clone()), presence),
+                },
+                None => Expr::boolean(true),
+            });
+        }
+        // `getattr` by a constant name on a fixed class reads the field. A default
+        // answers only for a field that `__init__` may leave unset. Generated
+        // initializers keep their own rule below.
+        if name == "getattr"
+            && let [receiver, key, rest @ ..] = args.as_slice()
+            && rest.len() <= 1
+            && let Type::Class(class) = receiver.ty
+            && let ExprKind::Str(member) = &key.kind
+            && Self::stored_place(receiver)
+            && call.arguments.keywords.is_empty()
+            && !self.graph.strict()
+            && !self.classes.declarations.definitions[class].generated_initializer
+            && self.unshadowed_builtin(&call.func, name)
+            && let Some((field, ty)) = self.declared_field(class, member)
+        {
+            let read = Expr {
+                ty,
+                kind: ExprKind::Field(Box::new(receiver.clone()), field),
+            };
+            match (rest.first(), self.types.field_presence(class, field)) {
+                (None, _) => return Ok(read),
+                // The default is an argument: it is evaluated before the lookup.
+                (Some(default), None) => {
+                    let held = self.hidden(default.ty);
+                    return Ok(Expr::scope(
+                        vec![Statement::Assign(held, default.clone())],
+                        read,
+                        vec![held],
+                    ));
+                }
+                (Some(default), Some((presence, _))) if default.ty == ty => {
+                    let held = self.hidden(ty);
+                    let bound = Expr {
+                        ty: Type::Bool,
+                        kind: ExprKind::Field(Box::new(receiver.clone()), presence),
+                    };
+                    return Ok(Expr::scope(
+                        vec![Statement::Assign(held, default.clone())],
+                        Expr {
+                            ty,
+                            kind: ExprKind::Conditional(
+                                Box::new(bound),
+                                Box::new(read),
+                                Box::new(self.local(held)),
+                            ),
+                        },
+                        vec![held],
+                    ));
+                }
+                // A default of another type would make the result a union.
+                _ => {}
+            }
         }
         if matches!(
             (name, args.len()),

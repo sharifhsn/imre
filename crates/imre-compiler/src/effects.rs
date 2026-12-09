@@ -80,8 +80,10 @@ fn block(body: &[Statement], functions: &[bool], targets: Context<'_>) -> bool {
         Statement::SetField(receiver, _, value) => {
             expression(receiver, functions, targets) || expression(value, functions, targets)
         }
-        Statement::AugmentField(receiver, _, op, value) => {
+        Statement::AugmentField(receiver, field, op, value) => {
             op.may_raise()
+                || matches!(receiver.ty, Type::Class(class)
+                    if targets.types.field_presence(class, field.slot()).is_some())
                 || expression(receiver, functions, targets)
                 || expression(value, functions, targets)
         }
@@ -190,6 +192,13 @@ fn expression(value: &Expr, functions: &[bool], targets: Context<'_>) -> bool {
         ExprKind::Set { values, .. } => !values.is_empty(),
         ExprKind::Scope { body, value, .. } => {
             block(body, functions, targets) || expression(value, functions, targets)
+        }
+        // A field that `__init__` is not proved to assign raises when unbound.
+        ExprKind::Field(receiver, field)
+            if matches!(receiver.ty, Type::Class(class)
+                if targets.types.field_presence(class, *field).is_some()) =>
+        {
+            true
         }
         ExprKind::Bind(_, value)
         | ExprKind::Present(value)

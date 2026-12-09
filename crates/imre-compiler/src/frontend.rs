@@ -1073,7 +1073,7 @@ fn lower_graph(
                         if signature.asynchronous
                             || function.returns.is_none()
                             || !signature.params.iter().all(|p| {
-                                types.hashable_key(p.ty)
+                                function_caches::cache_parameter(&types, p.ty)
                                     && p.default.is_none()
                                     && matches!(
                                         p.kind,
@@ -3194,6 +3194,11 @@ fn signature(
             Some(Binding::Intrinsic(Intrinsic::WrapperAttributes(fields))) => {
                 Some(functools::wrapper_attributes(fields, types))
             }
+            // An integer constant of a native module, such as `logging.INFO`, is
+            // the same value whenever the argument is omitted.
+            Some(Binding::Intrinsic(
+                Intrinsic::LogLevel(value) | Intrinsic::IntConstant(value),
+            )) => Some(Expr::integer(value)),
             // A lambda object belongs to the function's executed header. A fixed
             // call must not construct it again when the argument is omitted.
             _ if method.is_none()
@@ -12152,11 +12157,47 @@ impl<'a> Checker<'a> {
                     } else {
                         key
                     };
+                    // None equals no element of a container that never holds None, so a
+                    // nullable needle tests its payload. `None in text` raises instead.
+                    let mut operands = calls::ArgumentScope::default();
+                    let (key, receiver, absent) = if self.types.payload(key.ty) == Some(key_type)
+                        && !matches!(builtin, Builtin::StringContains)
+                    {
+                        let mut place = |checker: &mut Self, value: Expr| {
+                            if Self::stored_place(&value) {
+                                value
+                            } else {
+                                operands.hold(checker, value)
+                            }
+                        };
+                        let (key, receiver) = (place(self, key), place(self, receiver));
+                        let absent = Expr {
+                            ty: Type::Bool,
+                            kind: ExprKind::Builtin(Builtin::IsNone, vec![key.clone()]),
+                        };
+                        let key = Expr {
+                            ty: key_type,
+                            kind: ExprKind::Unwrap(Box::new(key)),
+                        };
+                        (key, receiver, Some(absent))
+                    } else {
+                        (key, receiver, None)
+                    };
                     self.expect(key_type, key.ty, expression)?;
                     let mut result = Expr {
                         ty: Type::Bool,
                         kind: ExprKind::Builtin(builtin, vec![key, receiver]),
                     };
+                    if let Some(absent) = absent {
+                        result = operands.finish(Expr {
+                            ty: Type::Bool,
+                            kind: ExprKind::Conditional(
+                                Box::new(absent),
+                                Box::new(Expr::boolean(false)),
+                                Box::new(result),
+                            ),
+                        });
+                    }
                     if compare.ops[0] == ast::CmpOp::NotIn {
                         result = Expr::not(result);
                     }

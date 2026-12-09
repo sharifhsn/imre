@@ -709,7 +709,9 @@ impl Loader<'_> {
                             let path = format!("<doctest {name}[{index}]>").into();
                             let module = crate::frontend::module_source::ParsedModule {
                                 text: Cow::Owned(source.clone()),
-                                parsed: Cow::Owned(parsed),
+                                parsed: crate::frontend::module_source::ModuleParse::Owned(
+                                    parsed,
+                                ),
                             };
                             if let Some((prompt, unreachable)) =
                                 Prompt::from_parsed(path, module, optimization)

@@ -151,9 +151,12 @@ fn loop_clause(
 mod tests {
     use super::*;
 
-    fn prepared(module: &crate::modules::SourceModule) -> HashMap<TextRange, RegisteredGenerator> {
+    fn prepared(
+        module: &crate::modules::SourceModule,
+        session: &crate::analysis::Session,
+    ) -> HashMap<TextRange, RegisteredGenerator> {
         let body = &module.parsed.syntax().body;
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, session);
         let mut sites = LexicalOperands::default();
         crate::frontend::function_scope::ScopeFacts::prepare(
             body,
@@ -177,7 +180,7 @@ mod tests {
         let graph =
             SourceGraph::single("result = (item async for item in rows if item)\n").unwrap();
         let module = &graph.modules[graph.entry];
-        let sites = prepared(module);
+        let sites = prepared(module, &graph.session);
         let [child] = sites.values().collect::<Vec<_>>()[..] else {
             panic!("expected one prepared generator");
         };
@@ -225,7 +228,7 @@ mod tests {
         )
         .unwrap();
         let module = &graph.modules[graph.entry];
-        let sites = prepared(module);
+        let sites = prepared(module, &graph.session);
         let [child] = sites.values().collect::<Vec<_>>()[..] else {
             panic!("expected one prepared generator");
         };
@@ -259,7 +262,7 @@ mod tests {
         )
         .unwrap();
         let module = &graph.modules[graph.entry];
-        let sites = prepared(module);
+        let sites = prepared(module, &graph.session);
         assert_eq!(sites.len(), 2);
         let (inner, child) = sites.iter().find(|(_, child)| child.is_async()).unwrap();
         let parent = sites.values().find(|child| !child.is_async()).unwrap();
@@ -299,7 +302,7 @@ mod tests {
     fn nested_generators_starting_at_one_offset_reference_distinct_children() {
         let graph = SourceGraph::single("list((y for y in x) for x in rows)\n").unwrap();
         let module = &graph.modules[graph.entry];
-        let sites = prepared(module);
+        let sites = prepared(module, &graph.session);
         let mut ranges: Vec<_> = sites.keys().copied().collect();
         ranges.sort_by_key(|range| range.end());
         let [inner, outer] = ranges.as_slice() else {

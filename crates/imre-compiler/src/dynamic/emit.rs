@@ -51,6 +51,8 @@ pub(super) struct RegisteredBodies<'a> {
     pub(super) functions: HashMap<crate::modules::ModuleId, super::CheckedFunctions>,
     pub(super) call_operands: HashMap<crate::modules::ModuleId, super::FunctionCallOperands>,
     pub(super) modules: &'a [crate::modules::SourceModule],
+    /// Tokens of each checked source, loaded before the type database is released.
+    pub(super) checked_tokens: HashMap<crate::modules::ModuleId, ast::token::Tokens>,
     pub(super) profile_exclusions: HashMap<crate::modules::ModuleId, HashMap<TextSize, String>>,
     pub(super) bundled_doctest_prompts: HashMap<String, Vec<Prompt>>,
     // Decoded installed files retain the fingerprint of their original loader bytes.
@@ -63,7 +65,22 @@ pub(super) struct RegisteredBodies<'a> {
     pub(super) python_providers: HashSet<usize>,
 }
 
-impl RegisteredBodies<'_> {
+impl<'a> RegisteredBodies<'a> {
+    /// The checked parse of a selected source, read without the type database.
+    pub(super) fn checked_source(
+        &'a self,
+        file: module_source::CheckedFile,
+    ) -> ParsedModule<'a, 'a> {
+        let module = file.module(self.modules);
+        ParsedModule {
+            text: Cow::Borrowed(&module.source),
+            parsed: module_source::ModuleParse::Borrowed(module_source::CheckedSyntax {
+                syntax: &module.parsed,
+                tokens: &self.checked_tokens[&file.id()],
+            }),
+        }
+    }
+
     pub(super) fn provider_origin(
         &self,
         unit: usize,
@@ -89,7 +106,7 @@ impl RegisteredBodies<'_> {
 pub(super) enum ModuleOrigin<'a, 'syntax> {
     Program(Option<&'a super::CheckedFunctions>),
     ExecLiteral {
-        checked: &'syntax ruff_python_parser::Parsed<ast::ModModule>,
+        checked: &'syntax ast::ModModule,
         flags: u32,
         python_annotations: bool,
     },
@@ -500,7 +517,10 @@ impl<'a> PreparedBody<'a> {
     ) -> Result<Self, String> {
         let ParsedModule { text, parsed } = module;
         #[cfg(test)]
-        crate::single_emission_tests::record_preparation(&path, matches!(parsed, Cow::Borrowed(_)));
+        crate::single_emission_tests::record_preparation(
+            &path,
+            matches!(parsed, module_source::ModuleParse::Borrowed(_)),
+        );
         // Layouts can parse the same physical bytes in another session.
         let checked_source =
             checked_source.filter(|source| std::ptr::eq(source.source.as_str(), text.as_ref()));
@@ -535,7 +555,8 @@ impl<'a> PreparedBody<'a> {
             } else {
                 let checked_scope = match origin {
                     ModuleOrigin::ExecLiteral { checked, .. } => Some(checked),
-                    _ => checked_source.map(|module| &**module.parsed),
+                    // Preparation borrows ty's parse, never the folded body.
+                    _ => checked_source.map(|module| module.parsed.checked_syntax()),
                 };
                 module_source::validate_syntax(
                     &path,
@@ -1925,6 +1946,15 @@ mod tests {
     use super::*;
     use crate::frontend::{FrameArguments, NamedBody};
     use crate::llvm::registered::permanent;
+
+    /// Borrow a checked parse with the tokens its session loads.
+    fn checked<'p>(
+        types: crate::analysis::OperandTypes<'_>,
+        syntax: &'p ruff_db::parsed::ParsedModuleRef,
+    ) -> module_source::ModuleParse<'p> {
+        let tokens = types.tokens(syntax);
+        module_source::ModuleParse::Borrowed(module_source::CheckedSyntax { syntax, tokens })
+    }
 
     #[test]
     fn exact_tuple_truth_keeps_arbitrary_rich_results_on_the_python_protocol() {
@@ -6495,7 +6525,7 @@ second = (lambda data: data)(t'{client.lookup(*args)}{(lambda v: v)(values)}')",
         ] {
             let path = Path::new("example.py");
             let input =
-                ParsedModule::with_parser(path, text.into(), Some(Cow::Borrowed(&syntax))).unwrap();
+                ParsedModule::with_parser(path, text.into(), Some(checked(types, &syntax))).unwrap();
             let mut prepared = PreparedBody::from_parsed(
                 "example",
                 path,
@@ -6562,7 +6592,7 @@ def outer():
         let syntax = types.parsed();
         let path = Path::new("example.py");
         let input =
-            ParsedModule::with_parser(path, text.into(), Some(Cow::Borrowed(&syntax))).unwrap();
+            ParsedModule::with_parser(path, text.into(), Some(checked(types, &syntax))).unwrap();
         let mut prepared = PreparedBody::from_parsed(
             "example",
             path,

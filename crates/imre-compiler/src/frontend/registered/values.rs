@@ -11,10 +11,13 @@ pub(crate) struct ModuleSource {
 }
 
 impl ModuleSource {
-    pub(crate) fn new(module: &crate::modules::SourceModule) -> Self {
+    pub(crate) fn new(
+        module: &crate::modules::SourceModule,
+        session: &crate::analysis::Session,
+    ) -> Self {
         Self::from_tokens(
             &module.source,
-            module.parsed.tokens(),
+            session.tokens(&module.parsed),
             imre_ast::module_imports(&module.parsed.syntax().body),
         )
     }
@@ -298,13 +301,13 @@ impl<'a> RegisteredSource<'a> {
 /// Reject a retained docstring that Python cannot encode.
 pub(crate) fn validate_docstring_literals(
     source: &str,
-    parsed: &ruff_python_parser::Parsed<ast::ModModule>,
+    syntax: &ast::ModModule,
     keep_docstrings: bool,
     replacements: Option<&HashMap<TextRange, Vec<u32>>>,
 ) -> StdResult<(), String> {
     if keep_docstrings
         && replacements.is_none_or(|map| !map.is_empty())
-        && let Some(range) = imre_ast::strings::find_docstring(&parsed.syntax().body, true, |doc| {
+        && let Some(range) = imre_ast::strings::find_docstring(&syntax.body, true, |doc| {
             doc.value
                 .iter()
                 .find(|part| match replacements {
@@ -791,7 +794,7 @@ impl Checker<'_> {
     ) -> Result<Expr, String> {
         if self.placing_module_call(call)
             && let Some(method) = self.graph.modules[self.module]
-                .registered_values()
+                .registered_values(&self.graph.session)
                 .operands(self.source, self.graph.python_optimization())
                 .direct_method(call)
         {
@@ -875,7 +878,7 @@ impl Checker<'_> {
     ) -> Result<Expr, String> {
         let source = self
             .registered
-            .unwrap_or_else(|| self.graph.modules[self.module].registered_values())
+            .unwrap_or_else(|| self.graph.modules[self.module].registered_values(&self.graph.session))
             .operands(self.source, self.graph.python_optimization());
         let (selection, receiver) = source.call_target(call);
         let target = registered_value(receiver, source).map_or_else(|| self.expr(receiver), Ok)?;
@@ -2278,7 +2281,7 @@ mod tests {
         let text = "callback(argument)";
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let source = ModuleSource::new(module);
+        let source = ModuleSource::new(module, &graph.session);
         let call = &module.parsed.syntax().body[0].as_expr_stmt().unwrap().value;
         let value = registered_value(call, source.context(text)).unwrap();
         let (ExprKind::Invoke { callable, args }, _) = value_and_position(&value) else {
@@ -2433,7 +2436,7 @@ mod index_constant_tests {
     fn identity(source: &str) -> Option<ir::Constant> {
         let graph = SourceGraph::single(source).unwrap();
         let entry = &graph.modules[graph.entry];
-        let module = ModuleSource::new(entry);
+        let module = ModuleSource::new(entry, &graph.session);
         let expr = &entry.parsed.syntax().body[0].as_expr_stmt().unwrap().value;
         let key = &expr.as_subscript_expr().unwrap().slice;
         ir::Constant::from_expr(&registered_index_key(key, module.context(source))?)
@@ -2444,7 +2447,7 @@ mod index_constant_tests {
         let source = "owner()[1000:next(i for i in items):1001]";
         let graph = SourceGraph::single(source).unwrap();
         let entry = &graph.modules[graph.entry];
-        let module = ModuleSource::new(entry);
+        let module = ModuleSource::new(entry, &graph.session);
         let expr = &entry.parsed.syntax().body[0].as_expr_stmt().unwrap().value;
         let mut inputs = Vec::new();
         let value = index_operation(expr, module.context(source), |child, checked| {
@@ -2480,7 +2483,7 @@ mod index_constant_tests {
         for source in [r#"x["id"]"#, r#"x["a b"]"#, r#"x["\ud800"]"#] {
             let graph = SourceGraph::single(source).unwrap();
             let entry = &graph.modules[graph.entry];
-            let module = ModuleSource::new(entry);
+            let module = ModuleSource::new(entry, &graph.session);
             let statement = entry.parsed.syntax().body[0].as_expr_stmt().unwrap();
             let key = &statement.value.as_subscript_expr().unwrap().slice;
             let value = registered_index_key(key, module.context(source)).unwrap();

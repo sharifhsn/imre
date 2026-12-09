@@ -340,7 +340,7 @@ mod tests {
             generators: None,
             lambdas: None,
             text,
-            replacements: &module.registered_values().replacements,
+            replacements: &module.registered_values(&graph.session).replacements,
             method_imports: &Default::default(),
             private_names: None,
         };

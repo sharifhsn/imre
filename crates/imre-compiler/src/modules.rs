@@ -2956,9 +2956,12 @@ impl SourceModule {
     }
 
     /// Share the module's import names, string escapes, and template tokens across its function bodies.
-    pub(crate) fn registered_values(&self) -> &crate::frontend::RegisteredModuleSource {
+    pub(crate) fn registered_values(
+        &self,
+        session: &crate::analysis::Session,
+    ) -> &crate::frontend::RegisteredModuleSource {
         self.registered_values
-            .get_or_init(|| Box::new(crate::frontend::RegisteredModuleSource::new(self)))
+            .get_or_init(|| Box::new(crate::frontend::RegisteredModuleSource::new(self, session)))
     }
 
     pub(crate) fn cached_registered_values(
@@ -5751,7 +5754,7 @@ impl<'a> Loader<'a> {
         self.scan(id).inspect_err(|_| {
             if !self.has_checked_only_import
                 && self.import_failure.is_some()
-                && self.modules[id].parsed.has_no_syntax_errors()
+                && !self.modules[id].parsed.has_syntax_errors()
                 && self.session.has_valid_semantic_syntax(id)
             {
                 *failure = self.import_failure;
@@ -5789,7 +5792,7 @@ impl<'a> Loader<'a> {
         if self.module_operand.is_none() && (self.modules[id].initializer_only || is_entry) {
             self.modules[id].unread_imports = self.session.unread_imports(id, suite, is_entry);
         }
-        let global_writes = self.session.nested_global_writes(id, parsed.tokens());
+        let global_writes = self.session.nested_global_writes(id, self.session.tokens(&parsed));
         let first_party = self.modules[id].is_program_source();
         let mut declaration = |name: &str| {
             if first_party {
@@ -6037,7 +6040,7 @@ impl<'a> Loader<'a> {
                             self.import_failure = if is_entry {
                                 Some(EntryImportFailure::AfterStatement)
                             } else if module.is_program_source()
-                                && parsed.has_no_syntax_errors()
+                                && !parsed.has_syntax_errors()
                                 && self.session.has_valid_semantic_syntax(id)
                             {
                                 Some(EntryImportFailure::DependencyAfterStatement)

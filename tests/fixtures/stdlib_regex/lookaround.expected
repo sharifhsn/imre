@@ -1,0 +1,29 @@
+ldh abc.def None
+search abc.def True
+ldh ab--c! None
+search ab--c! False
+ldh a a
+(0, 1)
+search a True
+ldh ab-c ab-c
+(0, 4)
+search ab-c True
+ldh xx-- None
+search xx-- False
+ldh -a None
+search -a True
+after 12.50 12
+(6, 11)
+after None
+repeat ll 2
+word the
+(9, 16)
+tail baz
+tail None
+alpha
+(0, 5)
+8
+[(0, 1), (2, 3), (6, 7)]
+['happy', 'happy']
+<a>,<b>,c <d>,e
+unhappy glad glad

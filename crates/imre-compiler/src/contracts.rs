@@ -519,6 +519,7 @@ impl Builtin {
             | Self::DecodeSplitLines
             | Self::SplitLines
             | Self::FreezeStrings
+            | Self::FreezeSet(_)
             | Self::SetAdd
             | Self::SetDiscard
             | Self::CounterUpdate
@@ -662,6 +663,7 @@ impl Builtin {
             | Self::HashStr
             | Self::HashBytes
             | Self::HashFrozenStrings
+            | Self::HashFrozenSet
             | Self::SequenceGetInBounds
             | Self::ListGetBoundedInBounds { .. }
             | Self::ListSum

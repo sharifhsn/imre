@@ -4245,6 +4245,16 @@ fn annotation_with_aliases(
             {
                 Ok(Type::FrozenStrings)
             }
+            ast::Expr::Name(name) if name.id == "frozenset" => {
+                let element = nested(&value.slice)?;
+                if !types.hashable_key(element) {
+                    return Err(invalid_at(
+                        &value.slice,
+                        "frozenset elements must be int, str, bytes, Path, or immutable scalar tuples",
+                    ));
+                }
+                Ok(types.frozen_set(element))
+            }
             ast::Expr::Name(name) if name.id == "set" => {
                 let element = nested(&value.slice)?;
                 if !types.hashable_key(element) {
@@ -4963,6 +4973,80 @@ impl<'a> Checker<'a> {
 
     /// A value read from where it is stored: a local, a field of one, or a
     /// narrowed optional of one. Reading it twice evaluates nothing twice.
+    /// Freeze a set this expression just built into a `frozenset` of type `ty`.
+    fn frozen(set: Expr, ty: Type) -> Expr {
+        Expr {
+            ty,
+            kind: ExprKind::Builtin(Builtin::FreezeSet(true), vec![set]),
+        }
+    }
+
+    /// `frozenset(x)` for a set, a tuple display or another collection of hashable
+    /// members. The forms that build an immutable string set directly come first.
+    fn frozen_set_from(
+        &mut self,
+        args: &[Expr],
+        call: &ast::ExprCall,
+    ) -> Result<Option<Expr>, String> {
+        let [value] = args else {
+            return Ok(None);
+        };
+        if self.types.frozen_set_element(value.ty).is_some() {
+            return Ok(Some(value.clone()));
+        }
+        if let Some(element) = self.types.set_element(value.ty) {
+            // Only a set no name refers to may be frozen in place.
+            let fresh = matches!(
+                &value.without_location().kind,
+                ExprKind::Set { .. }
+                    | ExprKind::Builtin(
+                        Builtin::KeyUnion
+                            | Builtin::KeyIntersection
+                            | Builtin::KeyDifference
+                            | Builtin::KeySet,
+                        _
+                    )
+            );
+            return Ok(Some(Expr {
+                ty: self.types.frozen_set(element),
+                kind: ExprKind::Builtin(Builtin::FreezeSet(fresh), vec![value.clone()]),
+            }));
+        }
+        if let ExprKind::Tuple(items) = &value.kind
+            && let Some(element) = items.first().map(|item| item.ty)
+            && items.iter().all(|item| item.ty == element)
+            && self.types.hashable_key(element)
+        {
+            let set = Expr {
+                ty: self.types.set(element),
+                kind: ExprKind::Set {
+                    element,
+                    values: items.clone(),
+                },
+            };
+            return Ok(Some(Self::frozen(set, self.types.frozen_set(element))));
+        }
+        if matches!(value.ty, Type::ListInt | Type::List(_) | Type::VarTuple(_))
+            || self
+                .types
+                .homogeneous_tuple_element(value.ty)
+                .is_some_and(|ty| self.types.hashable_key(ty))
+        {
+            let input = &call.arguments.args[0];
+            let Ok(set) = self
+                .prepare_container(value.clone(), false, input, false)
+                .and_then(|items| self.collect_set(items, input))
+            else {
+                return Ok(None);
+            };
+            let Some(element) = self.types.set_element(set.ty) else {
+                return Ok(None);
+            };
+            return Ok(Some(Self::frozen(set, self.types.frozen_set(element))));
+        }
+        Ok(None)
+    }
+
     fn stored_place(expr: &Expr) -> bool {
         match &expr.without_location().kind {
             ExprKind::Local(_) => true,
@@ -6375,6 +6459,33 @@ impl<'a> Checker<'a> {
                     && self.unshadowed_builtin(&call.func, "dict") =>
             {
                 self.dict_constructor(call, self.types.mapping(concrete))?
+            }
+            // `frozenset()` and `frozenset({a, b})` where the context names the member type.
+            ast::Expr::Call(call)
+                if let Some(element) = self.types.frozen_set_element(concrete)
+                    && self.unshadowed_builtin(&call.func, "frozenset")
+                    && call.arguments.keywords.is_empty()
+                    && (call.arguments.args.is_empty()
+                        || element != Type::Str
+                            && matches!(
+                                call.arguments.args.as_ref(),
+                                [ast::Expr::Set(display)]
+                                    if !display.elts.iter().any(ast::Expr::is_starred_expr)
+                            )) =>
+            {
+                let set = match call.arguments.args.as_ref() {
+                    [ast::Expr::Set(display)] => {
+                        self.set_literal(display, Some(element), declaration)?
+                    }
+                    _ => Expr {
+                        ty: self.types.set(element),
+                        kind: ExprKind::Set {
+                            element,
+                            values: Vec::new(),
+                        },
+                    },
+                };
+                Self::frozen(set, concrete)
             }
             ast::Expr::Call(call)
                 if let Some(element) = self.types.set_element(concrete)
@@ -10475,7 +10586,8 @@ impl<'a> Checker<'a> {
                     ));
                 }
                 self.expect(left_key, right_key, binary)?;
-                return Ok(Expr {
+                let frozen = self.types.frozen_set_element(left.ty).map(|_| left.ty);
+                let result = Expr {
                     ty: self.types.set(left_key),
                     kind: ExprKind::Builtin(
                         match binary.op {
@@ -10485,6 +10597,11 @@ impl<'a> Checker<'a> {
                         },
                         vec![left, right],
                     ),
+                };
+                // The result has the left operand's class.
+                return Ok(match frozen {
+                    Some(ty) => Self::frozen(result, ty),
+                    None => result,
                 });
             }
             (left, right)
@@ -14464,7 +14581,7 @@ impl<'a> Checker<'a> {
         let key = if view {
             self.types.mapping(value.ty).map(|(key, _)| key)
         } else {
-            self.types.set_element(value.ty)
+            self.types.any_set_element(value.ty)
         };
         Ok((value, key))
     }
@@ -14734,6 +14851,21 @@ impl<'a> Checker<'a> {
             && !call.arguments.keywords.is_empty()
         {
             return self.dict_constructor(call, None);
+        }
+        if self.unshadowed_builtin(&call.func, "frozenset")
+            && let [input] = call.arguments.args.as_ref()
+            && call.arguments.keywords.is_empty()
+            && (pipelines::is_pipeline_expression(self, input)
+                || matches!(input, ast::Expr::Call(producer) if self.unshadowed_builtin(&producer.func, "range")))
+        {
+            let iterable = self.expansion_input(input, None)?;
+            let source = self.prepare_iteration(iterable, input, false)?;
+            let set = self.collect_set(source, input)?;
+            let element = self
+                .types
+                .set_element(set.ty)
+                .expect("a collected set has a set type");
+            return Ok(Self::frozen(set, self.types.frozen_set(element)));
         }
         if self.unshadowed_builtin(&call.func, "set")
             && let [input] = call.arguments.args.as_ref()
@@ -16177,11 +16309,23 @@ impl<'a> Checker<'a> {
                     vec![receiver],
                 ));
             }
-            if receiver.ty == Type::FrozenStrings
+            if self.types.frozen_set_element(receiver.ty).is_some()
                 && attribute.attr.as_str() == "copy"
                 && call.arguments.is_empty()
             {
                 return Ok(receiver);
+            }
+            if self.types.frozen_set_element(receiver.ty).is_some()
+                && matches!(
+                    attribute.attr.as_str(),
+                    "add" | "discard" | "remove" | "pop" | "clear" | "update"
+                )
+            {
+                return Err(error(
+                    self.source,
+                    attribute,
+                    &format!("'frozenset' object has no attribute '{}'", attribute.attr),
+                ));
             }
             if receiver.ty == Type::ImportException && attribute.attr.as_str() == "__init__" {
                 return self.import_error(call, 41, Some(receiver));
@@ -16643,7 +16787,7 @@ impl<'a> Checker<'a> {
                 return self.list_sort(receiver, call);
             }
             if attribute.attr.as_str() == "union"
-                && let Some(key) = self.types.set_element(receiver.ty)
+                && let Some(key) = self.types.any_set_element(receiver.ty)
             {
                 let [arg] = call.arguments.args.as_ref() else {
                     return Err(self.object_builtin_error("set.union", call));
@@ -16655,9 +16799,18 @@ impl<'a> Checker<'a> {
                 if other_key != Some(key) {
                     return Err(self.object_builtin_error("set.union", call));
                 }
-                return Ok(Expr {
-                    ty: receiver.ty,
+                let (ty, frozen) = (
+                    receiver.ty,
+                    self.types.frozen_set_element(receiver.ty).is_some(),
+                );
+                let result = Expr {
+                    ty: self.types.set(key),
                     kind: ExprKind::Builtin(Builtin::KeyUnion, vec![receiver, other]),
+                };
+                return Ok(if frozen {
+                    Self::frozen(result, ty)
+                } else {
+                    result
                 });
             }
             if matches!(
@@ -17589,6 +17742,13 @@ impl<'a> Checker<'a> {
                 Type::Str | Type::StrLiteral(_) => Builtin::HashStr,
                 Type::Bytes => Builtin::HashBytes,
                 Type::FrozenStrings => Builtin::HashFrozenStrings,
+                ty if matches!(
+                    self.types.frozen_set_element(ty),
+                    Some(Type::Int | Type::Bytes)
+                ) =>
+                {
+                    Builtin::HashFrozenSet
+                }
                 Type::Class(id) if self.fraction_class(id) => {
                     let fields = &self.classes.declarations.definitions[id].fields;
                     let index = |name| fields.iter().position(|field| field.name == name).unwrap();
@@ -18304,6 +18464,12 @@ impl<'a> Checker<'a> {
                     && self.unshadowed_builtin(&call.func, "complex") =>
             {
                 return Err(self.scoped_builtin_error("complex constructor", call));
+            }
+            "frozenset"
+                if self.unshadowed_builtin(&call.func, name)
+                    && let Some(frozen) = self.frozen_set_from(&args, call)? =>
+            {
+                return Ok(frozen);
             }
             "set" | "frozenset" if self.unshadowed_builtin(&call.func, name) => {
                 return Err(self.object_builtin_error(name, call));

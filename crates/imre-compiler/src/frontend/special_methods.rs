@@ -710,6 +710,7 @@ impl Checker<'_> {
             physical_frame: false,
             asynchronous: false,
             parameter_declarations: Arc::from(Vec::new()),
+            word_parameters: Arc::default(),
             params: [(receiver, classes.instance(class)), (other, operand)]
                 .into_iter()
                 .map(|(name, ty)| Parameter {

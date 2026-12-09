@@ -3602,6 +3602,10 @@ pub(crate) struct SourceGraph {
     pub(crate) register_import_effects: std::cell::Cell<bool>,
     /// The first definition that needs a Python frame, as a located diagnostic.
     pub(crate) registered_entry_site: std::cell::RefCell<Option<String>>,
+    /// The members of each union annotation that declares a universal word, by the
+    /// module and range of the annotation.
+    word_members:
+        std::cell::RefCell<HashMap<(ModuleId, TextRange), crate::ir::WordMembers>>,
     /// Located causes of a refusal that is reported without a location: the definitions
     /// and imports that need a registered entry. Read by `imre check --all-blockers`.
     pub(crate) registered_causes: std::cell::RefCell<Vec<crate::frontend::phase::Diagnostic>>,
@@ -3997,6 +4001,28 @@ impl SourceGraph {
 
     pub(crate) fn reachable_only(&self) -> bool {
         self.reachable.is_some()
+    }
+
+    /// Records that the annotation at `site` declares a universal word that holds
+    /// one of `members`.
+    pub(crate) fn declare_word(
+        &self,
+        module: ModuleId,
+        site: TextRange,
+        members: crate::ir::WordMembers,
+    ) {
+        self.word_members.borrow_mut().insert((module, site), members);
+    }
+
+    /// The members a union annotation declared for its universal word, and the
+    /// annotation as written.
+    pub(crate) fn word_members(
+        &self,
+        module: ModuleId,
+        site: TextRange,
+    ) -> Option<(crate::ir::WordMembers, &str)> {
+        let members = *self.word_members.borrow().get(&(module, site))?;
+        Some((members, &self.modules[module].source[site]))
     }
 
     /// Whether `--strict` restores the refusals that the dynamic fallback replaces.
@@ -5640,6 +5666,7 @@ impl<'a> Loader<'a> {
                 self.modules.iter().any(|m| m.initializer_only && m.bundled),
             ),
             registered_entry_site: std::cell::RefCell::new(None),
+            word_members: std::cell::RefCell::default(),
             registered_causes: std::cell::RefCell::default(),
             // An import that cannot be initialized here must not turn an unused
             // object-capable namespace into a reason to box the caller.

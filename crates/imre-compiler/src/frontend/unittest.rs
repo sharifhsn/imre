@@ -1022,7 +1022,7 @@ impl Checker<'_> {
         let (protected, _) = self.with_items(remaining, suite, true)?;
         self.restore_state(incoming);
         if !remaining.is_empty() {
-            self.narrowed = assignments::Narrowed::new();
+            self.narrowed = self.narrowed.without_facts();
         }
         for name in narrowing::assigned_names(suite) {
             if let Some(slot) = self.names.get(&name) {

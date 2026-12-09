@@ -5852,9 +5852,13 @@ impl Emitter<'_, '_> {
                 let value = self.own_operand(args.into_iter().next().unwrap());
                 return self.into_dyn(value);
             }
-            Builtin::DynCast { classes, expected } => {
+            Builtin::DynCast {
+                classes,
+                expected,
+                declared,
+            } => {
                 let value = self.own_operand(args.into_iter().next().unwrap());
-                return self.dyn_cast(value, returns, classes, expected);
+                return self.dyn_cast(value, returns, classes, expected, *declared);
             }
             Builtin::DynAttributeError(name)
             | Builtin::DynAbsent(name)

@@ -25,6 +25,7 @@ pub(crate) const CLASS_ELLIPSIS: u32 = BUILTIN_CLASS_BASE + 15;
 pub(crate) const CLASS_EXCEPTION: u32 = BUILTIN_CLASS_BASE + 16;
 pub(crate) const CLASS_PATH: u32 = BUILTIN_CLASS_BASE + 17;
 pub(crate) const CLASS_ENUM: u32 = BUILTIN_CLASS_BASE + 18;
+pub(crate) const CLASS_BYTEARRAY: u32 = BUILTIN_CLASS_BASE + 19;
 
 // The universal word. Low three bits: xx1 small int (the `int` word itself), 000 record
 // pointer (the class word itself), 010 exact str, 100 runtime object, 110 immediate.

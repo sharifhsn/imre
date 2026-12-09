@@ -161,9 +161,12 @@ impl Checker<'_> {
             return Expr::local(slot, ty);
         }
         if value.ty == Type::Dyn {
-            // The cast repeats the test that narrowed the slot and cannot fail.
+            // The cast repeats the test that narrowed the slot and cannot fail. A
+            // declared word narrowed to its last member has no such test behind
+            // it: there the cast is the check that the declared set holds.
+            let annotation = self.word_annotations.get(&slot).map(|written| &**written);
             return self
-                .dyn_cast(value.clone(), ty)
+                .dyn_cast_declared(value.clone(), ty, annotation)
                 .unwrap_or_else(|| Self::dyn_object_view(value));
         }
         let storage = self.types.payload(value.ty).unwrap_or(value.ty);
@@ -1076,6 +1079,28 @@ impl Checker<'_> {
             let Some(&slot) = self.names.get(&name) else {
                 continue;
             };
+            if self.locals[slot] == Type::Dyn
+                && let Some(mut members) = self.narrowed.word(slot)
+            {
+                // Each test keeps the declared members that pass it, or drops them.
+                for (classes, truth) in &constraints {
+                    let passing = classes
+                        .iter()
+                        .fold(WordMembers::EMPTY, |all, class| {
+                            all.union(WordMembers::passing(*class))
+                        });
+                    members = if *truth {
+                        members.intersection(passing)
+                    } else {
+                        members.without(passing)
+                    };
+                }
+                // No member left means the path is not taken by a declared value.
+                if !members.is_empty() {
+                    self.narrowed.restrict(slot, members);
+                }
+                continue;
+            }
             let current = self
                 .narrowed
                 .get(&slot)

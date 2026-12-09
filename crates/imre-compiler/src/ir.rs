@@ -2324,10 +2324,13 @@ pub(crate) enum Builtin {
     IntoDyn,
     /// Moves a universal word into the result type after checking what it holds,
     /// raising `TypeError` naming `expected` otherwise. A record result accepts the
-    /// listed classes. The view as an `object value` accepts everything.
+    /// listed classes. The view as an `object value` accepts everything. A cast
+    /// with `declared` unwraps a word declared by a union annotation, which
+    /// `expected` then spells: the word must hold exactly the result type.
     DynCast {
         classes: Vec<usize>,
         expected: String,
+        declared: bool,
     },
     /// Raises `AttributeError: 'T' object has no attribute <name>` for the class of
     /// the universal word. The arm of a dynamic dispatch no class answers. This and
@@ -3837,6 +3840,92 @@ impl IoBase {
             | (Self::Text, Type::TextIO | Type::StringIO) => Some(true),
             _ => Some(false),
         }
+    }
+}
+
+/// The built-in exact types a universal word was declared to hold: the members of
+/// a union annotation that has no exact layout. One bit per member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct WordMembers(u8);
+
+impl WordMembers {
+    /// In dispatch order: `bool` comes before `int`, whose test also passes a bool.
+    const ALL: [(Type, &'static str); 7] = [
+        (Type::None, "None"),
+        (Type::Bool, "bool"),
+        (Type::Int, "int"),
+        (Type::Float, "float"),
+        (Type::Str, "str"),
+        (Type::Bytes, "bytes"),
+        (Type::ByteArray, "bytearray"),
+    ];
+    pub(crate) const EMPTY: Self = Self(0);
+
+    /// The set of one exact type, when a word can be declared to hold it.
+    pub(crate) fn of(ty: Type) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .position(|(member, _)| *member == ty)
+            .map(|bit| Self(1 << bit))
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(crate) fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    pub(crate) fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    pub(crate) fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub(crate) fn len(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = Type> {
+        Self::ALL
+            .into_iter()
+            .enumerate()
+            .filter(move |(bit, _)| self.0 & (1 << bit) != 0)
+            .map(|(_, (member, _))| member)
+    }
+
+    /// The only member, when one is left.
+    pub(crate) fn single(self) -> Option<Type> {
+        (self.len() == 1).then(|| self.iter().next().unwrap())
+    }
+
+    /// The members that pass `isinstance` for one tested class.
+    pub(crate) fn passing(class: InstanceType) -> Self {
+        let one = |ty| Self::of(ty).unwrap_or(Self::EMPTY);
+        match class {
+            InstanceType::Exact(Type::Int) => one(Type::Int).union(one(Type::Bool)),
+            InstanceType::ExactText => one(Type::Str),
+            InstanceType::Exact(ty) => one(ty),
+            _ => Self::EMPTY,
+        }
+    }
+
+    /// The set as an annotation spells it, such as `bytes | bytearray`.
+    pub(crate) fn describe(self) -> String {
+        Self::ALL
+            .iter()
+            .enumerate()
+            .filter(|(bit, _)| self.0 & (1 << bit) != 0)
+            .map(|(_, (_, name))| *name)
+            .collect::<Vec<_>>()
+            .join(" | ")
     }
 }
 

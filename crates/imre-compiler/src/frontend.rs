@@ -13,7 +13,9 @@ use ruff_python_ast as ast;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::classes::Classes;
-use crate::ir::{self, Binary, Builtin, Compare, Expr, ExprKind, RegexCapture, Statement, Type};
+use crate::ir::{
+    self, Binary, Builtin, Compare, Expr, ExprKind, RegexCapture, Statement, Type, WordMembers,
+};
 use crate::modules::{Binding, DefinitionId, Intrinsic, ModuleId, SourceGraph};
 use crate::narrowing;
 use crate::types::Types;
@@ -153,6 +155,7 @@ pub(crate) use registered::{LocalBinding, RegisteredClass, RegisteredOperand, Re
 #[cfg(test)]
 pub(crate) use registered::{StatementSites, booleans::OwnedExpression};
 pub(crate) use required_sites::RequiredSite;
+mod members;
 mod selectors;
 mod sequences;
 mod shutil;
@@ -227,6 +230,9 @@ struct Signature {
     physical_frame: bool,
     asynchronous: bool,
     parameter_declarations: Arc<[ParameterOrigin]>,
+    /// The parameters carried as a universal word with declared members, with the
+    /// union annotation that declares them.
+    word_parameters: Arc<[(usize, TypeDeclaration)]>,
     params: Vec<Parameter>,
     returns: Type,
     method: Option<records::MethodContext>,
@@ -241,6 +247,14 @@ impl Signature {
             } => Some(*declaration),
             _ => None,
         }
+    }
+
+    /// The union annotation of a parameter carried as a word with declared members.
+    fn word_parameter(&self, index: usize) -> Option<TypeDeclaration> {
+        self.word_parameters
+            .iter()
+            .find(|(parameter, _)| *parameter == index)
+            .map(|(_, declaration)| *declaration)
     }
 
     fn inferred_formal(&self, index: usize) -> bool {
@@ -438,6 +452,19 @@ impl<'a> ClassInfo<'a> {
                                         &field.annotation,
                                         reason,
                                     );
+                                    if let Some(members) = word_members(
+                                        &field.annotation,
+                                        graph,
+                                        field.module,
+                                        declarations,
+                                        types,
+                                    ) {
+                                        graph.declare_word(
+                                            field.module,
+                                            field.annotation.range(),
+                                            members,
+                                        );
+                                    }
                                     Ok(Type::Dyn)
                                 }
                                 _ => Err(refusal),
@@ -3177,6 +3204,7 @@ fn signature(
     let mut params = Vec::new();
     let mut parameter_types = Vec::new();
     let mut parameter_declarations = Vec::new();
+    let mut word_parameters = Vec::new();
     let mut declare = |index: usize,
                        module: ModuleId,
                        annotation: Option<&ast::Expr>,
@@ -3351,6 +3379,24 @@ fn signature(
                         })
                     } else {
                         annotation_in_class(value, graph, module, classes, types, owner).map(|ty| dyn_values::storage(graph, ty)).or_else(|error| {
+                            // A union of built-in exact types with no exact layout
+                            // declares the word together with its members.
+                            if !graph.strict()
+                                && let Some(reason) = error.inexact_annotation()
+                                && let Some(members) =
+                                    word_members(value, graph, module, classes, types)
+                            {
+                                graph.admit_dynamic_site(module, value, reason);
+                                graph.declare_word(module, value.range(), members);
+                                word_parameters.push((
+                                    index,
+                                    TypeDeclaration {
+                                        module,
+                                        annotation: value.range(),
+                                    },
+                                ));
+                                return Ok(Type::Dyn);
+                            }
                             if method.is_some() || origin.is_some() || !crate::analysis::ClosedSource::supplies_declarations(&graph.modules[module])
                                 || !graph.session.has_union_parameter(module, parameter)
                                 || !inference.source_checks.accepts(graph, module, parameter.range())
@@ -3652,6 +3698,7 @@ fn signature(
         physical_frame: false,
         asynchronous: function.is_async,
         parameter_declarations: parameter_declarations.into(),
+        word_parameters: word_parameters.into(),
         params,
         returns: returns.unwrap_or(Type::None),
         method,
@@ -3744,6 +3791,47 @@ pub(crate) fn union_annotation<E>(
         }
     }
     types.union(&members).ok_or_else(invalid)
+}
+
+/// The members of a union annotation whose every member is a built-in exact type:
+/// what a universal word declared by it can hold. A union with an exact layout of
+/// its own never reaches this; any other member leaves the word undeclared.
+fn word_members(
+    expression: &ast::Expr,
+    graph: &SourceGraph,
+    module: ModuleId,
+    classes: &Classes,
+    types: &Types,
+) -> Option<WordMembers> {
+    fn collect(
+        expression: &ast::Expr,
+        graph: &SourceGraph,
+        module: ModuleId,
+        classes: &Classes,
+        types: &Types,
+    ) -> Option<WordMembers> {
+        if let ast::Expr::BinOp(union) = expression
+            && union.op == ast::Operator::BitOr
+        {
+            let left = collect(&union.left, graph, module, classes, types)?;
+            return Some(left.union(collect(&union.right, graph, module, classes, types)?));
+        }
+        let ty = annotation(expression, graph, module, classes, types).ok()?;
+        let exact = |ty: Type| match ty {
+            Type::None | Type::Bool | Type::Int | Type::Float => WordMembers::of(ty),
+            Type::Str | Type::Bytes | Type::ByteArray => WordMembers::of(ty),
+            _ => None,
+        };
+        match ty {
+            Type::Optional(_) => Some(exact(types.payload(ty)?)?.union(exact(Type::None)?)),
+            Type::Union(_) => types
+                .children(ty)
+                .into_iter()
+                .try_fold(WordMembers::EMPTY, |all, child| Some(all.union(exact(child)?))),
+            _ => exact(ty),
+        }
+    }
+    collect(expression, graph, module, classes, types).filter(|members| members.len() > 1)
 }
 
 fn annotation(
@@ -4593,6 +4681,12 @@ struct Checker<'a> {
     comprehension_targets: HashSet<String>,
     comprehension_exports: Option<HashMap<String, usize>>,
     narrowed: assignments::Narrowed,
+    /// The union annotation, as written, of each slot that holds a universal word
+    /// with declared members.
+    word_annotations: HashMap<usize, Arc<str>>,
+    /// Fields the enclosing switches select on, each with the local that holds
+    /// the field for the arms.
+    member_fields: Vec<(TextRange, usize)>,
     /// Narrowing keys of the module cells this body has tested or written.
     cell_keys: HashMap<usize, usize>,
     regex_guards: Vec<(usize, regex::CaptureLayout)>,
@@ -4752,6 +4846,8 @@ impl<'a> Checker<'a> {
             comprehension_targets: HashSet::new(),
             comprehension_exports: None,
             narrowed: assignments::Narrowed::new(),
+            word_annotations: HashMap::new(),
+            member_fields: Vec::new(),
             cell_keys: HashMap::new(),
             regex_guards: Vec::new(),
             present_subscripts: Vec::new(),
@@ -4964,6 +5060,14 @@ impl<'a> Checker<'a> {
         self.assigned.insert(slot);
         if let Some(declaration) = declaration {
             self.bind_declared_type(slot, declaration);
+        }
+        if ty == Type::Dyn
+            && let Some(annotation) = parameter.annotation()
+            && let Some((members, written)) =
+                self.graph.word_members(self.module, annotation.range())
+        {
+            self.narrowed.declare(slot, members);
+            self.word_annotations.insert(slot, Arc::from(written));
         }
         Ok(slot)
     }
@@ -6916,6 +7020,19 @@ impl<'a> Checker<'a> {
                     self.types.payload(current).unwrap_or(current)
                 };
                 self.narrowed.insert_mut(slot, narrowed);
+            } else if let Some(&slot) = self.names.get(&name)
+                && self.locals[slot] == Type::Dyn
+                && let Some(members) = self.narrowed.word(slot)
+                && let Some(none) = WordMembers::of(Type::None)
+            {
+                let members = if present {
+                    members.without(none)
+                } else {
+                    members.intersection(none)
+                };
+                if !members.is_empty() {
+                    self.narrowed.restrict(slot, members);
+                }
             } else if let Some((slot, payload)) = self.settled_cell(&name) {
                 let key = self.cell_key(slot);
                 if present {
@@ -7139,6 +7256,7 @@ impl<'a> Checker<'a> {
         self.regex_fields.remove(&slot);
         self.assigned.insert(slot);
         self.narrowed.remove_mut(&slot);
+        self.assigned_word(slot, value);
         if let Some(payload) = self.types.payload(self.locals[slot]) {
             match value.kind {
                 ExprKind::Present(_) => {
@@ -10280,7 +10398,7 @@ impl<'a> Checker<'a> {
                     .set_type_source(*slot, self.declared_slots.get(slot).copied());
             }
             pending.assigned.extend(&final_state.assigned);
-            for (&slot, &ty) in &final_state.narrowed {
+            for (&slot, &ty) in final_state.narrowed.iter() {
                 pending.narrowed.insert_mut(slot, ty);
             }
             self.include_breaks(Some(pending));
@@ -10537,6 +10655,7 @@ impl<'a> Checker<'a> {
                 }
                 self.locals[slot] = Type::PythonObject;
             }
+            self.check_word_store(slot, &value, target)?;
             self.coerce(value, self.locals[slot], target)
                 .or_else(|failure| self.widen_inferred_store(target, target, failure))?
         } else if let Some(partial) = self.types.partial_function(value.ty) {
@@ -11165,6 +11284,9 @@ impl<'a> Checker<'a> {
         if let Some(value) = self.live_module_binding(expression) {
             return Ok(value);
         }
+        if let Some(slot) = self.member_field(expression) {
+            return Ok(self.read_local(slot));
+        }
         if matches!(
             expression,
             ast::Expr::ListComp(_) | ast::Expr::SetComp(_) | ast::Expr::DictComp(_)
@@ -11198,6 +11320,41 @@ impl<'a> Checker<'a> {
     /// Check the current operation with its ordinary layout rules. Children still use their
     /// selected calling convention, including registered functions and Python values.
     fn fixed_expr(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
+        let Some((slot, members, receiver)) = self.member_operand(expression) else {
+            let Some(field) = Self::first_attribute_operand(expression) else {
+                return self.fixed_operation(expression);
+            };
+            let state = self.local_state();
+            return match self.fixed_operation(expression) {
+                Err(failure @ Failure::Diagnostic(_)) if !self.graph.strict() => {
+                    self.restore_state(state);
+                    self.member_field_switch(expression, field, failure, &mut |checker| {
+                        checker.fixed_operation(expression)
+                    })
+                }
+                done => done,
+            };
+        };
+        // A method belongs to the type of its receiver, so a call selects on the
+        // receiver at once. Any other operation selects only where the word itself
+        // does not answer it for every member.
+        let mut refusal = None;
+        if !receiver {
+            let state = self.local_state();
+            match self.fixed_operation(expression) {
+                Err(failure @ Failure::Diagnostic(_)) => {
+                    self.restore_state(state);
+                    refusal = Some(failure);
+                }
+                done => return done,
+            }
+        }
+        self.member_switch(expression, slot, members, refusal, &mut |checker| {
+            checker.fixed_operation(expression)
+        })
+    }
+
+    fn fixed_operation(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
         if let Some(method) = self.boxed_descriptor(expression) {
             return Err(self.scoped_builtin_error(method, expression));
         }
@@ -16254,6 +16411,20 @@ impl<'a> Checker<'a> {
                 Some(value) => value,
                 None => self.expr(&attribute.value)?,
             };
+            // A bytearray method that only reads the buffer and returns no
+            // bytearray is the bytes method on the bytes it holds at the call.
+            let receiver = if receiver.ty == Type::ByteArray
+                && matches!(
+                    attribute.attr.as_str(),
+                    "decode" | "hex" | "startswith" | "endswith" | "find" | "rfind" | "count"
+                ) {
+                Expr {
+                    ty: Type::Bytes,
+                    kind: ExprKind::Builtin(Builtin::Bytes, vec![receiver]),
+                }
+            } else {
+                receiver
+            };
             if attribute.attr.as_str() == "count"
                 && let ExprKind::Builtin(Builtin::Path(ir::PathOperation::Parts), mut operands) =
                     receiver.kind
@@ -17579,13 +17750,21 @@ impl<'a> Checker<'a> {
         if self.unshadowed_builtin(&call.func, "str")
             && call.arguments.keywords.is_empty()
             && let [bytes, encoding] = args.as_slice()
-            && bytes.ty == Type::Bytes
+            && matches!(bytes.ty, Type::Bytes | Type::ByteArray)
             && let ExprKind::Str(name) = &encoding.kind
             && let Some(builtin @ (Builtin::DecodeAscii | Builtin::DecodeLatin1)) =
                 codecs::bytes_decoder(name)
         {
             // str(bytes, encoding) decodes the buffer even when bytes.decode is overridden.
             args.truncate(1);
+            if args[0].ty == Type::ByteArray {
+                // A bytearray decodes the bytes it holds at the call.
+                let buffer = args.pop().unwrap();
+                args.push(Expr {
+                    ty: Type::Bytes,
+                    kind: ExprKind::Builtin(Builtin::Bytes, vec![buffer]),
+                });
+            }
             return Ok(Expr {
                 ty: Type::Str,
                 kind: ExprKind::Builtin(builtin, args),

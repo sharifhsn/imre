@@ -9035,16 +9035,20 @@ mod native_tests {
         let root = directory.path();
         let entry = root.join("main.py");
         fs::write(&entry, "import cmd\nimport ssl\n").unwrap();
-        for physical in [false, true] {
-            if physical {
-                fs::write(root.join("ssl.py"), "marker = 37\n").unwrap();
-            }
-            let graph = SourceGraph::load(&entry, Some(root), &[]).unwrap();
-            let ssl = graph.modules.iter().find(|m| m.name == "ssl").unwrap();
-            assert_eq!(ssl.bundled, !physical);
-            assert_eq!(ssl.registered_namespace, !physical);
-            assert!(graph.modules.iter().any(|m| m.name == "cmd" && m.bundled));
-        }
+        // ssl is a native intrinsic module, not a source in the graph; cmd keeps its
+        // bundled source.
+        let graph = SourceGraph::load(&entry, Some(root), &[]).unwrap();
+        assert!(super::IntrinsicModule::named("ssl").is_some());
+        assert!(graph.modules.iter().all(|m| m.name != "ssl"));
+        assert!(graph.modules.iter().any(|m| m.name == "cmd" && m.bundled));
+        // Like every other intrinsic module, a project file of the same name is
+        // refused instead of silently replacing it.
+        fs::write(root.join("ssl.py"), "marker = 37\n").unwrap();
+        let error = SourceGraph::load(&entry, Some(root), &[]).err().unwrap();
+        assert!(
+            error.ends_with("main.py:2:1: Imre: standard-library shadowing is unsupported: \"ssl\""),
+            "{error}"
+        );
     }
 
     #[test]

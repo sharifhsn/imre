@@ -1199,6 +1199,13 @@ fn collect_class<'syntax>(
                     && !(mapping && name == "__contains__")
                     && !(name == "__post_init__" && dataclass.is_some())
                     && !crate::frontend::special_methods::admitted(name)
+                    // A property of this name is what `instance.__dict__` reads; nothing
+                    // else in a fixed layout consults the attribute.
+                    && !(name == "__dict__"
+                        && matches!(
+                            method_kind(graph, definition.module, method, &class_bindings),
+                            Ok(MethodKind::Property)
+                        ))
                 {
                     return Err(module.diagnostic(
                         method,

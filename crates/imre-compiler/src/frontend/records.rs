@@ -1281,6 +1281,13 @@ impl Checker<'_> {
                 attribute.attr.as_str(),
                 "__str__" | "__post_init__" | "__copy__" | "__fspath__" | "__enter__" | "__exit__"
             )
+            // Reading a property calls its getter whatever its name is.
+            && !self.classes.methods[class]
+                .get(attribute.attr.as_str())
+                .and_then(|signature| signature.method)
+                .is_some_and(|method| {
+                    method.kind(self.classes.declarations) == MethodKind::Property
+                })
         {
             return Err(error(
                 self.source,

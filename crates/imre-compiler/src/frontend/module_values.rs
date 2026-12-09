@@ -42,6 +42,8 @@ pub(super) struct ModuleValues {
     pub(super) class_data: RefCell<class_data::Storage>,
     /// The current body or initializer used a return that can still change this round.
     pub(super) provisional_return: Cell<bool>,
+    /// The `a, b = value` statement whose targets are being stored as module values.
+    unpacking: Cell<Option<DefinitionId>>,
     definitions: RefCell<HashMap<(DefinitionId, usize), ModuleSlot>>,
     container_origins: RefCell<HashMap<usize, ValueSource>>,
     /// Readers of an inferred cell must agree on its layout across functions.
@@ -602,6 +604,41 @@ impl Checker<'_> {
         Ok(Statement::assign_item(storage, Expr::integer(0), value))
     }
 
+    /// Store one name of the module-level `a, b = value` being initialized. Any
+    /// other store to such a name is a rebinding, which `declare` refuses.
+    pub(super) fn store_unpacked_global(
+        &mut self,
+        target: &ast::Expr,
+        value: Expr,
+    ) -> std::result::Result<Statement, Expr> {
+        let Some(definition) = self.globals.unpacking.get() else {
+            return Err(value);
+        };
+        let member = target.as_name_expr().and_then(|name| {
+            match self.graph.modules[self.module].bindings.get(name.id.as_str()) {
+                Some(&Binding::ImportedValue(owner, member)) if owner == definition => Some(member),
+                _ => None,
+            }
+        });
+        let Some(member) = member.filter(|&member| self.globals.slot(definition, member).is_none())
+        else {
+            return Err(value);
+        };
+        let slot = self.globals.insert_member(definition, member, value.ty);
+        if self.types.is_display_container(value.ty)
+            && let Some(origin) = self.value_source(&value)
+        {
+            self.globals
+                .container_origins
+                .borrow_mut()
+                .insert(slot, origin);
+        }
+        if let Some(function) = self.globals.saved_function(&value) {
+            self.globals.publish_function(slot, function);
+        }
+        Ok(Statement::store_global(slot, value))
+    }
+
     /// The mutable module value an assignment to `name` writes in this scope.
     pub(super) fn rebound_global(
         &self,
@@ -828,6 +865,14 @@ impl Checker<'_> {
                 }
             }
             return Ok(());
+        }
+        if let Some(ImportSnapshot::Unpacked(_)) = snapshot {
+            // The ordinary unpacking evaluates the value and checks its length. Each
+            // name then stores into its own module value instead of a local.
+            let previous = self.globals.unpacking.replace(Some(definition));
+            let lowered = self.statement(statement, body, None);
+            self.globals.unpacking.set(previous);
+            return lowered.map(drop);
         }
         let module = &self.graph.modules[self.module];
         let rebound = if module.rebound_values.contains(&definition.statement) {
@@ -1350,6 +1395,20 @@ impl Initialization {
                             };
                             for member in 0..captured.map_or(1, Vec::len) {
                                 checker.globals.insert_member(definition, member, ty);
+                            }
+                        }
+                        if let Some(&crate::modules::ImportSnapshot::Unpacked(count)) =
+                            module.snapshots.get(&index)
+                        {
+                            // A name the failed statement never stored is still bound.
+                            for member in 1..count {
+                                if checker.globals.slot(definition, member).is_none() {
+                                    checker.globals.insert_member(
+                                        definition,
+                                        member,
+                                        Type::PythonObject,
+                                    );
+                                }
                             }
                         }
                     }

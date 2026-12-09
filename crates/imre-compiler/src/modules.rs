@@ -563,6 +563,8 @@ impl Binding {
 pub(crate) enum ImportSnapshot {
     Intrinsic(Intrinsic),
     Values(Vec<DefinitionId>),
+    /// `a, b = value` binds this many module values, one member each.
+    Unpacked(usize),
 }
 
 /// Sealed namespaces expose only compiler-known symbols, never module values.
@@ -6172,6 +6174,31 @@ impl<'a> Loader<'a> {
                             self.modules[id].rebound_values.insert(index);
                         }
                     }
+                    // Each name of `a, b = value` is a module value when this is its only
+                    // binding. A second binding of one is refused where it is written.
+                    if (!is_entry || entry_global)
+                        && let Some(names) = unpacked_names(statement)
+                        && names.iter().all(|&name| {
+                            !global_writes.contains(name)
+                                && !self.modules[id].bindings.contains_key(name)
+                        })
+                    {
+                        let definition = DefinitionId {
+                            module: id,
+                            statement: index,
+                        };
+                        for (member, name) in names.iter().enumerate() {
+                            self.bind(
+                                id,
+                                name,
+                                Binding::ImportedValue(definition, member),
+                                statement,
+                            )?;
+                        }
+                        self.modules[id]
+                            .snapshots
+                            .insert(index, ImportSnapshot::Unpacked(names.len()));
+                    }
                     if entry_global {
                         self.modules[id].entry_globals.push(index);
                         continue;
@@ -8718,6 +8745,21 @@ fn module_scope_reads(body: &[ast::Stmt], name: &str) -> Vec<TextRange> {
 /// A single named assignment can initialize or replace a module value.
 pub(crate) fn value_name(statement: &ast::Stmt) -> Option<&str> {
     Some(value_target(statement)?.as_name_expr()?.id.as_str())
+}
+
+/// The distinct plain names a single tuple or list target unpacks into.
+fn unpacked_names(statement: &ast::Stmt) -> Option<Vec<&str>> {
+    let (ast::Expr::Tuple(ast::ExprTuple { elts, .. })
+    | ast::Expr::List(ast::ExprList { elts, .. })) = value_target(statement)?
+    else {
+        return None;
+    };
+    let names = elts
+        .iter()
+        .map(|target| Some(target.as_name_expr()?.id.as_str()))
+        .collect::<Option<Vec<_>>>()?;
+    let distinct = names.iter().collect::<HashSet<_>>().len() == names.len();
+    (statement.is_assign_stmt() && !names.is_empty() && distinct).then_some(names)
 }
 
 /// The module value an augmented assignment `name <op>= value` updates.

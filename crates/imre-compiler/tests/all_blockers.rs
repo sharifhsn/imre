@@ -104,3 +104,30 @@ fn a_stopped_initializer_does_not_list_the_readers_of_later_module_values() {
         std::fs::read_to_string(directory.join("expected.txt")).unwrap()
     );
 }
+
+/// The site fills each module's bar by its share of definitions that compile, so the
+/// counts are pinned here and not only in `expected.json`.
+#[test]
+fn the_definition_counts_of_the_fixture_stay_stable() {
+    let output = check("main.py", &["--blockers-json", "-"]);
+    let live: serde_json::Value = serde_json::from_str(&relative(&output.stdout)).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&expected("expected.json")).unwrap();
+    for report in [&live, &stored] {
+        let counts: Vec<(&str, u64, usize)> = report["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|module| {
+                (
+                    module["module"].as_str().unwrap(),
+                    module["definitions"].as_u64().unwrap(),
+                    module["failed_definitions"].as_array().unwrap().len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            counts,
+            [("geometry", 6, 3), ("main", 3, 1), ("report", 1, 0)]
+        );
+    }
+}

@@ -72,6 +72,7 @@ mod errno;
 mod exception_forwarders;
 mod expandtabs;
 mod expansions;
+mod field_facts;
 mod fixed_body_source;
 pub(crate) use fixed_body_source::{FixedAttribute, FixedBodySource};
 mod fixed_tuples;
@@ -4644,6 +4645,8 @@ struct Checker<'a> {
     consuming_lists: consuming_lists::Plan,
     /// Stored fields known to be present at the current read, by receiver slot and field index.
     present_fields: Vec<(usize, usize)>,
+    /// Field reads that a walk of the enclosing test proved present (`field_facts`).
+    present_reads: Vec<TextRange>,
     caught_exceptions: Vec<CaughtException>,
     returns: Type,
     caller_frame_returns: Option<Box<assignments::Assigned>>,
@@ -4803,6 +4806,7 @@ impl<'a> Checker<'a> {
             joined_lines: joined_lines::Plan::default(),
             consuming_lists: consuming_lists::Plan::default(),
             present_fields: Vec::new(),
+            present_reads: Vec::new(),
             caught_exceptions: Vec::new(),
             returns: Type::None,
             caller_frame_returns: None,
@@ -7110,6 +7114,18 @@ impl<'a> Checker<'a> {
         &mut self,
         value: &ast::ExprIf,
         reversed: bool,
+        check: impl FnMut(&mut Self, &ast::Expr) -> Result<Expr, String>,
+    ) -> Result<Expr, String> {
+        let reads = self.conditional_field_reads(value);
+        self.with_present_reads(reads, |checker| {
+            checker.conditional_arms(value, reversed, check)
+        })
+    }
+
+    fn conditional_arms(
+        &mut self,
+        value: &ast::ExprIf,
+        reversed: bool,
         mut check: impl FnMut(&mut Self, &ast::Expr) -> Result<Expr, String>,
     ) -> Result<Expr, String> {
         let test = self.condition(&value.test)?;
@@ -8345,8 +8361,12 @@ impl<'a> Checker<'a> {
         function: Option<&ast::StmtFunctionDef>,
     ) -> Result<bool, String> {
         let graph = self.graph;
+        // Field reads proved present in this suite end with it.
+        let proved = self.present_reads.len();
         if function.is_none() || !graph.modules[self.module].initializer_only {
-            return self.lower_placed_block(statements, output, place, function);
+            let result = self.lower_placed_block(statements, output, place, function);
+            self.present_reads.truncate(proved);
+            return result;
         }
         let (result, deferred, _) = graph.isolate_object_requests(|| {
             self.lower_placed_block(statements, output, place, function)
@@ -8359,6 +8379,7 @@ impl<'a> Checker<'a> {
                 .borrow_mut()
                 .get_or_insert(error);
         }
+        self.present_reads.truncate(proved);
         result
     }
 
@@ -8432,6 +8453,10 @@ impl<'a> Checker<'a> {
         let mut discarded = Vec::new();
         for (index, statement) in statements.iter().enumerate() {
             self.assigned.enter_frame_statement(statement);
+            if statement.is_if_stmt() {
+                let reads = self.suite_field_reads(&statements[index..]);
+                self.present_reads.extend(reads);
+            }
             let mut fresh = None;
             if let ast::Stmt::Assign(assignment) = statement
                 && let [ast::Expr::Name(name)] = assignment.targets.as_slice()
@@ -14442,8 +14467,11 @@ impl<'a> Checker<'a> {
                 }
                 let (receiver, field, ty) = self.field_value(attribute, receiver)?;
                 if let Some(name) = attribute.value.as_name_expr()
-                    && let Some(&slot) = self.names.get(name.id.as_str())
-                    && self.present_fields.contains(&(slot, field))
+                    && (self.present_reads.contains(&attribute.range())
+                        || self
+                            .names
+                            .get(name.id.as_str())
+                            .is_some_and(|&slot| self.present_fields.contains(&(slot, field))))
                     && let Some(payload) = self.types.payload(ty)
                 {
                     return Ok(Expr {

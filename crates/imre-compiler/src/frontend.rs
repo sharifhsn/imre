@@ -123,6 +123,7 @@ mod posixpath;
 mod powers;
 mod processes;
 mod projected_equality;
+mod projection_keys;
 mod properties;
 mod random;
 mod readiness;
@@ -372,12 +373,32 @@ impl<'a> ClassInfo<'a> {
         types.set_custom_truth(custom_truth);
         // Permit forward references while reading field annotations. Refine
         // these candidates once every record's concrete field types are known.
+        // A plain class is a key when its own `__eq__` and `__hash__` read exactly its
+        // stored fields. A strict build also proves nothing reassigns them.
+        let mut projections = declarations
+            .definitions
+            .iter()
+            .enumerate()
+            .filter_map(|(id, class)| {
+                (projection_keys::projects_fields(class)
+                    && !declarations.definitions.iter().any(|other| {
+                        other.bases.contains(&id) || other.storage_base == Some(id)
+                    })
+                    && !projection_keys::rebinds_builtins(
+                        &graph.modules[class.definition.module].parsed.syntax().body,
+                    )
+                    && !(graph.strict()
+                        && projection_keys::stored_after_construction(graph, class)))
+                .then_some(id)
+            })
+            .collect::<HashSet<_>>();
         let mut hashable = declarations
             .definitions
             .iter()
             .enumerate()
             .filter_map(|(id, class)| {
                 (class.is_uuid(graph)
+                    || projections.contains(&id)
                     || class
                         .dataclass
                         .is_some_and(|options| options.frozen && options.eq))
@@ -533,6 +554,8 @@ impl<'a> ClassInfo<'a> {
             }
             types.set_hashable_records(hashable.clone());
         }
+        projections.retain(|id| hashable.contains(id));
+        types.set_projection_keys(projections);
         fn valid_keys(ty: Type, types: &Types) -> bool {
             types
                 .mapping(ty)

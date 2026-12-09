@@ -1292,7 +1292,21 @@ method. `hash` of a fixed tuple of integers, booleans, strings and bytes is
 stable for equal tuples but is not CPython's value. `hash` of a
 `frozenset[str]` is CPython's value for the same string hashes. An operator with no
 applicable method for the operand types is a compile-time diagnostic, not a
-runtime `TypeError`. Records with a user-defined `__eq__` or `__hash__` are
+runtime `TypeError`. A plain class is a dictionary key and a set member when
+it has no base and no subclass, its own `__eq__` is an `isinstance` guard on
+the other operand followed by `==` between every stored field of the two
+(`if not isinstance(other, C): return NotImplemented` then
+`return self.a == other.a and self.b == other.b`, or the one-expression
+`return isinstance(other, C) and ...`; a pair of tuples of the fields is also
+read), its own `__hash__` returns an expression made of `hash(...)`, tuples,
+constants and `^ & | + - *` over those fields, and every field has an
+immutable key type. Tables hash and compare the stored fields and call neither
+method; `hash(x)` and `x == y` call the class's methods as written. CPython
+reads a key's hash once, when it is stored: if a field is assigned afterwards,
+CPython still finds the key under its old hash, while the compiled table
+sees the new fields. `--strict` therefore accepts such a class as a key only
+when no statement outside its `__init__` stores an attribute with one of its
+field names. Other records with a user-defined `__eq__` or `__hash__` are
 not dictionary keys or set members, `list.index` and container equality do
 not call `__eq__`, an in-place operator needs a plain name as its target,
 and `__next__`, slice keys, `__missing__`, attribute hooks, descriptors and

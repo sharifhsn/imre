@@ -187,6 +187,8 @@ struct Storage {
     exceptions: Vec<NamedException>,
     ids: HashMap<Shape, usize>,
     hashable_records: HashSet<usize>,
+    /// Plain classes keyed by the fields their own `__eq__` and `__hash__` read.
+    projection_keys: HashSet<usize>,
     value_structs: HashSet<usize>,
     custom_truth: HashSet<usize>,
     /// Synthetic layouts with their own join rule; they never enter a union of classes.
@@ -812,6 +814,14 @@ impl Types {
                 .or_default()
                 .push(Type::Class(class));
         }
+    }
+
+    pub(crate) fn set_projection_keys(&self, records: HashSet<usize>) {
+        self.0.borrow_mut().projection_keys = records;
+    }
+
+    pub(crate) fn projection_key(&self, class: usize) -> bool {
+        self.0.borrow().projection_keys.contains(&class)
     }
 
     pub(crate) fn mark_fallible_key(&self, class: usize) -> bool {

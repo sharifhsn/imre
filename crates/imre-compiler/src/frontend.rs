@@ -2703,7 +2703,7 @@ impl EntryOperations {
             {
                 self.object_call(ir::ObjectCall::ExecText, *module, *operand);
             }
-            ExprKind::Builtin(Builtin::Chr, _) => self.creates_character = true,
+            ExprKind::Builtin(Builtin::Chr(..), _) => self.creates_character = true,
             ExprKind::Compare(values, operators) => {
                 self.orders_strings |= values.iter().zip(operators).any(|(value, op)| {
                     matches!(value.ty, Type::Str | Type::StrLiteral(_))
@@ -2728,22 +2728,31 @@ fn registered_entry(
         let mut code_points = Vec::new();
         for function in functions.iter().chain([entry]) {
             ir::walk_expressions(&function.body, &mut |expr| {
-                if let ExprKind::Builtin(Builtin::Chr, args) = &expr.kind {
-                    code_points.push(&args[0]);
+                if let ExprKind::Builtin(Builtin::Chr(module, call), args) = &expr.kind {
+                    code_points.push((*module, *call, &args[0]));
                 }
             });
         }
         let ranges = crate::ranges::analyze_functions(functions.iter().chain([entry]));
-        if code_points.into_iter().any(|value| {
-            ranges
-                .integer(value)
-                .is_none_or(|range| range.min <= 0xdfff && range.max >= 0xd800)
-        }) {
+        // The first such call in source order is the reported site.
+        let surrogate = code_points
+            .into_iter()
+            .filter(|(_, _, value)| {
+                ranges
+                    .integer(value)
+                    .is_none_or(|range| range.min <= 0xdfff && range.max >= 0xd800)
+            })
+            .map(|(module, call, _)| (module, call))
+            .min_by_key(|&(module, call)| (module, call.start()));
+        if let Some((module, call)) = surrogate {
             graph.needs_object_runtime.set(true);
-            return Err(Diagnostic::plain(
-                " Imre: ordering strings from chr() with possible surrogate values requires native Python object operations".to_owned(),
+            let source = &graph.modules[module];
+            return Err(Diagnostic::at(
+                &source.source,
+                &call,
+                "ordering strings from chr() with possible surrogate values requires native Python object operations".to_owned(),
             )
-            .with_path(&graph.modules[graph.entry].path)
+            .with_path(&source.path)
             .classified(Kind::ScopedObject));
         }
     }
@@ -8644,6 +8653,12 @@ impl<'a> Checker<'a> {
         };
         if !error.is_object() {
             return false;
+        }
+        if self.module_scope {
+            self.graph
+                .deferred_initializers
+                .borrow_mut()
+                .push(diagnostic.clone().in_module(self.graph, self.module));
         }
         if self.registered.is_some() {
             self.unrepresented
@@ -18549,7 +18564,7 @@ impl<'a> Checker<'a> {
                 };
                 return Ok(Expr {
                     ty: Type::Str,
-                    kind: ExprKind::Builtin(Builtin::Chr, vec![integer]),
+                    kind: ExprKind::Builtin(Builtin::Chr(self.module, call.range()), vec![integer]),
                 });
             }
             "str" if args.is_empty() => {

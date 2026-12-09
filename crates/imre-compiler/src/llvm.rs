@@ -5946,7 +5946,7 @@ impl Emitter<'_, '_> {
                 Type::Str,
                 &[&args[0].value, &args[1].value],
             ),
-            Builtin::Chr => self.call("imre_chr", Type::Str, &[&args[0].value]),
+            Builtin::Chr(..) => self.call("imre_chr", Type::Str, &[&args[0].value]),
             Builtin::UnicodePropertyOfOrdinal(property) => self.call(
                 &format!("imre_unicode_{}_of_ordinal", property.name()),
                 Type::Str,

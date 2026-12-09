@@ -1,0 +1,4 @@
+main.py:2:1: Imre: module "tables" has no static binding "PAIRS" (cascade of PAIRS)
+main.py:5:5: Imre: parameter "spelling" has no native type; the checked program requires a registered entry
+main.py:26:16: Imre: name is not a local value; globals and first-class functions are unsupported (cascade of PAIRS)
+tables.py:12:18: Imre: frozenset elements must be int, str, bytes, Path, or immutable scalar tuples

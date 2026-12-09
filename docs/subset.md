@@ -7,7 +7,10 @@ See the [standard library support table](stdlib.md) for module examples and nati
 ## Accepted source
 
 Module functions with annotated results can use `functools.cache` or
-`functools.lru_cache` with a literal capacity. The native cache accepts fixed
+`functools.lru_cache`. A literal capacity is part of the generated code. Any other
+`maxsize` expression of type `int`, `None` or `int | None` is evaluated once, where
+the function is defined, and kept in the cache; `cache_info().maxsize` then has type
+`int | None`. `typed` stays a literal. The native cache accepts fixed
 positional arguments with immutable key types, including `bool` and nullable
 ones such as `str | None`. Bounded caches evict the least
 recently used key; zero disables storage, and `None` keeps all results.
@@ -270,6 +273,9 @@ list order matters, dictionary key order does not, and numbers compare by value.
 Select a value into a concrete scalar or
 `dict[str, Any]` at a checked boundary. The latter is a read-only JSON view,
 with literal-key `.get()`, scalar or empty-list defaults, and nested iteration.
+A display with literal string keys also builds one from computed values of type
+`None`, `bool`, `int`, `float` or `str`, nullable or not, beside constant lists and
+dicts; `--strict` accepts constant displays only.
 Original array roots keep their mutable list identity. Malformed JSON raises
 `json.JSONDecodeError`, with the original decoded `doc`, short `msg`, character
 offset `pos`, and one-based `lineno` and `colno`. The standard decoder uses a heap stack for
@@ -688,7 +694,7 @@ An optional `if __name__ == "__main__":` guard without an `else` is supported. E
 
 Static imports search the module root and configured extension paths for `.py` files, regular packages with `__init__.py`, and namespace package directories. A regular package or module takes precedence over namespace portions. Wildcards, dynamic or function-local imports, import cycles, dependencies outside the module root and explicit extension paths, and general standard-library imports or shadowing are rejected. The compiler recognizes sealed bindings for `itertools.groupby`, `enum.StrEnum`, `enum.auto`, `typing.Literal`, `typing.assert_never`, `typing.TextIO`, `typing.BinaryIO`, `typing.Union`, `typing.Callable`, `typing.Self`, `collections.abc.Callable`, `dataclasses.dataclass`, `dataclasses.field`, `pathlib.Path`, `tempfile.TemporaryDirectory`, `subprocess.run`, `subprocess.CompletedProcess`, `subprocess.SubprocessError`, `subprocess.CalledProcessError`, `subprocess.TimeoutExpired`, `os.environ` for `copy()`, `sys.argv`, `io.UnsupportedOperation`, `urllib.parse.unquote`, `imre.json.decode`/`encode`, and `imre.toml.decode`; these do not execute standard-library Python code. Their import aliases and first-party re-exports preserve identity. A package can re-export definitions from its children. A child may import literal exports already initialized by its parent, but cannot read later exports or the unfinished parent's definitions. Symlinks cannot escape the module root or give one source file multiple module identities. The source-string library APIs accept sealed bindings but remain isolated from filesystem imports, which use the path-based APIs.
 
-Closed built-in generic aliases such as `Pair = tuple[str, int]` can be shared between modules. `typing.NewType("Name", str)` can annotate values and its positional constructor returns the original value. Imports and type aliases under a sealed `if TYPE_CHECKING:` introduce annotation-only names.
+Closed built-in generic aliases such as `Pair = tuple[str, int]` can be shared between modules. In annotations and aliases, `typing.List`, `Dict`, `Set`, `FrozenSet` and `Tuple` spell the built-in generics. `typing.NewType("Name", str)` can annotate values and its positional constructor returns the original value. Imports and type aliases under a sealed `if TYPE_CHECKING:` introduce annotation-only names. A `TypedDict` class there, holding key declarations only, names plain string-keyed dicts: its annotation has the read-only `dict[str, Any]` layout and no class exists at run time. Other classes under the guard are refused.
 
 The I/O surface is intentionally small. `input()` reads a UTF-8 line and removes its trailing LF. A preceding CR remains part of the value, matching CPython's piped input on both hosts. `int(str)` accepts signed decimal digits, optional underscores between digits, and surrounding Python numeric whitespace. Decimal classification is pinned to Unicode 16, matching CPython 3.14; mixed decimal digit families are accepted, while superscripts and other numeric lookalikes are rejected. Other bases remain unsupported. Surrogate escapes in non-raw string literals are rejected: Ruff's analysis AST substitutes replacement characters for them, which is unsuitable for executable semantics. Strings support `+` and local `+=`; `text.split()` groups Python whitespace and omits empty fields, returning `list[str]`. `text.splitlines()` recognizes LF, CR, CRLF, vertical tab, form feed, U+001C through U+001E, U+0085, U+2028, and U+2029. It returns no elements for empty input and no extra element for a final line break; U+001F remains ordinary text. Additional string operations and their accepted signatures are listed under [native text operations](#native-text-operations). `text.splitlines(keepends)` accepts a positional or keyword flag and truth-tests it before scanning, even for empty input. A true flag includes each original line ending (CRLF stays together); a final separator adds no trailing empty item. `text.isspace()` requires a nonempty string and checks Python’s Unicode whitespace characters, including U+001C through U+001F. General formatting protocols and arbitrary codecs remain unsupported. CPython's configurable integer conversion digit limit is not reproduced.
 
@@ -1283,7 +1289,8 @@ list of records uses identity and then `__eq__`; `bool` falls back from
 `__bool__` to `__len__`; `hash`, `len`, `int`, `float`, `bytes`, `abs`,
 `round`, `reversed`, `format` and f-string format specifications call the
 method. `hash` of a fixed tuple of integers, booleans, strings and bytes is
-stable for equal tuples but is not CPython's value. An operator with no
+stable for equal tuples but is not CPython's value. `hash` of a
+`frozenset[str]` is CPython's value for the same string hashes. An operator with no
 applicable method for the operand types is a compile-time diagnostic, not a
 runtime `TypeError`. Records with a user-defined `__eq__` or `__hash__` are
 not dictionary keys or set members, `list.index` and container equality do
@@ -1744,6 +1751,46 @@ python3.14 tests/run_suites.py --log-dir target/fixture-logs --suites expression
 Use CPython 3.14 or newer for the path and workspace suites. On versions before
 3.13, the dataclass suite skips shared-NaN equality. The [CI workflow](../.github/workflows/ci.yml)
 lists the suites run with the system allocator, ThinLTO, and AddressSanitizer.
+
+### Listing every blocker
+
+`imre check` stops at the first construct it refuses. `imre check --all-blockers SOURCE.py` keeps going and lists every one it can find in the entry and in every module the entry imports, with the options an ordinary check takes (`--watch` excepted). Each line on standard output is one diagnostic in the usual `PATH:LINE:COLUMN: Imre: MESSAGE` form. A summary goes to standard error. The exit status is 1 when anything is listed and 0 when the program checks clean, in which case nothing is printed on standard output.
+
+```console
+imre check --all-blockers tests/fixtures/all_blockers/main.py
+```
+
+`--blockers-json FILE` implies `--all-blockers` and also writes the report as JSON (`-` writes it to standard output in place of the lines):
+
+```json
+{
+  "entry": "tests/fixtures/all_blockers/main.py",
+  "complete": true,
+  "passes": 6,
+  "blockers": [
+    {"file": "tests/fixtures/all_blockers/geometry.py", "line": 20, "column": 5,
+     "message": "unsupported statement in the Imre subset",
+     "module": "geometry", "definition": "describe", "cascade": false},
+    {"file": "tests/fixtures/all_blockers/geometry.py", "line": 22, "column": 12,
+     "message": "name is not a local value; globals and first-class functions are unsupported",
+     "module": "geometry", "definition": "describe", "cascade": true, "cause": "json"}
+  ],
+  "modules": [
+    {"path": "tests/fixtures/all_blockers/geometry.py", "module": "geometry", "lines": 17,
+     "blockers": 3, "cascades": 1, "compiled": false, "imports": [],
+     "definitions": 6, "failed_definitions": ["Square.grow", "describe", "scale"]}
+  ]
+}
+```
+
+`definition` is the enclosing top-level function, class, or `Class.member`, and is empty for module-level code. `modules` lists every first-party source module of the import closure; `lines` counts lines that are neither blank nor only a comment, and `compiled` is true when nothing was reported in that file. `definitions` counts top-level functions and class members, and `failed_definitions` names those with a report inside.
+
+The mode runs the ordinary check, records what it reports, replaces the reported statement with `pass` (or `raise NotImplementedError` where the statement left its function) in an in-memory copy of the source, and checks again until the program passes. Files on disk are not changed, and a check without the flag runs none of this. One pass can record several diagnostics: the checker already collects one report per failing function body.
+
+- **Granularity.** The unit is the innermost statement at the diagnostic. If the same place is reported again, the unit grows to the enclosing compound statement, the function body, the definition, and the class. When a module is refused as a whole, every import of it is taken out and each importing statement is listed as a cascade of that module.
+- **Cascades.** Removing code produces diagnostics of its own: a name is gone, a class lost a field or part of its constructor, the call that fixed a parameter type is gone. A diagnostic is marked `"cascade": true`, with a `cause`, when its statement reads a name, `self` attribute, import or base class that was taken out earlier or derives from one, or when it sits on a definition whose code, uses or members were taken out. The text output marks these lines `(cascade of CAUSE)`. Cascades are not counted as blockers.
+- **What the count under-reports.** One statement yields one blocker even if several things in it are refused; the second shows after the first is fixed. In the other direction, several blockers can share one cause: every statement that uses a parameter of an unsupported type is listed. A cascade hides whatever else is wrong with its statement. The cascade test is syntactic, so an independent problem in a statement that also mentions a removed name is filed as a cascade, and the reverse can happen when removed code changes an inferred type somewhere that does not name it. Code the checker never reaches (a module whose import was taken out and that nothing else imports) is not checked. Treat the count as a lower bound on the constructs left to support.
+- **Refusals of the whole program.** `the checked program requires a registered entry` and `imports must execute at their original statement sites` carry no location in an ordinary check. The mode lists what is behind them and takes it out: a function with no fixed calling convention or with a Python object as its inferred result, a module-level operation that needs Python objects, an import of a module that only the Python runtime initializes. A report that gives a line and column but no file is attributed to the one loaded module that has a type annotation, or failing that any expression, starting there. If a refusal remains with nothing to attribute it to, the run lists it without a location, sets `"complete": false`, exits 1, and stops; blockers behind it are missing.
 
 ### Closed entry profiles
 

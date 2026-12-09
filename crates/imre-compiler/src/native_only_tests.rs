@@ -41,3 +41,28 @@ fn a_runtime_refusal_keeps_the_original_diagnostic() {
     assert!(error.contains("cannot represent this operation"), "{error}");
     assert!(error.contains("native-only compilation refused"), "{error}");
 }
+
+#[test]
+fn a_program_refused_for_its_python_frame_names_the_definition() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("main.py");
+    std::fs::write(
+        &path,
+        "def size(label: str | bytes | int) -> int:\n    return 0\n\n\nprint(size('abc'))\n",
+    )
+    .unwrap();
+    // Under --strict the union parameter still needs a Python frame.
+    let options = CompileOptions {
+        strict: true,
+        ..CompileOptions::default()
+    };
+    let error = super::check_file_with_options(&path, None, &options).unwrap_err();
+    assert!(error.contains("native-only compilation refused"), "{error}");
+    assert!(
+        error.contains(
+            "main.py:1:17: Imre: finite unions support str | bytes and nullable exact types"
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("registered entry"), "{error}");
+}

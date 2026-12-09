@@ -26,7 +26,9 @@ use phase::{Diagnostic, Failure, Kind, Result, TypeDeclaration};
 mod annotation_operands;
 mod annotations;
 pub(crate) use annotation_operands::AnnotationBody;
-pub(crate) use annotations::{parameter_annotations, spelling as annotation_spelling};
+pub(crate) use annotations::{
+    parameter_annotations, spelling as annotation_spelling, typing_generic,
+};
 pub(crate) use function_scope::ClassAnnotations;
 mod argparse;
 mod ascii;
@@ -107,6 +109,7 @@ mod mapping_choice;
 mod matching;
 pub(crate) mod module_source;
 mod module_specs;
+mod module_starts;
 mod module_values;
 mod namedtuples;
 mod namespaces;
@@ -1395,6 +1398,14 @@ fn lower_graph(
         &mut classes,
         &types,
     )?;
+    if needs_registered_entry {
+        *graph.registered_entry_site.borrow_mut() = registered_entry_site(
+            graph,
+            &definitions,
+            classes.declarations,
+            &types,
+        );
+    }
     for (id, methods) in classes.methods.iter().enumerate() {
         if let Some(method) = methods.get("__bool__")
             && method.returns != Type::Bool
@@ -2311,6 +2322,20 @@ fn lower_graph(
         class_reads.push(helper.class_reads);
     }
     let mut entry = entry.expect("source graph has an entry module");
+    let starts = module_starts::Starts::place(
+        graph,
+        &globals,
+        initializer_ids.clone(),
+        &initialization_order,
+        module_starts::Tables {
+            functions: &mut *functions,
+            owners: &mut owners,
+            source_frames: &mut python_frames,
+            call_graph: &mut call_graph,
+            binding_reads: &mut class_reads,
+        },
+        &mut entry,
+    );
     let mut entry_operations = EntryOperations::default();
     let mut callable_targets = crate::callables::TargetCollector::default();
     let mut names = false;
@@ -2403,6 +2428,7 @@ fn lower_graph(
             &class_reads,
             &callable_definitions,
             &callable_targets.constructed,
+            &starts,
         )?;
         if keyword_handler {
             return Err(Diagnostic::from(
@@ -2553,6 +2579,12 @@ fn lower_graph(
         if let Some(prefix) = prefix {
             functions[id].body.insert(0, prefix);
         }
+        // A guarded module's start function runs its segments, the first time it is imported.
+        let id = match starts.startup(graph, id) {
+            None => id,
+            Some(Some(start)) => start,
+            Some(None) => continue,
+        };
         startup.push(Statement::Expr(Expr {
             ty: Type::None,
             kind: ExprKind::Call(id, ir::CallArgs::positional(Vec::new())),
@@ -2779,6 +2811,55 @@ enum PreparedBody {
 }
 
 type FunctionDefinition<'a> = (ModuleId, Cow<'a, ast::StmtFunctionDef>, Signature);
+
+/// The first parameter that makes its function need a Python frame, as a located
+/// diagnostic. The solver records the other causes in `registered_causes`.
+fn registered_entry_site(
+    graph: &SourceGraph,
+    definitions: &[FunctionDefinition<'_>],
+    classes: &Classes,
+    types: &Types,
+) -> Option<String> {
+    definitions.iter().find_map(|(module, function, signature)| {
+        let source = &graph.modules[*module];
+        let parameter = signature.params.iter().enumerate().find(|(index, param)| {
+            param.ty == Type::PythonObject
+                && if signature.method.is_none() {
+                    !param.has_python_default() || signature.parameter_declaration(*index).is_some()
+                } else {
+                    signature.inferred_formal(*index)
+                }
+        });
+        parameter.map(|(index, param)| {
+            // The declared type says why it has no native layout.
+            let declared = signature.parameter_declaration(index).and_then(|declaration| {
+                function
+                    .parameters
+                    .iter()
+                    .filter_map(|parameter| parameter.annotation())
+                    .find(|written| written.range() == declaration.annotation)
+                    .map(|written| (declaration.module, written))
+            });
+            if let Some((owner, written)) = declared
+                && let Err(refusal) = annotation(written, graph, owner, classes, types)
+            {
+                return if refusal.starts_with(|first: char| first.is_ascii_digit()) {
+                    format!("{}:{refusal}", graph.modules[owner].path.display())
+                } else {
+                    refusal
+                };
+            }
+            let message = format!(
+                "parameter {:?} has no native type; the checked program requires a registered entry",
+                param.name
+            );
+            match declared {
+                Some((owner, written)) => graph.modules[owner].error(written, &message),
+                None => source.error(&function.name, &message),
+            }
+        })
+    })
+}
 
 fn lower_body(
     checker: Checker<'_>,
@@ -3152,7 +3233,7 @@ fn signature(
             .unwrap_or(module);
         let source = origin.map_or(source, |id| &graph.modules[id].source);
         let sequence = parameter.annotation().is_some_and(|value|
-            matches!(value, ast::Expr::Subscript(subscript) if annotations::sequence_annotation(graph.resolve(module, &subscript.value))));
+            matches!(value, ast::Expr::Subscript(subscript) if annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))));
         let empty_sequence = sequence
             && matches!(parameter.default.as_deref(), Some(ast::Expr::Tuple(tuple)) if tuple.elts.is_empty());
         let default = parameter.default.as_deref();
@@ -3238,7 +3319,7 @@ fn signature(
         } else {
             annotation.map(|value| {
                     if let ast::Expr::Subscript(sequence) = value
-                        && annotations::sequence_annotation(graph.resolve(module, &sequence.value))
+                        && annotations::sequence_annotation(graph.resolve_type(module, &sequence.value))
                     {
                         let tuple_reads = sequences::check_reads(
                             function,
@@ -3275,6 +3356,15 @@ fn signature(
                                 || !inference.source_checks.accepts(graph, module, parameter.range())
                             {
                                 return Err(error);
+                            }
+                            // A union with no exact layout declares the parameter as
+                            // the word, as it does a field. The word carries whichever
+                            // value arrives and each operation checks what it holds.
+                            if !graph.strict()
+                                && let Some(reason) = error.inexact_annotation()
+                            {
+                                graph.admit_dynamic_site(module, value, reason);
+                                return Ok(Type::Dyn);
                             }
                             python_parameter = true;
                             if default.is_some() {
@@ -3479,7 +3569,7 @@ fn signature(
         })
         .map(|value| {
             let layout = if let ast::Expr::Subscript(subscript) = value
-                && annotations::sequence_annotation(graph.resolve(module, &subscript.value))
+                && annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))
             {
                 annotation_in_class(&subscript.slice, graph, module, classes, types, owner)
                     .map(|element| types.list(element))
@@ -3848,6 +3938,9 @@ fn annotation_with_aliases(
     let binding = graph.resolve_type(module, expression);
     if let Some(Binding::TypeAlias(origin, index)) = binding {
         let module = &graph.modules[origin];
+        if matches!(module.aliases[index], crate::modules::TypeAlias::TypedDict) {
+            return Ok(Type::JsonObject);
+        }
         if let Some(value) = module.aliases[index].annotation_value(module) {
             return annotation_with_aliases(
                 value,
@@ -4315,6 +4408,29 @@ fn annotation_with_aliases(
                     vec![nested(&value.slice)?]
                 };
                 Ok(types.tuple(fields))
+            }
+            receiver
+                if annotations::typing_generic(graph.resolve_type(module, receiver)).is_some() =>
+            {
+                // `typing.List[T]` is the annotation `list[T]`, and so on for each alias.
+                let builtin = annotations::typing_generic(graph.resolve_type(module, receiver))
+                    .expect("guarded");
+                let mut spelled = value.clone();
+                spelled.value = Box::new(ast::Expr::Name(ast::ExprName {
+                    node_index: ast::AtomicNodeIndex::NONE,
+                    range: receiver.range(),
+                    id: builtin.into(),
+                    ctx: ast::ExprContext::Load,
+                }));
+                annotation_with_aliases(
+                    &ast::Expr::Subscript(spelled),
+                    graph,
+                    (module, source),
+                    classes,
+                    types,
+                    owner,
+                    alias_depth + 1,
+                )
             }
             _ => Err(invalid(
                 "only list[T], dict[K, V], set[T], and fixed tuple[T, ...] are supported",
@@ -6065,6 +6181,21 @@ impl<'a> Checker<'a> {
                 vec![doc],
             ));
         }
+        if expected == Type::JsonObject
+            && !self.graph.strict()
+            && let ast::Expr::Dict(dict) = expression
+            && dict
+                .items
+                .iter()
+                .all(|item| matches!(item.key, Some(ast::Expr::StringLiteral(_))))
+        {
+            let doc = self.computed_document_map(dict)?;
+            return Ok(documents::op(
+                ir::DocumentOp::FreezeMap,
+                expected,
+                vec![doc],
+            ));
+        }
         if matches!(expected, Type::Document(_))
             && let Some(value) = self.document_literal(expression, expected)?
         {
@@ -6365,6 +6496,29 @@ impl<'a> Checker<'a> {
                     declaration,
                     ExprKind::List,
                 )?
+            }
+            // Each element of a variadic tuple of unions is stored as that union,
+            // whichever member the literal writes.
+            ast::Expr::Tuple(tuple)
+                if let Some(element) = self.types.var_tuple_element(concrete)
+                    && !tuple.elts.is_empty()
+                    && !tuple
+                        .elts
+                        .iter()
+                        .any(|v| matches!(v, ast::Expr::Starred(_)))
+                    && (self.types.payload(element).is_some()
+                        || self.types.members(element).is_some()) =>
+            {
+                let fixed = self.types.tuple(vec![element; tuple.elts.len()]);
+                let value = self.contextual_display(
+                    expression,
+                    fixed,
+                    &tuple.elts,
+                    std::iter::repeat(element),
+                    declaration,
+                    ExprKind::Tuple,
+                )?;
+                return coerce(self, value, expected, expression);
             }
             ast::Expr::Tuple(tuple) if let Some(fields) = self.types.fields(concrete) => {
                 if tuple
@@ -8402,8 +8556,22 @@ impl<'a> Checker<'a> {
         let checking = output.is_none();
         let mut discarded = Vec::new();
         let body = output.unwrap_or(&mut discarded);
-        if self.graph.local_static_import(self.module, statement) {
-            return Ok(true);
+        // The import runs each module that has not started, parents first.
+        let starts = match statement {
+            ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => {
+                self.graph.import_starts(self.module, statement)
+            }
+            _ => &[],
+        };
+        // A Python frame imports a source module itself, when it runs.
+        let python_import = self.bound_function_imports && !starts.is_empty();
+        if !python_import {
+            if !self.globals.registered_initializers {
+                body.extend(starts.iter().map(|&module| Statement::start_module(module)));
+            }
+            if self.graph.local_static_import(self.module, statement) {
+                return Ok(true);
+            }
         }
         if let ast::Stmt::ImportFrom(import) = statement
             && let Some(bindings) = self.local_sys_import(import)?
@@ -9038,11 +9206,32 @@ impl<'a> Checker<'a> {
                         }));
                         continue;
                     }
+                    if matches!(receiver.ty, Type::ListInt | Type::List(_)) {
+                        let receiver = self.json_mutation_receiver(receiver, target)?;
+                        self.keep_module_list_layout(&receiver);
+                        let mut args = vec![receiver];
+                        if let ast::Expr::Slice(slice) = &*target.slice {
+                            let bound = self.types.optional(Type::Int);
+                            for part in registered::values::slice_bounds(slice) {
+                                args.push(match part {
+                                    Some(part) => self.expr_expected(part, bound)?,
+                                    None => Expr::absent(bound),
+                                });
+                            }
+                        } else {
+                            args.push(self.integer_index(&target.slice)?);
+                        }
+                        statements.push(Statement::Expr(Expr {
+                            ty: Type::None,
+                            kind: ExprKind::Builtin(Builtin::ListDelete, args),
+                        }));
+                        continue;
+                    }
                     let (key, _) = self.types.mapping(receiver.ty).ok_or_else(|| {
                         error(
                             self.source,
                             target,
-                            "deletion requires a dictionary subscript",
+                            "deletion requires a list or dictionary subscript",
                         )
                     })?;
                     let key = self.expr_expected(&target.slice, key)?;
@@ -9145,7 +9334,9 @@ impl<'a> Checker<'a> {
                 return Err(error(
                     self.source,
                     statement,
-                    "unsupported statement in the Imre subset",
+                    self.graph
+                        .local_import_error(self.module, statement)
+                        .unwrap_or("unsupported statement in the Imre subset"),
                 ));
             }
         };
@@ -17523,6 +17714,7 @@ impl<'a> Checker<'a> {
                 }
                 Type::Str | Type::StrLiteral(_) => Builtin::HashStr,
                 Type::Bytes => Builtin::HashBytes,
+                Type::FrozenStrings => Builtin::HashFrozenStrings,
                 Type::Class(id) if self.fraction_class(id) => {
                     let fields = &self.classes.declarations.definitions[id].fields;
                     let index = |name| fields.iter().position(|field| field.name == name).unwrap();
@@ -17644,6 +17836,22 @@ impl<'a> Checker<'a> {
             && value.ty == Type::FrozenStrings
         {
             return Ok(value.clone());
+        }
+        // `frozenset((a, b))`: a tuple display of strings holds what a list of them does.
+        if name == "frozenset"
+            && let [value] = args.as_slice()
+            && let ExprKind::Tuple(items) = &value.kind
+            && !items.is_empty()
+            && items.iter().all(|item| item.ty == Type::Str)
+        {
+            let list = Expr {
+                ty: self.types.list(Type::Str),
+                kind: ExprKind::List(items.clone()),
+            };
+            return Ok(Expr {
+                ty: Type::FrozenStrings,
+                kind: ExprKind::Builtin(Builtin::FreezeStrings, vec![list]),
+            });
         }
         if name == "frozenset"
             && args.len() == 1

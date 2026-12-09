@@ -193,6 +193,8 @@ impl Builtin {
             | Self::ExceptionArgument(_)
             | Self::NamedException { .. } => Contract::new(false, PreservesLists),
             // Even a zero-argument call may mutate a retained native list or reenter Python.
+            // A module initializer runs arbitrary compiled code.
+            Self::StartModule(_) => Contract::new(true, Unknown),
             Self::ExtensionImport(_) | Self::ExtensionCall { .. } => Contract::new(true, Unknown),
             Self::SequenceTakeInBounds => Contract::new(false, Unknown),
             Self::Text(operation) => Contract::new(
@@ -654,12 +656,14 @@ impl Builtin {
             | Self::CacheNew
             | Self::CacheTable
             | Self::CacheStat(_)
+            | Self::CacheConfigure
             | Self::CacheParameter(_)
             | Self::CacheClear
             | Self::CallableContext
             | Self::ModuleCache(_)
             | Self::HashStr
             | Self::HashBytes
+            | Self::HashFrozenStrings
             | Self::SequenceGetInBounds
             | Self::ListGetBoundedInBounds { .. }
             | Self::ListSum
@@ -818,6 +822,7 @@ impl Builtin {
             | Self::DequeRotate
             | Self::DequeSet
             | Self::DequeDelete { .. }
+            | Self::ListDelete
             | Self::Pop
             | Self::Print
             | Self::SortRestore
@@ -1207,17 +1212,21 @@ impl Builtin {
             }
             Self::CacheTable => matches!(args, [state] if state.ty.cache_table() == Some(result)),
             Self::CacheProbe(capacity) => {
-                *capacity >= -1
+                (*capacity >= -1 || *capacity == crate::types::CachePolicy::RUNTIME)
                     && matches!(args, [state, key] if state.ty.cache_table().and_then(|t| types.mapping(t)).is_some_and(|(k, _)| k == key.ty))
                     && result == Type::Bool
             }
             Self::CacheInsert(capacity) => {
-                *capacity > 0
+                (*capacity > 0 || *capacity == crate::types::CachePolicy::RUNTIME)
                     && matches!(args, [state, key, value] if state.ty.cache_table().and_then(|t| types.mapping(t)) == Some((key.ty, value.ty)))
                     && result == Type::None
             }
+            Self::CacheConfigure => {
+                matches!(args, [state] | [state, Expr { ty: Type::Int, .. }] if state.ty.cache_table().is_some())
+                    && result == Type::None
+            }
             Self::CacheStat(field) => {
-                matches!(field, 0 | 1 | 3)
+                matches!(field, 0..=5)
                     && matches!(args, [state] if state.ty.cache_table().is_some())
                     && result == Type::Int
             }
@@ -1744,6 +1753,10 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_seq_repeat"
                 | "imre_str_repeat"
                 | "imre_seq_slice"
+                | "imre_seq_delete"
+                | "imre_seq_delete_slice"
+                | "imre_list_delete"
+                | "imre_list_delete_slice"
                 | "imre_str_list_copy"
                 | "imre_record_shallow_copy"
                 | "imre_dict_copy"

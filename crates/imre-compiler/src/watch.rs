@@ -14,7 +14,11 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use crate::IncrementalCompiler;
 
 #[derive(Default)]
-pub(crate) struct FileSystem<'a>(Option<&'a mut Inputs>);
+pub(crate) struct FileSystem<'a>(Option<&'a mut Inputs>, Option<&'a SourceOverlay>);
+
+/// Replacement text for canonical source paths. `imre check --all-blockers` checks
+/// a program again with the constructs it already reported taken out.
+pub(crate) type SourceOverlay = std::collections::HashMap<PathBuf, Vec<u8>>;
 
 #[derive(Default)]
 struct Inputs(Vec<(PathBuf, Fact)>);
@@ -66,10 +70,15 @@ fn with_source<T>(path: &Path, read: impl FnOnce(&mut File) -> io::Result<T>) ->
     read(source.as_file_mut())
 }
 
-impl FileSystem<'_> {
+impl<'a> FileSystem<'a> {
     /// Record another graph load in the same watch snapshot.
     pub(crate) fn reborrow(&mut self) -> FileSystem<'_> {
-        FileSystem(self.0.as_deref_mut())
+        FileSystem(self.0.as_deref_mut(), self.1)
+    }
+
+    /// Read the named sources from memory and every other answer from disk.
+    pub(crate) fn overlaid(overlay: &'a SourceOverlay) -> Self {
+        FileSystem(None, Some(overlay))
     }
 
     fn record(&mut self, path: &Path, fact: impl FnOnce() -> Fact) {
@@ -115,6 +124,9 @@ impl FileSystem<'_> {
     }
 
     pub(crate) fn read_source(&mut self, path: &Path) -> io::Result<Vec<u8>> {
+        if let Some(bytes) = self.1.and_then(|overlay| overlay.get(path)) {
+            return Ok(bytes.clone());
+        }
         let value = with_source(path, |file| {
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes)?;
@@ -375,7 +387,7 @@ pub(crate) fn check(
             module_root,
             options,
             Some(cache),
-            FileSystem(Some(&mut inputs)),
+            FileSystem(Some(&mut inputs), None),
         );
         subscription = Some(inputs.wait_for_change(subscription, || report(result))?);
     }
@@ -428,8 +440,14 @@ mod tests {
             ..Default::default()
         };
         let mut inputs = Inputs::default();
-        crate::check_file_with(&entry, None, &options, None, FileSystem(Some(&mut inputs)))
-            .unwrap();
+        crate::check_file_with(
+            &entry,
+            None,
+            &options,
+            None,
+            FileSystem(Some(&mut inputs), None),
+        )
+        .unwrap();
 
         std::fs::remove_file(native).unwrap();
         assert!(inputs.fresh());
@@ -450,8 +468,13 @@ mod tests {
         };
         for (success, replacement) in [(false, "{"), (false, "{}"), (true, "")] {
             let mut inputs = Inputs::default();
-            let result =
-                crate::check_file_with(&entry, None, &options, None, FileSystem(Some(&mut inputs)));
+            let result = crate::check_file_with(
+                &entry,
+                None,
+                &options,
+                None,
+                FileSystem(Some(&mut inputs), None),
+            );
             assert_eq!(result.is_ok(), success, "{result:?}");
             assert!(inputs.fresh());
             std::fs::write(&profile, replacement).unwrap();
@@ -482,7 +505,7 @@ mod tests {
                 None,
                 &Default::default(),
                 None,
-                FileSystem(Some(&mut inputs)),
+                FileSystem(Some(&mut inputs), None),
             )
             .unwrap();
             let current = Subscription::for_inputs(subscription, &inputs).unwrap();
@@ -506,7 +529,7 @@ mod tests {
             None,
             &Default::default(),
             None,
-            FileSystem(Some(&mut inputs)),
+            FileSystem(Some(&mut inputs), None),
         );
         assert!(missing.unwrap_err().contains("cannot resolve"));
         std::fs::write(&dep, "def value() -> int:\n    return 1\n").unwrap();
@@ -520,7 +543,7 @@ mod tests {
             None,
             &Default::default(),
             None,
-            FileSystem(Some(&mut inputs)),
+            FileSystem(Some(&mut inputs), None),
         )
         .unwrap();
         std::fs::write(&dep, "def value() -> int:\n    return 'one'\n").unwrap();

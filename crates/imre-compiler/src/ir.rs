@@ -2117,6 +2117,9 @@ pub(crate) enum Builtin {
     Document(DocumentOp),
     /// Runs the static archive's module initializer in ordinary import order.
     ExtensionImport(String),
+    /// Runs a source module's initializer unless it has started. The frontend
+    /// replaces this with a call once every initializer has its function.
+    StartModule(usize),
     /// Calls a checked declaration in a rebuilt extension's method table.
     ExtensionCall {
         module: String,
@@ -2594,6 +2597,8 @@ pub(crate) enum Builtin {
     Append,
     Pop,
     ListClear,
+    /// `del values[index]`, or `del values[lower:upper:step]` with three optional bounds.
+    ListDelete,
     ListReverse,
     IsNone,
     /// Promotes an exact str/bytes owner without allocating or changing identity.
@@ -2778,6 +2783,9 @@ pub(crate) enum Builtin {
     CacheProbe(i64),
     CacheInsert(i64),
     CacheStat(u32),
+    /// Stores the capacity a decorator computed in its cache state: an integer
+    /// operand, or none for `maxsize=None`.
+    CacheConfigure,
     CacheClear,
     /// Read the public maxsize (false) or typed (true) of a constructed cache.
     CacheParameter(bool),
@@ -2786,6 +2794,8 @@ pub(crate) enum Builtin {
     EmptyPartial,
     HashStr,
     HashBytes,
+    /// `hash(frozenset[str])`, by CPython's frozenset algorithm.
+    HashFrozenStrings,
     HashRecord,
     FractionHash(usize, usize),
     /// A dictionary with a read-only JSON receiver and a literal string key.
@@ -4322,6 +4332,13 @@ impl Statement {
 
     pub(crate) fn assign_item(receiver: Expr, key: Expr, value: Expr) -> Self {
         Self::SetItem(ItemOrder::Assignment, receiver, key, value)
+    }
+
+    pub(crate) fn start_module(module: usize) -> Self {
+        Self::Expr(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(Builtin::StartModule(module), vec![]),
+        })
     }
 
     pub(crate) fn store_global(slot: usize, value: Expr) -> Self {

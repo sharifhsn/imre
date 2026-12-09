@@ -4713,6 +4713,9 @@ impl Emitter<'_, '_> {
                     }
                 }
             }
+            Builtin::StartModule(_) => {
+                unreachable!("the frontend replaces a module start with its call")
+            }
             Builtin::ExtensionImport(module) => {
                 self.checked_line(format!(
                     "call void @imre_extension_import(ptr @PyInit_{module})"
@@ -5547,20 +5550,57 @@ impl Emitter<'_, '_> {
             Builtin::CacheTable => self.call("imre_cache_table", returns, &[&args[0].value]),
             Builtin::CacheProbe(capacity) => {
                 let key = self.key_word(&args[1].value);
+                let state = &args[0].value.operand;
+                let probe = if *capacity == crate::types::CachePolicy::RUNTIME {
+                    self.output.local_helper(
+                        "imre_cache_probe_configured",
+                        "declare i1 @imre_cache_probe_configured(ptr, i64)\n",
+                    );
+                    format!("call i1 @imre_cache_probe_configured(ptr {state}, i64 {key})")
+                } else {
+                    format!("call i1 @imre_cache_probe(ptr {state}, i64 {key}, i64 {capacity})")
+                };
                 Value {
                     ty: returns,
-                    operand: self.checked_instruction(format!(
-                        "call i1 @imre_cache_probe(ptr {}, i64 {key}, i64 {capacity})",
-                        args[0].value.operand
-                    )),
+                    operand: self.checked_instruction(probe),
                     small_integer: false,
                 }
             }
             Builtin::CacheInsert(capacity) => {
                 let key = self.key_word(&args[1].value);
                 let value = self.word(&args[2].value);
-                self.checked_line(format!(
-                    "call void @imre_cache_insert(ptr {}, i64 {key}, i64 {value}, i64 {capacity})",
+                let state = &args[0].value.operand;
+                let insert = if *capacity == crate::types::CachePolicy::RUNTIME {
+                    self.output.local_helper(
+                        "imre_cache_insert_configured",
+                        "declare void @imre_cache_insert_configured(ptr, i64, i64)\n",
+                    );
+                    format!(
+                        "call void @imre_cache_insert_configured(ptr {state}, i64 {key}, i64 {value})"
+                    )
+                } else {
+                    format!(
+                        "call void @imre_cache_insert(ptr {state}, i64 {key}, i64 {value}, i64 {capacity})"
+                    )
+                };
+                self.checked_line(insert);
+                Value {
+                    ty: Type::None,
+                    operand: "0".into(),
+                    small_integer: false,
+                }
+            }
+            Builtin::CacheConfigure => {
+                self.output.local_helper(
+                    "imre_cache_configure",
+                    "declare void @imre_cache_configure(ptr, i64, i32)\n",
+                );
+                let (capacity, unbounded) = match args.get(1) {
+                    Some(size) => (self.word(&size.value), 0),
+                    None => ("0".to_owned(), 1),
+                };
+                self.line(format!(
+                    "call void @imre_cache_configure(ptr {}, i64 {capacity}, i32 {unbounded})",
                     args[0].value.operand
                 ));
                 Value {
@@ -5582,6 +5622,9 @@ impl Emitter<'_, '_> {
             }
             Builtin::HashStr => self.call("imre_string_hash", returns, &[&args[0].value]),
             Builtin::HashBytes => self.call("imre_bytes_hash", returns, &[&args[0].value]),
+            Builtin::HashFrozenStrings => {
+                self.call("imre_frozen_strings_hash", returns, &[&args[0].value])
+            }
             Builtin::FractionHash(numerator, denominator) => {
                 let [n, d] = [numerator, denominator].map(|index| {
                     let pointer = self.field_pointer(&args[0].value, *index);
@@ -8864,6 +8907,18 @@ impl Emitter<'_, '_> {
                 self.void_call(symbol, &[&args[0].value]);
                 none()
             }
+            Builtin::ListDelete => {
+                let integers = args[0].value.ty == Type::ListInt;
+                let symbol = match (integers, args.len()) {
+                    (true, 2) => "imre_list_delete",
+                    (false, 2) => "imre_seq_delete",
+                    (true, _) => "imre_list_delete_slice",
+                    (false, _) => "imre_seq_delete_slice",
+                };
+                let operands = args.iter().map(|arg| &arg.value).collect::<Vec<_>>();
+                self.void_call(symbol, &operands);
+                none()
+            }
             Builtin::Pop => {
                 if args[0].value.ty == Type::ListInt {
                     self.runtime_call(&LIST_POP, [&args[0].value])
@@ -10497,6 +10552,7 @@ declare ptr @imre_module_cache(i64, i32, i32)
 declare i64 @imre_document(i32, i64, i64, i64)
 declare i64 @imre_string_hash(ptr)
 declare i64 @imre_bytes_hash(ptr)
+declare i64 @imre_frozen_strings_hash(ptr)
 declare void @imre_prepare_record_key(ptr)
 declare i64 @imre_projected_hash(ptr)
 declare i64 @imre_fraction_hash(i64, i64)
@@ -11104,6 +11160,10 @@ declare i64 @imre_pair_table_row_len(ptr, i64)
 declare i64 @imre_pair_table_field(ptr, i64, i64, i32)
 declare i64 @imre_seq_pop(ptr)
 declare void @imre_list_clear(ptr)
+declare void @imre_seq_delete(ptr, i64)
+declare void @imre_seq_delete_slice(ptr, i64, i64, i64)
+declare void @imre_list_delete(ptr, i64)
+declare void @imre_list_delete_slice(ptr, i64, i64, i64)
 declare void @imre_seq_clear(ptr)
 declare void @imre_list_reverse(ptr)
 declare void @imre_seq_reverse(ptr)

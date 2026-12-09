@@ -1,4 +1,5 @@
 mod analysis;
+mod blockers;
 mod borrows;
 mod callables;
 mod character_locals;
@@ -45,6 +46,7 @@ mod version;
 mod watch;
 mod write_parts;
 mod zip_entry;
+pub use blockers::{Blocker, BlockerReport, CheckedModule, all_blockers};
 pub use zip_entry::{is_zip_path, packaged_stdlib_zip};
 
 /// Emits native provider IR for packaging alongside the Linux toolchain.
@@ -658,10 +660,23 @@ fn object_fallback(
     } else {
         "the checked program requires a registered entry"
     };
+    // A program refused only for its Python frame names the definition that needs it.
+    let registered_site = graph
+        .as_ref()
+        .filter(|g| !g.register_import_effects.get())
+        .and_then(|g| {
+            let site = g.registered_entry_site.borrow().clone();
+            site.or_else(|| g.registered_causes.borrow().first().map(ToString::to_string))
+        });
     let refusal_message = || {
-        refusal
-            .as_ref()
-            .map_or_else(|| registered_reason.to_owned(), ToString::to_string)
+        refusal.as_ref().map_or_else(
+            || {
+                registered_site
+                    .clone()
+                    .unwrap_or_else(|| registered_reason.to_owned())
+            },
+            ToString::to_string,
+        )
     };
     // A newly found checked provider can lower normally. If lowering fails, its
     // dependencies alone do not admit the caller to the object importer.

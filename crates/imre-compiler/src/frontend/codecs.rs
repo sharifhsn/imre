@@ -19,6 +19,15 @@ pub(super) fn bytes_decoder(encoding: &str) -> Option<Builtin> {
     }
 }
 
+/// `("punycode")`, with strict errors, on str.encode or bytes.decode.
+pub(super) fn names_punycode(call: &ast::ExprCall) -> bool {
+    call.arguments.keywords.is_empty()
+        && matches!(
+            call.arguments.args.as_ref(),
+            [ast::Expr::StringLiteral(name)] if name.value.to_str() == "punycode"
+        )
+}
+
 pub(super) fn writer(op: Writer, ty: Type, args: Vec<Expr>) -> Expr {
     Expr {
         ty,

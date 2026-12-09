@@ -25,13 +25,127 @@ enum Spelling {
 pub(super) struct Pattern {
     spelling: Spelling,
     flags: i64,
-    regex: Regex,
-    cache: meta::Cache,
+    engine: Engine,
     slots: Vec<Option<NonMaxUsize>>,
     required: Vec<(Finder<'static>, Option<Vec<u8>>)>,
     anchored: Option<AnchoredCaptures>,
     final_newline_slot: Option<usize>,
     named_groups: Vec<(usize, StrOwner)>,
+}
+
+/// The one primitive every operation shares: search a subject from a position, anchored or
+/// not, and fill the capture slots of the pattern's compile-time layout.
+enum Engine {
+    Automata {
+        regex: Regex,
+        cache: meta::Cache,
+    },
+    /// Patterns with a lookaround or backreference.
+    Backtracking(Box<Backtracking>),
+}
+
+/// fancy-regex counts steps and gives up at its default limit; reaching it raises
+/// RuntimeError instead of reporting a wrong match.
+struct Backtracking {
+    search: fancy_regex::Regex,
+    anchored: Option<fancy_regex::Regex>,
+    names: Vec<Option<String>>,
+}
+
+impl Backtracking {
+    fn new(source: &str, names: Vec<Option<String>>) -> Result<Self, String> {
+        let search = fancy_regex::Regex::new(source).map_err(|e| e.to_string())?;
+        if search.captures_len() != names.len() {
+            return Err("backtracking would change the Python capture groups".into());
+        }
+        let anchored =
+            fancy_regex::Regex::new(&format!(r"\G(?:{source})")).map_err(|e| e.to_string())?;
+        Ok(Self {
+            search,
+            anchored: Some(anchored),
+            names,
+        })
+    }
+
+    fn search_slots(&self, input: &Input<'_>, slots: &mut [Option<NonMaxUsize>]) -> bool {
+        let regex = if input.get_anchored() == Anchored::Yes {
+            self.anchored.as_ref().unwrap_or(&self.search)
+        } else {
+            &self.search
+        };
+        let haystack = &input.haystack()[..input.end()];
+        match regex.captures_from_pos(haystack, input.start()) {
+            Ok(Some(found)) => {
+                for (index, group) in found.iter().enumerate() {
+                    let (start, end) = group.map_or((None, None), |m| {
+                        (NonMaxUsize::new(m.start()), NonMaxUsize::new(m.end()))
+                    });
+                    slots[index * 2] = start;
+                    slots[index * 2 + 1] = end;
+                }
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                Error::new(Kind::RuntimeError, error.to_string()).returning(());
+                false
+            }
+        }
+    }
+}
+
+impl Engine {
+    fn new(regex: Regex) -> Self {
+        let cache = regex.create_cache();
+        Self::Automata { regex, cache }
+    }
+
+    fn search_slots(&mut self, input: &Input<'_>, slots: &mut [Option<NonMaxUsize>]) -> bool {
+        match self {
+            Self::Automata { regex, cache } => {
+                regex.search_slots_with(cache, input, slots).is_some()
+            }
+            Self::Backtracking(engine) => engine.search_slots(input, slots),
+        }
+    }
+
+    fn slot_len(&self) -> usize {
+        match self {
+            Self::Automata { regex, .. } => regex.group_info().slot_len(),
+            Self::Backtracking(engine) => engine.names.len() * 2,
+        }
+    }
+
+    /// The group index of a name, with the synthetic groups included.
+    fn name_index(&self, name: &str) -> Option<usize> {
+        match self {
+            Self::Automata { regex, .. } => regex.group_info().to_index(PatternID::ZERO, name),
+            Self::Backtracking(engine) => engine
+                .names
+                .iter()
+                .position(|candidate| candidate.as_deref() == Some(name)),
+        }
+    }
+
+    /// Linear lookup for patterns with few groups.
+    fn name_position(&self, name: &str) -> Option<usize> {
+        match self {
+            Self::Automata { regex, .. } => regex
+                .group_info()
+                .pattern_names(PatternID::ZERO)
+                .position(|n| n == Some(name)),
+            Self::Backtracking(_) => self.name_index(name),
+        }
+    }
+
+    fn group_names(&self) -> Vec<Option<&str>> {
+        match self {
+            Self::Automata { regex, .. } => {
+                regex.group_info().pattern_names(PatternID::ZERO).collect()
+            }
+            Self::Backtracking(engine) => engine.names.iter().map(Option::as_deref).collect(),
+        }
+    }
 }
 
 /// Every match must contain this literal; branches and optional repetitions do
@@ -74,6 +188,7 @@ impl Pattern {
             bytes: false,
             supplied_flags: 0,
             verbose,
+            backtracking: false,
             source,
             spelling: spelling.as_bytes(),
         })
@@ -94,6 +209,9 @@ impl Pattern {
         if !literal.bytes && flags & flags::ASCII == 0 {
             flags |= flags::UNICODE;
         }
+        if literal.backtracking {
+            return Self::backtracking(spelling, flags, &literal);
+        }
         let text = !literal.bytes;
         let hir =
             imre_regex::fixed_hir(literal.source, literal.bytes, flags & flags::MULTILINE != 0)
@@ -102,8 +220,8 @@ impl Pattern {
             .configure(Regex::config().utf8_empty(text))
             .build_from_hir(&hir)
             .expect("validated fixed regex");
-        let cache = regex.create_cache();
-        let slots = vec![None; regex.group_info().slot_len()];
+        let engine = Engine::new(regex);
+        let slots = vec![None; engine.slot_len()];
         let prefixes = Extractor::new().extract(&hir);
         let first = prefixes
             .longest_common_prefix()
@@ -142,13 +260,10 @@ impl Pattern {
             })
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default();
-        let final_newline_slot = regex
-            .group_info()
-            .to_index(PatternID::ZERO, "imre.eol")
-            .map(|index| index * 2);
-        let named_groups = regex
-            .group_info()
-            .pattern_names(PatternID::ZERO)
+        let final_newline_slot = engine.name_index("imre.eol").map(|index| index * 2);
+        let named_groups = engine
+            .group_names()
+            .into_iter()
             .enumerate()
             .filter_map(|(index, name)| {
                 name.filter(|_| final_newline_slot != Some(index * 2))
@@ -158,12 +273,50 @@ impl Pattern {
         Self {
             spelling,
             flags,
-            regex,
-            cache,
+            engine,
             slots,
             anchored,
             required,
             final_newline_slot,
+            named_groups,
+        }
+    }
+
+    /// A str pattern that the compiler routed to the backtracking engine.
+    fn backtracking(spelling: Spelling, flags: i64, literal: &LiteralPattern<'_>) -> Self {
+        let pattern = str::from_utf8(literal.spelling).expect("text regex spelling");
+        let alphabet = match (flags & flags::ASCII != 0, flags & flags::IGNORECASE != 0) {
+            (false, false) => imre_regex::Alphabet::Unicode,
+            (false, true) => imre_regex::Alphabet::UnicodeIgnoreCase,
+            (true, false) => imre_regex::Alphabet::Ascii,
+            (true, true) => imre_regex::Alphabet::AsciiIgnoreCase,
+        };
+        let layout = imre_regex::backtracking_literal(
+            pattern,
+            literal.verbose,
+            alphabet,
+            flags & flags::MULTILINE != 0,
+        )
+        .expect("validated backtracking regex");
+        let names = layout.groups.into_iter().map(|group| group.name).collect();
+        let engine = Engine::Backtracking(Box::new(
+            Backtracking::new(literal.source, names).expect("validated backtracking regex"),
+        ));
+        let slots = vec![None; engine.slot_len()];
+        let named_groups = engine
+            .group_names()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, name)| name.map(|name| (index, StrOwner::new(Str::new(name)))))
+            .collect();
+        Self {
+            spelling,
+            flags,
+            engine,
+            slots,
+            required: Vec::new(),
+            anchored: None,
+            final_newline_slot: None,
             named_groups,
         }
     }
@@ -184,11 +337,7 @@ impl Pattern {
         };
         loop {
             let input = Input::new(text).span(consumed..text.len());
-            if self
-                .regex
-                .search_slots_with(&mut self.cache, &input, &mut self.slots)
-                .is_none()
-            {
+            if !self.engine.search_slots(&input, &mut self.slots) {
                 break;
             }
             let start = self.slots[0].unwrap().get();
@@ -251,9 +400,7 @@ impl Pattern {
         {
             return found.is_some();
         }
-        self.regex
-            .search_slots_with(&mut self.cache, &input, &mut self.slots)
-            .is_some()
+        self.engine.search_slots(&input, &mut self.slots)
     }
 
     /// Hide the matcher's synthetic final-newline group and restore Python's visible endpoint.
@@ -300,13 +447,8 @@ impl Pattern {
                 Err(_) => start = at,
             }
         }
-        self.regex
-            .search_slots_with(
-                &mut self.cache,
-                &Input::new(bytes).span(start..bytes.len()),
-                &mut self.slots,
-            )
-            .is_some()
+        self.engine
+            .search_slots(&Input::new(bytes).span(start..bytes.len()), &mut self.slots)
     }
 }
 
@@ -996,11 +1138,9 @@ impl FindIter {
                     unreachable!()
                 };
                 let input = Input::new(self.text.as_str()).span(offset..self.text.len());
-                compiled.regex.search_slots_with(
-                    &mut compiled.cache,
-                    &input,
-                    &mut compiled.slots,
-                )?;
+                if !compiled.engine.search_slots(&input, &mut compiled.slots) {
+                    return None;
+                }
                 let start = compiled.slots[0].unwrap().get();
                 let char_start = if POSITIONED {
                     *char_offset + self.text[offset..start].chars().count()
@@ -1178,13 +1318,10 @@ impl<T: Subject> Match<T> {
                     let Storage::RegexPattern(pattern) = storage else {
                         unreachable!()
                     };
-                    let groups = pattern.regex.group_info();
                     if pattern.slots.len() <= 16 {
-                        groups
-                            .pattern_names(PatternID::ZERO)
-                            .position(|n| n == Some(name))
+                        pattern.engine.name_position(name)
                     } else {
-                        groups.to_index(PatternID::ZERO, name)
+                        pattern.engine.name_index(name)
                     }
                 })
             }
@@ -1328,6 +1465,7 @@ mod tests {
                     bytes: false,
                     supplied_flags: 0,
                     verbose: false,
+                    backtracking: false,
                 }
                 .encode();
                 let compiled =
@@ -1405,13 +1543,8 @@ mod tests {
         for text in ["-  XY:é", "B:x", "bad A:x", long.as_str()] {
             let mut expected = vec![None; pattern.slots.len()];
             let found = pattern
-                .regex
-                .search_slots_with(
-                    &mut pattern.cache,
-                    &Input::new(text).anchored(Anchored::Yes),
-                    &mut expected,
-                )
-                .is_some();
+                .engine
+                .search_slots(&Input::new(text).anchored(Anchored::Yes), &mut expected);
             assert_eq!(pattern.match_start(text.as_bytes()), found);
             if found {
                 assert_eq!(pattern.slots, expected);

@@ -70,6 +70,9 @@ impl PartialEq for ObjectKey {
                     | (_, Storage::Logger(_) | Storage::LogManager(_) | Storage::Socket(_)) => {
                         false
                     }
+                    // A frozen set is a key by its members.
+                    (Storage::Set(left), Storage::Set(right)) => left.equal(right),
+                    (Storage::Set(_), _) | (_, Storage::Set(_)) => false,
                     (left, right) => left.path_equal(right),
                 })
             })
@@ -85,6 +88,7 @@ impl Hash for ObjectKey {
                 Storage::Logger(_) | Storage::LogManager(_) | Storage::Socket(_) => {
                     crate::ObjectOwner::as_ptr(&self.0).hash(state)
                 }
+                Storage::Set(set) => set.hash_members(state),
                 path => path.hash_path(state),
             })
         };
@@ -1622,6 +1626,19 @@ impl Set {
         Self::string_set(keys, frozen)
     }
 
+    /// Feed a table hasher the members in any order: each entry keeps the hash its
+    /// own table computed, so equal frozen sets of one key kind agree.
+    fn hash_members<H: Hasher>(&self, state: &mut H) {
+        let mut sum = 0_u64;
+        table!(&self.tables, table => {
+            for entry in table.entries.iter().flatten() {
+                sum = sum.wrapping_add(entry.hash ^ (entry.hash >> 29));
+            }
+        });
+        self.tables.len().hash(state);
+        sum.hash(state);
+    }
+
     /// Deep-copy admission proves each set member is unchanged by deepcopy.
     pub(super) fn copy_keys(&self) -> Result<Self, Error> {
         let mut tables = Tables::new(self.tables.key_kind());
@@ -1949,6 +1966,10 @@ pub(super) struct FunctionCache {
     table: crate::ObjectOwner,
     hits: usize,
     misses: usize,
+    /// The capacity a decorator computed where its function was defined: -1 keeps
+    /// every result and 0 stores none, which is also the state before that point.
+    /// A cache whose capacity is a literal passes it with each call and leaves this 0.
+    capacity: i64,
 }
 
 impl FunctionCache {
@@ -1958,6 +1979,7 @@ impl FunctionCache {
             table: unsafe { crate::ObjectOwner::from_raw(imre_dict_new(key, value)) },
             hits: 0,
             misses: 0,
+            capacity: 0,
         }
     }
 
@@ -2021,6 +2043,9 @@ impl FunctionCache {
         match field {
             0 => self.hits,
             1 => self.misses,
+            2 => self.capacity.max(0) as usize,
+            4 => usize::from(self.capacity < 0),
+            5 => usize::from(self.capacity != 0),
             // SAFETY: the registry roots this private table and no callbacks occur.
             3 => unsafe {
                 self.table
@@ -2114,8 +2139,84 @@ pub unsafe extern "C" fn imre_cache_insert(
     drop(crate::finish(evicted, None));
 }
 
+/// Reads the capacity kept in the state, for a cache whose decorator computed it.
+///
 /// # Safety
-/// The caller roots a private cache; field is hits, misses or current size.
+/// Both the private state and its exact key are rooted through the lookup.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_cache_probe_configured(state: *const Object, key: usize) -> bool {
+    // SAFETY: lookup preserves both owners and does not invoke user code.
+    crate::finish(
+        unsafe {
+            object(state).0.with_mut(|s| {
+                let cache = s.cache_mut();
+                cache.probe(key, cache.capacity)
+            })
+        },
+        false,
+    )
+}
+
+/// Stores a result under the capacity kept in the state.
+///
+/// # Safety
+/// State, key and value are live and have the kinds passed to the constructor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_cache_insert_configured(
+    state: *const Object,
+    key: usize,
+    word: usize,
+) {
+    // SAFETY: eviction transfers owners out of the storage borrow.
+    let evicted = unsafe {
+        object(state).0.with_mut(|s| {
+            let cache = s.cache_mut();
+            match cache.capacity {
+                0 => Ok(None),
+                capacity => cache.insert(key, word, usize::try_from(capacity).unwrap_or(usize::MAX)),
+            }
+        })
+    };
+    drop(crate::finish(evicted, None));
+}
+
+/// Records the capacity a decorator computed: `maxsize=None` keeps every result
+/// and a negative size stores none, as in CPython.
+///
+/// # Safety
+/// The state is a live private cache and `capacity` a rooted integer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_cache_configure(state: *const Object, capacity: usize, unbounded: u32) {
+    let capacity = if unbounded != 0 {
+        -1
+    } else {
+        // SAFETY: the caller roots the integer for this read.
+        let size = unsafe { Int::borrow(capacity) };
+        match size.as_small() {
+            Some(size) => size.max(0),
+            None if num_traits::Signed::is_negative(size.big().as_ref()) => 0,
+            None => i64::MAX,
+        }
+    };
+    // SAFETY: this write stores a plain count.
+    unsafe { object(state).0.with_mut(|s| s.cache_mut().capacity = capacity) };
+}
+
+/// The capacity of a module function's cache as its wrapper reports it: -1 for
+/// `None`. A cache that no definition has configured yet stores nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_module_cache_capacity(id: usize) -> i64 {
+    FUNCTION_CACHES.with_borrow(|caches| {
+        caches.get(&id).map_or(0, |cache| {
+            // SAFETY: the registry roots this private state and the read is a plain count.
+            unsafe { cache.0.with(|s| s.cache().capacity) }
+        })
+    })
+}
+
+/// # Safety
+/// The caller roots a private cache; field is hits, misses, capacity, current
+/// size or whether the capacity is unbounded.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_cache_stat(state: *const Object, field: u32) -> usize {
     // SAFETY: this read returns a plain count.
@@ -2126,12 +2227,14 @@ pub unsafe extern "C" fn imre_cache_stat(state: *const Object, field: u32) -> us
 /// The state belongs to a wrapper with the specified key and value kinds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_cache_clear(state: *const Object, key: u32, value: u32) {
-    let empty = FunctionCache::new(key, value);
+    let mut empty = FunctionCache::new(key, value);
     // SAFETY: displaced entries drop after the new state is installed and the borrow ends.
     drop(unsafe {
-        object(state)
-            .0
-            .with_mut(|s| std::mem::replace(s.cache_mut(), empty))
+        object(state).0.with_mut(|s| {
+            let cache = s.cache_mut();
+            empty.capacity = cache.capacity;
+            std::mem::replace(cache, empty)
+        })
     });
 }
 
@@ -3198,6 +3301,111 @@ pub unsafe extern "C" fn imre_set_len(value: *const Object) -> usize {
     // SAFETY: only the copied length escapes storage.
     Int::from_usize(unsafe { object(value).0.with(|s| s.set().tables.len()) }).into_raw()
 }
+/// `frozenset(s)`: an immutable set with the members of `source`. A frozen source is
+/// its own result. A fresh temporary that nothing else holds is frozen in place.
+///
+/// # Safety
+/// `source` is a rooted set; `fresh` is nonzero only for a value no name refers to.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_set_freeze(source: *const Object, fresh: u32) -> *const Object {
+    // SAFETY: the caller roots the set while this owner is acquired.
+    let owner = unsafe { crate::ObjectOwner::acquire_word(source as usize) };
+    // SAFETY: only the copied flag escapes storage.
+    if unsafe { owner.0.with(|storage| storage.set().frozen) } {
+        return crate::ObjectOwner::into_raw(owner);
+    }
+    // The caller's temporary and this owner are the only two references.
+    if fresh != 0 && crate::ObjectOwner::strong_count(&owner) == 2 {
+        // SAFETY: no cursor or other owner can observe the set become immutable.
+        unsafe { owner.0.with_mut(|storage| storage.set_mut().frozen = true) };
+        return crate::ObjectOwner::into_raw(owner);
+    }
+    // SAFETY: key copies run no callback; the copy is private until returned.
+    let result = unsafe {
+        owner.0.with(|storage| {
+            let mut copy = storage.set().copy_keys()?;
+            copy.frozen = true;
+            let copy = TableOwner::try_new(copy)?;
+            crate::ObjectOwner::try_new(Object(StorageCell::new(Storage::Set(copy))))
+                .map_err(|_| Error::allocation())
+        })
+    };
+    crate::finish(result.map(crate::ObjectOwner::into_raw), std::ptr::null())
+}
+
+/// CPython's `frozenset.__hash__` for integer, string and bytes members.
+///
+/// # Safety
+/// `value` is a rooted set whose members have one of those exact types.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_frozenset_hash(value: *const Object) -> usize {
+    fn shuffle(hash: i64) -> u64 {
+        let hash = hash as u64;
+        ((hash ^ 89_869_747) ^ (hash << 16)).wrapping_mul(3_644_798_167)
+    }
+    // SAFETY: scalar hashing runs no callback, and only the mixed hash escapes storage.
+    let hash = unsafe {
+        object(value).0.with(|storage| {
+            let set = storage.set();
+            let mut hash = 0_u64;
+            match &set.tables {
+                Tables::Str(table) => {
+                    for entry in table.entries.iter().flatten() {
+                        hash ^= shuffle(crate::python_hash::text(entry.key.as_str()));
+                    }
+                }
+                Tables::Int(table) => {
+                    for entry in table.entries.iter().flatten() {
+                        hash ^= shuffle(crate::python_hash::integer_hash(&entry.key.0));
+                    }
+                }
+                Tables::Bytes(table) => {
+                    for entry in table.entries.iter().flatten() {
+                        hash ^= shuffle(crate::python_hash::bytes(entry.key.as_slice()));
+                    }
+                }
+                _ => fail("SystemError", "frozenset hash of an unsupported member kind"),
+            }
+            hash ^= (set.tables.len() as u64 + 1).wrapping_mul(1_927_868_237);
+            hash ^= (hash >> 11) ^ (hash >> 25);
+            hash = hash.wrapping_mul(69_069).wrapping_add(907_133_923);
+            if hash == u64::MAX { 590_923_713 } else { hash as i64 }
+        })
+    };
+    Int::from(hash).into_raw()
+}
+
+/// CPython's `frozenset.__hash__`: an order-independent mix of the element hashes
+/// and the length.
+///
+/// # Safety
+/// `value` is a rooted set of exact strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_frozen_strings_hash(value: *const Object) -> usize {
+    fn shuffle(hash: u64) -> u64 {
+        ((hash ^ 89_869_747) ^ (hash << 16)).wrapping_mul(3_644_798_167)
+    }
+    // SAFETY: string hashing runs no callback, and only the mixed hash escapes storage.
+    let hash = unsafe {
+        object(value).0.with(|storage| {
+            let set = storage.set();
+            let mut hash = 0_u64;
+            if let Tables::Str(table) = &set.tables {
+                for entry in table.entries.iter().flatten() {
+                    hash ^= shuffle(crate::python_hash::text(entry.key.as_str()) as u64);
+                }
+            } else {
+                debug_assert_eq!(set.tables.len(), 0);
+            }
+            hash ^= (set.tables.len() as u64 + 1).wrapping_mul(1_927_868_237);
+            hash ^= (hash >> 11) ^ (hash >> 25);
+            hash = hash.wrapping_mul(69_069).wrapping_add(907_133_923);
+            if hash == u64::MAX { 590_923_713 } else { hash as i64 }
+        })
+    };
+    Int::from(hash).into_raw()
+}
+
 /// Collect matching Unicode characters in encounter order, acquiring only selected keys.
 ///
 /// # Safety

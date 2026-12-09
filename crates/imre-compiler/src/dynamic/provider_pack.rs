@@ -1,6 +1,5 @@
 //! Emit independent boxed code for the sealed modules available to this native target.
 
-use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::{fs, io};
@@ -11,7 +10,7 @@ use super::{
 };
 use crate::SourceKind;
 
-use crate::frontend::module_source::ParsedModule;
+use crate::frontend::module_source::{CheckedSyntax, ModuleParse, ParsedModule};
 
 const STDLIB_NAMES: &str = include_str!("../../../imre-runtime/native/stdlib-module-names.txt");
 
@@ -44,7 +43,10 @@ pub(crate) fn write(directory: &Path) -> Result<(), String> {
             let (imports, input) = scan_imports_for_preparation(
                 source,
                 SourceKind::File,
-                |_| checked.as_deref().filter(|_| !source.contains('\r')),
+                |_| {
+                    let (syntax, tokens) = checked.as_ref().filter(|_| !source.contains('\r'))?;
+                    Some(CheckedSyntax { syntax, tokens })
+                },
                 None,
                 Some(source),
                 None,
@@ -61,7 +63,9 @@ pub(crate) fn write(directory: &Path) -> Result<(), String> {
         let input = match discovered {
             Some(input) => Ok(input),
             None => {
-                let parser = checked.as_deref().map(Cow::Borrowed);
+                let parser = checked.as_ref().map(|(syntax, tokens)| {
+                    ModuleParse::Borrowed(CheckedSyntax { syntax, tokens })
+                });
                 ParsedModule::with_parser(path, source.into(), parser).map(Into::into)
             }
         };

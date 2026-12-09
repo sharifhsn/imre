@@ -45,6 +45,8 @@ pub struct FixedPattern {
     pub verbose: bool,
     pub may_match_empty: bool,
     pub groups: Vec<Capture>,
+    /// The source is for the backtracking engine: it uses a lookaround or a backreference.
+    pub backtracking: bool,
 }
 
 /// CPython's regex flag bits, shared by checked patterns and the registered re module.
@@ -65,6 +67,7 @@ pub struct LiteralPattern<'a> {
     pub bytes: bool,
     pub supplied_flags: u16,
     pub verbose: bool,
+    pub backtracking: bool,
     pub source: &'a str,
     pub spelling: &'a [u8],
 }
@@ -72,7 +75,8 @@ pub struct LiteralPattern<'a> {
 impl<'a> LiteralPattern<'a> {
     pub fn encode(&self) -> Vec<u8> {
         let [lo, hi] = self.supplied_flags.to_le_bytes();
-        let header = [u8::from(self.bytes), u8::from(self.verbose), lo, hi];
+        let kind = u8::from(self.bytes) | u8::from(self.backtracking) << 1;
+        let header = [kind, u8::from(self.verbose), lo, hi];
         [&header[..], self.source.as_bytes(), &[0xff], self.spelling].concat()
     }
 
@@ -80,7 +84,8 @@ impl<'a> LiteralPattern<'a> {
         let ([bytes, verbose, lo, hi], payload) = data.split_first_chunk::<4>()?;
         let separator = payload.iter().position(|&b| b == 0xff)?;
         Some(Self {
-            bytes: *bytes != 0,
+            bytes: *bytes & 1 != 0,
+            backtracking: *bytes & 2 != 0,
             supplied_flags: u16::from_le_bytes([*lo, *hi]),
             verbose: *verbose != 0,
             source: str::from_utf8(&payload[..separator]).ok()?,
@@ -1880,6 +1885,55 @@ pub fn fixed_pattern(
             .zip(required)
             .map(|(name, required)| Capture { name, required })
             .collect(),
+        backtracking: false,
+    })
+}
+
+/// A str pattern with a lookaround or backreference, for the backtracking engine. Case folding
+/// beyond the engine's own Unicode `i` mode needs a folded subject, so it is refused.
+pub fn backtracking_literal(
+    pattern: &str,
+    verbose: bool,
+    alphabet: Alphabet,
+    multiline: bool,
+) -> Result<FixedPattern, String> {
+    if matches!(alphabet, Alphabet::Bytes | Alphabet::AsciiIgnoreCase) {
+        return Err("lookaround requires a str pattern without ASCII ignorecase".into());
+    }
+    let parsed = backtracking_pattern(pattern, verbose, alphabet, false)?;
+    if parsed.fold_ascii_references {
+        return Err("a backreference under ignorecase needs a folded subject".into());
+    }
+    let end = if multiline {
+        r"(?=\n|\z)"
+    } else {
+        r"(?=\n?\z)"
+    };
+    let mut source = parsed.source.replace('$', end);
+    let mut modes = String::new();
+    if alphabet == Alphabet::UnicodeIgnoreCase {
+        modes.push('i');
+    }
+    if multiline {
+        modes.push('m');
+    }
+    if !modes.is_empty() {
+        source = format!("(?{modes}:{source})");
+    }
+    Ok(FixedPattern {
+        source,
+        verbose: parsed.verbose,
+        may_match_empty: parsed.minimum_width == 0,
+        groups: parsed
+            .groups
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| Capture {
+                name,
+                required: index == 0,
+            })
+            .collect(),
+        backtracking: true,
     })
 }
 

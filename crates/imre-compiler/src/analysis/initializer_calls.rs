@@ -391,7 +391,7 @@ impl Session {
                             let file = self.db.program_file(self.files[owner.module]);
                             let index = ty_python_core::semantic_index(&self.db, file);
                             if index
-                                .use_def_map(FileScopeId::global())
+                                .use_def_map(&self.db, FileScopeId::global())
                                 .end_of_scope_reachability()
                                 == ScopedReachabilityConstraintId::ALWAYS_FALSE
                             {

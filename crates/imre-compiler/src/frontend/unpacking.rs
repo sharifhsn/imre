@@ -766,7 +766,15 @@ impl Checker<'_> {
         output: Option<&mut Vec<Statement>>,
     ) -> Result<(), String> {
         if target.is_name_expr() {
-            self.assign(target, value, output)
+            match self.store_unpacked_global(target, value) {
+                Ok(store) => {
+                    if let Some(output) = output {
+                        output.push(store);
+                    }
+                    Ok(())
+                }
+                Err(value) => self.assign(target, value, output),
+            }
         } else {
             self.store_place(target, value, value_site, output)
         }
@@ -881,6 +889,15 @@ impl Checker<'_> {
                     ));
                 }
                 let receiver = self.json_mutation_receiver(receiver, subscript)?;
+                if let Some((symbol, element)) = array_store(receiver.ty) {
+                    let index = self.integer_index(&subscript.slice)?;
+                    let value = self.coerce(value, element, value_site.unwrap_or(target))?;
+                    break 'place Statement::Expr(builtin(
+                        Type::None,
+                        Builtin::Native(symbol),
+                        vec![receiver, index, value],
+                    ));
+                }
                 if matches!(receiver.ty, Type::ListInt | Type::List(_))
                     && let ast::Expr::Slice(slice) = &*subscript.slice
                 {
@@ -1929,5 +1946,18 @@ print(render([1.5, 2.5]))
 "#;
         let error = crate::compile(source, &CompileOptions::default()).unwrap_err();
         assert!(error.contains("expected float, got str"), "{error}");
+    }
+}
+
+/// The runtime store and element type of a native array.
+fn array_store(ty: Type) -> Option<(&'static str, Type)> {
+    match ty {
+        Type::Native(crate::netstd::NativeClass::IntArray) => {
+            Some(("imre_net_array_setitem", Type::Int))
+        }
+        Type::Native(crate::netstd::NativeClass::FloatArray) => {
+            Some(("imre_net_array_setitem_float", Type::Float))
+        }
+        _ => None,
     }
 }

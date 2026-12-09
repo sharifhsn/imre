@@ -17,6 +17,10 @@ pub(crate) enum NativeClass {
     SslContext,
     /// importlib.resources.as_file(path) for a file already on disk.
     ResourceContext,
+    /// array.array with an integer typecode.
+    IntArray,
+    /// array.array with the f or d typecode.
+    FloatArray,
 }
 
 impl NativeClass {
@@ -26,6 +30,7 @@ impl NativeClass {
             Self::Decompress => "zlib.Decompress",
             Self::SslContext => "ssl.SSLContext",
             Self::ResourceContext => "importlib.resources.as_file context",
+            Self::IntArray | Self::FloatArray => "array.array",
         }
     }
 
@@ -33,7 +38,11 @@ impl NativeClass {
     pub(crate) fn close(self) -> Option<&'static str> {
         match self {
             Self::SocketFile => Some("imre_net_file_close"),
-            Self::Decompress | Self::SslContext | Self::ResourceContext => None,
+            Self::Decompress
+            | Self::SslContext
+            | Self::ResourceContext
+            | Self::IntArray
+            | Self::FloatArray => None,
         }
     }
 }
@@ -51,6 +60,8 @@ pub(crate) enum Operand {
     ByteArray,
     /// An exact list[str]; the frontend supplies the interned list type.
     StrList,
+    /// An exact list[bytes], supplied like StrList.
+    BytesList,
 }
 
 impl Operand {
@@ -61,7 +72,7 @@ impl Operand {
             Self::Str | Self::Path => Type::Str,
             Self::Bytes => Type::Bytes,
             Self::ByteArray => Type::ByteArray,
-            Self::StrList => Type::PythonObject,
+            Self::StrList | Self::BytesList => Type::PythonObject,
         }
     }
 }
@@ -272,6 +283,7 @@ pub(crate) fn exception_kind(key: &str) -> Option<u32> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Receiver {
     Socket,
+    Bytes,
     Class(NativeClass),
 }
 
@@ -314,7 +326,71 @@ const fn context_method(
 
 const SIZE: &[Param] = &[opt("size", Operand::Int, Preset::Int(-1))];
 
+const fn array_method(
+    class: NativeClass,
+    name: &'static str,
+    symbol: &'static str,
+    params: &'static [Param],
+    returns: Type,
+) -> NativeMethod {
+    NativeMethod {
+        receiver: Receiver::Class(class),
+        name,
+        symbol,
+        params,
+        returns,
+    }
+}
+
+const INDEX: Param = req("index", Operand::Int);
+const ARRAY_INT_SET: &[Param] = &[req("index", Operand::Int), req("value", Operand::Int)];
+const ARRAY_FLOAT_SET: &[Param] = &[req("index", Operand::Int), req("value", Operand::Float)];
+
 pub(crate) static NATIVE_METHODS: &[NativeMethod] = &[
+    array_method(NativeClass::IntArray, "__len__", "imre_net_array_len", &[], Type::Int),
+    array_method(NativeClass::FloatArray, "__len__", "imre_net_array_len", &[], Type::Int),
+    array_method(
+        NativeClass::IntArray,
+        "__getitem__",
+        "imre_net_array_getitem",
+        &[INDEX],
+        Type::Int,
+    ),
+    array_method(
+        NativeClass::FloatArray,
+        "__getitem__",
+        "imre_net_array_getitem_float",
+        &[INDEX],
+        Type::Float,
+    ),
+    array_method(
+        NativeClass::IntArray,
+        "__setitem__",
+        "imre_net_array_setitem",
+        ARRAY_INT_SET,
+        Type::None,
+    ),
+    array_method(
+        NativeClass::FloatArray,
+        "__setitem__",
+        "imre_net_array_setitem_float",
+        ARRAY_FLOAT_SET,
+        Type::None,
+    ),
+    array_method(
+        NativeClass::IntArray,
+        "append",
+        "imre_net_array_append",
+        &[req("value", Operand::Int)],
+        Type::None,
+    ),
+    array_method(
+        NativeClass::FloatArray,
+        "append",
+        "imre_net_array_append_float",
+        &[req("value", Operand::Float)],
+        Type::None,
+    ),
     NativeMethod {
         receiver: Receiver::Socket,
         name: "recv_into",
@@ -396,6 +472,48 @@ pub(crate) static NATIVE_METHODS: &[NativeMethod] = &[
         params: &[opt("length", Operand::Int, Preset::Int(16384))],
         returns: Type::Bytes,
     },
+    NativeMethod {
+        receiver: Receiver::Bytes,
+        name: "isascii",
+        symbol: "imre_net_bytes_isascii",
+        params: &[],
+        returns: Type::Bool,
+    },
+    NativeMethod {
+        receiver: Receiver::Bytes,
+        name: "lower",
+        symbol: "imre_net_bytes_lower",
+        params: &[],
+        returns: Type::Bytes,
+    },
+    NativeMethod {
+        receiver: Receiver::Bytes,
+        name: "upper",
+        symbol: "imre_net_bytes_upper",
+        params: &[],
+        returns: Type::Bytes,
+    },
+    NativeMethod {
+        receiver: Receiver::Bytes,
+        name: "startswith",
+        symbol: "imre_net_bytes_startswith",
+        params: &[req("prefix", Operand::Bytes)],
+        returns: Type::Bool,
+    },
+    NativeMethod {
+        receiver: Receiver::Bytes,
+        name: "endswith",
+        symbol: "imre_net_bytes_endswith",
+        params: &[req("suffix", Operand::Bytes)],
+        returns: Type::Bool,
+    },
+    NativeMethod {
+        receiver: Receiver::Bytes,
+        name: "join",
+        symbol: "imre_net_bytes_join",
+        params: &[req("iterable_of_bytes", Operand::BytesList)],
+        returns: Type::Bytes,
+    },
 ];
 
 pub(crate) fn native_method(receiver: Receiver, name: &str) -> Option<&'static NativeMethod> {
@@ -445,6 +563,10 @@ const fn context_property(
 }
 
 pub(crate) static NATIVE_PROPERTIES: &[NativeProperty] = &[
+    property(NativeClass::IntArray, "typecode", "imre_net_array_typecode", Type::Str),
+    property(NativeClass::FloatArray, "typecode", "imre_net_array_typecode", Type::Str),
+    property(NativeClass::IntArray, "itemsize", "imre_net_array_itemsize", Type::Int),
+    property(NativeClass::FloatArray, "itemsize", "imre_net_array_itemsize", Type::Int),
     context_property(
         "verify_mode",
         "imre_net_tls_get_verify_mode",
@@ -535,6 +657,8 @@ declare zeroext i1 @imre_net_defaulttimeout_none()
 declare double @imre_net_defaulttimeout()
 declare ptr @imre_net_sock_makefile(ptr)
 declare ptr @imre_net_resource_context(ptr)
+declare ptr @imre_net_punycode_encode(ptr)
+declare ptr @imre_net_punycode_decode(ptr)
 declare ptr @imre_net_resource_enter(ptr)
 declare void @imre_net_resource_exit(ptr)
 declare void @imre_net_atexit_register(i64)
@@ -547,6 +671,10 @@ declare zeroext i1 @imre_net_tls_has_alpn(ptr)
 declare ptr @imre_net_tls_alpn(ptr)
 declare zeroext i1 @imre_net_tls_has_version(ptr)
 declare ptr @imre_net_tls_version(ptr)
+declare ptr @imre_net_array_new(i64)
+declare void @imre_net_array_extend_constants(ptr, ptr)
+declare i64 @imre_net_array_bisect(ptr, i64, i64)
+declare i64 @imre_net_array_bisect_float(ptr, double, i64)
 ";
 
 fn declare(output: &mut String, returns: Type, symbol: &str, receiver: bool, params: &[Param]) {
@@ -577,7 +705,13 @@ pub(crate) fn write_declarations(output: &mut String) {
         }
         declare(output, method.returns, method.symbol, true, method.params);
     }
-    for property in NATIVE_PROPERTIES {
+    for (index, property) in NATIVE_PROPERTIES.iter().enumerate() {
+        if NATIVE_PROPERTIES[..index]
+            .iter()
+            .any(|earlier| earlier.getter == property.getter)
+        {
+            continue;
+        }
         declare(output, property.ty, property.getter, true, &[]);
         if let Some(setter) = property.setter {
             output.push_str(&format!(

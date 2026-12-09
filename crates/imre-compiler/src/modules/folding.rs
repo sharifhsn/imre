@@ -63,6 +63,12 @@ impl std::ops::Deref for ModuleSyntax {
 }
 
 impl ModuleSyntax {
+    /// ty's own tree, before any guard is folded. A parse that preparation borrows
+    /// from the checked session is this tree, so identity checks compare against it.
+    pub(crate) fn checked_syntax(&self) -> &ast::ModModule {
+        self.parsed.syntax()
+    }
+
     pub(crate) fn syntax(&self) -> &ast::ModModule {
         match &self.folded {
             Some((module, _)) => module,

@@ -32,6 +32,8 @@ enum Shape {
     DefaultListDict(Type, Type),
     Counter(Type),
     Set(Type),
+    /// An immutable set. It shares the set's storage, with the runtime's frozen flag set.
+    FrozenSet(Type),
     Deque(Type),
     Tuple(Vec<Type>),
     ModuleSpec(Vec<Type>),
@@ -84,8 +86,18 @@ pub(crate) struct CachedFunction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct CachePolicy {
     /// Negative represents an unbounded cache; negative Python sizes normalize to zero.
+    /// `RUNTIME` stands for a size the decorator computes where the function is defined.
     pub capacity: i64,
     pub typed: bool,
+}
+
+impl CachePolicy {
+    /// The capacity lives in the cache state, not in the generated code.
+    pub(crate) const RUNTIME: i64 = i64::MIN;
+
+    pub(crate) fn runtime(self) -> bool {
+        self.capacity == Self::RUNTIME
+    }
 }
 
 /// A dispatcher owns its original function and a private mutable registry.
@@ -175,6 +187,8 @@ struct Storage {
     exceptions: Vec<NamedException>,
     ids: HashMap<Shape, usize>,
     hashable_records: HashSet<usize>,
+    /// Plain classes keyed by the fields their own `__eq__` and `__hash__` read.
+    projection_keys: HashSet<usize>,
     value_structs: HashSet<usize>,
     custom_truth: HashSet<usize>,
     /// Synthetic layouts with their own join rule; they never enter a union of classes.
@@ -315,7 +329,10 @@ impl Types {
                         | Shape::DispatchRegistry(_)
                 )
             ),
-            Type::Set(id) => matches!(storage.shapes.get(id), Some(Shape::Set(_))),
+            Type::Set(id) => matches!(
+                storage.shapes.get(id),
+                Some(Shape::Set(_) | Shape::FrozenSet(_))
+            ),
             Type::ChainMap(id) => matches!(storage.shapes.get(id), Some(Shape::Dict(..))),
             Type::Deque(id) => matches!(storage.shapes.get(id), Some(Shape::Deque(_))),
             Type::Tuple(id) => matches!(
@@ -483,6 +500,7 @@ impl Types {
                 | Shape::List(ty)
                 | Shape::Deque(ty)
                 | Shape::Set(ty)
+                | Shape::FrozenSet(ty)
                 | Shape::Counter(ty)
                 | Shape::DispatchRegistry(ty)
                 | Shape::Awaitable(ty)
@@ -798,6 +816,14 @@ impl Types {
         }
     }
 
+    pub(crate) fn set_projection_keys(&self, records: HashSet<usize>) {
+        self.0.borrow_mut().projection_keys = records;
+    }
+
+    pub(crate) fn projection_key(&self, class: usize) -> bool {
+        self.0.borrow().projection_keys.contains(&class)
+    }
+
     pub(crate) fn mark_fallible_key(&self, class: usize) -> bool {
         self.0.borrow_mut().fallible_keys.insert(class)
     }
@@ -845,6 +871,9 @@ impl Types {
                 | Type::Path
                 | Type::PurePath(_)
         ) || matches!(ty, Type::Tuple(_) | Type::Class(_)) && self.immutable_key_field(ty)
+            || self
+                .frozen_set_element(ty)
+                .is_some_and(|member| self.hashable_key(member))
     }
 
     pub(crate) fn immutable_key_field(&self, ty: Type) -> bool {
@@ -869,6 +898,7 @@ impl Types {
             | Type::LogManager
             | Type::None => true,
             Type::Union(_) => self.is_bool_or_int(ty),
+            Type::FrozenStrings | Type::Set(_) => self.hashable_key(ty),
             Type::Class(id) => self.0.borrow().hashable_records.contains(&id),
             Type::Tuple(_) if self.is_callback_storage(ty) => false,
             Type::Tuple(_) => self
@@ -2159,8 +2189,36 @@ impl Types {
         };
         match self.0.borrow().shapes[id] {
             Shape::Set(element) => Some(element),
+            Shape::FrozenSet(_) => None,
             _ => unreachable!("set type identity has a set shape"),
         }
+    }
+
+    /// `frozenset[T]`. Strings keep their dedicated immutable set.
+    pub(crate) fn frozen_set(&self, element: Type) -> Type {
+        if element == Type::Str {
+            Type::FrozenStrings
+        } else {
+            Type::Set(self.intern(Shape::FrozenSet(element)))
+        }
+    }
+
+    /// The member type of any `frozenset[T]`.
+    pub(crate) fn frozen_set_element(&self, ty: Type) -> Option<Type> {
+        match ty {
+            Type::FrozenStrings => Some(Type::Str),
+            Type::Set(id) => match self.0.borrow().shapes[id] {
+                Shape::FrozenSet(element) => Some(element),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The member type of a `set[T]` or a `frozenset[T]`: what set algebra reads.
+    pub(crate) fn any_set_element(&self, ty: Type) -> Option<Type> {
+        self.set_element(ty)
+            .or_else(|| self.frozen_set_element(ty))
     }
 
     /// Two set handles need Python's element protocol when either key layout is opaque.
@@ -2174,8 +2232,8 @@ impl Types {
     /// Element type for membership and iteration, including immutable set views.
     pub(crate) fn readable_set_element(&self, ty: Type) -> Option<Type> {
         match ty {
-            Type::StringKeys | Type::FrozenStrings => Some(Type::Str),
-            _ => self.set_element(ty),
+            Type::StringKeys => Some(Type::Str),
+            _ => self.any_set_element(ty),
         }
     }
 
@@ -2384,6 +2442,10 @@ impl Types {
             .element(ty)
             .or_else(|| self.payload(ty))
             .or_else(|| self.set_element(ty))
+            .or_else(|| match ty {
+                Type::Set(_) => self.frozen_set_element(ty),
+                _ => None,
+            })
             .or_else(|| self.deque_element(ty))
             .or_else(|| self.cursor_element(ty))
             .or_else(|| self.generator_element(ty))
@@ -2550,6 +2612,10 @@ impl TypeDescription<'_> {
                 } else {
                     "set["
                 })?;
+                self.write_type(*element)?;
+            }
+            Shape::FrozenSet(element) => {
+                self.write_str("frozenset[")?;
                 self.write_type(*element)?;
             }
             Shape::Tuple(fields)

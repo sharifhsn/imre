@@ -399,7 +399,7 @@ mod tests {
         let graph = crate::modules::SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
         let statements = &module.parsed.syntax().body;
-        let context = values::ModuleSource::new(module);
+        let context = values::ModuleSource::new(module, &graph.session);
         // Without a prepared lambda site, only the lower bound needs an external operand.
         let missing = HashMap::new();
         let source = RegisteredSource {
@@ -470,7 +470,7 @@ mod tests {
                 .all(|expr| expr.node_index().load().as_u32().is_none())
         );
 
-        let context = values::ModuleSource::new(module);
+        let context = values::ModuleSource::new(module, &graph.session);
         let source = context.context(text);
         let operations = HashMap::new();
         let suite = SuitePreparation::new(&operations, source, true);
@@ -511,7 +511,7 @@ mod tests {
         let text = "result = ((lambda: 2)() < before) and ((lambda: 3)() > after)\n";
         let graph = crate::modules::SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let context = values::ModuleSource::new(module);
+        let context = values::ModuleSource::new(module, &graph.session);
         let mut root = module.parsed.syntax().body[0]
             .as_assign_stmt()
             .unwrap()

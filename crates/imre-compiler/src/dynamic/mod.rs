@@ -24,7 +24,7 @@ use ruff_text_size::{Ranged, TextRange};
 use crate::frontend::function_scope::{
     TypeParameterScope, function_parameter_header, type_parameter_scope,
 };
-use crate::frontend::module_source::{self, CheckedFile, ParsedModule};
+use crate::frontend::module_source::{self, CheckedFile, CheckedSyntax, ModuleParse, ParsedModule};
 use crate::{CompileOptions, SourceInputs, SourceKind};
 
 /// runpy opens the lexical abspath, which can cross a symlink and select a
@@ -986,14 +986,14 @@ enum ImportSource<'s, 'p> {
 fn read_import_source<'s, 'p>(
     source: &'s str,
     kind: SourceKind,
-    existing: impl FnOnce(&str) -> Option<&'p ruff_python_parser::Parsed<ast::ModModule>>,
+    existing: impl FnOnce(&str) -> Option<CheckedSyntax<'p>>,
 ) -> Result<ImportSource<'s, 'p>, String> {
     let normalized = crate::normalize_source(source, kind)?;
     let input = imre_ast::indentation::prepare(&normalized);
     crate::analysis::check_source_complexity(&input.text).map_err(str::to_owned)?;
     let parsed = match existing(&input.text) {
-        Some(parsed) => Ok(Cow::Borrowed(parsed)),
-        None => ruff_python_parser::parse_module(&input.text).map(Cow::Owned),
+        Some(parsed) => Ok(ModuleParse::Borrowed(parsed)),
+        None => ruff_python_parser::parse_module(&input.text).map(ModuleParse::Owned),
     };
     if let Some(issue) = input.first_issue(parsed.as_ref().err()) {
         return Err(issue.to_string());
@@ -1017,7 +1017,7 @@ fn read_import_source<'s, 'p>(
 fn scan_imports(
     source: &str,
     kind: SourceKind,
-    existing: Option<&ruff_python_parser::Parsed<ast::ModModule>>,
+    existing: Option<CheckedSyntax<'_>>,
     getter: Option<&mut Imports>,
     file_alternative: Option<(&Path, bool)>,
     shipped: bool,
@@ -1038,14 +1038,13 @@ fn scan_imports(
             original.then_some(&mut bindings),
         )?;
     }
-    let (mut body, parsed) = if original && file_alternative.is_some() {
-        let parser = module.parsed.into_owned();
-        (
+    // An optional file has no checked parser, so its retained parse is owned.
+    let (mut body, parsed) = match module.parsed {
+        ModuleParse::Owned(parser) if original && file_alternative.is_some() => (
             Cow::Owned(parser.syntax().body.clone()),
             Some(ScannedParser::Owned(parser)),
-        )
-    } else {
-        (module_source::into_body(module.parsed), None)
+        ),
+        parsed => (module_source::into_body(parsed), None),
     };
     let mut imports = imports_from_body(
         &module.text,
@@ -1091,7 +1090,8 @@ impl LoweredRoot {
 
 enum ScannedParser {
     Owned(ruff_python_parser::Parsed<ast::ModModule>),
-    Declaration(ruff_db::parsed::ParsedModuleRef),
+    /// Preparation can outlive the checked session that loaded these tokens.
+    Declaration(ruff_db::parsed::ParsedModuleRef, ruff_python_ast::token::Tokens),
     Indexed(crate::analysis::IndexedFileInput),
 }
 
@@ -1105,8 +1105,8 @@ impl ScannedModule {
     fn from_input((module, lowered): emit::ParsedInput<'_, '_>) -> Option<Self> {
         Some(Self {
             parsed: match module.parsed {
-                Cow::Owned(parser) => Some(ScannedParser::Owned(parser)),
-                Cow::Borrowed(_) => None,
+                ModuleParse::Owned(parser) => Some(ScannedParser::Owned(parser)),
+                ModuleParse::Borrowed(_) => None,
             },
             lowered: lowered?,
         })
@@ -1156,7 +1156,7 @@ fn retained_imports<'a, 'p>(
 fn scan_imports_for_preparation<'s, 'p>(
     source: &'s str,
     kind: SourceKind,
-    existing: impl FnOnce(&str) -> Option<&'p ruff_python_parser::Parsed<ast::ModModule>>,
+    existing: impl FnOnce(&str) -> Option<CheckedSyntax<'p>>,
     getter: Option<&mut Imports>,
     prepared_text: Option<&str>,
     selected_provider: Option<ProviderHints>,
@@ -1511,7 +1511,7 @@ pub(crate) fn compile(
                 matches!(stmt, Stmt::FunctionDef(function) if type_parameter_scope(function, imports.private_names.string_annotations, false, Some(&imports.private_names)) == Some(TypeParameterScope::Function))
             });
         }
-        if let Some((graph, file)) = file_entry.zip(entry_file)
+        if let Some((graph, _)) = file_entry.zip(entry_file)
             && imports.invalid_executable.is_none()
         {
             let parsed = entry_identity.map(|_| {
@@ -1519,7 +1519,7 @@ pub(crate) fn compile(
                     graph
                         .session
                         .operand_types(graph.entry)
-                        .indexed_input(&file.module(modules).parsed),
+                        .indexed_input(),
                 )
             });
             scanned_modules.insert(
@@ -1537,7 +1537,7 @@ pub(crate) fn compile(
     };
     let mut file_source = None;
     let mut first = if let Some(file) = entry_file {
-        let module = file.parsed(modules);
+        let module = file.parsed(file_entry.expect("checked entry graph"));
         entry_imports(&module.text, module_source::into_body(module.parsed))?
     } else {
         let module = match read_import_source(&src, kind, |_| None) {
@@ -1913,7 +1913,7 @@ pub(crate) fn compile(
          path: &Path,
          source: &str,
          kind: SourceKind,
-         existing: Option<&ruff_python_parser::Parsed<ast::ModModule>>,
+         existing: Option<CheckedSyntax<'_>>,
          getter: Option<&mut Imports>,
          selected_provider: Option<ProviderHints>| {
             if output.is_some() {
@@ -2532,7 +2532,10 @@ pub(crate) fn compile(
                                 == Ok(Path::new(filename))
                                 && let Some(file) = CheckedFile::select(graph, id)
                             {
-                                parser = Some(&**module.parsed);
+                                parser = Some(CheckedSyntax {
+                                    syntax: &module.parsed,
+                                    tokens: graph.session.tokens(&module.parsed),
+                                });
                                 // Emission uses the SDK member's original source offsets.
                                 if std::ptr::eq(original, module.source.as_str()) {
                                     registrations
@@ -3022,7 +3025,9 @@ pub(crate) fn compile(
                     let imports = if let Some(file) = parsed {
                         let types =
                             checked_package.map(|(graph, id)| graph.session.operand_types(id));
-                        retained_imports(file.parsed(modules), None, None, types, None).map(
+                        let graph = checked_package.map(|(graph, _)| graph);
+                        let graph = graph.expect("selected checked package");
+                        retained_imports(file.parsed(graph), None, None, types, None).map(
                             |(imports, input)| (imports, input.and_then(ScannedModule::from_input)),
                         )
                     } else if winner && alternative.is_none() && !file_alternate {
@@ -3031,7 +3036,11 @@ pub(crate) fn compile(
                         let slot = &mut declaration;
                         let select = |input: &str| {
                             let slot = slot;
-                            Some(&**slot.insert(session?.session.declaration_parser(&path, input)?))
+                            let session = &session?.session;
+                            let parser = session.declaration_parser(&path, input)?;
+                            let tokens = session.tokens(&parser).clone();
+                            let (syntax, tokens) = slot.insert((parser, tokens));
+                            Some(CheckedSyntax { syntax, tokens })
                         };
                         scan_imports_for_preparation(&src, kind, select, None, None, None).map(
                             |(imports, input)| (imports, input.and_then(ScannedModule::from_input)),
@@ -3104,8 +3113,9 @@ pub(crate) fn compile(
                                 &mut work
                             };
                             if let Some(mut module) = scanned {
-                                if let Some(parser) = declaration {
-                                    module.parsed = Some(ScannedParser::Declaration(parser));
+                                if let Some((parser, tokens)) = declaration {
+                                    module.parsed =
+                                        Some(ScannedParser::Declaration(parser, tokens));
                                 }
                                 scanned_modules.insert(sources.len(), module);
                             }
@@ -3843,7 +3853,8 @@ pub(crate) fn compile(
             is_alternative,
             &mut module_errors,
         )? {
-            shipped_checks.insert(unit, prepare::Shipped::Parsed(parsed));
+            let (parsed, tokens) = parsed;
+            shipped_checks.insert(unit, prepare::Shipped::Parsed(parsed, tokens));
         }
     }
     drop(syntax);
@@ -3919,6 +3930,16 @@ pub(crate) fn compile(
                     .collect();
                 if !exclusions.is_empty() {
                     registrations.profile_exclusions.insert(id, exclusions);
+                }
+            }
+            // Preparation reads the checked sources after the type database is released.
+            for unit in registrations.checked_units.values() {
+                if let Some(file) = unit.source {
+                    let parsed = &file.module(&graph.modules).parsed;
+                    registrations
+                        .checked_tokens
+                        .entry(file.id())
+                        .or_insert_with(|| graph.session.tokens(parsed).clone());
                 }
             }
             registrations.call_operands = graph.registered_call_operands.into_inner();
@@ -4370,8 +4391,12 @@ fn shipped_discovery_retains_the_rewritten_suite() {
         ("class C:\r\n    pass\r\n", false),
     ] {
         let text = crate::normalize_source(source, SourceKind::File).unwrap();
-        let checked = ruff_python_parser::parse_module(&text).unwrap();
-        for existing in [None, Some(&checked)] {
+        let (syntax, tokens) = ruff_python_parser::parse_module(&text).unwrap().into_parts();
+        let checked = CheckedSyntax {
+            syntax: &syntax,
+            tokens: &tokens,
+        };
+        for existing in [None, Some(checked)] {
             let (_, scanned) =
                 scan_imports(source, SourceKind::File, existing, None, None, true, None).unwrap();
             assert_eq!(scanned.is_some(), reusable);

@@ -49,7 +49,7 @@ fn closed_checker_preserves_exact_reachable_return_contracts() {
     )
     .unwrap();
     let error = crate::check_file(&entry, None).unwrap_err();
-    assert!(error.contains("invalid-return-type"), "{error}");
+    assert!(error.contains("invalid-explicit-return"), "{error}");
     assert!(!error.contains("Imre: expected int, got str"), "{error}");
 }
 
@@ -1025,7 +1025,7 @@ fn registered_body_checks_its_declared_result() {
     fs::write(&suspect, "def dormant() -> int:\n    return 'wrong'\n").unwrap();
     let error = crate::check_file(&entry, None).unwrap_err();
     assert!(error.contains("suspect.py:2:12"), "{error}");
-    assert!(error.contains("invalid-return-type"), "{error}");
+    assert!(error.contains("invalid-explicit-return"), "{error}");
 
     fs::write(&suspect, "def dormant() -> str:\n    return 'wrong'\n").unwrap();
     crate::check_file(&entry, None).unwrap();
@@ -1107,7 +1107,7 @@ fn native_storage_does_not_prove_a_new_type_contract() {
     for prefix in ["", "import unittest\n"] {
         for (body, rule) in [
             ("def f(n: UserId): return n\nf(1)", "invalid-argument-type"),
-            ("def f() -> UserId: return 1\nf()", "invalid-return-type"),
+            ("def f() -> UserId: return 1\nf()", "invalid-explicit-return"),
             ("n: UserId = 1", "invalid-assignment"),
         ] {
             let source = format!(
@@ -1161,7 +1161,7 @@ fn registered_parameter_changes_recheck_the_unchanged_caller() {
     verify(&registered).unwrap();
     registered[1].2 = "def value(n: int) -> str:\n    return 'changed'\n".into();
     let error = verify(&registered).unwrap_err();
-    assert!(error.contains("invalid-return-type"), "{error}");
+    assert!(error.contains("invalid-explicit-return"), "{error}");
     // Same path, stale snapshot digest and the original caller. The provider is
     // internally well typed, so only checking them together finds the error.
     registered[1].2 = text.into();
@@ -1324,7 +1324,7 @@ fn registered_sdk_interface_belongs_to_its_original_source() {
     sources[0].2 = "class HTTPStatus:\n    CREATED = (201, 'Created', 'example')\n".into();
     let error = check(&sources).unwrap_err();
     assert!(
-        error.contains("invalid-return-type") && error.contains("main.py:3"),
+        error.contains("invalid-explicit-return") && error.contains("main.py:3"),
         "{error}"
     );
     sources[0].2 = original.into();
@@ -1487,7 +1487,7 @@ fn a_copied_function_layout_does_not_declare_its_argument() {
         assert!(
             error.contains("scores.py:6:12")
                 && (error.contains("expected int, got str")
-                    || error.contains("invalid-return-type")),
+                    || error.contains("invalid-explicit-return")),
             "{error}"
         );
     }

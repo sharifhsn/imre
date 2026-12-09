@@ -1221,7 +1221,7 @@ impl Checker<'_> {
             && sites.has_written_arguments(call, &args.values)
         {
             let source = self.graph.modules[self.module]
-                .registered_values()
+                .registered_values(&self.graph.session)
                 .operands(self.source, self.graph.python_optimization());
             if let Some(target) =
                 source.imported_call(name, call, self.graph.session.operand_types(self.module))

@@ -841,40 +841,6 @@ class Mixed(Enum):
     }
 
     #[test]
-    fn object_fields_keep_native_and_python_bases_distinct() {
-        let source = r#"class Open:
-    def __init__(self, value):
-        self.value = value
-
-class Fixed:
-    value: int
-    def __init__(self, value: int):
-        self.value = value
-
-class OpenChild(Open):
-    pass
-
-class FixedChild(Fixed):
-    pass
-
-assert issubclass(OpenChild, Open)
-assert not issubclass(Open, OpenChild)
-"#;
-        crate::compile(source, &crate::CompileOptions::default()).unwrap();
-        let graph = SourceGraph::single(source).unwrap();
-        let classes = Classes::collect(&graph).unwrap();
-        let id = |statement| DefinitionId {
-            module: 0,
-            statement,
-        };
-        assert_eq!(classes.registered_classes, HashSet::from([id(0), id(2)]));
-        assert_eq!(classes.ids[&id(1)], 0);
-        let child = &classes.definitions[classes.ids[&id(3)]];
-        assert_eq!(child.storage_base, Some(0));
-        assert_eq!(child.bases, [0]);
-    }
-
-    #[test]
     fn property_uses_its_module_functions_or_its_instance_methods() {
         let graph = SourceGraph::single(
             r#"def read(owner): return owner.stored

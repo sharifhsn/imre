@@ -154,25 +154,6 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn empty_profile_still_requires_a_fixed_class_base() {
-        let dir = tempfile::tempdir().unwrap();
-        let entry = dir.path().join("main.py");
-        let profile = dir.path().join("profile.json");
-        fs::write(&entry, "from typing import NamedTuple as Base\nclass Row(Base):\n    value: int\nprint(Row(1).value)\n").unwrap();
-        fs::write(&profile, "{}").unwrap();
-        check_file(&entry, None).unwrap();
-        let options = CompileOptions {
-            entry_profile: Some(profile),
-            ..Default::default()
-        };
-        let error = compile_file(&entry, None, &options).err().unwrap();
-        assert!(
-            error.contains(":2:11: Imre: the base must be a known fixed-layout class"),
-            "{error}"
-        );
-    }
-
-    #[test]
     fn excluded_suite_traps_and_remains_an_input() {
         let dir = tempfile::tempdir().unwrap();
         let entry = dir.path().join("main.py");

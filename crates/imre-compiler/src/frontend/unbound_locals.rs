@@ -219,6 +219,56 @@ pub(super) fn assigned(target: &ast::Stmt) -> Option<&str> {
     }
 }
 
+/// Removes the writes of assignment flags that no checked read uses. Loop stores get
+/// their flags before the body is lowered, but most of their reads turn out to be
+/// definitely assigned. A dead flag write would sit between the statements of a loop
+/// body and hide its shape from the loop passes.
+pub(super) fn drop_unread_flags(body: &mut Vec<Statement>, flags: &HashSet<usize>) {
+    let mut read = HashSet::new();
+    crate::ir::walk_expressions(body, &mut |expression| {
+        if let ExprKind::Local(slot) = expression.kind
+            && flags.contains(&slot)
+        {
+            read.insert(slot);
+        }
+    });
+    let dead: HashSet<usize> = flags.difference(&read).copied().collect();
+    if !dead.is_empty() {
+        drop_writes(body, &dead);
+    }
+}
+
+fn drop_writes(body: &mut Vec<Statement>, dead: &HashSet<usize>) {
+    body.retain(|statement| !matches!(statement, Statement::Assign(slot, _) if dead.contains(slot)));
+    for statement in body {
+        match statement {
+            Statement::Scope { body, .. } => drop_writes(body, dead),
+            Statement::If(_, yes, no) => {
+                drop_writes(yes, dead);
+                drop_writes(no, dead);
+            }
+            Statement::For { body, orelse, .. } | Statement::While(_, body, orelse) => {
+                drop_writes(body, dead);
+                drop_writes(orelse, dead);
+            }
+            Statement::Try {
+                body,
+                handlers,
+                orelse,
+                finalbody,
+            } => {
+                drop_writes(body, dead);
+                for handler in handlers {
+                    drop_writes(&mut handler.body, dead);
+                }
+                drop_writes(orelse, dead);
+                drop_writes(finalbody, dead);
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn checked_bound_read(&self, slot: usize, flag: usize, name: &str) -> Expr {
         let value = self.read_local(slot);

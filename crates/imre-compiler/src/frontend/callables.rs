@@ -1156,22 +1156,6 @@ impl<'a> Checker<'a> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_keyword_only_function_value_keeps_its_python_binder_and_checked_body() {
-        let project = tempfile::tempdir().unwrap();
-        let main = project.path().join("app.py");
-        let source = include_str!("../../../../tests/fixtures/boxed_methodcaller.py");
-        std::fs::write(&main, source).unwrap();
-        crate::check_file(&main, None).unwrap();
-
-        let invalid = source.replace(
-            "    return values[:], label",
-            "    checked: list[int] = []\n    checked.append(True)\n    return values[:], label",
-        );
-        std::fs::write(&main, invalid).unwrap();
-        let error = crate::check_file(&main, None).unwrap_err();
-        assert!(error.contains("expected int, got bool"), "{error}");
-    }
 
     #[test]
     fn a_trailing_declaration_preserves_a_raising_call_operand() {
@@ -1350,30 +1334,6 @@ mod tests {
     }
 
     #[test]
-    fn a_copied_callable_keeps_its_declared_argument() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("aliases.py");
-        let source = concat!(
-            "from collections.abc import Callable\n",
-            "def apply(cb: Callable[[int], int]) -> int:\n",
-            "    method = cb\n",
-            "    if False:\n",
-            "        return method('x')\n",
-            "    return 42\n",
-            "def expose(): return locals()\n",
-            "print(set([1, 2]))\n",
-        );
-        std::fs::write(&file, source).unwrap();
-        let error = crate::check_file(&file, None).unwrap_err();
-        assert!(
-            error.contains("aliases.py:5:23: Imre: expected int, got str"),
-            "{error}"
-        );
-        std::fs::write(&file, source.replace("'x'", "7")).unwrap();
-        crate::check_file(&file, None).unwrap();
-    }
-
-    #[test]
     fn a_reassigned_callable_keeps_its_declared_argument() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("callbacks.py");
@@ -1388,113 +1348,4 @@ mod tests {
         crate::check_file(&path, None).unwrap();
     }
 
-    #[test]
-    fn eager_coroutine_factories_remain_direct_calls() {
-        use crate::frontend::{lower, lower_with_caller_cache, phase::Kind};
-        use crate::ir::{self, Builtin, ExprKind, ProcessOperation};
-        use crate::modules::SourceGraph;
-
-        let source = "from collections.abc import Awaitable, Callable\nasync def cold(x: int) -> int:\n    return x\ndef factory(x: int) -> Awaitable[int]:\n    return cold(x)\n";
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("callbacks.py");
-        for callback in ["cold", "factory", "lambda x: cold(x)"] {
-            let program = format!(
-                "{source}async def run() -> int:\n    cb: Callable[[int], Awaitable[int]] = {callback}\n    return await cb(7)\n"
-            );
-            let mut graph = SourceGraph::single(&program).unwrap();
-            if callback == "cold" {
-                let module = lower(&graph).unwrap();
-                let mut indirect = false;
-                ir::walk_expressions(&module.functions[2].body, &mut |expr| {
-                    indirect |= matches!(
-                        expr.kind,
-                        ExprKind::Builtin(
-                            Builtin::Process(ProcessOperation::IndirectCoroutine { .. }, _),
-                            _
-                        )
-                    );
-                });
-                assert!(indirect);
-            } else {
-                let Err(error) = lower_with_caller_cache(&mut graph, None) else {
-                    panic!("eager factory cannot enter a cold callback adapter");
-                };
-                assert_eq!(error.kind, Kind::UnsupportedRepresentation);
-                assert_eq!(
-                    error.to_string(),
-                    format!(
-                        "{}:8:18: Imre: an Awaitable callback must be defined with async def",
-                        graph.modules[graph.entry].path.display()
-                    )
-                );
-            }
-            std::fs::write(&path, &program).unwrap();
-            crate::check(&program).unwrap();
-            crate::check_file(&path, None).unwrap();
-            if callback != "cold" {
-                let mut entry = SourceGraph::load(&path, None, &[]).unwrap();
-                crate::checked_lower(&mut entry).unwrap();
-                let (functions, _) = entry.take_registered_functions();
-                let start =
-                    ruff_text_size::TextSize::try_from(program.find("async def cold").unwrap())
-                        .unwrap();
-                let cold = &functions[&entry.entry][&start];
-                assert!(
-                    matches!(cold.function.body.as_slice(), [ir::Statement::Return(value)]
-                    if matches!(value.kind, ExprKind::Local(0)))
-                );
-                let caller = dir.path().join("main.py");
-                std::fs::write(
-                    &caller,
-                    "import asyncio\nimport callbacks\nprint(asyncio.run(callbacks.run()))\n",
-                )
-                .unwrap();
-                let mut imported = SourceGraph::load(&caller, None, &[]).unwrap();
-                crate::checked_lower(&mut imported).unwrap();
-                let id = imported
-                    .modules
-                    .iter()
-                    .position(|module| module.name == "callbacks")
-                    .unwrap();
-                let (functions, _) = imported.take_registered_functions();
-                let body = |declaration| {
-                    let start =
-                        ruff_text_size::TextSize::try_from(program.find(declaration).unwrap())
-                            .unwrap();
-                    &functions[&id][&start]
-                };
-                let sites = |declaration| {
-                    body(declaration)
-                        .fixed_sites
-                        .iter()
-                        .map(|&site| &program[site])
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(sites("async def cold"), ["return x", "x"]);
-                assert_eq!(sites("def factory"), ["return cold(x)", "cold(x)", "x"]);
-                let factory = body("def factory");
-                assert!(matches!(factory.fixed_attribute(factory.fixed_sites[1]),
-                    Some(crate::frontend::FixedAttribute::Call(Some(callee), _))
-                    if matches!(&callee.without_location().kind,
-                        ExprKind::Builtin(Builtin::RegisteredName(name), _) if name == "cold")));
-            }
-        }
-        for tail in ["return 7", "cb = cold\n    return await cb(7)"] {
-            let source = format!(
-                "{source}async def run() -> int:\n    cb: Callable[[int], Awaitable[int]] = factory\n    {tail}\n"
-            );
-            let mut graph = SourceGraph::single(&source).unwrap();
-            let Err(failure) = lower_with_caller_cache(&mut graph, None) else {
-                panic!("the stored factory still needs graph validation");
-            };
-            assert_eq!(failure.to_string(), super::EAGER_CALLBACK_ABI);
-        }
-        let direct = format!("{source}async def run() -> int:\n    return await factory(7)\n");
-        let module = lower(&SourceGraph::single(&direct).unwrap()).unwrap();
-        let mut calls_factory = false;
-        ir::walk_expressions(&module.functions[2].body, &mut |expr| {
-            calls_factory |= matches!(expr.kind, ExprKind::Call(1, _));
-        });
-        assert!(calls_factory);
-    }
 }

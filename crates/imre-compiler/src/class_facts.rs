@@ -980,8 +980,8 @@ print(Square.unit().area(), Colour.RED.value, Point(1).shifted(), Both("b").shou
     #[test]
     fn ty_agrees_on_example_classes() {
         // Exact, so an example that stops loading or collecting fails here.
-        const COMPARED: usize = 407;
-        const SKIPPED: usize = 14;
+        const COMPARED: usize = 417;
+        const SKIPPED: usize = 13;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         let mut checked = 0;
         let mut skipped = 0;

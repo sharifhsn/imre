@@ -3935,6 +3935,32 @@ fn word_members(
             let left = collect(&union.left, graph, module, classes, types)?;
             return Some(left.union(collect(&union.right, graph, module, classes, types)?));
         }
+        // An alias stands for its value, read in the module that defines it, and
+        // `Union[...]` and `Optional[...]` spell the same members as `|`.
+        if let Some(Binding::TypeAlias(origin, index)) = graph.resolve_type(module, expression)
+            && let Some(value) =
+                graph.modules[origin].aliases[index].annotation_value(&graph.modules[origin])
+        {
+            return collect(value, graph, origin, classes, types);
+        }
+        if let ast::Expr::Subscript(form) = expression {
+            let arguments = match &*form.slice {
+                ast::Expr::Tuple(arguments) => arguments.elts.as_slice(),
+                argument => std::slice::from_ref(argument),
+            };
+            let members = |arguments: &[ast::Expr]| {
+                arguments.iter().try_fold(WordMembers::EMPTY, |all, member| {
+                    Some(all.union(collect(member, graph, module, classes, types)?))
+                })
+            };
+            match graph.resolve_type(module, &form.value) {
+                Some(Binding::Intrinsic(Intrinsic::Union)) => return members(arguments),
+                Some(Binding::Intrinsic(Intrinsic::Optional)) => {
+                    return Some(members(arguments)?.union(WordMembers::of(Type::None)?));
+                }
+                _ => {}
+            }
+        }
         let ty = annotation(expression, graph, module, classes, types).ok()?;
         let exact = |ty: Type| match ty {
             Type::None | Type::Bool | Type::Int | Type::Float => WordMembers::of(ty),
@@ -9916,6 +9942,29 @@ impl<'a> Checker<'a> {
                 if self.module_scope && self.in_try_body =>
             {
                 return Err(self.scoped_builtin_error("a protected import", statement));
+            }
+            // The value of a module-level `type` statement is evaluated only when the
+            // alias object is asked for it, so the statement itself cannot fail. The
+            // name annotates values; reading it as a value is refused where it is read.
+            // An alias with no native layout, or a cyclic one, keeps the object runtime.
+            ast::Stmt::TypeAlias(alias)
+                if self.module_scope
+                    && alias.type_params.is_none()
+                    && matches!(
+                        self.resolve(&alias.name),
+                        Some(Binding::TypeAlias(..))
+                    )
+                    && annotation_in_class(
+                        &alias.name,
+                        self.graph,
+                        self.module,
+                        self.classes.declarations,
+                        self.types,
+                        self.class,
+                    )
+                    .is_ok() =>
+            {
+                None
             }
             ast::Stmt::TypeAlias(_) => {
                 return Err(self.scoped_builtin_error("type alias declaration", statement));

@@ -3363,6 +3363,15 @@ fn signature(
                             {
                                 return Err(error);
                             }
+                            // A union with no exact layout declares the parameter as
+                            // the word, as it does a field. The word carries whichever
+                            // value arrives and each operation checks what it holds.
+                            if !graph.strict()
+                                && let Some(reason) = error.inexact_annotation()
+                            {
+                                graph.admit_dynamic_site(module, value, reason);
+                                return Ok(Type::Dyn);
+                            }
                             python_parameter = true;
                             if default.is_some() {
                                 fixed_default = Some(Expr::unrepresented());

@@ -74,7 +74,7 @@ fn the_ordinary_check_still_stops_at_the_first_diagnostic() {
     assert_eq!(
         relative(&output.stderr),
         "main.py: native-only compilation refused the general-purpose Python runtime: \
-         main.py:19:5: Imre: unsupported statement in the Imre subset\n"
+         main.py:20:9: Imre: deletion requires a dictionary subscript\n"
     );
 }
 
@@ -117,7 +117,7 @@ fn a_stopped_initializer_does_not_list_the_readers_of_later_module_values() {
 fn a_reader_of_a_package_value_is_a_cascade_of_the_statement_that_binds_it() {
     let listed = listed("all_blockers_package", &["--site-packages", "site"]);
     assert!(!listed.contains("module value is not initialized"));
-    assert!(listed.starts_with("site/pkg/constant.py:4:10: Imre: frozenset requires"));
+    assert!(listed.starts_with("site/pkg/constant.py:6:11: Imre: sys.warnoptions requires"));
 }
 
 /// The site fills each module's bar by its share of definitions that compile, so the

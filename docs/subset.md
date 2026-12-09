@@ -1784,12 +1784,12 @@ imre check --all-blockers tests/fixtures/all_blockers/main.py
   "complete": true,
   "passes": 6,
   "blockers": [
-    {"file": "tests/fixtures/all_blockers/geometry.py", "line": 20, "column": 5,
-     "message": "unsupported statement in the Imre subset",
+    {"file": "tests/fixtures/all_blockers/geometry.py", "line": 20, "column": 13,
+     "message": "unknown function or unsupported builtin arguments",
      "module": "geometry", "definition": "describe", "cascade": false},
-    {"file": "tests/fixtures/all_blockers/geometry.py", "line": 22, "column": 12,
+    {"file": "tests/fixtures/all_blockers/geometry.py", "line": 22, "column": 20,
      "message": "name is not a local value; globals and first-class functions are unsupported",
-     "module": "geometry", "definition": "describe", "cascade": true, "cause": "json"}
+     "module": "geometry", "definition": "describe", "cascade": true, "cause": "names"}
   ],
   "modules": [
     {"path": "tests/fixtures/all_blockers/geometry.py", "module": "geometry", "lines": 17,

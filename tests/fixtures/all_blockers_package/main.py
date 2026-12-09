@@ -1,3 +1,3 @@
-from pkg.utils import later, uncommon
+from pkg.utils import later, quiet
 
-print(uncommon("a"), later())
+print(quiet(), later())

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from .constant import COMMON, FIRST, LATER
+from .constant import FIRST, LATER, OPTIONS
 
 
-def uncommon(character: str) -> bool:
-    return character not in COMMON
+def quiet() -> bool:
+    return len(OPTIONS) == 0
 
 
 def later() -> int:

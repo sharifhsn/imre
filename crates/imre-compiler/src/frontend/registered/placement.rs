@@ -374,7 +374,7 @@ print(numbers(url_from(request)))
         let module = &graph.modules[graph.entry];
         let operations = HashMap::new();
         let mut prepare =
-            SuitePreparation::new(&operations, module.registered_values().context(text), true);
+            SuitePreparation::new(&operations, module.registered_values(&graph.session).context(text), true);
         let suite = prepare.module(&module.parsed.syntax().body, Some((module, entry)));
         assert_eq!(suite.checked.function.body.as_ptr(), original);
         assert_eq!(
@@ -433,7 +433,7 @@ print(numbers(url_from(request)))
         let original = entry.function.body.as_ptr();
         let operations = HashMap::new();
         let mut prepare =
-            SuitePreparation::new(&operations, module.registered_values().context(text), true);
+            SuitePreparation::new(&operations, module.registered_values(&graph.session).context(text), true);
         let suite = prepare.module(&module.parsed.syntax().body, Some((module, entry)));
         assert_eq!(suite.checked.function.body.as_ptr(), original);
         assert_eq!(
@@ -485,7 +485,7 @@ print(numbers(url_from(request)))
         let operations = HashMap::new();
         let mut prepare = SuitePreparation::new(
             &operations,
-            module.registered_values().context(source),
+            module.registered_values(&graph.session).context(source),
             true,
         );
         let suite = prepare.module(&module.parsed.syntax().body, Some((module, entry)));
@@ -551,7 +551,7 @@ print(numbers(url_from(request)))
         let original = entry.function.body.as_ptr();
         let operations = HashMap::new();
         let mut prepare =
-            SuitePreparation::new(&operations, module.registered_values().context(text), true);
+            SuitePreparation::new(&operations, module.registered_values(&graph.session).context(text), true);
         let suite = prepare.module(&module.parsed.syntax().body, Some((module, entry)));
         assert_eq!(suite.checked.function.body.as_ptr(), original);
         assert_eq!(suite.checked.local_names[&saved].name, "saved");
@@ -582,7 +582,7 @@ print(numbers(url_from(request)))
             let original = body.function.body.as_ptr();
             let operations = HashMap::new();
             let mut prepare =
-                SuitePreparation::new(&operations, module.registered_values().context(text), true);
+                SuitePreparation::new(&operations, module.registered_values(&graph.session).context(text), true);
             let suite = prepare.module(&module.parsed.syntax().body, Some((module, body)));
             assert_eq!(suite.checked.function.body.as_ptr(), original);
             assert_eq!(

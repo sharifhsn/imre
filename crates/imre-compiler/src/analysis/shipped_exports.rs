@@ -148,6 +148,7 @@ impl Session {
     ) -> Result<(ParsedModuleRef, usize), String> {
         Self::with_checked_input(path, source, |path, input| {
             let (parsed, spreads) = Self::checked_parse(
+                &self.db,
                 self.parsed(site.file()),
                 path,
                 source,
@@ -369,7 +370,7 @@ impl Session {
                 let scope = index.try_node_scope(NodeWithScopeRef::Class(class.node(&parsed)))?;
                 let symbol = index.place_table(scope).symbol_id(name)?;
                 let mut bindings = index
-                    .use_def_map(scope)
+                    .use_def_map(db, scope)
                     .end_of_scope_symbol_bindings(symbol);
                 let selected = bindings.next()?.binding.definition()?;
                 (bindings.next().is_none()
@@ -451,7 +452,7 @@ fn bindings<'db>(
         .into_iter()
         .flat_map(move |symbol| {
             index
-                .use_def_map(scope)
+                .use_def_map(db, scope)
                 .end_of_scope_symbol_bindings(symbol)
                 .map(|b| b.binding)
         })
@@ -465,7 +466,7 @@ pub(super) fn binding_at_use<'db>(
     let index = ty_python_core::semantic_index(db, db.program_file(file));
     let scope = index.try_expression_scope_id(expression)?;
     let use_id = index.try_expression_use_id(expression.into())?;
-    let mut definitions = index.use_def_map(scope).bindings_at_use(use_id);
+    let mut definitions = index.use_def_map(db, scope).bindings_at_use(use_id);
     let first = definitions.next()?.binding.definition()?;
     definitions.next().is_none().then_some(first)
 }

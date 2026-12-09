@@ -490,7 +490,7 @@ pub(super) fn function_source(graph: &SourceGraph, id: ModuleId) -> RegisteredSo
     RegisteredSource {
         operand_types: Some(store_types(graph, id)),
         ..module
-            .registered_values()
+            .registered_values(&graph.session)
             .operands(&module.source, graph.python_optimization())
     }
 }
@@ -745,7 +745,7 @@ fn checked_definition(
     definition: &ast::StmtFunctionDef,
     signature: &Signature,
 ) -> Result<Option<(FunctionFacts, RegisteredFunction)>, String> {
-    checker.registered = Some(checker.graph.modules[checker.module].registered_values());
+    checker.registered = Some(checker.graph.modules[checker.module].registered_values(&checker.graph.session));
     let source = checker.source;
     let source_calls = checker.checked_call_contracts;
     let helpers = checker.helpers;
@@ -2343,12 +2343,11 @@ impl<'a> SuitePreparation<'a> {
         let keyword = if class.decorator_list.is_empty() {
             start
         } else {
-            // The class keyword is the last non-trivia token before its name.
-            ruff_python_trivia::BackwardsTokenizer::up_to(class.name.start(), self.source.text, &[])
-                .skip_trivia()
-                .next()
-                .expect("parsed class keyword")
-                .start()
+            // The class keyword is the last non-trivia token before its name. Only
+            // whitespace, newlines and line continuations can separate the two.
+            let before = self.source.text[..usize::from(class.name.start())]
+                .trim_end_matches([' ', '\t', '\x0C', '\r', '\n', '\\']);
+            TextSize::of(before.strip_suffix("class").expect("parsed class keyword"))
         };
         let range = TextRange::new(keyword, class.end());
         let body = self.suite(&class.body, RegisteredScope::Class);
@@ -4403,7 +4402,7 @@ mod tests {
         let text = "if value is None:\n    pass\n";
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let source = values::ModuleSource::new(module);
+        let source = values::ModuleSource::new(module, &graph.session);
         let suite = registered_suite(
             &module.parsed.syntax().body,
             RegisteredScope::Module,
@@ -4424,7 +4423,7 @@ mod tests {
         let text = "import token\ndef take(value: int) -> int:\n    return value\n\ndef text():\n    return 'wrong'\nprint(take(text()))\n";
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let source = values::ModuleSource::new(module);
+        let source = values::ModuleSource::new(module, &graph.session);
         let suite = registered_suite(
             &module.parsed.syntax().body,
             RegisteredScope::Module,
@@ -4485,7 +4484,7 @@ mod tests {
             let graph = SourceGraph::single(text).unwrap();
             let module = &graph.modules[graph.entry];
             let stmts = &module.parsed.syntax().body;
-            let source = module.registered_values().context(text);
+            let source = module.registered_values(&graph.session).context(text);
             let operations = prepared_sites(stmts, source, false).operations;
             let mut prepare = SuitePreparation::new(&operations, source, true);
             let ordinary = prepare.suite(stmts, RegisteredScope::Module);
@@ -4506,7 +4505,7 @@ mod tests {
         let def = module.parsed.syntax().body[0]
             .as_function_def_stmt()
             .unwrap();
-        let source = module.registered_values().context(text);
+        let source = module.registered_values(&graph.session).context(text);
         let operations = HashMap::new();
         let mut prepare = SuitePreparation::new(&operations, source, true);
         let suite = prepare.function_suite(
@@ -4546,7 +4545,7 @@ mod tests {
             let function = module.parsed.syntax().body[0]
                 .as_function_def_stmt()
                 .unwrap();
-            let source = module.registered_values().context(&text);
+            let source = module.registered_values(&graph.session).context(&text);
             let operations = HashMap::new();
             let mut prepare = SuitePreparation::new(&operations, source, true);
             let suite = prepare.function_suite(
@@ -4573,7 +4572,7 @@ mod tests {
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
         let body = &module.parsed.syntax().body;
-        let source = values::ModuleSource::new(module);
+        let source = values::ModuleSource::new(module, &graph.session);
         let operations = HashMap::new();
         let mut prepare = SuitePreparation::new(&operations, source.context(text), true);
         let suite = prepare.suite(body, RegisteredScope::Module);
@@ -4609,7 +4608,7 @@ mod tests {
             .unwrap();
         let operations = HashMap::new();
         let mut prepare =
-            SuitePreparation::new(&operations, module.registered_values().context(text), true);
+            SuitePreparation::new(&operations, module.registered_values(&graph.session).context(text), true);
         let suite = prepare.physical_function_suite(
             &function.body,
             RegisteredScope::Function { is_async: false },
@@ -4629,7 +4628,7 @@ mod tests {
             .as_function_def_stmt()
             .unwrap()
             .body;
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, &graph.session);
         let operations = HashMap::new();
         let mut prepare = SuitePreparation::new(&operations, literals.context(text), true);
         let suite = prepare.physical_function_suite(
@@ -4660,7 +4659,7 @@ mod tests {
         let module = &graph.modules[graph.entry];
         let mut body = module.parsed.syntax().body.clone();
         let names = imre_ast::lower(&mut body);
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, &graph.session);
         let (mut scopes, children) =
             super::super::function_scope::ScopeFacts::prepare(&body, &names, |_, _| {}, |_| {});
         let sites = registered_sites(
@@ -4775,7 +4774,7 @@ mod tests {
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
         let body = &module.parsed.syntax().body;
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, &graph.session);
         let operations = HashMap::new();
         let prepare = |enabled| {
             SuitePreparation::new(&operations, literals.context(text), enabled)
@@ -4865,7 +4864,7 @@ mod tests {
         let text = "def g():assert+(yield)\ndef m():assert False, +(yield)\n";
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, &graph.session);
         let operations = HashMap::new();
         for def in &module.parsed.syntax().body {
             let def = def.as_function_def_stmt().unwrap();
@@ -4921,7 +4920,7 @@ mod tests {
         let definition = module.parsed.syntax().body[0]
             .as_function_def_stmt()
             .unwrap();
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, &graph.session);
         let checked = registered_suite(
             &definition.body,
             RegisteredScope::Function { is_async: false },
@@ -4948,7 +4947,7 @@ mod tests {
         let module = &graph.modules[graph.entry];
         let ops = HashMap::new();
         let mut prepare =
-            SuitePreparation::new(&ops, module.registered_values().context(text), true);
+            SuitePreparation::new(&ops, module.registered_values(&graph.session).context(text), true);
         let suite = prepare.suite(&module.parsed.syntax().body, RegisteredScope::Module);
         assert!(suite.refusal.is_none());
         assert_eq!(suite.operands.len(), 1);
@@ -4973,7 +4972,7 @@ mod tests {
         let stmts = &module.parsed.syntax().body;
         let sites = prepared_sites(
             stmts,
-            values::ModuleSource::new(module).context(text),
+            values::ModuleSource::new(module, &graph.session).context(text),
             false,
         );
         let def = stmts[0].as_function_def_stmt().unwrap();
@@ -4997,7 +4996,7 @@ mod tests {
         let class_module = &class_graph.modules[class_graph.entry];
         let class_sites = prepared_sites(
             &class_module.parsed.syntax().body,
-            values::ModuleSource::new(class_module).context(class_text),
+            values::ModuleSource::new(class_module, &class_graph.session).context(class_text),
             false,
         );
         let DeclarationSite::Function(method) = &class_sites.declarations[1] else {
@@ -5051,7 +5050,7 @@ mod tests {
             let module = &graph.modules[graph.entry];
             let sites = prepared_sites(
                 &module.parsed.syntax().body,
-                values::ModuleSource::new(module).context(&text),
+                values::ModuleSource::new(module, &graph.session).context(&text),
                 false,
             );
             let names: Vec<_> = sites
@@ -5090,7 +5089,7 @@ else:
             let module = &graph.modules[graph.entry];
             let sites = prepared_sites(
                 &module.parsed.syntax().body,
-                values::ModuleSource::new(module).context(text),
+                values::ModuleSource::new(module, &graph.session).context(text),
                 false,
             );
             let functions: Vec<_> = sites
@@ -5111,7 +5110,7 @@ else:
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
         let stmts = &module.parsed.syntax().body;
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, &graph.session);
         let source = literals.context(text);
         let prepared = |bundled| prepared_sites(stmts, source, bundled);
         let module = prepared(false).module_annotations;
@@ -5184,7 +5183,7 @@ else:
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
         let stmts = &module.parsed.syntax().body;
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, &graph.session);
         let source = literals.context(text);
         let operations = prepared_sites(stmts, source, false).operations;
         let mut prepare = SuitePreparation::new(&operations, source, true);
@@ -5299,7 +5298,7 @@ else:
         );
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let source = values::ModuleSource::new(module);
+        let source = values::ModuleSource::new(module, &graph.session);
         let body = registered_suite(
             &module.parsed.syntax().body,
             RegisteredScope::Module,
@@ -5364,7 +5363,7 @@ else:
             let plan = registered_suite(
                 &entry.parsed.syntax().body,
                 scope,
-                values::ModuleSource::new(entry).context(&entry.source),
+                values::ModuleSource::new(entry, &graph.session).context(&entry.source),
             )
             .expect("the whole update has a checked representation");
             let mut operations = Vec::new();
@@ -5388,7 +5387,7 @@ else:
         let plan = registered_suite(
             &entry.parsed.syntax().body,
             RegisteredScope::Module,
-            values::ModuleSource::new(entry).context(&entry.source),
+            values::ModuleSource::new(entry, &graph.session).context(&entry.source),
         )
         .unwrap();
         let [
@@ -5460,7 +5459,7 @@ else:
             SourceGraph::single("(outer := (inner := obj.method(callback(*args, **kw))))\n")
                 .unwrap();
         let entry = &graph.modules[graph.entry];
-        let source = values::ModuleSource::new(entry);
+        let source = values::ModuleSource::new(entry, &graph.session);
         let suite = registered_suite(
             &entry.parsed.syntax().body,
             RegisteredScope::Module,
@@ -5507,7 +5506,7 @@ else:
         let graph = SourceGraph::single("@dec\nclass C(*bases, metaclass=meta, **options): pass\n")
             .unwrap();
         let entry = &graph.modules[graph.entry];
-        let source = values::ModuleSource::new(entry);
+        let source = values::ModuleSource::new(entry, &graph.session);
         let suite = registered_suite(
             &entry.parsed.syntax().body,
             RegisteredScope::Module,
@@ -5538,7 +5537,7 @@ else:
         let text = "f'<{value}>'.encode(), f'{value}'.encode()\nf'<{value}>'.enocde(),\n";
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let source = values::ModuleSource::new(module);
+        let source = values::ModuleSource::new(module, &graph.session);
         let prepare = |index: usize| {
             let stmt = module.parsed.syntax().body[index].as_expr_stmt().unwrap();
             inline_operand(
@@ -5579,7 +5578,7 @@ else:
                 .value
                 .as_deref()
                 .unwrap();
-            let literals = values::ModuleSource::new(module);
+            let literals = values::ModuleSource::new(module, &graph.session);
             inline_operand(
                 expr,
                 literals.context(&text),
@@ -5612,7 +5611,7 @@ else:
         let text = "result = ([*row for row in rows], {*row for row in rows})\n";
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let source = values::ModuleSource::new(module);
+        let source = values::ModuleSource::new(module, &graph.session);
         let suite = registered_suite(
             &module.parsed.syntax().body,
             RegisteredScope::Module,
@@ -5655,7 +5654,7 @@ else:
             .value
             .as_deref()
             .unwrap();
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, &graph.session);
         let source = literals.context(text);
         let prepare = |is_async, suspended| {
             inline_operand(
@@ -5758,7 +5757,7 @@ else:
             .value
             .as_deref()
             .unwrap();
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, &graph.session);
         let source = literals.context(text);
         let prepare = |kind, suspended| inline_operand(expr, source, kind, suspended);
         let value = prepare(RegisteredScope::Function { is_async: false }, true)
@@ -5778,7 +5777,7 @@ else:
     fn module_and_function_stores_share_the_registered_dictionary_operand() {
         let graph = SourceGraph::single("out = {key: callback(arg), **more}[index]\n").unwrap();
         let entry = &graph.modules[graph.entry];
-        let source = values::ModuleSource::new(entry);
+        let source = values::ModuleSource::new(entry, &graph.session);
         for module in [false, true] {
             let suite = registered_suite(
                 &entry.parsed.syntax().body,
@@ -7390,7 +7389,7 @@ print(choose({left}), choose({right}))
         let suite = registered_suite(
             &module.parsed.syntax().body,
             RegisteredScope::Function { is_async: false },
-            module.registered_values().context(text),
+            module.registered_values(&graph.session).context(text),
         )
         .expect("the written assignments should lower in their own frame");
         crate::verify::registered(suite.region()).unwrap();
@@ -7462,7 +7461,7 @@ print(choose({left}), choose({right}))
             assert!(
                 values::registered_value(
                     &statement.value,
-                    values::ModuleSource::new(&graph.modules[graph.entry]).context(source)
+                    values::ModuleSource::new(&graph.modules[graph.entry], &graph.session).context(source)
                 )
                 .is_none(),
                 "{source}"
@@ -7475,7 +7474,7 @@ print(choose({left}), choose({right}))
         let text = "del (first, [obj.field, last]), obj.tail\n";
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let source = values::ModuleSource::new(module);
+        let source = values::ModuleSource::new(module, &graph.session);
         let suite = registered_suite(
             &module.parsed.syntax().body,
             RegisteredScope::Module,
@@ -7513,7 +7512,7 @@ print(choose({left}), choose({right}))
         let text = "response.code = values[key()] = status()\n";
         let graph = SourceGraph::single(text).unwrap();
         let module = &graph.modules[graph.entry];
-        let literals = values::ModuleSource::new(module);
+        let literals = values::ModuleSource::new(module, &graph.session);
         let checked = registered_suite(
             &module.parsed.syntax().body,
             RegisteredScope::Module,
@@ -7553,7 +7552,7 @@ print(choose({left}), choose({right}))
         let checked = registered_suite(
             &module.parsed.syntax().body,
             RegisteredScope::Function { is_async: false },
-            values::ModuleSource::new(module).context(&module.source),
+            values::ModuleSource::new(module, &graph.session).context(&module.source),
         )
         .expect("complete protected body");
         let mut targets = 0;
@@ -7588,7 +7587,7 @@ print(choose({left}), choose({right}))
         let checked = registered_suite(
             &module.parsed.syntax().body,
             RegisteredScope::Function { is_async: false },
-            values::ModuleSource::new(module).context(&module.source),
+            values::ModuleSource::new(module, &graph.session).context(&module.source),
         )
         .expect("complete registered loop");
         let mut found = false;
@@ -7616,7 +7615,7 @@ print(choose({left}), choose({right}))
         let checked = registered_suite(
             &module.parsed.syntax().body,
             RegisteredScope::Function { is_async: false },
-            values::ModuleSource::new(module).context(&module.source),
+            values::ModuleSource::new(module, &graph.session).context(&module.source),
         )
         .expect("prepared live match");
         let [_, Statement::Try { handlers, .. }] = checked.function.body.as_slice() else {
@@ -7670,7 +7669,7 @@ print(choose({left}), choose({right}))
         let module = &graph.modules[graph.entry];
         let (definition, rest) = module.parsed.syntax().body.split_first().unwrap();
         let capture = definition.as_function_def_stmt().unwrap();
-        let source = values::ModuleSource::new(module);
+        let source = values::ModuleSource::new(module, &graph.session);
         let mut anchors = Vec::new();
         for (body, scope) in [
             (rest, RegisteredScope::Module),
@@ -7710,7 +7709,7 @@ print(choose({left}), choose({right}))
         let checked = registered_suite(
             &module.parsed.syntax().body,
             RegisteredScope::Function { is_async: false },
-            values::ModuleSource::new(module).context(&module.source),
+            values::ModuleSource::new(module, &graph.session).context(&module.source),
         )
         .expect("complete registered try");
         let [
@@ -7769,7 +7768,7 @@ print(choose({left}), choose({right}))
         let checked = registered_suite(
             &entry.parsed.syntax().body,
             RegisteredScope::Function { is_async: false },
-            values::ModuleSource::new(entry).context(&entry.source),
+            values::ModuleSource::new(entry, &graph.session).context(&entry.source),
         )
         .expect("function-local annotations need no execution-time provider");
         let mut calls = 0;
@@ -7808,7 +7807,7 @@ print(choose({left}), choose({right}))
                     } else {
                         RegisteredScope::Function { is_async: false }
                     },
-                    values::ModuleSource::new(&graph.modules[graph.entry])
+                    values::ModuleSource::new(&graph.modules[graph.entry], &graph.session)
                         .context(&graph.modules[graph.entry].source),
                 )
                 .unwrap();
@@ -7989,7 +7988,7 @@ print(choose({left}), choose({right}))
             RegisteredScope::Function {
                 is_async: definition.is_async,
             },
-            values::ModuleSource::new(module).context(&module.source),
+            values::ModuleSource::new(module, &graph.session).context(&module.source),
         )
         .expect("complete suspended body");
         let mut cursors = std::collections::BTreeSet::new();
@@ -8063,7 +8062,7 @@ print(choose({left}), choose({right}))
                 } else {
                     RegisteredScope::Function { is_async: false }
                 },
-                values::ModuleSource::new(&graph.modules[graph.entry])
+                values::ModuleSource::new(&graph.modules[graph.entry], &graph.session)
                     .context(&graph.modules[graph.entry].source),
             )
             .unwrap();

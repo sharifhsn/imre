@@ -1463,7 +1463,7 @@ fn lower_graph(
                         .session
                         .binds_module_name_from(module_id, guard.start())
                 {
-                    checker.registered = Some(graph.modules[module_id].registered_values());
+                    checker.registered = Some(graph.modules[module_id].registered_values(&graph.session));
                     checker.registered_local_start = Some(0);
                     checker.checked_call_contracts = true;
                     checker.frame_arguments = FrameArguments::Python;
@@ -1567,6 +1567,8 @@ fn lower_graph(
     let mut completed_calls = classes.nonreturning_functions.clone();
     let mut body_checks = Some(&checked_bodies);
     let mut zip_sums = Vec::new();
+    #[cfg(feature = "managed-dotnet")]
+    let mut declaration_ranges = Vec::new();
     let mut owners = Vec::new();
     let mut call_graph = Vec::new();
     let mut class_reads = Vec::new();
@@ -2033,6 +2035,8 @@ fn lower_graph(
             zip_sums.push((completed.functions.len(), sums));
         }
         owners.push(*module_id);
+        #[cfg(feature = "managed-dotnet")]
+        declaration_ranges.push(definition.range());
         completed.functions.push(function);
         call_graph.push(calls);
         class_reads.push(reads);
@@ -2474,6 +2478,8 @@ fn lower_graph(
             ir: lowered,
             callables: callable_targets,
             frame_sources: completed.frames,
+            #[cfg(feature = "managed-dotnet")]
+            declaration_ranges,
             uses_builtin_module_names,
         },
     ))))
@@ -10851,7 +10857,7 @@ impl<'a> Checker<'a> {
         {
             let source = self
                 .registered
-                .unwrap_or_else(|| self.graph.modules[self.module].registered_values())
+                .unwrap_or_else(|| self.graph.modules[self.module].registered_values(&self.graph.session))
                 .operands(self.source, self.graph.python_optimization());
             if let Some(value) = registered::values::registered_value(expression, source) {
                 self.require_registered_operation(expression)?;
@@ -14394,7 +14400,7 @@ impl<'a> Checker<'a> {
                         && !ruff_python_stdlib::identifiers::is_mangled_private(module.id.as_str())
                     {
                         self.graph.modules[self.module]
-                            .registered_values()
+                            .registered_values(&self.graph.session)
                             .operands(self.source, self.graph.python_optimization())
                             .imported_call(
                                 module,
@@ -17447,7 +17453,7 @@ impl<'a> Checker<'a> {
         {
             sites.positional_call(call, value, || {
                 let source = self.graph.modules[self.module]
-                    .registered_values()
+                    .registered_values(&self.graph.session)
                     .operands(self.source, self.graph.python_optimization());
                 source.imported_call(module, call, self.graph.session.operand_types(self.module))
             });

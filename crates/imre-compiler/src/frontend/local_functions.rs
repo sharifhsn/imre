@@ -876,7 +876,7 @@ impl Checker<'_> {
         let first_helper = self.helpers.len();
         if python_frame {
             helper.checked_call_contracts = captured_method;
-            helper.registered = Some(self.graph.modules[self.module].registered_values());
+            helper.registered = Some(self.graph.modules[self.module].registered_values(&self.graph.session));
             helper.registered_local_start = Some(signature.params.len());
             for &slot in &params {
                 helper.locals[slot] = Type::PythonObject;

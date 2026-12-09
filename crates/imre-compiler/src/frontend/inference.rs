@@ -1734,7 +1734,7 @@ impl Inference {
                 if signature.registered_frame() {
                     checker.bound_function_imports =
                         self.source_checks.accepts(graph, *module, function.range());
-                    checker.registered = Some(graph.modules[*module].registered_values());
+                    checker.registered = Some(graph.modules[*module].registered_values(&graph.session));
                 }
                 globals.provisional_return.set(false);
                 checker.inference = Some(self);

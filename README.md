@@ -2,6 +2,9 @@
 
 An experimental ahead-of-time compiler for typed Python, written in Rust.
 
+This fork also has an [opt-in .NET 10 target](docs/dotnet.md) for an
+experimental subset of checked Python programs.
+
 > [!WARNING]
 > This README includes human edits; all code changes, PR summaries, and additional
 > documentation were authored entirely by GPT-6 Astra in [Codex](https://openai.com/codex/).

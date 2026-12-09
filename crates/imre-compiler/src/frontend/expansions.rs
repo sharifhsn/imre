@@ -676,7 +676,7 @@ impl Checker<'_> {
             {
                 self.frame_arguments = FrameArguments::Python;
                 let value = self.graph.modules[self.module]
-                    .registered_values()
+                    .registered_values(&self.graph.session)
                     .operands(self.source, self.graph.python_optimization())
                     .located(source, value);
                 return Ok(registered::values::bound_call(

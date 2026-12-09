@@ -10,7 +10,7 @@ use ruff_text_size::{TextRange, TextSize};
 use super::Imports;
 use super::emit::{ModuleOrigin, PreparedBody, PreparedEval};
 use crate::analysis::Session;
-use crate::frontend::module_source::ParsedModule;
+use crate::frontend::module_source::{CheckedSyntax, ModuleParse, ParsedModule};
 
 /// The existing IR call range identifies the operation. Python reports its source
 /// argument's position when a selected child cannot be compiled.
@@ -144,6 +144,8 @@ pub(crate) struct ParsedLiteral {
     pub(crate) text: String,
     original_text: Option<Box<str>>,
     pub(crate) parsed: ParsedModuleRef,
+    /// Preparation can outlive the project session that loaded these tokens.
+    tokens: ruff_python_ast::token::Tokens,
     pub(crate) flags: u32,
     imports: Vec<String>,
     candidates: Vec<LiteralCandidate>,
@@ -155,6 +157,7 @@ impl ParsedLiteral {
         text: Cow<'_, str>,
         original: &str,
         parsed: ParsedModuleRef,
+        tokens: ruff_python_ast::token::Tokens,
         inherited_flags: u32,
     ) -> Self {
         let body = &parsed.syntax().body;
@@ -168,6 +171,7 @@ impl ParsedLiteral {
             original_text: (text.as_ref() != original).then(|| original.into()),
             text: text.into_owned(),
             parsed,
+            tokens,
             flags,
             candidates: imports.literal_calls,
             imports: imports
@@ -188,11 +192,14 @@ impl ParsedLiteral {
             Path::new("<string>"),
             ParsedModule {
                 text: Cow::Owned(self.text),
-                parsed: Cow::Borrowed(&self.parsed),
+                parsed: ModuleParse::Borrowed(CheckedSyntax {
+                    syntax: &self.parsed,
+                    tokens: &self.tokens,
+                }),
             },
             python_optimization,
             ModuleOrigin::ExecLiteral {
-                checked: &self.parsed,
+                checked: self.parsed.syntax(),
                 flags: self.flags,
                 python_annotations,
             },

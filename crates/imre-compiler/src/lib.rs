@@ -7,6 +7,7 @@ mod contracts;
 mod digit_sums;
 mod dynamic;
 mod effects;
+mod escape;
 use imre_regex as fixed_regex;
 mod case_membership;
 mod frontend;
@@ -1153,6 +1154,8 @@ pub(crate) struct FixedProgram {
     callables: callables::TargetCollector,
     /// Original binder and operation sites indexed by checked function ID.
     frame_sources: FixedFrameSources,
+    #[cfg(feature = "managed-dotnet")]
+    declaration_ranges: Vec<ruff_text_size::TextRange>,
     uses_builtin_module_names: bool,
 }
 
@@ -2516,7 +2519,7 @@ print(is_number(3))
 
         std::fs::write(&path, source.replace("return 3", "return 'bad'")).unwrap();
         let error = compiler.check_file(&path, None).unwrap_err();
-        assert!(error.contains("invalid-return-type"), "{error}");
+        assert!(error.contains("invalid-explicit-return"), "{error}");
     }
 
     #[test]
@@ -3223,3 +3226,6 @@ def invalid(values: list[int]) -> str:
         );
     }
 }
+
+#[cfg(feature = "managed-dotnet")]
+pub mod managed_graph;

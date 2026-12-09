@@ -4,20 +4,58 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use ruff_python_ast as ast;
-use ruff_python_parser::Parsed;
+use ruff_python_ast::token::Tokens;
+use ruff_python_parser::{Parsed, ParsedSyntax, UnsupportedSyntaxError};
 use ruff_text_size::{TextRange, TextSize};
 
 /// Text and syntax in the same coordinate system. Discovery normalizes physical newlines.
 pub(crate) struct ParsedModule<'text, 'syntax> {
     pub(crate) text: Cow<'text, str>,
-    pub(crate) parsed: Cow<'syntax, Parsed<ast::ModModule>>,
+    pub(crate) parsed: ModuleParse<'syntax>,
+}
+
+/// A checked module's syntax and the tokens of the same parse. ty keeps the tokens
+/// apart from the tree and loads them through the database that owns the module.
+#[derive(Clone, Copy)]
+pub(crate) struct CheckedSyntax<'p> {
+    pub(crate) syntax: &'p ParsedSyntax<ast::ModModule>,
+    pub(crate) tokens: &'p Tokens,
+}
+
+/// A parse owned by this preparation, or a checked parse borrowed from its session.
+pub(crate) enum ModuleParse<'p> {
+    Owned(Parsed<ast::ModModule>),
+    Borrowed(CheckedSyntax<'p>),
+}
+
+impl ModuleParse<'_> {
+    pub(crate) fn syntax(&self) -> &ast::ModModule {
+        match self {
+            Self::Owned(parsed) => parsed.syntax(),
+            Self::Borrowed(checked) => checked.syntax.syntax(),
+        }
+    }
+
+    pub(crate) fn tokens(&self) -> &Tokens {
+        match self {
+            Self::Owned(parsed) => parsed.tokens(),
+            Self::Borrowed(checked) => checked.tokens,
+        }
+    }
+
+    pub(crate) fn unsupported_syntax_errors(&self) -> &[UnsupportedSyntaxError] {
+        match self {
+            Self::Owned(parsed) => parsed.unsupported_syntax_errors(),
+            Self::Borrowed(checked) => checked.syntax.unsupported_syntax_errors(),
+        }
+    }
 }
 
 /// Move an owned parser's statements or borrow them from its checked source.
-pub(crate) fn into_body(parsed: Cow<'_, Parsed<ast::ModModule>>) -> Cow<'_, ast::Suite> {
+pub(crate) fn into_body(parsed: ModuleParse<'_>) -> Cow<'_, ast::Suite> {
     match parsed {
-        Cow::Owned(module) => Cow::Owned(module.into_syntax().body),
-        Cow::Borrowed(module) => Cow::Borrowed(&module.syntax().body),
+        ModuleParse::Owned(module) => Cow::Owned(module.into_syntax().body),
+        ModuleParse::Borrowed(module) => Cow::Borrowed(&module.syntax.syntax().body),
     }
 }
 
@@ -31,7 +69,7 @@ impl CheckedFile {
         id: crate::modules::ModuleId,
     ) -> Option<Self> {
         let module = &graph.modules[id];
-        if module.path.extension()? != "py" || !module.parsed.has_no_syntax_errors() {
+        if module.path.extension()? != "py" || module.parsed.has_syntax_errors() {
             return None;
         }
         // Inference may have replaced the parser input with an offset-preserving rewrite.
@@ -53,11 +91,14 @@ impl CheckedFile {
         &modules[self.0]
     }
 
-    pub(crate) fn parsed(self, modules: &[crate::modules::SourceModule]) -> ParsedModule<'_, '_> {
-        let module = self.module(modules);
+    pub(crate) fn parsed(self, graph: &crate::modules::SourceGraph) -> ParsedModule<'_, '_> {
+        let module = self.module(&graph.modules);
         ParsedModule {
             text: Cow::Borrowed(&module.source),
-            parsed: Cow::Borrowed(&module.parsed),
+            parsed: ModuleParse::Borrowed(CheckedSyntax {
+                syntax: &module.parsed,
+                tokens: graph.session.tokens(&module.parsed),
+            }),
         }
     }
 
@@ -74,7 +115,7 @@ impl<'a, 'p> ParsedModule<'a, 'p> {
     pub(crate) fn with_parser(
         path: &Path,
         text: Cow<'a, str>,
-        parsed: Option<Cow<'p, Parsed<ast::ModModule>>>,
+        parsed: Option<ModuleParse<'p>>,
     ) -> Result<Self, String> {
         match parsed {
             Some(parsed) => Ok(Self { text, parsed }),
@@ -88,7 +129,7 @@ impl<'a, 'p> ParsedModule<'a, 'p> {
             .map_err(|err| format!("{}: {err}", path.display()))?;
         Ok(Self {
             text,
-            parsed: Cow::Owned(parsed),
+            parsed: ModuleParse::Owned(parsed),
         })
     }
 }
@@ -149,15 +190,18 @@ pub(crate) fn operand_diagnostic(
 pub(crate) fn validate_syntax(
     path: &Path,
     source: &str,
-    parsed: &Parsed<ast::ModModule>,
-    checked: Option<&Parsed<ast::ModModule>>,
+    parsed: &ModuleParse<'_>,
+    checked: Option<&ast::ModModule>,
     bindings: Option<&mut BTreeSet<String>>,
 ) -> Result<(), String> {
-    if let Some((range, reason)) = imre_ast::comprehension::dict_unpacking_error(parsed) {
+    if let Some((range, reason)) = imre_ast::comprehension::unpacking_error(
+        parsed.unsupported_syntax_errors(),
+        parsed.tokens(),
+    ) {
         let error = super::diagnostic_message(source, &range, &format!("SyntaxError: {reason}"));
         return Err(format!("{}:{error}", path.display()));
     }
-    if checked.is_none_or(|previous| !std::ptr::eq(previous, parsed)) {
+    if checked.is_none_or(|previous| !std::ptr::eq(previous, parsed.syntax())) {
         crate::analysis::check_scope_syntax(source, parsed.syntax(), bindings)
             .map_err(|error| format!("{}:{error}", path.display()))?;
     } else if let Some(bindings) = bindings {
@@ -176,12 +220,12 @@ pub(crate) fn validate_syntax(
 pub(crate) fn validate_file(
     path: &Path,
     source: &str,
-    parsed: &Parsed<ast::ModModule>,
+    parsed: &ModuleParse<'_>,
     keep_docstrings: bool,
     bindings: Option<&mut BTreeSet<String>>,
 ) -> Result<(), String> {
     validate_syntax(path, source, parsed, None, bindings)?;
-    super::validate_docstring_literals(source, parsed, keep_docstrings, None)
+    super::validate_docstring_literals(source, parsed.syntax(), keep_docstrings, None)
         .map_err(|error| format!("{}:{error}", path.display()))
 }
 
@@ -191,7 +235,7 @@ type LiteralReplacements = HashMap<TextRange, Vec<u32>>;
 pub(crate) fn literal_values<'a>(
     path: &Path,
     source: &str,
-    parsed: &Parsed<ast::ModModule>,
+    parsed: &ModuleParse<'_>,
     checked: Option<&'a crate::modules::SourceModule>,
     keep_docstrings: bool,
 ) -> Result<(Cow<'a, LiteralReplacements>, bool), String> {
@@ -211,7 +255,7 @@ pub(crate) fn literal_values<'a>(
         let (replacements, has_templates) = super::scan_literals(source, parsed.tokens());
         (Cow::Owned(replacements), has_templates)
     };
-    super::validate_docstring_literals(source, parsed, keep_docstrings, Some(&replacements))
+    super::validate_docstring_literals(source, parsed.syntax(), keep_docstrings, Some(&replacements))
         .map_err(|error| format!("{}:{error}", path.display()))?;
     Ok((replacements, has_templates))
 }
@@ -247,13 +291,16 @@ mod tests {
     fn checked_literals_borrow_the_existing_map_and_still_validate_docstrings() {
         let graph = SourceGraph::single("def f():\r\n    '\\ud800'\r\n").unwrap();
         let module = &graph.modules[graph.entry];
-        let validate = |checked, keep| {
-            literal_values(&module.path, &module.source, &module.parsed, checked, keep)
-        };
+        let parsed = ModuleParse::Borrowed(CheckedSyntax {
+            syntax: &module.parsed,
+            tokens: graph.session.tokens(&module.parsed),
+        });
+        let validate =
+            |checked, keep| literal_values(&module.path, &module.source, &parsed, checked, keep);
         let (independent, has_templates) = validate(None, false).unwrap();
         assert!(!has_templates);
         assert!(matches!(independent, Cow::Owned(_)));
-        let map = &module.registered_values().replacements;
+        let map = &module.registered_values(&graph.session).replacements;
         assert_eq!(&*independent, map);
         assert!(matches!(
             validate(Some(module), false).unwrap(),
@@ -284,7 +331,8 @@ mod tests {
         let text = "def bad():\n    from math import *\n";
         let child = ParsedModule::parse(path, text.into()).unwrap();
         let error =
-            validate_syntax(path, text, &child.parsed, Some(&checked.parsed), None).unwrap_err();
+            validate_syntax(path, text, &child.parsed, Some(checked.parsed.syntax()), None)
+                .unwrap_err();
         assert_eq!(
             error,
             "<string>:2:22: Imre: SyntaxError: import * only allowed at module level"
@@ -297,9 +345,9 @@ mod tests {
         let graph = SourceGraph::single("value = 1\r\n").unwrap();
         let entry = CheckedFile::entry(&graph, path)
             .unwrap()
-            .parsed(&graph.modules);
+            .parsed(&graph);
         assert_eq!(entry.text, "value = 1\n");
-        assert!(matches!(entry.parsed, Cow::Borrowed(_)));
+        assert!(matches!(entry.parsed, ModuleParse::Borrowed(_)));
         assert!(CheckedFile::entry(&graph, Path::new("/other.py")).is_none());
 
         // The checked namedtuple declaration replaces the separator escape with spaces.

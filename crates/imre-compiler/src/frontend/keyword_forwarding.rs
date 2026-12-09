@@ -125,6 +125,7 @@ fn expand_initializer(
     let mut uses = Uses {
         names: HashSet::new(),
         bound: HashSet::new(),
+        stored: HashSet::new(),
         keyword: keywords.name.as_str(),
         reads: 0,
         safe: true,
@@ -184,6 +185,8 @@ fn expand_initializer(
 struct Uses<'a> {
     names: HashSet<&'a str>,
     bound: HashSet<&'a str>,
+    /// Names the body itself assigns, which excludes the parameters.
+    stored: HashSet<&'a str>,
     keyword: &'a str,
     reads: usize,
     safe: bool,
@@ -196,6 +199,7 @@ impl<'a> Visitor<'a> for Uses<'a> {
             self.names.insert(name);
             if n.ctx != ast::ExprContext::Load {
                 self.bound.insert(name);
+                self.stored.insert(name);
             }
             self.reads += usize::from(name == self.keyword);
             self.safe &= !matches!(name, "locals" | "vars" | "exec" | "eval");
@@ -394,6 +398,7 @@ fn forwarding(
     let mut uses = Uses {
         names: bound.clone(),
         bound,
+        stored: HashSet::new(),
         keyword: keyword.name.as_str(),
         reads: 0,
         safe: true,
@@ -464,7 +469,7 @@ fn forwarding(
                 .next()
                 .is_some_and(|first| first.name().as_str() == receiver);
             let class_id = match owner {
-                Some(class) if own && !uses.bound.contains(receiver) => class,
+                Some(class) if own && !uses.stored.contains(receiver) => class,
                 _ => constructed_class(graph, module, function, receiver, classes)?,
             };
             let class = &classes.definitions[class_id];

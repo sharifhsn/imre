@@ -136,6 +136,9 @@ impl Checker<'_> {
             }
             _ => {}
         }
+        if let Some((members, _)) = self.declared_value(value) {
+            return WordContent::Known(members);
+        }
         if let Some(word) = Self::dyn_operand(value) {
             return self.word_content(word);
         }
@@ -150,7 +153,7 @@ impl Checker<'_> {
     /// Refuses a value whose exact type is none of the members `annotation`
     /// declares. A value only the running program knows is checked where the word
     /// is unwrapped.
-    fn check_word_content(
+    pub(super) fn check_word_content(
         &self,
         value: &Expr,
         declared: WordMembers,
@@ -211,6 +214,7 @@ impl Checker<'_> {
     /// the union, as `union_member` answers for a single store.
     pub(super) fn assigned_word(&mut self, slot: usize, value: &Expr) {
         let Some(declared) = self.narrowed.declared(slot) else {
+            self.inferred_word(slot, value);
             return;
         };
         if let WordContent::Known(members) = self.word_content(value)
@@ -219,6 +223,93 @@ impl Checker<'_> {
             self.narrowed
                 .restrict(slot, Self::as_declared(declared, members));
         }
+    }
+
+    /// The members and the annotation of a value that some annotation declares as a
+    /// word: a field, or the result of a function or method.
+    pub(super) fn declared_value(&self, value: &Expr) -> Option<(WordMembers, Arc<str>)> {
+        let word = Self::dyn_operand(value).unwrap_or(value);
+        if word.ty != Type::Dyn {
+            return None;
+        }
+        let (members, annotation) = match &word.without_location().kind {
+            ExprKind::Call(function, _) => self.graph.word_return(*function)?,
+            ExprKind::Field(receiver, index) => {
+                let Type::Class(class) = receiver.ty else {
+                    return None;
+                };
+                let field = self.classes.declarations.definitions[class]
+                    .fields
+                    .get(*index)?;
+                if self.classes.fields[class].get(*index) != Some(&Type::Dyn) {
+                    return None;
+                }
+                self.graph
+                    .word_members(field.module, field.annotation.range())?
+            }
+            _ => return None,
+        };
+        Some((members, Arc::from(annotation)))
+    }
+
+    /// The members of a value that is a word, with the annotation that declares
+    /// them, or the members themselves as an annotation spells them.
+    pub(super) fn carried_members(&self, value: &Expr) -> Option<(WordMembers, Arc<str>)> {
+        if let Some(declared) = self.declared_value(value) {
+            return Some(declared);
+        }
+        let word = Self::dyn_operand(value).unwrap_or(value);
+        match self.word_content(word) {
+            WordContent::Known(members) if word.ty == Type::Dyn => {
+                Some((members, Arc::from(members.describe())))
+            }
+            _ => None,
+        }
+    }
+
+    /// The two arms of a conditional as words, when one is a word and both can
+    /// only be members: the conditional is then a word of those members.
+    pub(super) fn word_arms(&self, yes: &Expr, no: &Expr) -> Option<(Expr, Expr)> {
+        let word = |value: &Expr| Self::dyn_operand(value).unwrap_or(value).clone();
+        let (yes, no) = (word(yes), word(no));
+        let known = |value: &Expr| matches!(self.word_content(value), WordContent::Known(_));
+        ((yes.ty == Type::Dyn || no.ty == Type::Dyn)
+            && yes.ty != Type::ObjectValue
+            && no.ty != Type::ObjectValue
+            && known(&yes)
+            && known(&no))
+        .then_some((yes, no))
+    }
+
+    /// The word behind a value that can be any of several members. A local bound
+    /// to it holds the word, and `inferred_word` records the members.
+    pub(super) fn carried_word(&self, value: &Expr) -> Option<Expr> {
+        if self.module_scope {
+            return None;
+        }
+        let (members, _) = self.carried_members(value)?;
+        (members.len() > 1).then(|| Self::dyn_operand(value).unwrap_or(value).clone())
+    }
+
+    /// An unannotated local that holds a word holds, until it is bound again,
+    /// the members of the value it was bound to.
+    fn inferred_word(&mut self, slot: usize, value: &Expr) {
+        if self.module_scope || self.locals.get(slot) != Some(&Type::Dyn) {
+            return;
+        }
+        if let WordContent::Known(members) = self.word_content(value) {
+            self.narrowed.infer(slot, members);
+        }
+    }
+
+    /// The annotation the word in `slot` is read against: the one written for a
+    /// declared word, or the members an unannotated word was last bound to.
+    pub(super) fn word_annotation(&self, slot: usize) -> Option<Arc<str>> {
+        self.word_annotations.get(&slot).cloned().or_else(|| {
+            self.narrowed
+                .inferred(slot)
+                .map(|members| Arc::from(members.describe()))
+        })
     }
 
     /// The local an operation selects on: the receiver of a method call, a
@@ -297,6 +388,14 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether lowering `expression` as an operation may select among the members
+    /// of a declared word: only in a program that declares one.
+    pub(super) fn may_select(&self, expression: &ast::Expr) -> bool {
+        self.graph.declares_words()
+            && (self.member_operand(expression).is_some()
+                || Self::first_declared_operand(expression).is_some())
+    }
+
     /// Lowers one operation, selecting on a declared word among its operands where
     /// the operation depends on what the word holds.
     pub(super) fn selected_operation(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
@@ -327,7 +426,7 @@ impl Checker<'_> {
                 done => done,
             };
         }
-        let Some(field) = Self::first_attribute_operand(expression) else {
+        let Some(field) = Self::first_declared_operand(expression) else {
             return self.fixed_operation(expression);
         };
         let state = self.local_state();
@@ -344,18 +443,25 @@ impl Checker<'_> {
     /// receiver of a method call, the first argument of a call of a name, the
     /// subscripted value or the first operand of a binary operation or comparison.
     /// Reading it into a local before the operation keeps the order of evaluation.
-    pub(super) fn first_attribute_operand(expression: &ast::Expr) -> Option<&ast::ExprAttribute> {
-        match expression {
+    pub(super) fn first_declared_operand(expression: &ast::Expr) -> Option<&ast::Expr> {
+        let first = match expression {
             ast::Expr::Call(call) => match call.func.as_ref() {
-                ast::Expr::Attribute(method) => method.value.as_attribute_expr(),
-                ast::Expr::Name(_) => call.arguments.args.first()?.as_attribute_expr(),
-                _ => None,
+                ast::Expr::Attribute(method) => &*method.value,
+                ast::Expr::Name(_) => call.arguments.args.first()?,
+                _ => return None,
             },
-            ast::Expr::Subscript(subscript) => subscript.value.as_attribute_expr(),
-            ast::Expr::BinOp(binary) => binary.left.as_attribute_expr(),
-            ast::Expr::Compare(compare) => compare.operands.first()?.as_attribute_expr(),
-            _ => None,
-        }
+            ast::Expr::Subscript(subscript) => &*subscript.value,
+            ast::Expr::BinOp(binary) => &*binary.left,
+            ast::Expr::Compare(compare) => compare.operands.first()?,
+            _ => return None,
+        };
+        // A field or property read or a call, which an annotation can declare, or
+        // a subscript, whose result can differ by member.
+        matches!(
+            first,
+            ast::Expr::Attribute(_) | ast::Expr::Call(_) | ast::Expr::Subscript(_)
+        )
+        .then_some(first)
     }
 
     /// Selects on a field declared by a union of built-in types, after the word
@@ -364,31 +470,20 @@ impl Checker<'_> {
     pub(super) fn member_field_switch(
         &mut self,
         expression: &ast::Expr,
-        operand: &ast::ExprAttribute,
+        operand: &ast::Expr,
         refusal: Failure,
         lower: &mut dyn FnMut(&mut Self) -> Result<Expr, String>,
     ) -> Result<Expr, String> {
-        let Ok(value) = self.expr(&ast::Expr::Attribute(operand.clone())) else {
+        let Ok(value) = self.expr(operand) else {
             return Err(refusal);
         };
-        let declared = Self::dyn_operand(&value).and_then(|word| {
-            let ExprKind::Field(receiver, _) = &word.without_location().kind else {
-                return None;
-            };
-            let Type::Class(class) = receiver.ty else {
-                return None;
-            };
-            let (field, ty) = self.declared_field(class, operand.attr.as_str())?;
-            let field = &self.classes.declarations.definitions[class].fields[field];
-            let (members, annotation) = self
-                .graph
-                .word_members(field.module, field.annotation.range())?;
-            (ty == Type::Dyn && members.len() > 1)
-                .then(|| (word.clone(), members, Arc::<str>::from(annotation)))
-        });
-        let Some((word, members, annotation)) = declared else {
+        let declared = self
+            .carried_members(&value)
+            .filter(|(members, _)| members.len() > 1);
+        let Some((members, annotation)) = declared else {
             return Err(refusal);
         };
+        let word = Self::dyn_operand(&value).unwrap_or(&value).clone();
         let slot = self.hidden(Type::Dyn);
         self.assigned.insert(slot);
         self.narrowed.declare(slot, members);
@@ -414,6 +509,96 @@ impl Checker<'_> {
             .map(|(_, slot)| *slot)
     }
 
+    /// A loop over a name bound to a word of several members is lowered once per
+    /// member, as if the word had that exact type, and the tag of the word selects
+    /// the loop. The loops share the locals they bind, so the members have to
+    /// yield one type; a body that defines a function, yields or awaits is lowered
+    /// once only, with the word as it is.
+    pub(super) fn member_iteration(
+        &mut self,
+        loop_: &ast::StmtFor,
+    ) -> Result<Option<statements::Block>, String> {
+        let ast::Expr::Name(name) = &*loop_.iter else {
+            return Ok(None);
+        };
+        if loop_.is_async || self.registered.is_some() {
+            return Ok(None);
+        }
+        let Some(&slot) = self.names.get(name.id.as_str()) else {
+            return Ok(None);
+        };
+        if self.locals[slot] != Type::Dyn || !self.assigned.contains(&slot) {
+            return Ok(None);
+        }
+        let Some(members) = self
+            .narrowed
+            .word(slot)
+            .filter(|members| (2..=SWITCH_LIMIT).contains(&members.len()))
+        else {
+            return Ok(None);
+        };
+        if lowered_once(&loop_.body) || lowered_once(&loop_.orelse) {
+            return Ok(None);
+        }
+        let members: Vec<Type> = members.iter().collect();
+        let annotation = self
+            .word_annotation(slot)
+            .expect("a word with members has its annotation");
+        self.member_loops(loop_, slot, &members, &annotation)
+            .map(Some)
+    }
+
+    fn member_loops(
+        &mut self,
+        loop_: &ast::StmtFor,
+        slot: usize,
+        members: &[Type],
+        annotation: &str,
+    ) -> Result<statements::Block, String> {
+        let (&member, rest) = members.split_first().expect("a loop has a member");
+        let one = WordMembers::of(member).expect("a member is a declared type");
+        let named = |failure: Failure| {
+            failure.map_message(|message| {
+                format!(
+                    "{message} (when the value declared `{annotation}` is `{}`)",
+                    one.describe()
+                )
+            })
+        };
+        if rest.is_empty() {
+            self.narrowed.restrict(slot, one);
+            return self.iteration(loop_, true).map_err(named);
+        }
+        let before = self.local_state();
+        let mut joined = None;
+        self.narrowed.restrict(slot, one);
+        let (taken, falls) = self.iteration(loop_, true).map_err(named)?;
+        if falls {
+            self.merge_exit(&mut joined);
+        }
+        self.restore_state(before);
+        let others = rest.iter().fold(WordMembers::EMPTY, |all, other| {
+            all.union(WordMembers::of(*other).expect("a member is a declared type"))
+        });
+        self.narrowed.restrict(slot, others);
+        let (other, other_falls) = self.member_loops(loop_, slot, rest, annotation)?;
+        if other_falls {
+            self.merge_exit(&mut joined);
+        }
+        let falls = joined.is_some();
+        if let Some(joined) = joined {
+            self.restore_state(joined);
+        }
+        let test = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(
+                Builtin::IsInstance(vec![InstanceType::Exact(member)]),
+                vec![self.local(slot)],
+            ),
+        };
+        Ok((vec![Statement::If(test, taken, other)], falls))
+    }
+
     /// Lowers one expression once per member the word in `slot` can hold, each
     /// time as if the word had that exact type, and selects the arm by the tag of
     /// the word. The last arm takes every other layout: its reads unwrap the word
@@ -426,10 +611,8 @@ impl Checker<'_> {
         lower: &mut dyn FnMut(&mut Self) -> Result<Expr, String>,
     ) -> StdResult<Expr, MemberRefusal> {
         let annotation = self
-            .word_annotations
-            .get(&slot)
-            .cloned()
-            .expect("a declared word has its annotation");
+            .word_annotation(slot)
+            .expect("a word with members has its annotation");
         if members.len() > SWITCH_LIMIT {
             return Err(MemberRefusal::whole(error(
                 self.source,
@@ -513,4 +696,38 @@ impl Checker<'_> {
         }
         Ok(value)
     }
+}
+
+/// Whether a loop body holds what is lowered once only: a definition, or a point
+/// where the function suspends.
+fn lowered_once(body: &[ast::Stmt]) -> bool {
+    use ast::visitor::{Visitor, walk_expr, walk_stmt};
+
+    struct Finder(bool);
+    impl<'a> Visitor<'a> for Finder {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+                self.0 = true;
+            } else {
+                walk_stmt(self, stmt);
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            if matches!(
+                expr,
+                ast::Expr::Lambda(_)
+                    | ast::Expr::Yield(_)
+                    | ast::Expr::YieldFrom(_)
+                    | ast::Expr::Await(_)
+            ) {
+                self.0 = true;
+            } else {
+                walk_expr(self, expr);
+            }
+        }
+    }
+    let mut finder = Finder(false);
+    finder.visit_body(body);
+    finder.0
 }

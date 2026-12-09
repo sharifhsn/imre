@@ -234,7 +234,9 @@ mod tests {
         let entry = dir.path().join("app.py");
         std::fs::write(
             &entry,
-            "from helper import value\nbuf = bytearray()\nbuf.append(value())\nprint(buf)\n",
+            // A bytearray prints natively now; printing it beside a list still
+            // declines the native file entry.
+            "from helper import value\nbuf = bytearray()\nbuf.append(value())\nprint(buf, [buf])\n",
         )
         .unwrap();
         let mut graph = SourceGraph::load(&entry, None, &[]).unwrap();

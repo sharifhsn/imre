@@ -831,6 +831,16 @@ impl Checker<'_> {
                         start,
                         Some(Expr::absent(start)),
                     ));
+                    // `end` is bound only when written, as `start` is.
+                    if call.arguments.args.len() > 2
+                        || call.arguments.args.iter().any(ast::Expr::is_starred_expr)
+                    {
+                        parameters.push(PositionalOnly.parameter(
+                            "end",
+                            start,
+                            Some(Expr::absent(start)),
+                        ));
+                    }
                 }
                 (TextOperation::Find, Type::Int, parameters)
             }
@@ -844,7 +854,7 @@ impl Checker<'_> {
         let arguments =
             self.arguments_with(call, &parameters, Some(receiver), |checker, i, arg| {
                 let parameter = &parameters[i];
-                if name == "find" && parameter.name == "start" {
+                if name == "find" && matches!(parameter.name.as_str(), "start" | "end") {
                     let bound = checker.optional_scalar_argument(arg, parameter.ty)?;
                     // An Int is already the nonzero word accepted by the search ABI.
                     Ok(match bound.kind {

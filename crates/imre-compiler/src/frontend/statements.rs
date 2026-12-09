@@ -442,7 +442,13 @@ impl StatementLowering for Checker<'_> {
                         self.expect(expected, actual, &origin).map(|()| value)
                     }
                 } else {
-                    self.coerce(value, expected, &origin)
+                    // A result declared by a union of built-in types holds a member.
+                    match self.word_return.clone() {
+                        Some((declared, annotation)) => self
+                            .check_word_content(&value, declared, &annotation, &origin)
+                            .and_then(|()| self.coerce(value, expected, &origin)),
+                        None => self.coerce(value, expected, &origin),
+                    }
                 };
                 value = checked.map_err(|failure| {
                     if matches!(&failure, Failure::Diagnostic(d) if d.kind == Kind::ExactType) {
@@ -492,6 +498,9 @@ impl StatementLowering for Checker<'_> {
     }
 
     fn for_loop(&mut self, loop_: &ast::StmtFor) -> Result<Block, String> {
+        if let Some(block) = self.member_iteration(loop_)? {
+            return Ok(block);
+        }
         if !self.fixed_stdin(&loop_.iter) {
             return self.iteration(loop_, true);
         }

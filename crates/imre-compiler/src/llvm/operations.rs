@@ -1308,6 +1308,7 @@ impl<'f, 'a, 'p, 'module> CheckedBody<'f, 'a, 'p, 'module> {
             | Builtin::TupleIndex
             | Builtin::StringGet
             | Builtin::BytesGet
+            | Builtin::ByteArrayGet
             | Builtin::DictGet
             | Builtin::RegisteredSubscript(..) => self.subscript(op, args, returns),
             Builtin::DeleteItem => {

@@ -389,11 +389,14 @@ impl Assigned {
 /// Path-dependent facts about local slots. `exact` narrows a slot to one type. A
 /// universal word declared by a union of built-in types also has the set of members
 /// it can still hold: `declared` is fixed for the body, and `members` is the set on
-/// this path where it is smaller than declared and larger than one type.
+/// this path where it is smaller than declared and larger than one type. An
+/// unannotated word has no declared set: `inferred` is the set of the value it was
+/// last bound to on this path, and bounds `members` the same way.
 #[derive(Clone, Default)]
 pub(super) struct Narrowed {
     exact: rpds::HashTrieMap<usize, Type>,
     declared: rpds::HashTrieMap<usize, WordMembers>,
+    inferred: rpds::HashTrieMap<usize, WordMembers>,
     members: rpds::HashTrieMap<usize, WordMembers>,
 }
 
@@ -419,7 +422,7 @@ impl Narrowed {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.exact.is_empty() && self.members.is_empty()
+        self.exact.is_empty() && self.members.is_empty() && self.inferred.is_empty()
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (&usize, &Type)> {
@@ -433,11 +436,14 @@ impl Narrowed {
 
     pub(super) fn remove_mut(&mut self, slot: &usize) -> bool {
         self.members.remove_mut(slot);
+        self.inferred.remove_mut(slot);
         self.exact.remove_mut(slot)
     }
 
     pub(super) fn ptr_eq(&self, other: &Self) -> bool {
-        self.exact.ptr_eq(&other.exact) && self.members.ptr_eq(&other.members)
+        self.exact.ptr_eq(&other.exact)
+            && self.members.ptr_eq(&other.members)
+            && self.inferred.ptr_eq(&other.inferred)
     }
 
     /// Declares the members of the universal word in `slot`.
@@ -450,14 +456,37 @@ impl Narrowed {
         self.declared.get(&slot).copied()
     }
 
-    /// Whether any slot of this body is a universal word with declared members.
+    /// Records that the unannotated word in `slot` was bound to a value that is
+    /// one of `members`. A declared word keeps its declared set.
+    pub(super) fn infer(&mut self, slot: usize, members: WordMembers) {
+        if self.declared.contains_key(&slot) || members.is_empty() {
+            return;
+        }
+        self.inferred.insert_mut(slot, members);
+        self.restrict(slot, members);
+    }
+
+    /// The members the unannotated word in `slot` was last bound to on this path.
+    pub(super) fn inferred(&self, slot: usize) -> Option<WordMembers> {
+        self.inferred.get(&slot).copied()
+    }
+
+    /// The widest set the word in `slot` holds on this path: declared, or inferred.
+    fn bound(&self, slot: usize) -> Option<WordMembers> {
+        self.declared
+            .get(&slot)
+            .or_else(|| self.inferred.get(&slot))
+            .copied()
+    }
+
+    /// Whether any slot is a universal word with members on this path.
     pub(super) fn has_words(&self) -> bool {
-        !self.declared.is_empty()
+        !self.declared.is_empty() || !self.inferred.is_empty()
     }
 
     /// The members the universal word in `slot` can hold on this path.
     pub(super) fn word(&self, slot: usize) -> Option<WordMembers> {
-        let declared = *self.declared.get(&slot)?;
+        let declared = self.bound(slot)?;
         Some(
             match self.exact.get(&slot).and_then(|ty| WordMembers::of(*ty)) {
                 Some(one) => one,
@@ -469,7 +498,7 @@ impl Narrowed {
     /// Records that the declared word in `slot` holds one of `members` on this
     /// path. One member is the exact type; the declared set is no fact at all.
     pub(super) fn restrict(&mut self, slot: usize, members: WordMembers) {
-        let Some(&declared) = self.declared.get(&slot) else {
+        let Some(declared) = self.bound(slot) else {
             return;
         };
         self.exact.remove_mut(&slot);
@@ -492,6 +521,17 @@ impl Narrowed {
             .keys()
             .filter_map(|&slot| Some((slot, self.word(slot)?.union(other.word(slot)?))))
             .collect();
+        // An unannotated word keeps members only where both paths bound it to some.
+        let inferred: Vec<(usize, Option<(WordMembers, WordMembers)>)> = self
+            .inferred
+            .iter()
+            .map(|(&slot, &bound)| {
+                let joined = other.inferred.get(&slot).and_then(|&theirs| {
+                    Some((bound.union(theirs), self.word(slot)?.union(other.word(slot)?)))
+                });
+                (slot, joined)
+            })
+            .collect();
         for (slot, ty) in &self.exact.clone() {
             if other.exact.get(slot) != Some(ty) {
                 self.exact.remove_mut(slot);
@@ -499,6 +539,18 @@ impl Narrowed {
         }
         for (slot, members) in words {
             self.restrict(slot, members);
+        }
+        for (slot, joined) in inferred {
+            match joined {
+                Some((bound, members)) => {
+                    self.inferred.insert_mut(slot, bound);
+                    self.restrict(slot, members);
+                }
+                None => {
+                    self.inferred.remove_mut(&slot);
+                    self.members.remove_mut(&slot);
+                }
+            }
         }
     }
 }

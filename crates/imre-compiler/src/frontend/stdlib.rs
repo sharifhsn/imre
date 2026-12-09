@@ -1569,6 +1569,13 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::Repr, vec![value]),
             });
         }
+        // A bytearray formats as its representation.
+        if value.ty == Type::ByteArray {
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(Builtin::Repr, vec![value]),
+            });
+        }
         if !matches!(
             value.ty,
             Type::Int

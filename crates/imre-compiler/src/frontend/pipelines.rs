@@ -159,6 +159,7 @@ pub(super) fn indexed_item(source: Expr, index: Expr, element: Type, take: bool)
     let get = match source.ty {
         Type::VarTuple(_) => Builtin::TupleIndex,
         Type::Bytes => Builtin::BytesGet,
+        Type::ByteArray => Builtin::ByteArrayGet,
         _ if take => Builtin::SequenceTakeInBounds,
         Type::List(_) | Type::Tuple(_) => Builtin::SequenceGetInBounds,
         _ => Builtin::ListGet(None),

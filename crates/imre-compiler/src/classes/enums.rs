@@ -54,6 +54,39 @@ impl Members {
         {
             return Err(module.error(target, "duplicate or reserved StrEnum member name"));
         }
+        // An ordinary Enum whose members are all small integers keeps them as an
+        // IntEnum does: by value, with `.value` an int and its repr unquoted.
+        // Integers mixed with other values keep the class a Python object.
+        let integer_member = self.plain
+            && self.http.is_none()
+            && match &*member.value {
+                ast::Expr::NumberLiteral(_) | ast::Expr::UnaryOp(_) => true,
+                ast::Expr::Name(previous) => {
+                    !self.http_members.is_empty() && self.names.contains_key(previous.id.as_str())
+                }
+                _ => false,
+            };
+        if integer_member {
+            if self.http_members.len() != self.values.len() {
+                return Ok(None);
+            }
+            let Ok(value) = self.integer_value(graph, module, module_id, &member.value, bindings)
+            else {
+                return Ok(None);
+            };
+            let text = value.to_string();
+            if !self.indices.contains_key(&text) {
+                self.http_members.push(crate::ir::HttpMember {
+                    code: Some(value),
+                    phrase: String::new(),
+                    description: String::new(),
+                });
+            }
+            return Ok(Some(self.insert(name, text)));
+        }
+        if self.plain && !self.http_members.is_empty() {
+            return Ok(None);
+        }
         if self.integer {
             let value = self.integer_value(graph, module, module_id, &member.value, bindings)?;
             let text = value.to_string();

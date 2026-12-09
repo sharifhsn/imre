@@ -870,9 +870,7 @@ unsafe fn write_repr_with(
                             Ok(None)
                         }
                         Storage::ByteArray(bytes) => {
-                            output.write_str("bytearray(")?;
-                            super::bytes::write_quoted_repr(output, bytes)?;
-                            output.write_char(')')?;
+                            super::bytes::write_bytearray_repr(output, bytes)?;
                             Ok(None)
                         }
                         _ => fail("SystemError", "unsupported resource representation"),

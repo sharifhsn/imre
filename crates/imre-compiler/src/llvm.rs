@@ -4618,6 +4618,7 @@ impl Emitter<'_, '_> {
             | Builtin::ListGet(_)
             | Builtin::StringGet
             | Builtin::BytesGet
+            | Builtin::ByteArrayGet
             | Builtin::DictGet => unreachable!("the checked body emits subscript reads"),
             Builtin::FormatJoin => unreachable!("the checked body emits string joins"),
             Builtin::PairTable(ir::PairTableOp::ViewLen(slot)) => {
@@ -7422,6 +7423,16 @@ impl Emitter<'_, '_> {
             Builtin::ExceptionName => {
                 self.call("imre_exception_name", Type::Str, &[&args[0].value])
             }
+            Builtin::ExceptionClassName => {
+                self.call("imre_exception_class_name", Type::Str, &[&args[0].value])
+            }
+            Builtin::UnicodeErrorField(field) => {
+                let word = self.checked_instruction(format!(
+                    "call i64 @imre_unicode_error_field(ptr {}, i32 {field})",
+                    args[0].value.operand
+                ));
+                self.unpack_word(word, returns)
+            }
             Builtin::ExceptionMessage => {
                 self.call("imre_exception_message", Type::Str, &[&args[0].value])
             }
@@ -8252,6 +8263,7 @@ impl Emitter<'_, '_> {
                     match returns {
                         Type::Str => "imre_str_slice",
                         Type::Bytes => "imre_bytes_slice",
+                        Type::ByteArray => "imre_bytearray_slice",
                         Type::ListInt => "imre_list_slice",
                         Type::List(_) => "imre_seq_slice",
                         _ => unreachable!("slice receiver was checked"),
@@ -10113,6 +10125,22 @@ impl Emitter<'_, '_> {
                     small_integer: true,
                 }
             }
+            Type::ByteArray => {
+                // A byte is a canonical tagged integer in 1..=511; zero signals failure.
+                let operand = self.instruction(format!(
+                    "call i64 @imre_bytearray_get(ptr {}, i64 {})",
+                    table.operand, index.operand
+                ));
+                let failed = self.instruction(format!("icmp eq i64 {operand}, 0"));
+                self.check_failed(&failed);
+                let bounded = self.instruction(format!("icmp ule i64 {operand}, 511"));
+                self.line(format!("call void @llvm.assume(i1 {bounded})"));
+                Value {
+                    ty: Type::Int,
+                    operand,
+                    small_integer: true,
+                }
+            }
             Type::Deque(_) => {
                 let word = self.checked_instruction(format!(
                     "call i64 @imre_deque_get(ptr {}, i64 {})",
@@ -10860,6 +10888,8 @@ declare i32 @imre_bytearray_extend(ptr, ptr)
 declare i32 @imre_bytearray_extend_bytes(ptr, ptr)
 declare void @imre_bytearray_reverse(ptr)
 declare i64 @imre_bytearray_len(ptr)
+declare i64 @imre_bytearray_get(ptr, i64)
+declare ptr @imre_bytearray_slice(ptr, i64, i64, i64)
 declare ptr @imre_bytearray_snapshot(ptr)
 declare ptr @imre_byte_output_new()
 declare void @imre_byte_output_reserve_range(ptr, i64, i64, i64, i64)
@@ -11055,6 +11085,8 @@ declare void @imre_union_release(i64)
 declare i32 @imre_union_truthy(i64)
 declare ptr @imre_exception_message(ptr)
 declare ptr @imre_exception_name(ptr)
+declare ptr @imre_exception_class_name(ptr)
+declare i64 @imre_unicode_error_field(ptr, i32)
 declare ptr @imre_import_error_new(i32, ptr, ptr, i32, i64, i32, i64, i32, i64)
 declare ptr @imre_import_error_field(ptr, i32)
 declare void @imre_import_error_reset(ptr, ptr)
@@ -11339,7 +11371,7 @@ declare ptr @imre_str_capitalize(ptr)
 declare i32 @imre_str_affix(ptr, ptr, i32)
 declare i32 @imre_str_affix_ascii(ptr, i64, i64, i32)
 declare i32 @imre_str_excludes_ascii_prefix3(ptr, i64)
-declare i64 @imre_str_find(ptr, ptr, i64)
+declare i64 @imre_str_find(ptr, ptr, i64, i64)
 declare void @imre_str_partition(ptr, ptr, ptr)
 declare ptr @imre_str_translate(ptr, ptr)
 declare ptr @imre_str_unquote(ptr)

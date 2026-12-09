@@ -2519,6 +2519,8 @@ pub(crate) enum Builtin {
     TryDigitSums([[u8; 10]; 2]),
     Bytes,
     BytesGet,
+    /// One byte of a bytearray as it is now.
+    ByteArrayGet,
     Encode,
     Decode,
     DecodeAscii,
@@ -3005,7 +3007,11 @@ pub(crate) enum Builtin {
     FrozenSetHashFinish,
     ExceptionMessage,
     ExceptionName,
+    /// The `__name__` of the class of an exception value.
+    ExceptionClassName,
     JsonErrorField(u32),
+    /// One of the five arguments of a Unicode encode or decode error.
+    UnicodeErrorField(u32),
     /// Record the source location of a raised Python exception.
     ExceptionOrigin(FixedOrigin),
     ExceptionCause,

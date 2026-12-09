@@ -356,6 +356,72 @@ print("loaded")
 # name -> (source, refusal that remains without --strict). The boxed view of a word
 # does not consult these hooks, so their classes stay outside it.
 REFUSED: dict[str, tuple[str, str]] = {
+    # A result declared by a union holds only its members: a returned value of
+    # another exact type is refused, and so is a result whose members the
+    # receiving parameter does not all declare.
+    # The loops over the members share the locals they bind, so the members
+    # have to yield one type.
+    "loop_over_members_that_yield_different_types": (
+        """def kinds(data: str | bytes | bytearray) -> list[str]:
+    out: list[str] = []
+    for item in data:
+        out.append(str(item))
+    return out
+
+
+print(kinds("ab"))
+""",
+        "expected str, got int; annotations are enforced contracts"
+        " (when the value declared `str | bytes | bytearray` is `bytes`)",
+    ),
+    "return_outside_the_union": (
+        """def pick(kind: int) -> int | str | bytes:
+    if kind:
+        return 1.5
+    return "x"
+
+
+print(pick(0))
+""",
+        "expected int | str | bytes, got float; annotations are enforced contracts",
+    ),
+    "result_outside_the_parameter_union": (
+        """def pick(kind: int) -> int | str | bytes:
+    if kind:
+        return 7
+    return "x"
+
+
+def size(value: str | bytes | bytearray) -> int:
+    return len(value)
+
+
+print(size(pick(0)))
+""",
+        "expected str | bytes | bytearray, got int; annotations are enforced contracts"
+        " (when the value declared `int | str | bytes` is `int`)",
+    ),
+    "local_result_outside_the_parameter_union": (
+        """def pick(kind: int) -> int | str | bytes:
+    if kind:
+        return 7
+    return "x"
+
+
+def size(value: str | bytes | bytearray) -> int:
+    return len(value)
+
+
+def main() -> None:
+    value = pick(0)
+    print(size(value))
+
+
+main()
+""",
+        "expected str | bytes | bytearray, got int; annotations are enforced contracts"
+        " (when the value declared `int | str | bytes` is `int`)",
+    ),
     # A word declared by a union holds only the members of the union: a value of
     # another exact type is refused where it is passed or stored.
     "argument_outside_the_union": (

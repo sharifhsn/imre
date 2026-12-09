@@ -831,6 +831,8 @@ impl Builtin {
             | Self::DequeSet
             | Self::DequeDelete { .. }
             | Self::ListDelete
+            | Self::ListInsert
+            | Self::ListRemove
             | Self::Pop
             | Self::Print
             | Self::SortRestore

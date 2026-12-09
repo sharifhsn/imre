@@ -2607,6 +2607,10 @@ pub(crate) enum Builtin {
     ListClear,
     /// `del values[index]`, or `del values[lower:upper:step]` with three optional bounds.
     ListDelete,
+    /// `values.insert(index, item)`.
+    ListInsert,
+    /// `values.remove(item)`.
+    ListRemove,
     ListReverse,
     IsNone,
     /// Promotes an exact str/bytes owner without allocating or changing identity.

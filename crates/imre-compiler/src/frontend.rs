@@ -17649,6 +17649,37 @@ impl<'a> Checker<'a> {
                     (append, Type::None)
                 }
                 "pop" if call.arguments.args.is_empty() => (Builtin::Pop, element),
+                "insert"
+                    if call.arguments.args.len() == 2
+                        && call.arguments.keywords.is_empty()
+                        && matches!(receiver.ty, Type::ListInt | Type::List(_))
+                        && !self.types.is_value_struct(element) =>
+                {
+                    self.keep_module_list_layout(&receiver);
+                    args.push(self.integer_index(&call.arguments.args[0])?);
+                    let arg = &call.arguments.args[1];
+                    args.push(
+                        if let Some(owner) = self.inferred_storage(&receiver)
+                            && !self.checked_call_contracts
+                        {
+                            self.inserted_operand(&owner, false, arg, element)?
+                        } else {
+                            self.expr_expected(arg, element)?
+                        },
+                    );
+                    (Builtin::ListInsert, Type::None)
+                }
+                // The runtime compares these members without running user code.
+                "remove"
+                    if call.arguments.args.len() == 1
+                        && call.arguments.keywords.is_empty()
+                        && matches!(receiver.ty, Type::ListInt | Type::List(_))
+                        && matches!(element, Type::Int | Type::Str | Type::Bytes) =>
+                {
+                    self.keep_module_list_layout(&receiver);
+                    args.push(self.expr_expected(&call.arguments.args[0], element)?);
+                    (Builtin::ListRemove, Type::None)
+                }
                 "clear" if call.arguments.args.is_empty() => (Builtin::ListClear, Type::None),
                 "index" => {
                     return self.registered_method_call(call, attribute, receiver, Type::Int);
@@ -17658,7 +17689,7 @@ impl<'a> Checker<'a> {
                         call,
                         attribute,
                         receiver,
-                        "supported list methods are append(value), extend(iterable), pop(), and clear()",
+                        "supported list methods are append(value), extend(iterable), insert(index, value), remove(value), pop(), and clear()",
                     );
                 }
             };

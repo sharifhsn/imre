@@ -8955,6 +8955,40 @@ impl Emitter<'_, '_> {
                 self.void_call(symbol, &operands);
                 none()
             }
+            Builtin::ListInsert | Builtin::ListRemove => {
+                let list = &args[0].value;
+                let item = &args[args.len() - 1].value;
+                let insert = matches!(builtin, Builtin::ListInsert);
+                let call = match (insert, list.ty == Type::ListInt) {
+                    (true, true) => format!(
+                        "call i32 @imre_list_insert(ptr {}, i64 {}, i64 {})",
+                        list.operand, args[1].value.operand, item.operand
+                    ),
+                    (false, true) => format!(
+                        "call i32 @imre_list_remove(ptr {}, i64 {})",
+                        list.operand, item.operand
+                    ),
+                    (true, false) => {
+                        let word = self.word(item);
+                        format!(
+                            "call i32 @imre_seq_insert(ptr {}, i64 {}, i64 {word}, i32 {})",
+                            list.operand,
+                            args[1].value.operand,
+                            representation_kind(item.ty, &self.module.types)
+                        )
+                    }
+                    (false, false) => {
+                        let word = self.word(item);
+                        format!(
+                            "call i32 @imre_seq_remove(ptr {}, i64 {word}, i32 {})",
+                            list.operand,
+                            representation_kind(item.ty, &self.module.types)
+                        )
+                    }
+                };
+                self.checked_status(call);
+                none()
+            }
             Builtin::Pop => {
                 if args[0].value.ty == Type::ListInt {
                     self.runtime_call(&LIST_POP, [&args[0].value])
@@ -11203,6 +11237,10 @@ declare void @imre_list_clear(ptr)
 declare void @imre_seq_delete(ptr, i64)
 declare void @imre_seq_delete_slice(ptr, i64, i64, i64)
 declare void @imre_list_delete(ptr, i64)
+declare i32 @imre_list_insert(ptr, i64, i64)
+declare i32 @imre_list_remove(ptr, i64)
+declare i32 @imre_seq_insert(ptr, i64, i64, i32)
+declare i32 @imre_seq_remove(ptr, i64, i32)
 declare void @imre_list_delete_slice(ptr, i64, i64, i64)
 declare void @imre_seq_clear(ptr)
 declare void @imre_list_reverse(ptr)

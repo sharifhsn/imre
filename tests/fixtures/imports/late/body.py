@@ -6,9 +6,16 @@ TOTAL = 0
 for item in [1, 2, 3]:
     TOTAL += item
 print("total", TOTAL)
+
+
+def first_value() -> int:
+    # Defined before the import that binds `first`, called only after it.
+    return first.VALUE
+
+
 import first
 
-print("first value", first.VALUE)
+print("first value", first_value())
 from second_mod import greet
 
 print(greet("body"))

@@ -208,13 +208,29 @@ pub(super) fn read_before_import<'a>(
 ) -> Option<&'a str> {
     use ast::visitor::{Visitor, walk_expr, walk_stmt as walk_any};
     #[derive(Default)]
-    struct Loads<'a>(Vec<(&'a str, TextSize)>);
+    struct Loads<'a>(Vec<(&'a str, TextSize)>, HashSet<&'a str>, bool);
     impl<'a> Visitor<'a> for Loads<'a> {
         fn visit_expr(&mut self, expr: &'a ast::Expr) {
-            if let ast::Expr::Name(name) = expr {
-                self.0.push((name.id.as_str(), name.range.start()));
+            // Module code runs a definition only by calling it: `calls` keeps the
+            // names it calls, not every name it mentions.
+            if self.2 {
+                if let ast::Expr::Call(call) = expr
+                    && let ast::Expr::Name(name) = call.func.as_ref()
+                {
+                    self.0.push((name.id.as_str(), name.range.start()));
+                }
+            } else if let ast::Expr::Name(name) = expr {
+                if name.ctx.is_load() {
+                    self.0.push((name.id.as_str(), name.range.start()));
+                } else {
+                    self.1.insert(name.id.as_str());
+                }
             }
             walk_expr(self, expr);
+        }
+        fn visit_parameter(&mut self, parameter: &'a ast::Parameter) {
+            self.1.insert(parameter.name.as_str());
+            ast::visitor::walk_parameter(self, parameter);
         }
     }
     // Definitions of the module's own scope and the names their bodies read, and the
@@ -222,9 +238,11 @@ pub(super) fn read_before_import<'a>(
     struct Definitions<'a>(Vec<(&'a str, Vec<&'a str>)>, Loads<'a>);
     impl<'a> StatementVisitor<'a> for Definitions<'a> {
         fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-            let name = match stmt {
-                ast::Stmt::FunctionDef(function) => function.name.as_str(),
-                ast::Stmt::ClassDef(class) => class.name.as_str(),
+            let (name, decorators) = match stmt {
+                ast::Stmt::FunctionDef(function) => {
+                    (function.name.as_str(), function.decorator_list.as_slice())
+                }
+                ast::Stmt::ClassDef(class) => (class.name.as_str(), class.decorator_list.as_slice()),
                 // A compound statement evaluates its tests and iterables itself; its
                 // suites are module code in turn.
                 ast::Stmt::If(node) => {
@@ -253,14 +271,50 @@ pub(super) fn read_before_import<'a>(
                 ast::Stmt::Try(_) | ast::Stmt::Match(_) => return walk_stmt(self, stmt),
                 _ => return walk_any(&mut self.1, stmt),
             };
+            // A decorator is called where the definition runs.
+            for decorator in decorators {
+                let target = match &decorator.expression {
+                    ast::Expr::Call(call) => call.func.as_ref(),
+                    other => other,
+                };
+                if let ast::Expr::Name(called) = target {
+                    self.1.0.push((called.id.as_str(), called.range.start()));
+                }
+                self.1.visit_expr(&decorator.expression);
+            }
             let mut reads = Loads::default();
-            walk_any(&mut reads, stmt);
-            self.0.push((name, reads.0.into_iter().map(|(read, _)| read).collect()));
+            match stmt {
+                // Creating an instance runs the class's constructors, not its other
+                // methods; the class body itself ran where the class was defined.
+                ast::Stmt::ClassDef(class) => {
+                    for member in &class.body {
+                        match member {
+                            ast::Stmt::FunctionDef(method)
+                                if !matches!(
+                                    method.name.as_str(),
+                                    "__init__" | "__new__" | "__post_init__"
+                                ) => {}
+                            _ => walk_any(&mut reads, member),
+                        }
+                    }
+                }
+                _ => walk_any(&mut reads, stmt),
+            }
+            // A name the definition binds itself is its own local, not the import's.
+            let Loads(loads, locals, _) = reads;
+            self.0.push((
+                name,
+                loads
+                    .into_iter()
+                    .map(|(read, _)| read)
+                    .filter(|read| !locals.contains(read))
+                    .collect(),
+            ));
         }
     }
-    let mut definitions = Definitions(Vec::new(), Loads::default());
+    let mut definitions = Definitions(Vec::new(), Loads(Vec::new(), HashSet::new(), true));
     definitions.visit_body(suite);
-    let Definitions(definitions, Loads(loads)) = definitions;
+    let Definitions(definitions, Loads(loads, ..)) = definitions;
     let mut tainted: HashSet<&str> = HashSet::new();
     loop {
         let before = tainted.len();

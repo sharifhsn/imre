@@ -5092,6 +5092,128 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `hash(value)` of a value without a `__hash__` of its own class.
+    fn hash_builtin(&mut self, value: &Expr, call: &ast::ExprCall) -> Result<Expr, String> {
+        if matches!(value.ty, Type::CmpKey(..)) {
+            return Ok(self.cmp_key_hash(value.clone()));
+        }
+        if value.ty == Type::PythonObject && self.unshadowed_builtin(&call.func, "hash") {
+            return Err(self.object_builtin_error_with_checked_calls("hash", call));
+        }
+        let args = match value.ty {
+            Type::Class(id)
+                if self.classes.declarations.definitions[id].is_uuid(self.graph)
+                    && self.types.immutable_key_field(value.ty) =>
+            {
+                vec![self.integer_value(Expr {
+                    ty: self.classes.fields[id][0],
+                    kind: ExprKind::Field(Box::new(value.clone()), 0),
+                })]
+            }
+            ty if ty == Type::Bool || self.types.is_bool_or_int(ty) => {
+                vec![self.integer_value(value.clone())]
+            }
+            _ => vec![value.clone()],
+        };
+        let builtin = match args[0].ty {
+            Type::Int => Builtin::IntHash,
+            Type::Deque(_) => {
+                return Ok(calls::type_error(
+                    Type::Int,
+                    args,
+                    "unhashable type: 'collections.deque'".into(),
+                ));
+            }
+            Type::Str | Type::StrLiteral(_) => Builtin::HashStr,
+            Type::Bytes => Builtin::HashBytes,
+            Type::FrozenStrings => Builtin::HashFrozenStrings,
+            ty if matches!(
+                self.types.frozen_set_element(ty),
+                Some(Type::Int | Type::Bytes)
+            ) =>
+            {
+                Builtin::HashFrozenSet
+            }
+            ty if self.types.frozen_set_element(ty).is_some() => {
+                return self.frozen_set_hash(args.into_iter().next().unwrap(), call);
+            }
+            Type::Class(id) if self.fraction_class(id) => {
+                let fields = &self.classes.declarations.definitions[id].fields;
+                let index = |name| fields.iter().position(|field| field.name == name).unwrap();
+                Builtin::FractionHash(index("_numerator"), index("_denominator"))
+            }
+            Type::Class(id)
+                if self.classes.declarations.definitions[id].toml_hash
+                    || self.classes.declarations.definitions[id]
+                        .dataclass
+                        .is_some_and(|d| d.value_struct) =>
+            {
+                Builtin::HashRecord
+            }
+            ty if self.special_hashable_tuple(ty) => Builtin::HashRecord,
+            _ => {
+                return Err(error(
+                    self.source,
+                    call,
+                    "hash requires a string, bytes, or a known frozen hash projection",
+                ));
+            }
+        };
+        Ok(Expr {
+            ty: Type::Int,
+            kind: ExprKind::Builtin(builtin, args),
+        })
+    }
+
+    /// `hash` of a frozen set whose members hash through compiled code: tuples,
+    /// classes with a `__hash__` and nested frozen sets. The mix is CPython's, so
+    /// the result is CPython's whenever every member hash is.
+    fn frozen_set_hash(&mut self, value: Expr, call: &ast::ExprCall) -> Result<Expr, String> {
+        let source = self.hidden(value.ty);
+        let state = self.hidden(Type::Int);
+        let input = self.prepare_container(self.local(source), false, call, false)?;
+        let mut body = vec![Statement::Assign(source, value)];
+        body.extend(self.expand_items_after(
+            Iteration::Prepared(input),
+            call,
+            vec![Statement::Assign(state, Expr::integer(0))],
+            |checker, member| {
+                let hash = match checker.special_builtin(
+                    "hash",
+                    std::slice::from_ref(&member),
+                    call,
+                )? {
+                    Some(hash) => hash,
+                    None => checker.hash_builtin(&member, call)?,
+                };
+                Ok(vec![Statement::Assign(
+                    state,
+                    Expr {
+                        ty: Type::Int,
+                        kind: ExprKind::Builtin(
+                            Builtin::FrozenSetHashStep,
+                            vec![checker.local(state), hash],
+                        ),
+                    },
+                )])
+            },
+        )?);
+        Ok(Expr {
+            ty: Type::Int,
+            kind: ExprKind::Scope {
+                body,
+                value: Box::new(Expr {
+                    ty: Type::Int,
+                    kind: ExprKind::Builtin(
+                        Builtin::FrozenSetHashFinish,
+                        vec![self.local(state), self.local(source)],
+                    ),
+                }),
+                clear: vec![state, source],
+            },
+        })
+    }
+
     /// `frozenset(x)` for a set, a tuple display or another collection of hashable
     /// members. The forms that build an immutable string set directly come first.
     fn frozen_set_from(
@@ -5137,11 +5259,14 @@ impl<'a> Checker<'a> {
             };
             return Ok(Some(Self::frozen(set, self.types.frozen_set(element))));
         }
-        if matches!(value.ty, Type::ListInt | Type::List(_) | Type::VarTuple(_))
-            || self
-                .types
-                .homogeneous_tuple_element(value.ty)
-                .is_some_and(|ty| self.types.hashable_key(ty))
+        // A string contributes its characters.
+        if matches!(
+            value.ty,
+            Type::ListInt | Type::List(_) | Type::VarTuple(_) | Type::Str | Type::StrLiteral(_)
+        ) || self
+            .types
+            .homogeneous_tuple_element(value.ty)
+            .is_some_and(|ty| self.types.hashable_key(ty))
         {
             let input = &call.arguments.args[0];
             let Ok(set) = self
@@ -9150,6 +9275,30 @@ impl<'a> Checker<'a> {
                         self.assign(&assign.target, value, Some(&mut suite))?;
                         return Ok((suite, true));
                     }
+                    if matches!(
+                        assign.op,
+                        ast::Operator::BitOr | ast::Operator::BitAnd | ast::Operator::Sub
+                    ) && let Some(member) = self.types.frozen_set_element(left.ty)
+                    {
+                        // A frozen set has no in-place form: the name is rebound to
+                        // the new set and other references keep the old one.
+                        let (right, right_member) = self.union_operand(&assign.value)?;
+                        let Some(right_member) = right_member else {
+                            return Err(error(
+                                self.source,
+                                &*assign.value,
+                                "an in-place frozenset operator requires a set operand",
+                            ));
+                        };
+                        self.expect(member, right_member, &*assign.value)?;
+                        let value = self.set_algebra(assign.op, left, right, member);
+                        if let Some(first) = self.rebound_global(name, &assign.target) {
+                            return Ok((vec![self.store_global(first, value, statement)?], true));
+                        }
+                        let mut suite = Vec::with_capacity(1);
+                        self.assign(&assign.target, value, Some(&mut suite))?;
+                        return Ok((suite, true));
+                    }
                     let right = self.expr(&assign.value)?;
                     if let Some(value) =
                         self.special_binary(assign.op, true, &left, &right, statement)?
@@ -10737,6 +10886,27 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `left | right`, `left & right` or `left - right` of two sets with one member
+    /// type. The result has the left operand's class.
+    fn set_algebra(&self, op: ast::Operator, left: Expr, right: Expr, member: Type) -> Expr {
+        let frozen = self.types.frozen_set_element(left.ty).map(|_| left.ty);
+        let result = Expr {
+            ty: self.types.set(member),
+            kind: ExprKind::Builtin(
+                match op {
+                    ast::Operator::Sub => Builtin::KeyDifference,
+                    ast::Operator::BitAnd => Builtin::KeyIntersection,
+                    _ => Builtin::KeyUnion,
+                },
+                vec![left, right],
+            ),
+        };
+        match frozen {
+            Some(ty) => Self::frozen(result, ty),
+            None => result,
+        }
+    }
+
     fn binary_operation(&mut self, binary: &ast::ExprBinOp) -> Result<Expr, String> {
         let (left, right) = if matches!(
             binary.op,
@@ -10757,23 +10927,7 @@ impl<'a> Checker<'a> {
                     ));
                 }
                 self.expect(left_key, right_key, binary)?;
-                let frozen = self.types.frozen_set_element(left.ty).map(|_| left.ty);
-                let result = Expr {
-                    ty: self.types.set(left_key),
-                    kind: ExprKind::Builtin(
-                        match binary.op {
-                            ast::Operator::Sub => Builtin::KeyDifference,
-                            ast::Operator::BitAnd => Builtin::KeyIntersection,
-                            _ => Builtin::KeyUnion,
-                        },
-                        vec![left, right],
-                    ),
-                };
-                // The result has the left operand's class.
-                return Ok(match frozen {
-                    Some(ty) => Self::frozen(result, ty),
-                    None => result,
-                });
+                return Ok(self.set_algebra(binary.op, left, right, left_key));
             }
             (left, right)
         } else {
@@ -12991,7 +13145,18 @@ impl<'a> Checker<'a> {
                             Type::Calendar(ir::CalendarType::Date | ir::CalendarType::DateTime)
                         )
                     });
-                    if !numeric && !records && !paths && !tuples && !variable_tuple && !dates {
+                    // A set and a frozen set of one member type are equal when their members are.
+                    let sets = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
+                        && self.types.any_set_element(ty).is_some()
+                        && self.types.any_set_element(ty) == self.types.any_set_element(right);
+                    if !numeric
+                        && !records
+                        && !paths
+                        && !tuples
+                        && !variable_tuple
+                        && !dates
+                        && !sets
+                    {
                         if matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
                             && ty != right
                             && self.types.element(ty).is_some()
@@ -17783,6 +17948,21 @@ impl<'a> Checker<'a> {
         if let Some(value) = self.special_builtin(name, &args, call)? {
             return Ok(value);
         }
+        // CPython shows a set in the slot order of its hash table. The native table
+        // keeps insertion order, so the text would differ for two or more members.
+        if matches!(name, "print" | "str")
+            && self.registered.is_none()
+            && let Some(position) = args
+                .iter()
+                .position(|arg| self.types.any_set_element(arg.ty).is_some())
+            && self.unshadowed_builtin(&call.func, name)
+        {
+            return Err(error(
+                self.source,
+                &call.arguments.args[position],
+                "the text of a set follows CPython's hash table order, which the native set does not keep; show sorted(...) of it",
+            ));
+        }
         if name == "str" && args.len() == 1 {
             return self.checked_string(args.into_iter().next().unwrap(), call, true);
         }
@@ -17892,72 +18072,7 @@ impl<'a> Checker<'a> {
             let [value] = args.as_slice() else {
                 return Err(error(self.source, call, "hash requires one argument"));
             };
-            if matches!(value.ty, Type::CmpKey(..)) {
-                return Ok(self.cmp_key_hash(value.clone()));
-            }
-            if value.ty == Type::PythonObject && self.unshadowed_builtin(&call.func, "hash") {
-                return Err(self.object_builtin_error_with_checked_calls("hash", call));
-            }
-            let args = match value.ty {
-                Type::Class(id)
-                    if self.classes.declarations.definitions[id].is_uuid(self.graph)
-                        && self.types.immutable_key_field(value.ty) =>
-                {
-                    vec![self.integer_value(Expr {
-                        ty: self.classes.fields[id][0],
-                        kind: ExprKind::Field(Box::new(value.clone()), 0),
-                    })]
-                }
-                ty if ty == Type::Bool || self.types.is_bool_or_int(ty) => {
-                    vec![self.integer_value(value.clone())]
-                }
-                _ => args,
-            };
-            let builtin = match args[0].ty {
-                Type::Int => Builtin::IntHash,
-                Type::Deque(_) => {
-                    return Ok(calls::type_error(
-                        Type::Int,
-                        args,
-                        "unhashable type: 'collections.deque'".into(),
-                    ));
-                }
-                Type::Str | Type::StrLiteral(_) => Builtin::HashStr,
-                Type::Bytes => Builtin::HashBytes,
-                Type::FrozenStrings => Builtin::HashFrozenStrings,
-                ty if matches!(
-                    self.types.frozen_set_element(ty),
-                    Some(Type::Int | Type::Bytes)
-                ) =>
-                {
-                    Builtin::HashFrozenSet
-                }
-                Type::Class(id) if self.fraction_class(id) => {
-                    let fields = &self.classes.declarations.definitions[id].fields;
-                    let index = |name| fields.iter().position(|field| field.name == name).unwrap();
-                    Builtin::FractionHash(index("_numerator"), index("_denominator"))
-                }
-                Type::Class(id)
-                    if self.classes.declarations.definitions[id].toml_hash
-                        || self.classes.declarations.definitions[id]
-                            .dataclass
-                            .is_some_and(|d| d.value_struct) =>
-                {
-                    Builtin::HashRecord
-                }
-                ty if self.special_hashable_tuple(ty) => Builtin::HashRecord,
-                _ => {
-                    return Err(error(
-                        self.source,
-                        call,
-                        "hash requires a string, bytes, or a known frozen hash projection",
-                    ));
-                }
-            };
-            return Ok(Expr {
-                ty: Type::Int,
-                kind: ExprKind::Builtin(builtin, args),
-            });
+            return self.hash_builtin(value, call);
         }
         if args.len() == 1
             && (((args[0].ty.is_path() || self.types.payload(args[0].ty) == Some(Type::Str))

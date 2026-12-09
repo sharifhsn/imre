@@ -667,6 +667,8 @@ impl Builtin {
             | Self::HashBytes
             | Self::HashFrozenStrings
             | Self::HashFrozenSet
+            | Self::FrozenSetHashStep
+            | Self::FrozenSetHashFinish
             | Self::SequenceGetInBounds
             | Self::ListGetBoundedInBounds { .. }
             | Self::ListSum

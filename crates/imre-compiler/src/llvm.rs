@@ -5625,6 +5625,16 @@ impl Emitter<'_, '_> {
                 self.call("imre_frozen_strings_hash", returns, &[&args[0].value])
             }
             Builtin::HashFrozenSet => self.call("imre_frozenset_hash", returns, &[&args[0].value]),
+            Builtin::FrozenSetHashStep => self.call(
+                "imre_frozenset_hash_step",
+                returns,
+                &[&args[0].value, &args[1].value],
+            ),
+            Builtin::FrozenSetHashFinish => self.call(
+                "imre_frozenset_hash_finish",
+                returns,
+                &[&args[0].value, &args[1].value],
+            ),
             Builtin::FractionHash(numerator, denominator) => {
                 let [n, d] = [numerator, denominator].map(|index| {
                     let pointer = self.field_pointer(&args[0].value, *index);
@@ -11260,6 +11270,8 @@ declare ptr @imre_dict_iter(ptr, i32)
 declare ptr @imre_set_new(i32)
 declare ptr @imre_set_freeze(ptr, i32)
 declare i64 @imre_frozenset_hash(ptr)
+declare i64 @imre_frozenset_hash_step(i64, i64)
+declare i64 @imre_frozenset_hash_finish(i64, ptr)
 declare i64 @imre_set_len(ptr)
 declare i32 @imre_set_contains(ptr, i64)
 declare i32 @imre_set_case_length_possible(ptr, ptr)

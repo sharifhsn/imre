@@ -2989,6 +2989,10 @@ pub(crate) enum Builtin {
     FreezeSet(bool),
     /// CPython's `hash` of a frozen set of integers, strings or bytes.
     HashFrozenSet,
+    /// Fold `hash(member)` into the running state of a frozen set's hash.
+    FrozenSetHashStep,
+    /// Finish the folded state with the length of the frozen set.
+    FrozenSetHashFinish,
     ExceptionMessage,
     ExceptionName,
     JsonErrorField(u32),

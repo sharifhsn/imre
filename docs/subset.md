@@ -257,6 +257,8 @@ A generator expression evaluates its leftmost iterable and acquires that iterato
 
 `reversed` accepts concrete lists, Unicode strings, bytes, ranges, and homogeneous fixed tuples. A reversed list captures its starting index at construction, then reads live elements at descending indexes. Appended tail elements are not visited; an index outside the current list bounds exhausts the iterator when the next item is requested. String traversal yields Unicode scalar strings, and reversed ranges preserve arbitrary-precision bounds. Dictionaries, sets, generator expressions, and other iterator pipelines cannot be passed to `reversed`.
 
+A `range` value, such as a local, a parameter or a dictionary value annotated `range`, exposes the `start`, `stop` and `step` integers it was built from.
+
 `min(expr for item in source)` and `max(expr for item in source)` consume a single generator of exact integers. They evaluate each yielded value once and keep the first minimum or maximum. An empty generator raises `ValueError`.
 
 `any` and `all` truth-test yielded values and return a boolean. `any` stops at the first true value and returns false for an empty input; `all` stops at the first false value and returns true for an empty input. Skipped elements, conversions, filters, and strict-zip probes do not execute. All source expressions still must type-check.

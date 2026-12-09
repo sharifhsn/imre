@@ -14378,6 +14378,25 @@ impl<'a> Checker<'a> {
                     // The class of the receiver selects the member when the program runs.
                     return self.dyn_attribute(word, attribute);
                 }
+                if receiver.ty == Type::Range
+                    && let Some(field) = ["start", "stop", "step"]
+                        .iter()
+                        .position(|name| *name == attribute.attr.as_str())
+                {
+                    // A range keeps the three integers it was built from.
+                    let slot = self.hidden(Type::Range);
+                    return Ok(Expr {
+                        ty: Type::Int,
+                        kind: ExprKind::Scope {
+                            body: vec![Statement::Assign(slot, receiver)],
+                            value: Box::new(Expr {
+                                ty: Type::Int,
+                                kind: ExprKind::Field(Box::new(self.local(slot)), field),
+                            }),
+                            clear: vec![slot],
+                        },
+                    });
+                }
                 let (receiver, field, ty) = self.field_value(attribute, receiver)?;
                 if let Some(name) = attribute.value.as_name_expr()
                     && let Some(&slot) = self.names.get(name.id.as_str())

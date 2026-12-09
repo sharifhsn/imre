@@ -664,9 +664,11 @@ fn run() -> Result<ExitCode, String> {
         "wasi" => {
             // Fibers switch C/Rust shadow stacks through __stack_pointer
             // (wasm/fiber/README.md); the imre_fiber imports are merged in
-            // after linking.
+            // after linking. With cooperative threads (wasm/coop) there is no
+            // such global: the stack pointer lives in a thread context slot,
+            // reached through env.__wasm_{get,set}_stack_pointer.
             linker.args([
-                "-Wl,--export=__stack_pointer",
+                "-Wl,--export-if-defined=__stack_pointer",
                 "-Wl,--export-if-defined=imre_fiber_entry",
                 "-Wl,-z,stack-size=1048576",
             ]);

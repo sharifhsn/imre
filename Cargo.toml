@@ -58,6 +58,8 @@ unsafe_op_in_unsafe_fn = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [patch.crates-io]
+# wasm32-wasip3 cooperative threads (vendor/README.md).
+psm = { path = "vendor/psm" }
 ruff_annotate_snippets = { git = "https://github.com/astral-sh/ruff.git", rev = "56e6969d5eb893c8056deea953274a6464874eda" }
 ruff_db = { git = "https://github.com/astral-sh/ruff.git", rev = "56e6969d5eb893c8056deea953274a6464874eda" }
 ruff_diagnostics = { git = "https://github.com/astral-sh/ruff.git", rev = "56e6969d5eb893c8056deea953274a6464874eda" }

@@ -100,6 +100,7 @@ underneath. Its web-sourced facts, checked locally:
   Ohm lists `wasm32-wasip3`, but ships no standard library for it, so the
   runtime needs `-Zbuild-std` (Ohm is a dev toolchain with rust-src).
   That is a full std and runtime build, and needs a quiet window on Aster.
+  It also needed more than a build change; see "Step 1 result" below.
 - **Not checked:** WASI 0.3 release dates, the subgroup vote, and other
   runtimes' status (web only).
 
@@ -110,6 +111,8 @@ Order, after the futex lock (84a955c1c):
    interpreter lock's waits become 🧵 yields through libc. Test with
    `threads.py`, `futures.py` and `lock_pingpong.py` against CPython under
    stock wasmtime 48 with `-W component-model-threading`.
+   **Done (December 9):** `wasm/coop/test.sh` passes hello, threads, futures
+   and lock_pingpong on both fiber backends; see "Step 1 result".
 2. Keep the wasip1-threads build and imre-host as the parallel fallback.
    Don't extend it.
 3. Step 1 of the prototype plan above (thread start cost, hyperfine), then the
@@ -119,3 +122,33 @@ Order, after the futex lock (84a955c1c):
    reported upstream.
 6. No wasmtime fork unless step 3's numbers and a runtime without the
    interpreter lock both call for it.
+
+## Step 1 result: cooperative threads in a component
+
+`wasm/coop/build-runtime.sh` builds the runtime (std rebuilt with
+`-Zbuild-std`), `wasm/coop/run.sh` compiles and runs one program, and
+`wasm/coop/test.sh` checks `hello`, `threads`, `futures` and `lock_pingpong`
+against CPython's stdout on the asyncify and wasmfx backends. All eight pass
+under stock wasmtime 48 (`-W component-model-threading=y,component-model-async=y`).
+The components use `canon thread.new-indirect`, `suspend`, `yield`,
+`yield-then-resume` and `resume-later`.
+
+What the build needed beyond `-Zbuild-std`:
+
+- **getrandom 0.3** knows only WASI 0.1/0.2. The wasip3 build passes
+  `--cfg getrandom_backend="custom"`; `imre-runtime/src/wasip3_entropy.rs`
+  fills it from wasi-libc's `getentropy`.
+- **libc** treats p3 like p2 (real sockets), so imre-libc-compat's socket
+  stubs are p1-only now. Its p2 socket constants match the wasip3 headers.
+- **The stack pointer.** `wasm-ld --cooperative-threading` keeps it in
+  context slot 0, not the `__stack_pointer` global, and rejects objects that
+  use the global. Code reaches it through `env.__wasm_{get,set}_stack_pointer`,
+  which `component new` wires to `canon context.{get,set} i32 0`.
+  - psm's shipped `wasm32.o` (under stacker) uses the global: `vendor/psm`
+    adds a wasip3 object that calls the accessors (`vendor/README.md`).
+  - The fiber modules switch the global: `run.sh` rewrites their import to
+    the accessors. The compiler now exports `__stack_pointer` only if it
+    exists.
+- The compiler no longer warns that `threading.Thread` and
+  `ThreadPoolExecutor` are unsupported on wasip1-threads and wasip3.
+

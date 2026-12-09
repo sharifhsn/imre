@@ -310,10 +310,15 @@ impl<'a> Visitor<'a> for Finder<'_> {
 }
 
 /// The warning lines for one source file, as the driver prints them.
-/// Whether an entry applies to `target`: sockets exist from wasm32-wasip2 on.
+/// Whether an entry applies to `target`: sockets exist from wasm32-wasip2 on,
+/// threads on wasm32-wasip1-threads and on wasm32-wasip3 (cooperative threads,
+/// wasm/coop).
 fn applies(item: &str, target: &str) -> bool {
     let sockets = target.contains("wasip2") || target.contains("wasip3");
-    !(sockets && (item == "socket" || item.starts_with("socket.")))
+    let threads = target.ends_with("-threads") || target.contains("wasip3");
+    let is_socket = item == "socket" || item.starts_with("socket.");
+    let is_thread = item == "threading.Thread" || item == "concurrent.futures.ThreadPoolExecutor";
+    !(sockets && is_socket || threads && is_thread)
 }
 
 pub(crate) fn warnings(path: &Path, source: &str, target: &str) -> Vec<String> {
@@ -388,6 +393,15 @@ os.stat('.').st_uid
         let p2 = warnings(path, source, "wasm32-wasip2");
         assert_eq!(p2.len(), 1);
         assert!(p2[0].contains("`ssl`"));
+    }
+
+    #[test]
+    fn threads_warn_only_without_threads() {
+        let source = "import threading\nthreading.Thread(target=print)\n";
+        let path = Path::new("p.py");
+        assert_eq!(warnings(path, source, "wasm32-wasip1").len(), 1);
+        assert!(warnings(path, source, "wasm32-wasip1-threads").is_empty());
+        assert!(warnings(path, source, "wasm32-wasip3").is_empty());
     }
 
     #[test]

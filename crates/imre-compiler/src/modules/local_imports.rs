@@ -115,6 +115,173 @@ fn module_imports<'a>(suite: &'a [ast::Stmt], imports: &mut Vec<&'a ast::Stmt>) 
     Imports(imports).visit_body(suite);
 }
 
+/// The names an import statement binds in its scope.
+pub(super) fn imported_names(statement: &ast::Stmt) -> Vec<&str> {
+    match statement {
+        ast::Stmt::Import(import) => import
+            .names
+            .iter()
+            .map(|alias| match &alias.asname {
+                Some(name) => name.as_str(),
+                None => alias.name.split('.').next().unwrap_or_default(),
+            })
+            .collect(),
+        ast::Stmt::ImportFrom(import) => import
+            .names
+            .iter()
+            .map(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// How many statements of a module's own scope bind each name: assignments, imports,
+/// definitions, loop and `with` targets and handler names, in any suite outside a
+/// function or class body.
+fn module_binding_counts(suite: &[ast::Stmt]) -> HashMap<&str, usize> {
+    use ast::visitor::{Visitor, walk_expr};
+    struct Targets<'a, 'b>(&'b mut HashMap<&'a str, usize>);
+    impl<'a> Visitor<'a> for Targets<'a, '_> {
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            match expr {
+                ast::Expr::Name(name) => *self.0.entry(name.id.as_str()).or_default() += 1,
+                ast::Expr::Tuple(_) | ast::Expr::List(_) | ast::Expr::Starred(_) => {
+                    walk_expr(self, expr)
+                }
+                _ => {}
+            }
+        }
+    }
+    struct Bindings<'a, 'b>(&'b mut HashMap<&'a str, usize>);
+    impl<'a> StatementVisitor<'a> for Bindings<'a, '_> {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            let mut count = |name: &'a str| *self.0.entry(name).or_default() += 1;
+            match stmt {
+                ast::Stmt::FunctionDef(function) => count(function.name.as_str()),
+                ast::Stmt::ClassDef(class) => count(class.name.as_str()),
+                ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => {
+                    imported_names(stmt).into_iter().for_each(count);
+                }
+                _ => {
+                    match stmt {
+                        ast::Stmt::Assign(assign) => {
+                            assign.targets.iter().for_each(|t| Targets(self.0).visit_expr(t));
+                        }
+                        ast::Stmt::AnnAssign(assign) if assign.value.is_some() => {
+                            Targets(self.0).visit_expr(&assign.target);
+                        }
+                        ast::Stmt::AugAssign(assign) => Targets(self.0).visit_expr(&assign.target),
+                        ast::Stmt::For(each) => Targets(self.0).visit_expr(&each.target),
+                        ast::Stmt::With(with) => {
+                            for item in &with.items {
+                                if let Some(target) = &item.optional_vars {
+                                    Targets(self.0).visit_expr(target);
+                                }
+                            }
+                        }
+                        ast::Stmt::Try(guard) => {
+                            for ast::ExceptHandler::ExceptHandler(handler) in &guard.handlers {
+                                if let Some(name) = &handler.name {
+                                    *self.0.entry(name.as_str()).or_default() += 1;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    walk_stmt(self, stmt);
+                }
+            }
+        }
+    }
+    let mut counts = HashMap::new();
+    Bindings(&mut counts).visit_body(suite);
+    counts
+}
+
+/// A function or class of the module that reads one of `names`, directly or through
+/// another such definition, and that module code before `at` calls: in CPython that
+/// call raises NameError, because the import that binds the name has not run yet.
+pub(super) fn read_before_import<'a>(
+    suite: &'a [ast::Stmt],
+    names: &[&str],
+    at: TextSize,
+) -> Option<&'a str> {
+    use ast::visitor::{Visitor, walk_expr, walk_stmt as walk_any};
+    #[derive(Default)]
+    struct Loads<'a>(Vec<(&'a str, TextSize)>);
+    impl<'a> Visitor<'a> for Loads<'a> {
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            if let ast::Expr::Name(name) = expr {
+                self.0.push((name.id.as_str(), name.range.start()));
+            }
+            walk_expr(self, expr);
+        }
+    }
+    // Definitions of the module's own scope and the names their bodies read, and the
+    // names module-level code reads with their positions.
+    struct Definitions<'a>(Vec<(&'a str, Vec<&'a str>)>, Loads<'a>);
+    impl<'a> StatementVisitor<'a> for Definitions<'a> {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            let name = match stmt {
+                ast::Stmt::FunctionDef(function) => function.name.as_str(),
+                ast::Stmt::ClassDef(class) => class.name.as_str(),
+                // A compound statement evaluates its tests and iterables itself; its
+                // suites are module code in turn.
+                ast::Stmt::If(node) => {
+                    self.1.visit_expr(&node.test);
+                    for clause in &node.elif_else_clauses {
+                        if let Some(test) = &clause.test {
+                            self.1.visit_expr(test);
+                        }
+                    }
+                    return walk_stmt(self, stmt);
+                }
+                ast::Stmt::For(node) => {
+                    self.1.visit_expr(&node.iter);
+                    return walk_stmt(self, stmt);
+                }
+                ast::Stmt::While(node) => {
+                    self.1.visit_expr(&node.test);
+                    return walk_stmt(self, stmt);
+                }
+                ast::Stmt::With(node) => {
+                    for item in &node.items {
+                        self.1.visit_expr(&item.context_expr);
+                    }
+                    return walk_stmt(self, stmt);
+                }
+                ast::Stmt::Try(_) | ast::Stmt::Match(_) => return walk_stmt(self, stmt),
+                _ => return walk_any(&mut self.1, stmt),
+            };
+            let mut reads = Loads::default();
+            walk_any(&mut reads, stmt);
+            self.0.push((name, reads.0.into_iter().map(|(read, _)| read).collect()));
+        }
+    }
+    let mut definitions = Definitions(Vec::new(), Loads::default());
+    definitions.visit_body(suite);
+    let Definitions(definitions, Loads(loads)) = definitions;
+    let mut tainted: HashSet<&str> = HashSet::new();
+    loop {
+        let before = tainted.len();
+        for (name, reads) in &definitions {
+            if reads
+                .iter()
+                .any(|read| names.contains(read) || tainted.contains(read))
+            {
+                tainted.insert(name);
+            }
+        }
+        if tainted.len() == before {
+            break;
+        }
+    }
+    loads
+        .into_iter()
+        .find(|(read, start)| *start < at && tainted.contains(read))
+        .map(|(read, _)| read)
+}
+
 /// Every package on the way to `name`, then `name` itself, as Python imports them.
 fn import_chain(name: &str) -> impl Iterator<Item = &str> {
     name.match_indices('.')
@@ -418,7 +585,30 @@ impl Loader<'_> {
         {
             return Ok(false);
         }
+        // A name that another statement of the module also binds, such as a handler's
+        // fallback or the other branch of a test, has a value that depends on the path
+        // taken. It keeps the conditional-binding rules.
+        let counts = module_binding_counts(self.modules[id].parsed.syntax().body.as_slice());
+        if statements.iter().any(|nested| {
+            imported_names(nested)
+                .into_iter()
+                .any(|name| counts.get(name).copied().unwrap_or(0) > 1)
+        }) {
+            return Ok(false);
+        }
         for nested in statements {
+            if let Some(reader) = read_before_import(
+                &self.modules[id].parsed.syntax().body,
+                &imported_names(nested),
+                nested.start(),
+            ) {
+                return Err(self.modules[id].error(
+                    nested,
+                    &format!(
+                        "imports must precede executable module statements: `{reader}` reads a name this import binds and runs before it"
+                    ),
+                ));
+            }
             if let Some(absent) = self.lazy_import(id, nested)? {
                 self.record_absent(id, nested, absent);
             }

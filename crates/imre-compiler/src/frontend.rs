@@ -800,18 +800,23 @@ fn none_test(test: &ast::Expr) -> Option<(&ast::Expr, bool)> {
 
 /// The value of a None identity test whose operand is a name of static type None.
 fn none_identity(test: &ast::Expr, condition: &Expr) -> Option<bool> {
-    let (operand, is_none) = none_test(test)?;
+    let (operand, _) = none_test(test)?;
     if !operand.is_name_expr() {
         return None;
     }
-    match &condition.without_location().kind {
-        ExprKind::Bool(truth) => Some(*truth),
-        ExprKind::Compare(values, _) => match values.as_slice() {
-            [left, right] if left.ty == Type::None && right.ty == Type::None => Some(is_none),
+    // `identity_is_none` lowers the test to `IsNone(operand)`, negated for `is not`.
+    fn settled(condition: &Expr) -> Option<bool> {
+        match &condition.without_location().kind {
+            ExprKind::Bool(truth) => Some(*truth),
+            ExprKind::Unary(UnaryOp::Not, operand) => settled(operand).map(|truth| !truth),
+            ExprKind::Builtin(Builtin::IsNone, values) => match values.as_slice() {
+                [value] if value.ty == Type::None => Some(true),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
+        }
     }
+    settled(condition)
 }
 
 fn reserved(name: &str) -> bool {

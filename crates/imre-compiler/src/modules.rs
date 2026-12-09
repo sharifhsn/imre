@@ -6070,6 +6070,18 @@ impl<'a> Loader<'a> {
                         // import stay where they are. The import starts what it names
                         // when it runs, as an import inside a function does.
                         if refused && self.runs_imports_in_place(id) {
+                            if let Some(reader) = local_imports::read_before_import(
+                                &parsed.syntax().body,
+                                &local_imports::imported_names(statement),
+                                statement.start(),
+                            ) {
+                                return Err(self.modules[id].error(
+                                    statement,
+                                    &format!(
+                                        "imports must precede executable module statements: `{reader}` reads a name this import binds and runs before it"
+                                    ),
+                                ));
+                            }
                             match self.lazy_import(id, statement)? {
                                 None => {}
                                 Some(absent)

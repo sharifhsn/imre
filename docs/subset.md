@@ -1740,6 +1740,46 @@ Use CPython 3.14 or newer for the path and workspace suites. On versions before
 3.13, the dataclass suite skips shared-NaN equality. The [CI workflow](../.github/workflows/ci.yml)
 lists the suites run with the system allocator, ThinLTO, and AddressSanitizer.
 
+### Listing every blocker
+
+`imre check` stops at the first construct it refuses. `imre check --all-blockers SOURCE.py` keeps going and lists every one it can find in the entry and in every module the entry imports, with the options an ordinary check takes (`--watch` excepted). Each line on standard output is one diagnostic in the usual `PATH:LINE:COLUMN: Imre: MESSAGE` form. A summary goes to standard error. The exit status is 1 when anything is listed and 0 when the program checks clean, in which case nothing is printed on standard output.
+
+```console
+imre check --all-blockers tests/fixtures/all_blockers/main.py
+```
+
+`--blockers-json FILE` implies `--all-blockers` and also writes the report as JSON (`-` writes it to standard output in place of the lines):
+
+```json
+{
+  "entry": "tests/fixtures/all_blockers/main.py",
+  "complete": true,
+  "passes": 6,
+  "blockers": [
+    {"file": "tests/fixtures/all_blockers/geometry.py", "line": 20, "column": 5,
+     "message": "unsupported statement in the Imre subset",
+     "module": "geometry", "definition": "describe", "cascade": false},
+    {"file": "tests/fixtures/all_blockers/geometry.py", "line": 22, "column": 12,
+     "message": "name is not a local value; globals and first-class functions are unsupported",
+     "module": "geometry", "definition": "describe", "cascade": true, "cause": "json"}
+  ],
+  "modules": [
+    {"path": "tests/fixtures/all_blockers/geometry.py", "module": "geometry", "lines": 17,
+     "blockers": 3, "cascades": 1, "compiled": false, "imports": [],
+     "definitions": 6, "failed_definitions": ["Square.grow", "describe", "scale"]}
+  ]
+}
+```
+
+`definition` is the enclosing top-level function, class, or `Class.member`, and is empty for module-level code. `modules` lists every first-party source module of the import closure; `lines` counts lines that are neither blank nor only a comment, and `compiled` is true when nothing was reported in that file. `definitions` counts top-level functions and class members, and `failed_definitions` names those with a report inside.
+
+The mode runs the ordinary check, records what it reports, replaces the reported statement with `pass` (or `raise NotImplementedError` where the statement left its function) in an in-memory copy of the source, and checks again until the program passes. Files on disk are not changed, and a check without the flag runs none of this. One pass can record several diagnostics: the checker already collects one report per failing function body.
+
+- **Granularity.** The unit is the innermost statement at the diagnostic. If the same place is reported again, the unit grows to the enclosing compound statement, the function body, the definition, and the class. When a module is refused as a whole, every import of it is taken out and each importing statement is listed as a cascade of that module.
+- **Cascades.** Removing code produces diagnostics of its own: a name is gone, a class lost a field or part of its constructor, the call that fixed a parameter type is gone. A diagnostic is marked `"cascade": true`, with a `cause`, when its statement reads a name, `self` attribute, import or base class that was taken out earlier or derives from one, or when it sits on a definition whose code, uses or members were taken out. The text output marks these lines `(cascade of CAUSE)`. Cascades are not counted as blockers.
+- **What the count under-reports.** One statement yields one blocker even if several things in it are refused; the second shows after the first is fixed. In the other direction, several blockers can share one cause: every statement that uses a parameter of an unsupported type is listed. A cascade hides whatever else is wrong with its statement. The cascade test is syntactic, so an independent problem in a statement that also mentions a removed name is filed as a cascade, and the reverse can happen when removed code changes an inferred type somewhere that does not name it. Code the checker never reaches (a module whose import was taken out and that nothing else imports) is not checked. Treat the count as a lower bound on the constructs left to support.
+- **Refusals of the whole program.** `the checked program requires a registered entry` and `imports must execute at their original statement sites` carry no location in an ordinary check. The mode lists what is behind them and takes it out: a function with no fixed calling convention or with a Python object as its inferred result, a module-level operation that needs Python objects, an import of a module that only the Python runtime initializes. If such a refusal remains with nothing to attribute it to, the run lists it without a location, sets `"complete": false`, exits 1, and stops; blockers behind it are missing.
+
 ### Closed entry profiles
 
 `--reachable-only` checks and compiles definitions used by the entrypoint. It can resolve selected standard-library declarations, such as `configparser.ConfigParser`, when only an unused function needs them. Using one in executable code still requires a native implementation. Unreferenced first-party module values built solely from builtin literals may omit their storage if their keys are statically hashable and their annotations contain only static types. Other first-party initializers and modules with observable import effects remain subject to normal checks; unknown exports are rejected. `--entry-profile FILE` also selects particular branch bodies in named functions. The JSON file maps each qualified function name to the condition and value it requires.

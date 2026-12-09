@@ -863,6 +863,10 @@ impl Initialization {
         match result {
             Err(reason) if reason.is_object() || provider_layout => {
                 graph.register_import_effects.set(true);
+                if let Failure::Diagnostic(cause) = &reason {
+                    let cause = (**cause).clone().in_module(graph, module);
+                    graph.registered_causes.borrow_mut().push(cause);
+                }
                 // Helpers were numbered after the initializers. Reserve this
                 // slot for placement, with no native source to publish.
                 if let Some(output) = output {
@@ -889,6 +893,8 @@ impl Initialization {
                 return Err(reason.into());
             }
             graph.register_import_effects.set(true);
+            let cause = reason.in_module(graph, module);
+            graph.registered_causes.borrow_mut().push(cause);
         }
         Ok(())
     }
@@ -975,6 +981,13 @@ impl Initialization {
             if let Some(site) = module.registered_imports.get(&index) {
                 if module.unread_imports.contains(&statement.range()) {
                     checker.graph.register_import_effects.set(true);
+                    let cause = Diagnostic::at(
+                        &module.source,
+                        statement,
+                        "imports must execute at their original statement sites".to_owned(),
+                    )
+                    .in_module(checker.graph, checker.module);
+                    checker.graph.registered_causes.borrow_mut().push(cause);
                 } else {
                     checker.require_registered_operation(site)?;
                 }

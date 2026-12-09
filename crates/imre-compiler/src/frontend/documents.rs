@@ -315,6 +315,82 @@ impl Checker<'_> {
         self.document_coerce(value, expected, expr).map(Some)
     }
 
+    /// A string-keyed display whose values are computed. A read-only object can own
+    /// a scalar without severing an alias, so each value is a constant display or
+    /// has type None, bool, int, float or str, possibly nullable.
+    pub(super) fn computed_document_map(&mut self, dict: &ast::ExprDict) -> Result<Expr, String> {
+        let slot = self.hidden(MAP);
+        let mut body = vec![Statement::Assign(slot, op(Op::EmptyMap, MAP, vec![]))];
+        let mut clear = vec![slot];
+        for item in &dict.items {
+            let key = item.key.as_ref().expect("a display without expansions");
+            let key = self.expr_expected(key, Type::Str)?;
+            let value = if constant(&item.value) {
+                self.expr_expected(&item.value, ANY)?
+            } else {
+                let value = self.expr(&item.value)?;
+                let scalar = |ty| {
+                    matches!(
+                        ty,
+                        Type::None
+                            | Type::Bool
+                            | Type::Int
+                            | Type::Float
+                            | Type::Str
+                            | Type::StrLiteral(_)
+                    )
+                };
+                match self.types.payload(value.ty) {
+                    _ if scalar(value.ty) => self.document_coerce(value, ANY, &item.value)?,
+                    Some(payload) if scalar(payload) => {
+                        let ty = value.ty;
+                        let held = self.hidden(ty);
+                        clear.push(held);
+                        body.push(Statement::Assign(held, value));
+                        let present = Expr {
+                            ty: payload,
+                            kind: ExprKind::Unwrap(Box::new(Expr::local(held, ty))),
+                        };
+                        Expr {
+                            ty: ANY,
+                            kind: ExprKind::Conditional(
+                                Box::new(Expr {
+                                    ty: Type::Bool,
+                                    kind: ExprKind::Builtin(
+                                        Builtin::IsNone,
+                                        vec![Expr::local(held, ty)],
+                                    ),
+                                }),
+                                Box::new(self.document_coerce(Expr::none(), ANY, &item.value)?),
+                                Box::new(self.document_coerce(present, ANY, &item.value)?),
+                            ),
+                        }
+                    }
+                    _ => {
+                        return Err(error(
+                            self.source,
+                            &item.value,
+                            "a computed dict[str, Any] value must be None, bool, int, float or str",
+                        ));
+                    }
+                }
+            };
+            body.push(Statement::assign_item(
+                self.document_map(self.local(slot)),
+                key,
+                value,
+            ));
+        }
+        Ok(Expr {
+            ty: MAP,
+            kind: ExprKind::Scope {
+                body,
+                value: Box::new(self.local(slot)),
+                clear,
+            },
+        })
+    }
+
     pub(super) fn document_map(&self, value: Expr) -> Expr {
         op(Op::MapView, self.types.dict(Type::Str, ANY), vec![value])
     }

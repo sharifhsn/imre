@@ -6024,6 +6024,21 @@ impl<'a> Checker<'a> {
                 vec![doc],
             ));
         }
+        if expected == Type::JsonObject
+            && !self.graph.strict()
+            && let ast::Expr::Dict(dict) = expression
+            && dict
+                .items
+                .iter()
+                .all(|item| matches!(item.key, Some(ast::Expr::StringLiteral(_))))
+        {
+            let doc = self.computed_document_map(dict)?;
+            return Ok(documents::op(
+                ir::DocumentOp::FreezeMap,
+                expected,
+                vec![doc],
+            ));
+        }
         if matches!(expected, Type::Document(_))
             && let Some(value) = self.document_literal(expression, expected)?
         {

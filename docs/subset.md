@@ -273,6 +273,9 @@ list order matters, dictionary key order does not, and numbers compare by value.
 Select a value into a concrete scalar or
 `dict[str, Any]` at a checked boundary. The latter is a read-only JSON view,
 with literal-key `.get()`, scalar or empty-list defaults, and nested iteration.
+A display with literal string keys also builds one from computed values of type
+`None`, `bool`, `int`, `float` or `str`, nullable or not, beside constant lists and
+dicts; `--strict` accepts constant displays only.
 Original array roots keep their mutable list identity. Malformed JSON raises
 `json.JSONDecodeError`, with the original decoded `doc`, short `msg`, character
 offset `pos`, and one-based `lineno` and `colno`. The standard decoder uses a heap stack for

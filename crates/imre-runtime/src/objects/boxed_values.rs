@@ -412,6 +412,19 @@ pub(super) unsafe fn try_equal(
             if a != b {
                 return Ok(false);
             }
+        } else if matches!((ka.raw(), kb.raw()), (5, 8) | (8, 5)) {
+            // A bytearray equals the bytes with its content.
+            let (buffer, bytes) = if ka.raw() == 5 { (wa, wb) } else { (wb, wa) };
+            // SAFETY: both operands stay rooted for the comparison.
+            let same = unsafe {
+                let bytes: &[u8] = &*(bytes as *const Bytes);
+                object(buffer as *const Object).0.with(
+                    |storage| matches!(storage, Storage::ByteArray(held) if held.as_slice() == bytes),
+                )
+            };
+            if !same {
+                return Ok(false);
+            }
         } else if ka != kb {
             let (integer, float) = match (ka.raw(), kb.raw()) {
                 (2, 7) => (wa, wb),

@@ -19,14 +19,64 @@ pub(super) enum WordContent {
 /// An operation dispatches over at most this many members.
 const SWITCH_LIMIT: usize = 4;
 
-impl Checker<'_> {
-    /// The members a declared word admits. `bool` is an `int` in Python, and the
-    /// unwrapping of an `int` member accepts it.
-    fn admitted(declared: WordMembers) -> WordMembers {
-        match (WordMembers::of(Type::Int), WordMembers::of(Type::Bool)) {
-            (Some(int), Some(bool)) if declared.contains(int) => declared.union(bool),
-            _ => declared,
+/// Why an operation could not select among the members of a word.
+struct MemberRefusal {
+    failure: Failure,
+    cause: RefusalCause,
+}
+
+enum RefusalCause {
+    /// The arm for this member of the annotation does not check; another does,
+    /// or fails differently.
+    Member(Type, Arc<str>),
+    /// Every arm fails the same way: the operation is refused whatever the word
+    /// holds.
+    Every,
+    /// The switch itself is refused, or its lowering is not finished.
+    Whole,
+}
+
+/// The message of a refusal.
+fn refusal_text(failure: &Failure) -> Option<String> {
+    let mut text = None;
+    let _ = failure.clone().map_message(|message| {
+        text = Some(message.clone());
+        message
+    });
+    text
+}
+
+impl MemberRefusal {
+    fn whole(failure: Failure) -> Self {
+        Self {
+            failure,
+            cause: RefusalCause::Whole,
         }
+    }
+
+    /// The refusal to report, given what the word itself answered without a
+    /// switch. An operation refused for the same reason whatever the word holds
+    /// keeps the refusal of the word; otherwise the refusal names the member.
+    fn or_unselected(self, unselected: Failure) -> Failure {
+        match self.cause {
+            RefusalCause::Member(member, annotation) => self.failure.map_message(|message| {
+                let member =
+                    WordMembers::of(member).map_or_else(String::new, WordMembers::describe);
+                format!("{message} (when the value declared `{annotation}` is `{member}`)")
+            }),
+            RefusalCause::Every => unselected,
+            RefusalCause::Whole => self.failure,
+        }
+    }
+}
+
+impl Checker<'_> {
+    /// Whether a word that declares `declared` holds a value of the exact type
+    /// `member`. `bool` is an `int` in Python, and the unwrapping of an `int`
+    /// member accepts it.
+    pub(super) fn word_admits(declared: WordMembers, member: Type) -> bool {
+        let has = |ty| WordMembers::of(ty).is_some_and(|one| declared.contains(one));
+        has(member) || member == Type::Bool && has(Type::Int)
     }
 
     /// A `bool` held by a word that declares `int` and not `bool` is its `int`.
@@ -109,7 +159,11 @@ impl Checker<'_> {
     ) -> Result<(), String> {
         let actual = match self.word_content(value) {
             WordContent::Unknown => return Ok(()),
-            WordContent::Known(members) if Self::admitted(declared).contains(members) => {
+            WordContent::Known(members)
+                if members
+                    .iter()
+                    .all(|member| Self::word_admits(declared, member)) =>
+            {
                 return Ok(());
             }
             WordContent::Known(members) => members.describe(),
@@ -153,16 +207,17 @@ impl Checker<'_> {
     }
 
     /// An assignment replaces what the declared word in `slot` can hold with what
-    /// the assigned value can be.
+    /// the assigned value can be: every member the value can be is a member of
+    /// the union, as `union_member` answers for a single store.
     pub(super) fn assigned_word(&mut self, slot: usize, value: &Expr) {
         let Some(declared) = self.narrowed.declared(slot) else {
             return;
         };
-        if let WordContent::Known(members) = self.word_content(value) {
-            let members = Self::as_declared(declared, members);
-            if declared.contains(members) {
-                self.narrowed.restrict(slot, members);
-            }
+        if let WordContent::Known(members) = self.word_content(value)
+            && members.iter().all(|member| self.union_member(slot, member))
+        {
+            self.narrowed
+                .restrict(slot, Self::as_declared(declared, members));
         }
     }
 
@@ -171,10 +226,12 @@ impl Checker<'_> {
     /// binary operation or comparison, when it is a name bound to a declared word
     /// that can still hold several members. A name reads its local without effect,
     /// so reading it once per test and once in the taken arm changes nothing.
-    pub(super) fn member_operand(
-        &self,
-        expression: &ast::Expr,
-    ) -> Option<(usize, WordMembers, bool)> {
+    ///
+    /// The flag says whether the operation selects before it asks the word. An
+    /// operation whose result depends on the member does, so that each arm keeps
+    /// its exact result. A call that passes the word on, a test of what the word
+    /// holds and a built-in that reads any value ask the word first.
+    fn member_operand(&self, expression: &ast::Expr) -> Option<(usize, WordMembers, bool)> {
         if !self.narrowed.has_words() {
             return None;
         }
@@ -189,21 +246,98 @@ impl Checker<'_> {
                 && !narrowing::expression_assignments(expression).contains(name.id.as_str()))
             .then_some((slot, members))
         };
-        let found = match expression {
+        match expression {
             ast::Expr::Call(call) => {
                 if let ast::Expr::Attribute(attribute) = call.func.as_ref() {
                     if let Some((slot, members)) = word(&attribute.value) {
                         return Some((slot, members, true));
                     }
                 }
-                call.arguments.args.iter().find_map(word)
+                if ["isinstance", "issubclass"]
+                    .into_iter()
+                    .any(|test| self.unshadowed_builtin(&call.func, test))
+                {
+                    return None;
+                }
+                let converts = [
+                    "str",
+                    "bytes",
+                    "bytearray",
+                    "int",
+                    "float",
+                    "type",
+                    "ord",
+                    "list",
+                    "tuple",
+                    "sorted",
+                ]
+                .into_iter()
+                .any(|name| self.unshadowed_builtin(&call.func, name));
+                let (slot, members) = call.arguments.args.iter().find_map(word)?;
+                Some((slot, members, converts))
             }
-            ast::Expr::Subscript(subscript) => word(&subscript.value),
-            ast::Expr::BinOp(binary) => word(&binary.left).or_else(|| word(&binary.right)),
-            ast::Expr::Compare(compare) => compare.operands.iter().find_map(word),
+            ast::Expr::Subscript(subscript) => {
+                let (slot, members) = word(&subscript.value)?;
+                Some((slot, members, true))
+            }
+            ast::Expr::BinOp(binary) => {
+                let (slot, members) = word(&binary.left).or_else(|| word(&binary.right))?;
+                Some((slot, members, true))
+            }
+            ast::Expr::Compare(compare)
+                if !compare
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, CmpOp::Is | CmpOp::IsNot)) =>
+            {
+                let (slot, members) = compare.operands.iter().find_map(word)?;
+                Some((slot, members, false))
+            }
             _ => None,
+        }
+    }
+
+    /// Lowers one operation, selecting on a declared word among its operands where
+    /// the operation depends on what the word holds.
+    pub(super) fn selected_operation(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
+        let lower = &mut |checker: &mut Self| checker.fixed_operation(expression);
+        if let Some((slot, members, select_first)) = self.member_operand(expression) {
+            let state = self.local_state();
+            if !select_first {
+                let unselected = match self.fixed_operation(expression) {
+                    Err(unselected @ Failure::Diagnostic(_)) => unselected,
+                    done => return done,
+                };
+                self.restore_state(state);
+                return self
+                    .member_switch(expression, slot, members, lower)
+                    .map_err(|refusal| refusal.or_unselected(unselected));
+            }
+            let refusal = match self.member_switch(expression, slot, members, lower) {
+                Ok(value) => return Ok(value),
+                Err(refusal) if !matches!(refusal.failure, Failure::Diagnostic(_)) => {
+                    return Err(refusal.failure);
+                }
+                Err(refusal) => refusal,
+            };
+            // The word itself may still answer for every value it holds.
+            self.restore_state(state);
+            return match self.fixed_operation(expression) {
+                Err(unselected @ Failure::Diagnostic(_)) => Err(refusal.or_unselected(unselected)),
+                done => done,
+            };
+        }
+        let Some(field) = Self::first_attribute_operand(expression) else {
+            return self.fixed_operation(expression);
         };
-        found.map(|(slot, members)| (slot, members, false))
+        let state = self.local_state();
+        match self.fixed_operation(expression) {
+            Err(unselected @ Failure::Diagnostic(_)) if !self.graph.strict() => {
+                self.restore_state(state);
+                self.member_field_switch(expression, field, unselected, lower)
+            }
+            done => done,
+        }
     }
 
     /// The operand an operation evaluates first, when it is an attribute read: the
@@ -260,11 +394,12 @@ impl Checker<'_> {
         self.narrowed.declare(slot, members);
         self.word_annotations.insert(slot, annotation);
         self.member_fields.push((operand.range(), slot));
-        let value = self.member_switch(expression, slot, members, Some(refusal), lower);
+        let value = self.member_switch(expression, slot, members, lower);
         self.member_fields.pop();
+        let value = value.map_err(|selected| selected.or_unselected(refusal))?;
         Ok(Expr::scope(
             vec![Statement::Assign(slot, word)],
-            value?,
+            value,
             vec![slot],
         ))
     }
@@ -283,31 +418,20 @@ impl Checker<'_> {
     /// time as if the word had that exact type, and selects the arm by the tag of
     /// the word. The last arm takes every other layout: its reads unwrap the word
     /// and raise TypeError naming the annotation if it holds none of the members.
-    pub(super) fn member_switch(
+    fn member_switch(
         &mut self,
         expression: &ast::Expr,
         slot: usize,
         members: WordMembers,
-        refusal: Option<Failure>,
         lower: &mut dyn FnMut(&mut Self) -> Result<Expr, String>,
-    ) -> Result<Expr, String> {
-        // The text of a refusal, to tell one a member causes from one it does not.
-        let text = |failure: &Failure| {
-            let mut text = None;
-            let _ = failure.clone().map_message(|message| {
-                text = Some(message.clone());
-                message
-            });
-            text
-        };
-        let unselected = refusal.as_ref().and_then(text);
+    ) -> StdResult<Expr, MemberRefusal> {
         let annotation = self
             .word_annotations
             .get(&slot)
             .cloned()
             .expect("a declared word has its annotation");
         if members.len() > SWITCH_LIMIT {
-            return Err(error(
+            return Err(MemberRefusal::whole(error(
                 self.source,
                 expression,
                 &format!(
@@ -316,30 +440,38 @@ impl Checker<'_> {
                      isinstance first",
                     members.len()
                 ),
-            ));
+            )));
         }
         let mut arms = Vec::new();
+        let mut refused: Vec<(Type, Failure)> = Vec::new();
         for member in members.iter() {
             let one = WordMembers::of(member).expect("a member is a declared type");
             self.narrowed.restrict(slot, one);
             let arm = lower(self);
             self.narrowed.restrict(slot, members);
-            let arm = match arm {
-                Ok(arm) => arm,
-                // The operation fails the same way whatever the word holds.
-                Err(failure) if unselected.is_some() && text(&failure) == unselected => {
-                    return Err(refusal.unwrap_or(failure));
-                }
-                Err(failure) => {
-                    return Err(failure.map_message(|message| {
-                        format!(
-                            "{message} (when the value declared `{annotation}` is `{}`)",
-                            one.describe()
-                        )
-                    }));
-                }
-            };
-            arms.push((member, arm));
+            match arm {
+                Ok(arm) => arms.push((member, arm)),
+                // The other arms tell a refusal of this member from one of the
+                // operation.
+                Err(failure @ Failure::Diagnostic(_)) => refused.push((member, failure)),
+                Err(pending) => return Err(MemberRefusal::whole(pending)),
+            }
+        }
+        if !refused.is_empty() {
+            let text = refusal_text(&refused[0].1);
+            let every = arms.is_empty()
+                && refused
+                    .iter()
+                    .all(|(_, failure)| refusal_text(failure) == text);
+            let (member, failure) = refused.swap_remove(0);
+            return Err(MemberRefusal {
+                failure,
+                cause: if every {
+                    RefusalCause::Every
+                } else {
+                    RefusalCause::Member(member, annotation)
+                },
+            });
         }
         // One common result keeps its type; differing results travel as the word.
         let result = {
@@ -350,10 +482,11 @@ impl Checker<'_> {
                 Type::Dyn
             }
         };
+        let whole = MemberRefusal::whole;
         let (_, last) = arms.pop().expect("a switch has several arms");
-        let mut value = self.coerce(last, result, expression)?;
+        let mut value = self.coerce(last, result, expression).map_err(whole)?;
         while let Some((member, arm)) = arms.pop() {
-            let arm = self.coerce(arm, result, expression)?;
+            let arm = self.coerce(arm, result, expression).map_err(whole)?;
             let test = Expr {
                 ty: Type::Bool,
                 kind: ExprKind::Builtin(

@@ -7390,7 +7390,6 @@ impl<'a> Checker<'a> {
         self.regex_fields.remove(&slot);
         self.assigned.insert(slot);
         self.narrowed.remove_mut(&slot);
-        self.assigned_word(slot, value);
         if let Some(payload) = self.types.payload(self.locals[slot]) {
             match value.kind {
                 ExprKind::Present(_) => {
@@ -7428,6 +7427,8 @@ impl<'a> Checker<'a> {
             // The store proves the member, as a passed isinstance test would.
             self.narrowed.insert_mut(slot, args[0].ty);
         }
+        // A declared word keeps the members the stored value can be.
+        self.assigned_word(slot, value);
     }
 
     /// Dictionary storage has one exact key/value pair of types, even when empty.
@@ -11461,38 +11462,7 @@ impl<'a> Checker<'a> {
     /// Check the current operation with its ordinary layout rules. Children still use their
     /// selected calling convention, including registered functions and Python values.
     fn fixed_expr(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
-        let Some((slot, members, receiver)) = self.member_operand(expression) else {
-            let Some(field) = Self::first_attribute_operand(expression) else {
-                return self.fixed_operation(expression);
-            };
-            let state = self.local_state();
-            return match self.fixed_operation(expression) {
-                Err(failure @ Failure::Diagnostic(_)) if !self.graph.strict() => {
-                    self.restore_state(state);
-                    self.member_field_switch(expression, field, failure, &mut |checker| {
-                        checker.fixed_operation(expression)
-                    })
-                }
-                done => done,
-            };
-        };
-        // A method belongs to the type of its receiver, so a call selects on the
-        // receiver at once. Any other operation selects only where the word itself
-        // does not answer it for every member.
-        let mut refusal = None;
-        if !receiver {
-            let state = self.local_state();
-            match self.fixed_operation(expression) {
-                Err(failure @ Failure::Diagnostic(_)) => {
-                    self.restore_state(state);
-                    refusal = Some(failure);
-                }
-                done => return done,
-            }
-        }
-        self.member_switch(expression, slot, members, refusal, &mut |checker| {
-            checker.fixed_operation(expression)
-        })
+        self.selected_operation(expression)
     }
 
     fn fixed_operation(&mut self, expression: &ast::Expr) -> Result<Expr, String> {

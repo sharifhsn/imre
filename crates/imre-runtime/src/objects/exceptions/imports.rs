@@ -366,6 +366,7 @@ pub(in crate::objects) unsafe fn type_name(
                     Storage::RegexMatch(_) | Storage::RegexBytesMatch(_) => "re.Match".into(),
                     Storage::Dictionary(_) => "dict".into(),
                     Storage::Set(_) => "set".into(),
+                    Storage::ByteArray(_) => "bytearray".into(),
                     Storage::File(file) if let Some((name, _)) = file.memory_class() => name.into(),
                     Storage::Path { .. } => if cfg!(windows) {
                         "WindowsPath"

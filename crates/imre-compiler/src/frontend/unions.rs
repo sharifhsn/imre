@@ -790,8 +790,12 @@ impl Checker<'_> {
     }
 
     /// Whether a local's finite union has this member: the fact a passed isinstance
-    /// test proves, and the one a store of that member leaves behind.
+    /// test proves, and the one a store of that member leaves behind. A universal
+    /// word declared by a union of built-in types has the members it declares.
     pub(super) fn union_member(&self, slot: usize, member: Type) -> bool {
+        if let Some(declared) = self.narrowed.declared(slot) {
+            return Self::word_admits(declared, member);
+        }
         let storage = self.locals[slot];
         self.types
             .members(self.types.payload(storage).unwrap_or(storage))

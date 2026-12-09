@@ -310,6 +310,18 @@ print(Session().closed)
 """,
         "finite unions support str | bytes and nullable exact types",
     ),
+    # A union of built-in types with no exact layout refused the parameter.
+    "parameter_declared_by_a_union": (
+        """def size(label: str | bytes | bytearray) -> int:
+    if isinstance(label, str):
+        return len(label)
+    return len(label.decode("ascii"))
+
+
+print(size("text"), size(b"bytes"), size(bytearray(b"buffer")))
+""",
+        "finite unions support str | bytes and nullable exact types",
+    ),
     # An object parameter only took None as a default.
     "scalar_default_for_object": (
         """def absent(value: object = 5) -> bool:
@@ -325,6 +337,70 @@ print(absent())
 # name -> (source, refusal that remains without --strict). The boxed view of a word
 # does not consult these hooks, so their classes stay outside it.
 REFUSED: dict[str, tuple[str, str]] = {
+    # A word declared by a union holds only the members of the union: a value of
+    # another exact type is refused where it is passed or stored.
+    "argument_outside_the_union": (
+        """def size(label: str | bytes | bytearray) -> int:
+    return len(label)
+
+
+print(size(3))
+""",
+        "expected str | bytes | bytearray, got int; annotations are enforced contracts",
+    ),
+    "keyword_argument_outside_the_union": (
+        """def size(label: str | bytes | bytearray, extra: int = 0) -> int:
+    return len(label) + extra
+
+
+print(size(label=3.5))
+""",
+        "expected str | bytes | bytearray, got float; annotations are enforced contracts",
+    ),
+    "method_argument_outside_the_union": (
+        """class Box:
+    def __init__(self, payload: bytes | bytearray) -> None:
+        self.payload: bytes | bytearray = payload
+
+    def grow(self, more: bytes | bytearray) -> int:
+        return len(self.payload) + len(more)
+
+
+print(Box(b"x").grow("text"))
+""",
+        "expected bytes | bytearray, got str; annotations are enforced contracts",
+    ),
+    "store_outside_the_union": (
+        """def size(label: str | bytes | bytearray) -> int:
+    if isinstance(label, str):
+        label = 3.5
+    return len(label)
+
+
+print(size("text"))
+""",
+        "expected str | bytes | bytearray, got float; annotations are enforced contracts",
+    ),
+    # An operation that selects among the members names the member that lacks it.
+    "member_without_the_method": (
+        """def lower(label: str | bytes | int) -> str:
+    return label.lower()
+
+
+print(lower("Text"))
+""",
+        "(when the value declared `str | bytes | int` is `int`)",
+    ),
+    # A switch takes at most four members.
+    "more_members_than_a_switch_selects": (
+        """def text(value: int | float | str | bytes | bytearray) -> str:
+    return value.decode("ascii")
+
+
+print(text(b"bytes"))
+""",
+        "selects among at most 4 types and this value can be any of 5",
+    ),
     "truth_hook_in_a_subclass": (
         """class Base:
     n: int

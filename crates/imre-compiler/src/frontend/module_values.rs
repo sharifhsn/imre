@@ -8,6 +8,25 @@ use super::*;
 
 type ClassLiteral = (Option<ModuleId>, Rc<[String]>);
 
+/// What the stores to rebindable `T | None` module cells have shown. It outlives one
+/// lowering, so it holds only types that are not interned per lowering.
+#[derive(Default)]
+pub(super) struct CellFacts {
+    /// Cells that start as None, with the type a later store gives them.
+    payloads: HashMap<DefinitionId, Type>,
+    /// Cells that a store after initialization can set back to None.
+    nullable: HashSet<DefinitionId>,
+}
+
+impl CellFacts {
+    /// Grows when the program must be lowered again.
+    pub(super) fn len(&self) -> usize {
+        self.payloads.len() + self.nullable.len()
+    }
+}
+
+pub(super) type OptionalCells = Rc<RefCell<CellFacts>>;
+
 struct ModuleSlot {
     index: usize,
     provisional_return: bool,
@@ -27,6 +46,9 @@ pub(super) struct ModuleValues {
     container_origins: RefCell<HashMap<usize, ValueSource>>,
     /// Readers of an inferred cell must agree on its layout across functions.
     object_cells: Rc<RefCell<HashSet<DefinitionId>>>,
+    optional_cells: Option<OptionalCells>,
+    /// atexit callbacks by registration index, as (function, return type).
+    pub(super) atexit: RefCell<Vec<(usize, Type)>>,
     class_slots: RefCell<HashMap<(DefinitionId, usize), usize>>,
     pub(super) unittest_skips: RefCell<HashMap<(DefinitionId, usize), (usize, usize)>>,
     literal_tuples: RefCell<HashMap<ClassLiteral, usize>>,
@@ -44,6 +66,7 @@ impl ModuleValues {
         Self {
             registered_initializers,
             object_cells: Rc::clone(&inference.object_cells),
+            optional_cells: inference.optional_cells.clone(),
             ..Self::default()
         }
     }
@@ -138,6 +161,22 @@ impl ModuleValues {
             }
             _ => None,
         }
+    }
+
+    /// The current fact count, when a rebindable cell still holds only None.
+    pub(super) fn unwidened_cells(&self, types: &Types) -> Option<usize> {
+        let facts = self.optional_cells.as_ref()?;
+        self.types
+            .borrow()
+            .iter()
+            .any(|&ty| types.element(ty) == Some(Type::None))
+            .then(|| facts.borrow().len())
+    }
+
+    pub(super) fn cells_widened_since(&self, count: usize) -> bool {
+        self.optional_cells
+            .as_ref()
+            .is_some_and(|facts| facts.borrow().len() != count)
     }
 
     fn publish_function(&self, slot: usize, function: usize) {
@@ -241,6 +280,34 @@ impl ModuleValues {
             }
             _ => None,
         }
+    }
+}
+
+/// Whether a function body statement, or one nested in its blocks, is `global`.
+pub(super) fn declares_global(statement: &ast::Stmt) -> bool {
+    let suite = |body: &[ast::Stmt]| body.iter().any(declares_global);
+    match statement {
+        ast::Stmt::Global(_) => true,
+        ast::Stmt::If(node) => {
+            suite(&node.body)
+                || node
+                    .elif_else_clauses
+                    .iter()
+                    .any(|clause| suite(&clause.body))
+        }
+        ast::Stmt::For(node) => suite(&node.body) || suite(&node.orelse),
+        ast::Stmt::While(node) => suite(&node.body) || suite(&node.orelse),
+        ast::Stmt::With(node) => suite(&node.body),
+        ast::Stmt::Try(node) => {
+            suite(&node.body)
+                || suite(&node.orelse)
+                || suite(&node.finalbody)
+                || node.handlers.iter().any(|handler| {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    suite(&handler.body)
+                })
+        }
+        _ => false,
     }
 }
 
@@ -500,6 +567,10 @@ impl Checker<'_> {
         })?;
         let storage = self.globals.slot_value(slot);
         let ty = self.types.element(storage.ty).expect("module cell");
+        if ty == Type::None && self.globals.optional_cells.is_some() {
+            let value = self.module_assignment(statement)?;
+            return self.widen_none_cell(first, storage, value, statement);
+        }
         let value = match statement {
             ast::Stmt::Assign(assign) => self.assignment_rhs(
                 &assign.targets[0],
@@ -512,6 +583,7 @@ impl Checker<'_> {
                 self.coerce(value, ty, statement)?
             }
         };
+        self.record_cell_store(first, slot, &value);
         // A widened destination keeps the unrepresented object type instead
         // of the initializer's type. Revisit readers checked before this write.
         if value.ty == Type::PythonObject
@@ -563,7 +635,105 @@ impl Checker<'_> {
         })?;
         let storage = self.globals.slot_value(slot);
         let ty = self.types.element(storage.ty).expect("module cell");
+        if ty == Type::None && self.globals.optional_cells.is_some() {
+            return self.widen_none_cell(first, storage, value, statement);
+        }
+        self.record_cell_store(first, slot, &value);
         let value = self.coerce(value, ty, statement)?;
+        Ok(Statement::assign_item(storage, Expr::integer(0), value))
+    }
+
+    /// The `T` of a `T | None` module cell that stays a `T` once it holds one: no
+    /// store after initialization can set it to None, so no call can undo the fact.
+    pub(super) fn settled_cell(&self, name: &str) -> Option<(usize, Type)> {
+        if self.names.contains_key(name) {
+            return None;
+        }
+        let cells = self.globals.optional_cells.as_ref()?;
+        let module = &self.graph.modules[self.module];
+        let Some(&Binding::Value(first)) = module.bindings.get(name) else {
+            return None;
+        };
+        if first.module != self.module
+            || !module.rebound_values.contains(&first.statement)
+            || cells.borrow().nullable.contains(&first)
+        {
+            return None;
+        }
+        let slot = self.globals.slot(first, 0)?;
+        let element = self.types.element(self.globals.slot_value(slot).ty)?;
+        Some((slot, self.types.payload(element)?))
+    }
+
+    /// The narrowing key of a module cell in this body.
+    pub(super) fn cell_key(&mut self, slot: usize) -> usize {
+        if let Some(&key) = self.cell_keys.get(&slot) {
+            return key;
+        }
+        let key = self.hidden(Type::None);
+        self.cell_keys.insert(slot, key);
+        key
+    }
+
+    fn record_cell_store(&mut self, first: DefinitionId, slot: usize, value: &Expr) {
+        let Some(cells) = self.globals.optional_cells.clone() else {
+            return;
+        };
+        let present = matches!(value.kind, ExprKind::Present(_))
+            || self.types.payload(value.ty).is_none()
+                && !matches!(
+                    value.ty,
+                    Type::None
+                        | Type::Union(_)
+                        | Type::Dyn
+                        | Type::PythonObject
+                        | Type::ObjectValue
+                );
+        let key = self.cell_key(slot);
+        let element = self.types.element(self.globals.slot_value(slot).ty);
+        match element.and_then(|element| self.types.payload(element)) {
+            Some(payload) if present => self.narrowed.insert_mut(key, payload),
+            Some(_) => {
+                cells.borrow_mut().nullable.insert(first);
+                self.narrowed.remove_mut(&key);
+            }
+            None => {}
+        }
+    }
+
+    /// A cell that starts as None takes `T | None` storage once a store supplies a `T`.
+    /// The next inference round declares the cell with that type.
+    fn widen_none_cell(
+        &mut self,
+        first: DefinitionId,
+        storage: Expr,
+        value: Expr,
+        statement: &ast::Stmt,
+    ) -> Result<Statement, String> {
+        let payload = match self.types.payload(value.ty).unwrap_or(value.ty) {
+            Type::StrLiteral(_) => Type::Str,
+            payload => payload,
+        };
+        if matches!(
+            payload,
+            Type::Str
+                | Type::Bytes
+                | Type::Bool
+                | Type::Int
+                | Type::Float
+                | Type::Path
+                | Type::Native(_)
+        ) && let Some(cells) = &self.globals.optional_cells
+        {
+            if cells.borrow_mut().payloads.insert(first, payload).is_none()
+                && let Some(inference) = self.inference
+            {
+                inference.layout_changed();
+            }
+            // The driver lowers the program again with the wider cell.
+            return Ok(Statement::Expr(value));
+        }
+        let value = self.coerce(value, Type::None, statement)?;
         Ok(Statement::assign_item(storage, Expr::integer(0), value))
     }
 
@@ -710,8 +880,18 @@ impl Checker<'_> {
                 )
                 .classify(Kind::UnsupportedRepresentation));
             }
+            let later = self
+                .globals
+                .optional_cells
+                .as_ref()
+                .and_then(|cells| cells.borrow().payloads.get(&definition).copied());
             let value = if statement.is_expr_stmt() {
                 self.coerce(value, Type::ObjectValue, statement)?
+            } else if value.ty == Type::None
+                && let Some(payload) = later
+            {
+                let optional = self.types.optional(payload);
+                self.coerce(value, optional, statement)?
             } else {
                 value
             };

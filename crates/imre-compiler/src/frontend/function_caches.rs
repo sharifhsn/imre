@@ -130,6 +130,12 @@ fn field(owner: Expr, slot: usize, ty: Type) -> Expr {
     }
 }
 
+/// Whether a cached function can key on an argument of this type: a dictionary key,
+/// or an immutable value that a tuple key carries, such as a nullable string or a bool.
+pub(super) fn cache_parameter(types: &Types, ty: Type) -> bool {
+    types.hashable_key(ty) || types.immutable_key_field(ty)
+}
+
 fn cache_table(types: &Types, params: &[Type], result: Type) -> Type {
     if let [arg] = params
         && types.is_len_argument(*arg)
@@ -138,7 +144,8 @@ fn cache_table(types: &Types, params: &[Type], result: Type) -> Type {
     }
     let key = match params {
         [] => Type::Int,
-        [key] => *key,
+        [key] if types.hashable_key(*key) => *key,
+        // One argument that is no dictionary key by itself travels in a tuple.
         _ => types.tuple(params.to_vec()),
     };
     types.dict(key, result)
@@ -191,7 +198,7 @@ fn build_wrapper(
     let key = match args.as_slice() {
         [] => Expr::integer(0),
         [arg] if types.is_len_argument(arg.ty) => field(arg.clone(), 2, types.len_key()),
-        [arg] => arg.clone(),
+        [arg] if types.hashable_key(arg.ty) => arg.clone(),
         _ => {
             let ty = types.tuple(parameters.to_vec());
             let slot = locals.len();
@@ -383,7 +390,7 @@ impl Checker<'_> {
         if matches!(returns, Type::Coroutine(_))
             || !params
                 .iter()
-                .all(|&ty| self.types.hashable_key(ty) || self.types.is_len_argument(ty))
+                .all(|&ty| cache_parameter(self.types, ty) || self.types.is_len_argument(ty))
         {
             return Err(error(
                 self.source,

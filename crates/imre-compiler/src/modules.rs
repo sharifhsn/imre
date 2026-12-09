@@ -1708,6 +1708,11 @@ impl IntrinsicModule {
             (Self::Warnings, "catch_warnings") => Intrinsic::CatchWarnings,
             (Self::Warnings, "resetwarnings") => Intrinsic::WarningReset,
             (Self::Warnings, "warn") => Intrinsic::Native("warnings.warn"),
+            (Self::Atexit, "register") => Intrinsic::Native("atexit.register"),
+            (Self::ImportlibResources, "files") => Intrinsic::Native("importlib.resources.files"),
+            (Self::ImportlibResources, "as_file") => {
+                Intrinsic::Native("importlib.resources.as_file")
+            }
             (Self::Warnings, "formatwarning") => Intrinsic::WarningDisplay { show: false },
             (Self::Warnings, "showwarning") => Intrinsic::WarningDisplay { show: true },
             #[cfg(target_os = "linux")]

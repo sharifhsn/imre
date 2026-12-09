@@ -890,6 +890,7 @@ impl Types {
             | Type::Str
             | Type::StrLiteral(_)
             | Type::StrEnum(_)
+            | Type::IntEnum(_)
             | Type::Bytes => true,
             Type::Tuple(_) => self
                 .fields(ty)
@@ -1027,6 +1028,12 @@ impl Types {
                 ) || self.element(*other) == Some(Type::Str) =>
             {
                 Type::Union(self.intern(Shape::Union(vec![Type::Str, *other])))
+            }
+            // One bytes value or a list of them, the binary form of `str | list[str]`.
+            [Type::Bytes, list @ Type::List(_)] | [list @ Type::List(_), Type::Bytes]
+                if self.element(*list) == Some(Type::Bytes) =>
+            {
+                Type::Union(self.intern(Shape::Union(vec![Type::Bytes, *list])))
             }
             [Type::Str, record @ Type::Class(id)] | [record @ Type::Class(id), Type::Str]
                 if self.0.borrow().pathlike_records.contains(id)

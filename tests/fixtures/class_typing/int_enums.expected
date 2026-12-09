@@ -1,0 +1,14 @@
+auto values: [1, 2, 3, 4, 5]
+as int: True 3 20 -2 1.0 2
+ordering: True True
+sorted: ['COMMANDLINE', 'PROMPT']
+numeric order: ['MINIMUM_SUPPORTED', 'MAXIMUM_SUPPORTED', 'NINE', 'TEN']
+display: <ParameterSource.ENVIRONMENT: 2> 2 2 [<ParameterSource.ENVIRONMENT: 2>]
+lookup: ENVIRONMENT PROMPT 5
+method: [True, False, False, False, True]
+alias: TLSv1_3 True 6
+negative: -2 <TLSVersion.MAXIMUM_SUPPORTED: -1>
+compare: True True
+allowed: False True
+property: TLSv1.3 TLSv1.2
+unknown: 768 is not a valid TLSVersion

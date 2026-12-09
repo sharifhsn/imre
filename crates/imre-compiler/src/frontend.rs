@@ -742,7 +742,7 @@ fn fault_frame_statement(file: String, name: &str, line: u32) -> Statement {
 /// Resolves the project-wide call graph without changing source-level namespaces.
 #[cfg(test)]
 pub(crate) fn lower(graph: &SourceGraph) -> StdResult<ir::Module, String> {
-    lower_current(graph, None, None, false)
+    lower_current(graph, None, None, false, None)
         .map_err(|report| report.to_string())?
         .expect("a fixed set of methods cannot request another lowering")
         .into_native(graph)
@@ -763,13 +763,24 @@ pub(crate) fn lower_with_caller_cache(
     mut cache: Option<&mut CallerCache>,
 ) -> StdResult<crate::CheckedProgram, Diagnostic> {
     let mut key_reprs = HashSet::new();
+    let optional_cells = module_values::OptionalCells::default();
     loop {
         let before = key_reprs.len();
-        let lowered = lower_current(graph, cache.take(), Some(&mut key_reprs), true);
+        let widened = optional_cells.borrow().len();
+        let lowered = lower_current(
+            graph,
+            cache.take(),
+            Some(&mut key_reprs),
+            true,
+            Some(optional_cells.clone()),
+        );
         if let Err(reason) = &lowered
             && let Kind::MissingFormatter(owner) = reason.kind
         {
             key_reprs.insert(owner);
+        }
+        if optional_cells.borrow().len() != widened {
+            continue;
         }
         if let Some(lowered) = lowered.transpose()
             && key_reprs.len() == before
@@ -787,8 +798,10 @@ fn lower_current(
     cache: Option<&mut CallerCache>,
     key_reprs: Option<&mut HashSet<DefinitionId>>,
     pending_arguments: bool,
+    optional_cells: Option<module_values::OptionalCells>,
 ) -> StdResult<Option<crate::CheckedProgram>, Diagnostic> {
     let mut inference = inference::Inference::default();
+    inference.optional_cells = optional_cells;
     // Provisional source frames still bind their live Python arguments after admission.
     inference.source_checks.pending_arguments =
         pending_arguments && !graph.session.uses_registered_body_rules();
@@ -1060,7 +1073,7 @@ fn lower_graph(
                         if signature.asynchronous
                             || function.returns.is_none()
                             || !signature.params.iter().all(|p| {
-                                types.hashable_key(p.ty)
+                                function_caches::cache_parameter(&types, p.ty)
                                     && p.default.is_none()
                                     && matches!(
                                         p.kind,
@@ -1704,6 +1717,18 @@ fn lower_graph(
     let mut call_graph = Vec::new();
     let mut class_reads = Vec::new();
     let mut body_reports = Vec::new();
+    // A body can read a None cell before the function that stores its value is
+    // checked. Check the storing functions first and lower again if they widen it.
+    if let Some(widened) = globals.unwidened_cells(&types) {
+        for (module_id, source, signature) in &definitions {
+            if source.body.iter().any(module_values::declares_global) {
+                let _ = lower_body(checker_for(*module_id), source.as_ref(), signature);
+            }
+        }
+        if globals.cells_widened_since(widened) {
+            return Ok(None);
+        }
+    }
     for (slot, (module_id, source, signature)) in definitions.iter().enumerate() {
         let prior_report = !body_reports.is_empty();
         let definition = source.as_ref();
@@ -2534,6 +2559,7 @@ fn lower_graph(
         }));
     }
     entry.body.splice(..0, startup);
+    netstd::run_exit_callbacks(&mut entry, &globals.atexit.borrow());
     let source_frames = if track_frames {
         python_frames
             .iter()
@@ -3168,6 +3194,11 @@ fn signature(
             Some(Binding::Intrinsic(Intrinsic::WrapperAttributes(fields))) => {
                 Some(functools::wrapper_attributes(fields, types))
             }
+            // An integer constant of a native module, such as `logging.INFO`, is
+            // the same value whenever the argument is omitted.
+            Some(Binding::Intrinsic(
+                Intrinsic::LogLevel(value) | Intrinsic::IntConstant(value),
+            )) => Some(Expr::integer(value)),
             // A lambda object belongs to the function's executed header. A fixed
             // call must not construct it again when the argument is omitted.
             _ if method.is_none()
@@ -4434,6 +4465,8 @@ struct Checker<'a> {
     comprehension_targets: HashSet<String>,
     comprehension_exports: Option<HashMap<String, usize>>,
     narrowed: assignments::Narrowed,
+    /// Narrowing keys of the module cells this body has tested or written.
+    cell_keys: HashMap<usize, usize>,
     regex_guards: Vec<(usize, regex::CaptureLayout)>,
     present_subscripts: Vec<ruff_text_size::TextRange>,
     regex_locals: HashMap<usize, regex::CaptureLayout>,
@@ -4591,6 +4624,7 @@ impl<'a> Checker<'a> {
             comprehension_targets: HashSet::new(),
             comprehension_exports: None,
             narrowed: assignments::Narrowed::new(),
+            cell_keys: HashMap::new(),
             regex_guards: Vec::new(),
             present_subscripts: Vec::new(),
             regex_locals: HashMap::new(),
@@ -6687,6 +6721,13 @@ impl<'a> Checker<'a> {
                     self.types.payload(current).unwrap_or(current)
                 };
                 self.narrowed.insert_mut(slot, narrowed);
+            } else if let Some((slot, payload)) = self.settled_cell(&name) {
+                let key = self.cell_key(slot);
+                if present {
+                    self.narrowed.insert_mut(key, payload);
+                } else {
+                    self.narrowed.remove_mut(&key);
+                }
             }
         }
         self.apply_instance_facts(test, truth);
@@ -10309,6 +10350,15 @@ impl<'a> Checker<'a> {
     }
 
     fn integer_operand(&self, op: ast::Operator, value: Expr, other: Type) -> Expr {
+        // Arithmetic on an IntEnum member is arithmetic on its integer.
+        let value = if matches!(
+            other,
+            Type::Int | Type::Bool | Type::Float | Type::IntEnum(_)
+        ) {
+            Self::enum_integer(value)
+        } else {
+            value
+        };
         if matches!(op, ast::Operator::LShift | ast::Operator::RShift) {
             self.integer_value(value)
         } else if matches!(op, ast::Operator::Add | ast::Operator::Sub)
@@ -11250,7 +11300,19 @@ impl<'a> Checker<'a> {
                         definition.statement = 0;
                     }
                 }
-                let value = self.read_module_value(definition, None, expression)?;
+                let mut value = self.read_module_value(definition, None, expression)?;
+                if let ast::Expr::Name(name) = expression
+                    && let Some((slot, payload)) = self.settled_cell(&name.id)
+                    && self
+                        .cell_keys
+                        .get(&slot)
+                        .is_some_and(|key| self.narrowed.get(key) == Some(&payload))
+                {
+                    value = Expr {
+                        ty: payload,
+                        kind: ExprKind::Unwrap(Box::new(value)),
+                    };
+                }
                 if let Some(sites) = &mut self.fixed_sites
                     && definition.module == self.module
                     && let ast::Expr::Name(name) = expression
@@ -11879,6 +11941,10 @@ impl<'a> Checker<'a> {
                 if let Some(result) = self.special_unary(unary.op, &value, expression)? {
                     return Ok(result);
                 }
+                let value = match unary.op {
+                    ast::UnaryOp::Not => value,
+                    _ => Self::enum_integer(value),
+                };
                 let ty = match unary.op {
                     ast::UnaryOp::Not => Type::Bool,
                     ast::UnaryOp::Invert => {
@@ -12062,11 +12128,47 @@ impl<'a> Checker<'a> {
                     } else {
                         key
                     };
+                    // None equals no element of a container that never holds None, so a
+                    // nullable needle tests its payload. `None in text` raises instead.
+                    let mut operands = calls::ArgumentScope::default();
+                    let (key, receiver, absent) = if self.types.payload(key.ty) == Some(key_type)
+                        && !matches!(builtin, Builtin::StringContains)
+                    {
+                        let mut place = |checker: &mut Self, value: Expr| {
+                            if Self::stored_place(&value) {
+                                value
+                            } else {
+                                operands.hold(checker, value)
+                            }
+                        };
+                        let (key, receiver) = (place(self, key), place(self, receiver));
+                        let absent = Expr {
+                            ty: Type::Bool,
+                            kind: ExprKind::Builtin(Builtin::IsNone, vec![key.clone()]),
+                        };
+                        let key = Expr {
+                            ty: key_type,
+                            kind: ExprKind::Unwrap(Box::new(key)),
+                        };
+                        (key, receiver, Some(absent))
+                    } else {
+                        (key, receiver, None)
+                    };
                     self.expect(key_type, key.ty, expression)?;
                     let mut result = Expr {
                         ty: Type::Bool,
                         kind: ExprKind::Builtin(builtin, vec![key, receiver]),
                     };
+                    if let Some(absent) = absent {
+                        result = operands.finish(Expr {
+                            ty: Type::Bool,
+                            kind: ExprKind::Conditional(
+                                Box::new(absent),
+                                Box::new(Expr::boolean(false)),
+                                Box::new(result),
+                            ),
+                        });
+                    }
                     if compare.ops[0] == ast::CmpOp::NotIn {
                         result = Expr::not(result);
                     }
@@ -13350,7 +13452,13 @@ impl<'a> Checker<'a> {
                         "value" if matches!(receiver.ty, Type::IntEnum(_)) => {
                             return Ok(Self::enum_integer(receiver));
                         }
-                        "phrase" if matches!(receiver.ty, Type::IntEnum(_)) => {
+                        "phrase"
+                            if matches!(receiver.ty, Type::IntEnum(_))
+                                && self.classes.declarations.definitions[class]
+                                    .enum_members
+                                    .as_ref()
+                                    .is_some_and(|m| m.http.is_some()) =>
+                        {
                             return Ok(Expr {
                                 ty: Type::Str,
                                 kind: ExprKind::Builtin(Builtin::HttpEnumPhrase, vec![receiver]),
@@ -15558,6 +15666,9 @@ impl<'a> Checker<'a> {
                     "urllib.parse.urlunparse" => self.url_unparse(call),
                     "urllib.parse.urldefrag" => self.url_defrag(call),
                     "calendar.timegm" => self.calendar_timegm(call),
+                    "atexit.register" => self.atexit_register(call),
+                    "importlib.resources.files" => self.resource_files(call),
+                    "importlib.resources.as_file" => self.resource_context(call),
                     "warnings.warn" => self.warnings_warn(call),
                     "socket.getaddrinfo" => self.socket_getaddrinfo(call),
                     "socket.create_connection" => self.socket_create_connection(call),
@@ -17395,10 +17506,15 @@ impl<'a> Checker<'a> {
             );
         }
         if args.len() == 1
-            && matches!(args[0].ty, Type::Enum(_) | Type::BuiltinClass)
-            && (name == "print" || (args[0].ty == Type::BuiltinClass && name == "repr"))
+            && matches!(
+                args[0].ty,
+                Type::Enum(_) | Type::IntEnum(_) | Type::BuiltinClass
+            )
+            && (matches!(args[0].ty, Type::Enum(_)) && name == "print"
+                || args[0].ty == Type::BuiltinClass && matches!(name, "print" | "repr")
+                || matches!(args[0].ty, Type::IntEnum(_)) && name == "repr")
         {
-            let builtin = if args[0].ty == Type::BuiltinClass {
+            let builtin = if !matches!(args[0].ty, Type::Enum(_)) {
                 Builtin::Repr
             } else {
                 Builtin::EnumString
@@ -17945,7 +18061,11 @@ impl<'a> Checker<'a> {
                                     | Type::TimeoutExpired
                             )
                             || self.types.payload(arg.ty) == Some(Type::Exception)
-                            || (args.len() > 1 && self.types.element(arg.ty).is_some_and(scalar))
+                            || matches!(arg.ty, Type::IntEnum(_))
+                            || (args.len() > 1
+                                && self.types.element(arg.ty).is_some_and(|element| {
+                                    scalar(element) || matches!(element, Type::IntEnum(_))
+                                }))
                             || (args.len() > 1
                                 && self.types.is_plain_tuple(arg.ty)
                                 && self
@@ -17963,7 +18083,13 @@ impl<'a> Checker<'a> {
                 args = args
                     .into_iter()
                     .map(|value| {
-                        if matches!(value.ty, Type::Optional(_)) {
+                        // An IntEnum member prints as its integer text.
+                        if matches!(value.ty, Type::IntEnum(_)) {
+                            Ok(Expr {
+                                ty: Type::Str,
+                                kind: ExprKind::Builtin(Builtin::StrEnumValue, vec![value]),
+                            })
+                        } else if matches!(value.ty, Type::Optional(_)) {
                             self.coerce(value, Type::ObjectValue, call)
                         } else {
                             Ok(value)
@@ -18420,7 +18546,7 @@ print(get_indent("  source"))
         let mut graph = SourceGraph::load(&entry, Some(directory.path()), &[]).unwrap();
         graph.registered_startup = true;
         graph.session.use_registered_body_rules();
-        let _ = super::lower_current(&graph, None, None, true);
+        let _ = super::lower_current(&graph, None, None, true, None);
     }
 
     #[test]

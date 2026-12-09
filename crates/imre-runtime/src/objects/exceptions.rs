@@ -1662,7 +1662,12 @@ impl Storage {
             }
             Payload::Process(process) => rendered(process.message()?),
             Payload::Timeout(timeout) => rendered(timeout.message()?),
-            Payload::Key(key) => super::boxed_values::word_text(key.kind, key.word, true),
+            // `str(error)` of one argument is `str(argument)`; only KeyError quotes it.
+            Payload::Key(key) => super::boxed_values::word_text(
+                key.kind,
+                key.word,
+                self.exception().quotes_single_key(),
+            ),
             Payload::Tree(errors) => errors.message(),
             Payload::Group(members) => {
                 let count = members.len();

@@ -10206,7 +10206,10 @@ impl<'a> Checker<'a> {
         };
         if arg.as_ref().is_some_and(|v| v.ty != Type::Str) {
             let v = arg.unwrap();
-            if !matches!(
+            // A value declared `object` already is a runtime object; the error keeps it
+            // as its argument and formats it with its own str and repr when observed.
+            if v.ty != Type::ObjectValue
+                && (!matches!(
                 v.ty,
                 Type::Bool
                     | Type::Int
@@ -10218,7 +10221,7 @@ impl<'a> Checker<'a> {
                     | Type::Tuple(_)
                     | Type::Dict(_)
                     | Type::Set(_)
-            ) || !dataclass_values::can_format(v.ty, self.types, self.classes)
+            ) || !dataclass_values::can_format(v.ty, self.types, self.classes))
             {
                 return Err(error(
                     self.source,

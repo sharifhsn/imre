@@ -14365,6 +14365,18 @@ impl<'a> Checker<'a> {
                         "value" if matches!(receiver.ty, Type::IntEnum(_)) => {
                             return Ok(Self::enum_integer(receiver));
                         }
+                        // An ordinary Enum of integers reads the integer of its member.
+                        "value"
+                            if self.classes.declarations.definitions[class]
+                                .enum_members
+                                .as_ref()
+                                .is_some_and(|m| m.plain && !m.http_members.is_empty()) =>
+                        {
+                            return Ok(Expr {
+                                ty: Type::Int,
+                                kind: ExprKind::Builtin(Builtin::IntEnumValue, vec![receiver]),
+                            });
+                        }
                         "phrase"
                             if matches!(receiver.ty, Type::IntEnum(_))
                                 && self.classes.declarations.definitions[class]

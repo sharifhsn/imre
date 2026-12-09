@@ -1987,7 +1987,12 @@ impl Checker<'_> {
                     },
                 });
             }
-            let text = if matches!(ty, Type::IntEnum(_) | Type::StrEnum(_)) && value.ty == Type::Int
+            let integers = self.classes.declarations.definitions[class]
+                .enum_members
+                .as_ref()
+                .is_some_and(|members| members.plain && !members.http_members.is_empty());
+            let text = if (matches!(ty, Type::IntEnum(_) | Type::StrEnum(_)) || integers)
+                && value.ty == Type::Int
             {
                 value
             } else {

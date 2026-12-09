@@ -109,7 +109,7 @@ impl RegisteredSourceError {
             Some(range) => Self::Local {
                 range,
                 attribute: CheckedDiagnostic::BuiltinAttribute(range)
-                    .covers(diagnostic.id().as_str(), range),
+                    .covers(legacy_rule(diagnostic.id().as_str()), range),
             },
             None => Self::Unlocated(diagnostic.primary_span().and_then(|span| span.range())),
         }
@@ -2405,6 +2405,14 @@ impl Session {
             "index-out-of-bounds",
             "unresolved-attribute",
         ] {
+            for lint in rule_family(registry, name) {
+                rules.disable(lint);
+            }
+        }
+        // Checks ty added after 0.0.15 for behaviour CPython only enforces at run time
+        // (TypeError on instantiation) or never (override compatibility). They would
+        // send programs that ran natively under the old pin to the general runtime.
+        for name in POST_PIN_STATIC_ONLY_RULES {
             rules.disable(registry.get(name).expect("registered ty lint"));
         }
         let db = Database {
@@ -4212,7 +4220,7 @@ impl Session {
         let file = self.files[module];
         self.db.check_file(file).into_iter().find_map(|error| {
             let range = error.primary_span()?.range()?;
-            (error.id().is_lint_named("unresolved-import")
+            (is_legacy_rule(error.id().as_str(), "unresolved-import")
                 && range.end() <= function.start()
                 && signature_uses_guarded_import(&self.db, file, range, |r| r == function))
             .then(|| {
@@ -4238,13 +4246,9 @@ impl Session {
         .into_iter()
         .chain(CALL_ARGUMENT_RULES.iter().copied())
         {
-            rules.enable(
-                default_lint_registry()
-                    .get(name)
-                    .expect("registered ty lint"),
-                Severity::Error,
-                ty_python_semantic::lint::LintSource::Default,
-            );
+            for lint in rule_family(default_lint_registry(), name) {
+                rules.enable(lint, Severity::Error, ty_python_semantic::lint::LintSource::Default);
+            }
         }
         DiagnosticRules::get(&self.db)
             .set_rules(&mut self.db)
@@ -4961,6 +4965,49 @@ fn is_call_shape_rule(rule: &str) -> bool {
         && CALL_ARGUMENT_RULES.contains(&rule)
 }
 
+/// ty 1.x renamed and split rules that Imre's diagnostic handling is keyed on. Map each
+/// current rule to the family name used throughout this module, so a split rule (for
+/// example `missing-union-attribute`, once part of `unresolved-attribute`) keeps the
+/// handling its family had.
+pub(crate) fn legacy_rule(name: &str) -> &str {
+    match name {
+        "import-not-found" | "missing-module-member" => "unresolved-import",
+        "missing-attribute" | "missing-union-attribute" => "unresolved-attribute",
+        "invalid-explicit-return" | "invalid-implicit-return" | "invalid-generator-return-type" => {
+            "invalid-return-type"
+        }
+        "invalid-implicit-return-in-function-with-stub-body" => "empty-body",
+        "not-callable" => "call-non-callable",
+        "abstract-method-call" => "call-abstract-method",
+        other => other,
+    }
+}
+
+/// Whether a diagnostic id belongs to the legacy rule family `name`.
+pub(crate) fn is_legacy_rule(id: &str, name: &str) -> bool {
+    legacy_rule(id) == name
+}
+
+/// Every registered rule in the legacy family `name`.
+fn rule_family(registry: &LintRegistry, name: &str) -> Vec<ty_python_semantic::lint::LintId> {
+    let family: Vec<_> = registry
+        .lints()
+        .iter()
+        .copied()
+        .filter(|lint| legacy_rule(lint.name().as_str()) == name)
+        .collect();
+    assert!(!family.is_empty(), "no registered ty lint in family {name}");
+    family
+}
+
+const POST_PIN_STATIC_ONLY_RULES: &[&str] = &[
+    "abstract-class-instantiation",
+    "incompatible-attribute-override",
+    "incompatible-method-override",
+    "incompatible-mutable-override",
+    "incompatible-property-override",
+];
+
 const CALL_ARGUMENT_RULES: &[&str] = &[
     "invalid-argument-type",
     "missing-argument",
@@ -5274,7 +5321,21 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
     source_diagnostics(db, file)
         .iter()
         .filter(|diagnostic| {
-            let rule = diagnostic.id().as_str();
+            let rule = legacy_rule(diagnostic.id().as_str());
+            // ty 1.x also reports a parameter repeated through a `**` mapping spread.
+            // CPython raises TypeError when the call binds; ty 0.0.15 never reported it.
+            if rule == "parameter-already-assigned"
+                && diagnostic
+                    .primary_span()
+                    .and_then(|span| span.range())
+                    .is_some_and(|range| {
+                        ruff_db::source::source_text(db, file)
+                            .get(range.start().to_usize()..)
+                            .is_some_and(|text| text.starts_with("**"))
+                    })
+            {
+                return false;
+            }
             if checks == FileChecks::Full
                 && matches!(
                     rule,
@@ -5300,7 +5361,7 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
             diagnostic.severity() >= Severity::Error
                 && !correlated_calls::explains(db, file, diagnostic)
                 && fallback.as_ref().is_none_or(|parsed| {
-                    diagnostic.id().as_str() != "invalid-assignment"
+                    legacy_rule(diagnostic.id().as_str()) != "invalid-assignment"
                         || checked.first_party(db)
                             && diagnostic
                                 .primary_span()
@@ -5321,19 +5382,19 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
                             || (rule == "invalid-assignment" && weak_proxy_field(db, file, range))
                             // ty also reports implicit None returns at the annotation span.
                             || (checks != FileChecks::DeclaredSignatures
-                                && diagnostic.id().is_lint_named("invalid-return-type")
+                                && is_legacy_rule(diagnostic.id().as_str(), "invalid-return-type")
                                 && diagnostic.headline_message()
                                     == "Return type does not match returned value"
                                 && contextmanager_annotation(db, file, range))
                             || overloads
                                 .iter()
-                                .any(|scope| scope.covers(diagnostic.id().as_str(), range))
+                                .any(|scope| scope.covers(legacy_rule(diagnostic.id().as_str()), range))
                     })
         })
         .filter_map(|diagnostic| {
             let range = primary_range(diagnostic, file);
             let declaration = match checked.declarations(db) {
-                Some(sources) if diagnostic.id().is_lint_named("invalid-argument-type") => {
+                Some(sources) if is_legacy_rule(diagnostic.id().as_str(), "invalid-argument-type") => {
                     let parameter = declared_parameter(diagnostic, sources.parameters(db));
                     if parameter.is_none()
                         && !has_declared_nominal_target(
@@ -5347,7 +5408,7 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
                     }
                     parameter
                 }
-                Some(sources) if diagnostic.id().is_lint_named("invalid-assignment") => {
+                Some(sources) if is_legacy_rule(diagnostic.id().as_str(), "invalid-assignment") => {
                     let declaration = range.and_then(|range| {
                         stores::assignment_declaration(
                             db,
@@ -5371,7 +5432,7 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
                 }
                 _ if checks == FileChecks::DeclaredSignatures
                     && matches!(
-                        diagnostic.id().as_str(),
+                        legacy_rule(diagnostic.id().as_str()),
                         "invalid-return-type" | "empty-body"
                     ) =>
                 {
@@ -5379,10 +5440,10 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
                     checked.result_scopes(db).binary_search(&scope).ok()?;
                     None
                 }
-                Some(_) if diagnostic.id().is_lint_named("invalid-parameter-default") => None,
-                Some(_) if is_call_shape_rule(diagnostic.id().as_str()) && range.is_some() => None,
+                Some(_) if is_legacy_rule(diagnostic.id().as_str(), "invalid-parameter-default") => None,
+                Some(_) if is_call_shape_rule(legacy_rule(diagnostic.id().as_str())) && range.is_some() => None,
                 Some(_)
-                    if diagnostic.id().is_lint_named("unresolved-import")
+                    if is_legacy_rule(diagnostic.id().as_str(), "unresolved-import")
                         && signature_uses_guarded_import(db, file, range?, |function| {
                             !skipped.iter().any(|r| r.contains_range(function))
                         }) =>
@@ -5392,7 +5453,7 @@ fn file_errors<'db>(db: &'db dyn LiteralSourceDb, checked: CheckedFile<'db>) -> 
                 Some(_) => return None,
                 // A reached installed function contributes only its own explicit return sites.
                 None if checks == FileChecks::DeclaredSignatures => return None,
-                None if diagnostic.id().is_lint_named("invalid-argument-type") =>
+                None if is_legacy_rule(diagnostic.id().as_str(), "invalid-argument-type") =>
                 {
                     parameter_labels(diagnostic).find_map(|(owner, range)| {
                         use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
@@ -5733,7 +5794,7 @@ fn has_declared_nominal_target(
     if class_files.is_empty() {
         return false;
     }
-    let assignment = diagnostic.id().is_lint_named("invalid-assignment");
+    let assignment = is_legacy_rule(diagnostic.id().as_str(), "invalid-assignment");
     if assignment
         && diagnostic
             .annotations()
@@ -7068,7 +7129,7 @@ mod diagnostic_mode_tests {
             )
             .unwrap();
         let missing = session.check_scopes(None, &[]).unwrap_err();
-        assert!(missing.contains("unresolved-import"), "{missing}");
+        assert!(missing.contains("import-not-found"), "{missing}");
         session
             .add(
                 &root.join("pkg/child.py"),

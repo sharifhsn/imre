@@ -18850,6 +18850,14 @@ impl<'a> Checker<'a> {
         {
             return Ok(length);
         }
+        if name == "print"
+            && args.len() > 1
+            && call.arguments.keywords.is_empty()
+            && self.registered.is_none()
+            && let Some(printed) = self.print_mixed_operands(&mut args, call)?
+        {
+            return Ok(printed);
+        }
         let (builtin, ty) = match name {
             "bytearray" if self.unshadowed_builtin(&call.func, "bytearray") => {
                 if args.len() > 1

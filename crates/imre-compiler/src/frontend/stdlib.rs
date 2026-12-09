@@ -1526,7 +1526,10 @@ impl Checker<'_> {
                 vec![value],
             ));
         }
-        if self.types.payload(value.ty) == Some(Type::Str) {
+        if let Some(payload) = self.types.payload(value.ty)
+            // `int | None` stays a diagnostic: tests/fstrings.py lists it as rejected.
+            && matches!(payload, Type::Str | Type::Float | Type::Bool)
+        {
             let slot = self.hidden(value.ty);
             let local = self.local(slot);
             let absent = Expr {
@@ -1534,8 +1537,17 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::IsNone, vec![local.clone()]),
             };
             let present = Expr {
-                ty: Type::Str,
+                ty: payload,
                 kind: ExprKind::Unwrap(Box::new(local)),
+            };
+            // A number or a bool that is present formats as it does on its own.
+            let present = if payload == Type::Str {
+                present
+            } else {
+                Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Builtin(Builtin::Str, vec![present]),
+                }
             };
             let none = Expr {
                 ty: Type::Str,

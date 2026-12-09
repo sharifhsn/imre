@@ -104,6 +104,8 @@ fn builtin_result(name: &str) -> Option<Option<Type>> {
         "bool" => Some(Type::Bool),
         "str" | "chr" | "repr" => Some(Type::Str),
         "range" => Some(Type::Range),
+        // Built-in operands are written without a `__str__` of the program's.
+        "print" => Some(Type::None),
         "abs" | "min" | "max" | "round" | "sorted" | "sum" | "list" | "tuple" | "enumerate"
         | "zip" | "reversed" => None,
         _ => return None,
@@ -243,7 +245,7 @@ impl<'a> Walk<'_, '_, 'a> {
         let owner = self.expr(&attribute.value);
         let field = attribute.attr.as_str();
         if let Some(Type::Class(class)) = owner
-            && let Some((_, ty)) = self.checker.declared_field(class, field)
+            && let Some(ty) = self.checker.stored_attribute(class, field)
         {
             if let Some(receiver) = attribute.value.as_name_expr()
                 && self
@@ -454,7 +456,7 @@ impl<'a> Walk<'_, '_, 'a> {
             ast::Expr::Attribute(attribute) => {
                 let owner = self.expr(&attribute.value);
                 let field = attribute.attr.as_str();
-                if matches!(owner, Some(Type::Class(class)) if self.checker.declared_field(class, field).is_some())
+                if matches!(owner, Some(Type::Class(class)) if self.checker.stored_attribute(class, field).is_some())
                 {
                     self.end_where(|fact| fact.field == field);
                 } else {
@@ -669,6 +671,22 @@ impl<'a> Walk<'_, '_, 'a> {
 }
 
 impl<'k> Checker<'k> {
+    /// An attribute whose read and store run no code: a declared field, or class
+    /// data of a class nothing derives from, so that no subclass can put a
+    /// property in its place.
+    fn stored_attribute(&self, class: usize, name: &str) -> Option<Type> {
+        if let Some((_, ty)) = self.declared_field(class, name) {
+            return Some(ty);
+        }
+        let declaration = &self.classes.declarations.definitions[class];
+        (matches!(
+            declaration.static_bindings.get(name),
+            Some(crate::classes::ClassValue::Runtime { .. })
+        ) && !self.classes.has_concrete_subclasses(class))
+        .then(|| self.class_data_type(class, name))
+        .flatten()
+    }
+
     fn field_walk<'c>(&'c self) -> Walk<'c, 'k, '_> {
         Walk {
             checker: self,

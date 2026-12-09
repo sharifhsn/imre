@@ -573,6 +573,8 @@ impl Checker<'_> {
                 return require_object_receiver(receiver, payload, attr.attr.as_str());
             }
             Type::Str if attr.attr.as_str() == "encode" => {}
+            // A handle kept in an optional cell raises like any other missing receiver.
+            Type::Native(_) => {}
             Type::Class(_) | Type::RecordUnion(_)
                 if matches!(&*attr.value, ast::Expr::Attribute(_))
                     && self

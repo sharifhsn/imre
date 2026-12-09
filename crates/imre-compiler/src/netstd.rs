@@ -15,6 +15,8 @@ pub(crate) enum NativeClass {
     Decompress,
     /// ssl.SSLContext: the TLS configuration that wraps client sockets.
     SslContext,
+    /// importlib.resources.as_file(path) for a file already on disk.
+    ResourceContext,
 }
 
 impl NativeClass {
@@ -23,6 +25,7 @@ impl NativeClass {
             Self::SocketFile => "socket.SocketIO",
             Self::Decompress => "zlib.Decompress",
             Self::SslContext => "ssl.SSLContext",
+            Self::ResourceContext => "importlib.resources.as_file context",
         }
     }
 
@@ -30,7 +33,7 @@ impl NativeClass {
     pub(crate) fn close(self) -> Option<&'static str> {
         match self {
             Self::SocketFile => Some("imre_net_file_close"),
-            Self::Decompress | Self::SslContext => None,
+            Self::Decompress | Self::SslContext | Self::ResourceContext => None,
         }
     }
 }
@@ -531,6 +534,12 @@ declare void @imre_net_setdefaulttimeout(double, i1 zeroext)
 declare zeroext i1 @imre_net_defaulttimeout_none()
 declare double @imre_net_defaulttimeout()
 declare ptr @imre_net_sock_makefile(ptr)
+declare ptr @imre_net_resource_context(ptr)
+declare ptr @imre_net_resource_enter(ptr)
+declare void @imre_net_resource_exit(ptr)
+declare void @imre_net_atexit_register(i64)
+declare zeroext i1 @imre_net_atexit_pending()
+declare i64 @imre_net_atexit_pop()
 declare ptr @imre_net_create_connection(ptr, double, i1 zeroext, i1 zeroext, ptr)
 declare ptr @imre_net_getaddrinfo(ptr, i64, i64, i64, i64, i64, ptr, ptr)
 declare ptr @imre_net_tls_wrap(ptr, ptr, ptr, i1 zeroext, i1 zeroext)

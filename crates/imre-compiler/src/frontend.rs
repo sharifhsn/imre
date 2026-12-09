@@ -742,7 +742,7 @@ fn fault_frame_statement(file: String, name: &str, line: u32) -> Statement {
 /// Resolves the project-wide call graph without changing source-level namespaces.
 #[cfg(test)]
 pub(crate) fn lower(graph: &SourceGraph) -> StdResult<ir::Module, String> {
-    lower_current(graph, None, None, false)
+    lower_current(graph, None, None, false, None)
         .map_err(|report| report.to_string())?
         .expect("a fixed set of methods cannot request another lowering")
         .into_native(graph)
@@ -763,13 +763,24 @@ pub(crate) fn lower_with_caller_cache(
     mut cache: Option<&mut CallerCache>,
 ) -> StdResult<crate::CheckedProgram, Diagnostic> {
     let mut key_reprs = HashSet::new();
+    let optional_cells = module_values::OptionalCells::default();
     loop {
         let before = key_reprs.len();
-        let lowered = lower_current(graph, cache.take(), Some(&mut key_reprs), true);
+        let widened = optional_cells.borrow().len();
+        let lowered = lower_current(
+            graph,
+            cache.take(),
+            Some(&mut key_reprs),
+            true,
+            Some(optional_cells.clone()),
+        );
         if let Err(reason) = &lowered
             && let Kind::MissingFormatter(owner) = reason.kind
         {
             key_reprs.insert(owner);
+        }
+        if optional_cells.borrow().len() != widened {
+            continue;
         }
         if let Some(lowered) = lowered.transpose()
             && key_reprs.len() == before
@@ -787,8 +798,10 @@ fn lower_current(
     cache: Option<&mut CallerCache>,
     key_reprs: Option<&mut HashSet<DefinitionId>>,
     pending_arguments: bool,
+    optional_cells: Option<module_values::OptionalCells>,
 ) -> StdResult<Option<crate::CheckedProgram>, Diagnostic> {
     let mut inference = inference::Inference::default();
+    inference.optional_cells = optional_cells;
     // Provisional source frames still bind their live Python arguments after admission.
     inference.source_checks.pending_arguments =
         pending_arguments && !graph.session.uses_registered_body_rules();
@@ -1704,6 +1717,18 @@ fn lower_graph(
     let mut call_graph = Vec::new();
     let mut class_reads = Vec::new();
     let mut body_reports = Vec::new();
+    // A body can read a None cell before the function that stores its value is
+    // checked. Check the storing functions first and lower again if they widen it.
+    if let Some(widened) = globals.unwidened_cells(&types) {
+        for (module_id, source, signature) in &definitions {
+            if source.body.iter().any(module_values::declares_global) {
+                let _ = lower_body(checker_for(*module_id), source.as_ref(), signature);
+            }
+        }
+        if globals.cells_widened_since(widened) {
+            return Ok(None);
+        }
+    }
     for (slot, (module_id, source, signature)) in definitions.iter().enumerate() {
         let prior_report = !body_reports.is_empty();
         let definition = source.as_ref();
@@ -2534,6 +2559,7 @@ fn lower_graph(
         }));
     }
     entry.body.splice(..0, startup);
+    netstd::run_exit_callbacks(&mut entry, &globals.atexit.borrow());
     let source_frames = if track_frames {
         python_frames
             .iter()
@@ -4434,6 +4460,8 @@ struct Checker<'a> {
     comprehension_targets: HashSet<String>,
     comprehension_exports: Option<HashMap<String, usize>>,
     narrowed: assignments::Narrowed,
+    /// Narrowing keys of the module cells this body has tested or written.
+    cell_keys: HashMap<usize, usize>,
     regex_guards: Vec<(usize, regex::CaptureLayout)>,
     present_subscripts: Vec<ruff_text_size::TextRange>,
     regex_locals: HashMap<usize, regex::CaptureLayout>,
@@ -4591,6 +4619,7 @@ impl<'a> Checker<'a> {
             comprehension_targets: HashSet::new(),
             comprehension_exports: None,
             narrowed: assignments::Narrowed::new(),
+            cell_keys: HashMap::new(),
             regex_guards: Vec::new(),
             present_subscripts: Vec::new(),
             regex_locals: HashMap::new(),
@@ -6687,6 +6716,13 @@ impl<'a> Checker<'a> {
                     self.types.payload(current).unwrap_or(current)
                 };
                 self.narrowed.insert_mut(slot, narrowed);
+            } else if let Some((slot, payload)) = self.settled_cell(&name) {
+                let key = self.cell_key(slot);
+                if present {
+                    self.narrowed.insert_mut(key, payload);
+                } else {
+                    self.narrowed.remove_mut(&key);
+                }
             }
         }
         self.apply_instance_facts(test, truth);
@@ -11259,7 +11295,19 @@ impl<'a> Checker<'a> {
                         definition.statement = 0;
                     }
                 }
-                let value = self.read_module_value(definition, None, expression)?;
+                let mut value = self.read_module_value(definition, None, expression)?;
+                if let ast::Expr::Name(name) = expression
+                    && let Some((slot, payload)) = self.settled_cell(&name.id)
+                    && self
+                        .cell_keys
+                        .get(&slot)
+                        .is_some_and(|key| self.narrowed.get(key) == Some(&payload))
+                {
+                    value = Expr {
+                        ty: payload,
+                        kind: ExprKind::Unwrap(Box::new(value)),
+                    };
+                }
                 if let Some(sites) = &mut self.fixed_sites
                     && definition.module == self.module
                     && let ast::Expr::Name(name) = expression
@@ -15577,6 +15625,9 @@ impl<'a> Checker<'a> {
                     "urllib.parse.urlunparse" => self.url_unparse(call),
                     "urllib.parse.urldefrag" => self.url_defrag(call),
                     "calendar.timegm" => self.calendar_timegm(call),
+                    "atexit.register" => self.atexit_register(call),
+                    "importlib.resources.files" => self.resource_files(call),
+                    "importlib.resources.as_file" => self.resource_context(call),
                     "warnings.warn" => self.warnings_warn(call),
                     "socket.getaddrinfo" => self.socket_getaddrinfo(call),
                     "socket.create_connection" => self.socket_create_connection(call),
@@ -18454,7 +18505,7 @@ print(get_indent("  source"))
         let mut graph = SourceGraph::load(&entry, Some(directory.path()), &[]).unwrap();
         graph.registered_startup = true;
         graph.session.use_registered_body_rules();
-        let _ = super::lower_current(&graph, None, None, true);
+        let _ = super::lower_current(&graph, None, None, true, None);
     }
 
     #[test]

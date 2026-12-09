@@ -45,6 +45,49 @@ pub extern "C" fn imre_net_get_ident() -> usize {
     Int::new(num_bigint::BigInt::from(ident)).into_raw()
 }
 
+/// importlib.resources.as_file(path): the context is the path it will yield.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_resource_context(path: &super::Object) -> *const super::Object {
+    // SAFETY: the rooted operand is a live object; the result owns this new reference.
+    unsafe { crate::ObjectOwner::increment_strong_count(path) };
+    path
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_resource_enter(context: &super::Object) -> *const super::Object {
+    imre_net_resource_context(context)
+}
+
+/// Nothing was extracted, so leaving the context has nothing to remove.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_resource_exit(_context: &super::Object) {}
+
+/// atexit registrations as indices into the program's callback table.
+static AT_EXIT: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+
+fn at_exit() -> std::sync::MutexGuard<'static, Vec<i64>> {
+    AT_EXIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_atexit_register(index: usize) {
+    if let Ok(index) = integer(index, "callback index") {
+        at_exit().push(index);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_atexit_pending() -> bool {
+    !at_exit().is_empty()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_atexit_pop() -> usize {
+    integer_word(at_exit().pop().unwrap_or(-1))
+}
+
 /// time.monotonic() and time.perf_counter(): seconds on the monotonic clock.
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_net_monotonic() -> f64 {

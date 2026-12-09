@@ -764,6 +764,24 @@ pub(crate) fn reserved_builtin_function(name: &str) -> bool {
     RESERVED.contains(&name) && imre_ast::providers::BUILTIN_FUNCTIONS.contains(&name)
 }
 
+/// Whether a statement nested in the visited one binds the name.
+struct BindingSearch<'a>(&'a str, &'a mut bool);
+
+impl<'a> ast::visitor::Visitor<'a> for BindingSearch<'_> {
+    fn visit_stmt(&mut self, statement: &'a ast::Stmt) {
+        let mut names = Vec::new();
+        crate::modules::folding::bound_names(statement, &mut names);
+        *self.1 |= names.contains(&self.0);
+        // A function or class body binds its own names, not the module's.
+        if !matches!(
+            statement,
+            ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)
+        ) {
+            ast::visitor::walk_stmt(self, statement);
+        }
+    }
+}
+
 fn reserved(name: &str) -> bool {
     RESERVED.contains(&name) || exception_kind(name).is_some()
 }
@@ -984,10 +1002,23 @@ fn lower_graph(
                         )
                 )
             {
-                return Err(module.diagnostic(
-                    module.parsed.syntax(),
-                    "a static binding uses a reserved builtin name",
-                ));
+                // Name the statement that binds it; a nested one is reported at the
+                // compound statement that holds it.
+                let binds = |statement: &ast::Stmt| {
+                    let mut found = false;
+                    ast::visitor::Visitor::visit_stmt(
+                        &mut BindingSearch(name, &mut found),
+                        statement,
+                    );
+                    found
+                };
+                let message = "a static binding uses a reserved builtin name";
+                return Err(
+                    match module.parsed.syntax().body.iter().find(|s| binds(s)) {
+                        Some(statement) => module.diagnostic(statement, message),
+                        None => module.diagnostic(module.parsed.syntax(), message),
+                    },
+                );
             }
         }
         for (statement_id, statement) in module.parsed.syntax().body.iter().enumerate() {

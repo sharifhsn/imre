@@ -833,6 +833,8 @@ pub(super) struct Initialization {
 /// Source-order checks index the original statements of the module initializer.
 pub(super) struct InitializationOrder {
     pub module: ModuleId,
+    /// The module values this segment reserved.
+    pub(super) slots: Range<usize>,
     checkpoints: Vec<Checkpoint>,
     pub(super) source: Option<Box<FixedBodySource>>,
 }
@@ -869,6 +871,7 @@ impl Initialization {
                     output.push(Self {
                         order: InitializationOrder {
                             module,
+                            slots: 0..0,
                             checkpoints: Vec::new(),
                             source: None,
                         },
@@ -901,6 +904,7 @@ impl Initialization {
     ) -> Result<(), String> {
         checker.module_scope = true;
         let module = &checker.graph.modules[checker.module];
+        let first_slot = checker.globals.types.borrow().len();
         let mut body = Vec::new();
         let mut checkpoints = output.as_ref().map(|_| Vec::new());
         let mut pending = None;
@@ -971,6 +975,16 @@ impl Initialization {
                 && matches!(statement, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_))
             {
                 available.insert(definition);
+            }
+            if emit && matches!(statement, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_)) {
+                // A guarded module starts what it imports, wherever it starts itself.
+                body.extend(
+                    checker
+                        .graph
+                        .import_starts(checker.module, statement)
+                        .iter()
+                        .map(|&target| Statement::start_module(target)),
+                );
             }
             if let Some(site) = module.registered_imports.get(&index) {
                 if module.unread_imports.contains(&statement.range()) {
@@ -1208,6 +1222,7 @@ impl Initialization {
             output.push(Self {
                 order: InitializationOrder {
                     module: checker.module,
+                    slots: first_slot..checker.globals.types.borrow().len(),
                     checkpoints,
                     source: checker.fixed_sites.take().and_then(|sites| {
                         let (_, tail) = tail?;
@@ -1247,56 +1262,42 @@ impl ModuleValues {
         binding_reads: &[HashSet<DefinitionId>],
         callables: &[DefinitionId],
         targets: &crate::callables::SourceTargets,
+        starts: &super::module_starts::Starts,
     ) -> std::result::Result<(), String> {
         for (initializer, order) in initializers {
             let module = &graph.modules[order.module];
             for checkpoint in &order.checkpoints {
-                let mut reads = HashSet::new();
-                let mut calls = Vec::new();
-                let mut references = Vec::new();
-                let mut visited = HashSet::new();
-                let mut required_bindings = checkpoint.binding_reads.clone();
-                // A deferred reader sees the most recently executed declaration. An immutable
-                // snapshot has just the one physical target it copied at its own store.
-                let current = |value: &Expr| {
-                    self.invoked_functions(value)?
-                        .iter()
-                        .rev()
-                        .copied()
-                        .find(|&id| checkpoint.definitions.contains(&callables[id]))
-                };
-                // A callable value exists only once its definition has run. Any earlier
-                // construction is itself rejected below, so an indirect call cannot
-                // reach a definition that is not yet available.
-                let available = |id: usize| {
-                    callables
-                        .get(id)
-                        .is_none_or(|definition| checkpoint.definitions.contains(definition))
-                };
-                collect(
-                    &functions[initializer].body[checkpoint.body.clone()],
-                    &mut reads,
-                    &mut calls,
-                    &mut references,
-                    targets,
-                    &current,
-                    &available,
-                );
-                while let Some(id) = calls.pop() {
-                    if !visited.insert(id) {
-                        continue;
-                    }
-                    if let Some(definition) = callables.get(id)
-                        && !checkpoint.definitions.contains(definition)
-                    {
-                        return Err(module.error(
-                            &module.parsed.syntax().body[checkpoint.statement],
-                            "module initialization calls a definition before it is available",
-                        ));
-                    }
-                    required_bindings.extend(&binding_reads[id]);
+                // A start function reached from here runs a whole module initializer
+                // now. Its definitions and values exist for whatever follows it, and
+                // what it reads must already exist at this checkpoint.
+                let mut started = HashSet::new();
+                let (reads, references, required_bindings, unavailable) = loop {
+                    let has = |definition: &DefinitionId| {
+                        checkpoint.definitions.contains(definition)
+                            || started.contains(&definition.module)
+                    };
+                    let mut found = HashSet::new();
+                    let mut reads = HashSet::new();
+                    let mut calls = Vec::new();
+                    let mut references = Vec::new();
+                    let mut visited = HashSet::new();
+                    let mut unavailable = false;
+                    let mut required_bindings = checkpoint.binding_reads.clone();
+                    // A deferred reader sees the most recently executed declaration. An immutable
+                    // snapshot has just the one physical target it copied at its own store.
+                    let current = |value: &Expr| {
+                        self.invoked_functions(value)?
+                            .iter()
+                            .rev()
+                            .copied()
+                            .find(|&id| has(&callables[id]))
+                    };
+                    // A callable value exists only once its definition has run. Any earlier
+                    // construction is itself rejected below, so an indirect call cannot
+                    // reach a definition that is not yet available.
+                    let available = |id: usize| callables.get(id).is_none_or(&has);
                     collect(
-                        &functions[id].body,
+                        &functions[initializer].body[checkpoint.body.clone()],
                         &mut reads,
                         &mut calls,
                         &mut references,
@@ -1304,9 +1305,46 @@ impl ModuleValues {
                         &current,
                         &available,
                     );
+                    while let Some(id) = calls.pop() {
+                        if !visited.insert(id) {
+                            continue;
+                        }
+                        if let Some(definition) = callables.get(id)
+                            && !has(definition)
+                        {
+                            unavailable = true;
+                            continue;
+                        }
+                        found.extend(starts.started_by(id));
+                        required_bindings.extend(&binding_reads[id]);
+                        collect(
+                            &functions[id].body,
+                            &mut reads,
+                            &mut calls,
+                            &mut references,
+                            targets,
+                            &current,
+                            &available,
+                        );
+                    }
+                    if found.is_subset(&started) {
+                        break (reads, references, required_bindings, unavailable);
+                    }
+                    started.extend(found);
+                };
+                let has = |definition: &DefinitionId| {
+                    checkpoint.definitions.contains(definition)
+                        || started.contains(&definition.module)
+                };
+                if unavailable {
+                    return Err(module.error(
+                        &module.parsed.syntax().body[checkpoint.statement],
+                        "module initialization calls a definition before it is available",
+                    ));
                 }
                 if let Some(read) = required_bindings
-                    .difference(&checkpoint.definitions)
+                    .iter()
+                    .filter(|read| !has(read))
                     .min_by_key(|read| (read.module, read.statement))
                 {
                     let reason = match graph.modules[read.module]
@@ -1327,17 +1365,19 @@ impl ModuleValues {
                         module.error(&module.parsed.syntax().body[checkpoint.statement], reason)
                     );
                 }
-                if references.iter().any(|&id| {
-                    callables
-                        .get(id)
-                        .is_some_and(|definition| !checkpoint.definitions.contains(definition))
-                }) {
+                if references
+                    .iter()
+                    .any(|&id| callables.get(id).is_some_and(|definition| !has(definition)))
+                {
                     return Err(module.error(
                         &module.parsed.syntax().body[checkpoint.statement],
                         "module initialization references a function before it is available",
                     ));
                 }
-                if reads.iter().any(|&slot| slot >= checkpoint.initialized) {
+                if reads.iter().any(|&slot| {
+                    slot >= checkpoint.initialized
+                        && !starts.stores(slot, &|module| started.contains(&module))
+                }) {
                     return Err(module.error(
                         &module.parsed.syntax().body[checkpoint.statement],
                         "module initialization may read a value before it is initialized",

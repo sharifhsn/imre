@@ -39,6 +39,7 @@ pub(crate) mod folding;
 pub(crate) use folding::ModuleSyntax;
 #[cfg(test)]
 mod module_entry_tests;
+mod local_imports;
 mod namedtuple_fields;
 mod ordered_imports;
 mod os;
@@ -2894,7 +2895,9 @@ pub(crate) struct SourceModule {
     type_bindings: HashMap<String, Binding>,
     /// First checked import site for each selected intrinsic child.
     imported_children: HashMap<IntrinsicModule, (Name, TextSize)>,
-    local_static_imports: Vec<LocalStaticImport>,
+    local_static_imports: Vec<local_imports::LocalStaticImport>,
+    /// Why a function-local import could not be bound, by the end of its statement.
+    local_import_errors: HashMap<TextSize, String>,
     pub(crate) aliases: Vec<TypeAlias>,
     /// Decorated declarations register their original function at module initialization.
     pub(crate) overloads: HashSet<usize>,
@@ -3613,6 +3616,8 @@ pub(crate) struct SourceGraph {
     /// Split literal prefixes at imports so allocations and package exports are
     /// available to the child at the original point in Python's initialization.
     initialization: Vec<(ModuleId, Range<usize>)>,
+    /// Modules that start at most once, at whichever import executes first.
+    guards: local_imports::GuardedModules,
     pub(crate) errno_names: Vec<String>,
     pub(crate) doctest_imports: Vec<String>,
     pub(crate) bundled_doctest_prompts: HashMap<String, Vec<doctest::Prompt>>,
@@ -4871,8 +4876,8 @@ impl SourceGraph {
 
     /// Resolves namespace paths while leaving local-value attributes to the expression checker.
     pub(crate) fn resolve(&self, module: ModuleId, expression: &ast::Expr) -> Option<Binding> {
-        if let Some(import) = self.local_static_binding(module, expression) {
-            return self.local_import_value(module, expression, import);
+        if let Some(binding) = self.local_import_binding(module, expression) {
+            return binding;
         }
         let binding = resolve_binding_in(&self.modules, module, expression, Some(&self.session))?;
         if let Binding::Definition(id) = binding
@@ -4933,84 +4938,10 @@ impl SourceGraph {
         )
     }
 
-    /// An import binds its name throughout the function, even before the import executes.
-    fn local_static_binding(
-        &self,
-        module: ModuleId,
-        expression: &ast::Expr,
-    ) -> Option<&LocalStaticImport> {
-        let imports = &self.modules[module].local_static_imports;
-        if imports.is_empty() {
-            return None;
-        }
-        let mut root = expression;
-        while let ast::Expr::Attribute(attr) = root {
-            root = &attr.value;
-        }
-        let name = root.as_name_expr()?.id.as_str();
-        imports
-            .iter()
-            .find(|i| i.name == name && i.body.contains_range(expression.range()))
-    }
-
-    fn local_import_value(
-        &self,
-        module: ModuleId,
-        expression: &ast::Expr,
-        import: &LocalStaticImport,
-    ) -> Option<Binding> {
-        if expression.start() < import.initialized {
-            return None;
-        }
-        if import.module_name == "importlib.metadata" {
-            let attr = expression.as_attribute_expr()?;
-            return self
-                .session
-                .is_stdlib_module(module, &attr.value, "importlib.metadata")
-                .then(|| {
-                    stdlib_symbol(
-                        &self.modules,
-                        IntrinsicModule::ImportlibMetadata,
-                        attr.attr.as_str(),
-                    )
-                    .ok()
-                })?;
-        }
-        let (root, attribute) = match expression {
-            ast::Expr::Attribute(attr) => (&*attr.value, Some(attr.attr.as_str())),
-            ast::Expr::Name(_) => (expression, None),
-            _ => return None,
-        };
-        if !self.session.has_import_binding(
-            module,
-            root,
-            import.alias,
-            &self.modules[module].parsed,
-        ) {
-            return None;
-        }
-        let owner = IntrinsicModule::named(import.module_name)?;
-        match (&import.symbol, attribute) {
-            (None, None) => Some(Binding::IntrinsicModule(owner)),
-            (None, Some(attr)) => owner.symbol(attr),
-            (Some(symbol), None) => owner.symbol(symbol),
-            (Some(_), Some(_)) => None,
-        }
-    }
-
-    /// The loader has already resolved this import and recorded the scope of its binding.
-    pub(crate) fn local_static_import(&self, module: ModuleId, stmt: &ast::Stmt) -> bool {
-        matches!(stmt, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_))
-            && self.modules[module]
-                .local_static_imports
-                .iter()
-                .any(|i| i.initialized == stmt.end())
-    }
-
     /// A postponed annotation may reference a type imported under TYPE_CHECKING.
     pub(crate) fn resolve_type(&self, module: ModuleId, expression: &ast::Expr) -> Option<Binding> {
-        if let Some(import) = self.local_static_binding(module, expression) {
-            return self.local_import_value(module, expression, import);
+        if let Some(binding) = self.local_import_binding(module, expression) {
+            return binding;
         }
         match expression {
             ast::Expr::Name(name) => self.modules[module]
@@ -5046,74 +4977,22 @@ impl SourceGraph {
     }
 }
 
-struct LocalStaticImport {
-    name: String,
-    module_name: &'static str,
-    symbol: Option<String>,
-    alias: TextRange,
-    body: TextRange,
-    initialized: TextSize,
-}
-
-/// An unconditional function-local import dominates the remaining statements in that body.
-/// The semantic model checks the receiver at each use, including local rebindings.
-/// Collect the type declarations and static bindings of function-local imports.
-fn function_imports(
-    f: &ast::StmtFunctionDef,
-    imports: &mut Vec<LocalStaticImport>,
-    mut declaration: impl FnMut(&str),
-) {
+/// Record the modules named by the import statements at the top of a function body.
+fn function_import_declarations(f: &ast::StmtFunctionDef, mut declaration: impl FnMut(&str)) {
     for stmt in &f.body {
-        // These modules have no observable initialization or mutable exports.
-        // Other local imports still take their ordinary lowering path.
-        let (alias, module_name, symbol, default_name) = match stmt {
+        match stmt {
             ast::Stmt::Import(import) if !import.is_lazy => {
                 for alias in &import.names {
                     declaration(alias.name.as_str());
-                }
-                let [alias] = import.names.as_slice() else {
-                    continue;
-                };
-                match alias.name.as_str() {
-                    "importlib.metadata" => (alias, "importlib.metadata", None, "importlib"),
-                    "fnmatch" => (alias, "fnmatch", None, "fnmatch"),
-                    "re" => (alias, "re", None, "re"),
-                    _ => continue,
                 }
             }
             ast::Stmt::ImportFrom(import) if !import.is_lazy && import.level == 0 => {
                 if let Some(module) = import.module.as_deref() {
                     declaration(module);
                 }
-                let [alias] = import.names.as_slice() else {
-                    continue;
-                };
-                let owner = match import.module.as_deref() {
-                    Some("fnmatch") => "fnmatch",
-                    Some("re") => "re",
-                    _ => continue,
-                };
-                let name = alias.name.as_str();
-                if !matches!(IntrinsicModule::named(owner).and_then(|m| m.symbol(name)), Some(Binding::Intrinsic(symbol)) if !matches!(symbol, Intrinsic::Declaration(_)))
-                {
-                    continue;
-                }
-                (alias, owner, Some(name.to_owned()), name)
             }
-            _ => continue,
-        };
-        imports.push(LocalStaticImport {
-            name: alias
-                .asname
-                .as_ref()
-                .map_or(default_name, |n| n.as_str())
-                .into(),
-            module_name,
-            symbol,
-            alias: alias.range(),
-            body: TextRange::new(f.body[0].start(), f.end()),
-            initialized: stmt.end(),
-        });
+            _ => {}
+        }
     }
 }
 
@@ -5417,6 +5296,8 @@ struct Loader<'a> {
     frozen_modules: bool,
     reachable_only: bool,
     initialization: Vec<(ModuleId, Range<usize>)>,
+    /// Modules whose bodies were scanned, in scan order.
+    scanned: Vec<ModuleId>,
     pub(crate) errno_names: Vec<String>,
     /// What folding has decided about each module name, so every guard in the
     /// program sees the same answer.
@@ -5515,6 +5396,7 @@ impl<'a> Loader<'a> {
             frozen_modules: true,
             reachable_only: false,
             initialization: Vec::new(),
+            scanned: Vec::new(),
             errno_names: Vec::new(),
         })
     }
@@ -5602,6 +5484,7 @@ impl<'a> Loader<'a> {
             type_bindings: HashMap::new(),
             imported_children: HashMap::new(),
             local_static_imports: Vec::new(),
+            local_import_errors: HashMap::new(),
             aliases: Vec::new(),
             overloads: HashSet::new(),
             value_structs: HashSet::new(),
@@ -5624,6 +5507,7 @@ impl<'a> Loader<'a> {
         reachable_only: bool,
         profile: Option<&Path>,
     ) -> Result<SourceGraph, String> {
+        let guards = self.load_local_imports(entry)?;
         let mut declarations = std::mem::take(&mut self.local_declarations);
         // Resolve against the completed graph. Type-only imports neither run a
         // module initializer nor introduce runtime bindings or import cycles.
@@ -5773,6 +5657,7 @@ impl<'a> Loader<'a> {
             by_name: self.by_name,
             entry,
             initialization: self.initialization,
+            guards,
             errno_names: self.errno_names,
         };
         let exclusions = (0..graph.modules.len())
@@ -5836,7 +5721,6 @@ impl<'a> Loader<'a> {
             self.modules[id].unread_imports = self.session.unread_imports(id, suite, is_entry);
         }
         let global_writes = self.session.nested_global_writes(id, parsed.tokens());
-        let mut imports = Vec::new();
         let first_party = self.modules[id].is_program_source();
         let mut declaration = |name: &str| {
             if first_party {
@@ -5845,35 +5729,17 @@ impl<'a> Loader<'a> {
         };
         for stmt in suite {
             match stmt {
-                ast::Stmt::FunctionDef(f) => function_imports(f, &mut imports, &mut declaration),
+                ast::Stmt::FunctionDef(f) => function_import_declarations(f, &mut declaration),
                 ast::Stmt::ClassDef(c) => {
                     for f in c.body.iter().filter_map(ast::Stmt::as_function_def_stmt) {
-                        function_imports(f, &mut imports, &mut declaration);
+                        function_import_declarations(f, &mut declaration);
                     }
                 }
                 _ => {}
             }
         }
-        if !imports.is_empty() {
-            for module_name in imports
-                .iter()
-                .map(|import| import.module_name)
-                .collect::<std::collections::BTreeSet<_>>()
-            {
-                self.intrinsic_module(module_name, None)?;
-            }
-            // Typeshed omits CPython's private _translate companion. The import
-            // was resolved above against the sealed module's real export.
-            self.checked_builtin_imports.extend(
-                imports
-                    .iter()
-                    .filter(|i| {
-                        i.module_name == "fnmatch" && i.symbol.as_deref() == Some("_translate")
-                    })
-                    .map(|i| (id, i.alias)),
-            );
-            self.modules[id].local_static_imports = imports;
-        }
+        // Function-local imports are resolved once the start-up order is complete.
+        self.scanned.push(id);
         let last_definition = selected.clone().rfind(|&index| {
             matches!(
                 parsed.suite()[index],

@@ -4712,6 +4712,9 @@ impl Emitter<'_, '_> {
                     }
                 }
             }
+            Builtin::StartModule(_) => {
+                unreachable!("the frontend replaces a module start with its call")
+            }
             Builtin::ExtensionImport(module) => {
                 self.checked_line(format!(
                     "call void @imre_extension_import(ptr @PyInit_{module})"

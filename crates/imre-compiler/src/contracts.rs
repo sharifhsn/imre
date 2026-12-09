@@ -193,6 +193,8 @@ impl Builtin {
             | Self::ExceptionArgument(_)
             | Self::NamedException { .. } => Contract::new(false, PreservesLists),
             // Even a zero-argument call may mutate a retained native list or reenter Python.
+            // A module initializer runs arbitrary compiled code.
+            Self::StartModule(_) => Contract::new(true, Unknown),
             Self::ExtensionImport(_) | Self::ExtensionCall { .. } => Contract::new(true, Unknown),
             Self::SequenceTakeInBounds => Contract::new(false, Unknown),
             Self::Text(operation) => Contract::new(

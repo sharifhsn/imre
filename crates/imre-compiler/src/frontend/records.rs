@@ -731,6 +731,12 @@ impl Checker<'_> {
         if self.unbound_assert_root(root).is_some() {
             return None;
         }
+        // A Python frame binds the names of its own source imports when it runs.
+        if self.bound_function_imports
+            && self.graph.local_source_import(self.module, expression)
+        {
+            return None;
+        }
         if let ast::Expr::Attribute(attr) = expression
             && let Some(binding) = self.fixed_class_binding(attr)
         {

@@ -107,6 +107,7 @@ mod mapping_choice;
 mod matching;
 pub(crate) mod module_source;
 mod module_specs;
+mod module_starts;
 mod module_values;
 mod namedtuples;
 mod namespaces;
@@ -2286,6 +2287,20 @@ fn lower_graph(
         class_reads.push(helper.class_reads);
     }
     let mut entry = entry.expect("source graph has an entry module");
+    let starts = module_starts::Starts::place(
+        graph,
+        &globals,
+        initializer_ids.clone(),
+        &initialization_order,
+        module_starts::Tables {
+            functions: &mut *functions,
+            owners: &mut owners,
+            source_frames: &mut python_frames,
+            call_graph: &mut call_graph,
+            binding_reads: &mut class_reads,
+        },
+        &mut entry,
+    );
     let mut entry_operations = EntryOperations::default();
     let mut callable_targets = crate::callables::TargetCollector::default();
     let mut names = false;
@@ -2378,6 +2393,7 @@ fn lower_graph(
             &class_reads,
             &callable_definitions,
             &callable_targets.constructed,
+            &starts,
         )?;
         if keyword_handler {
             return Err(Diagnostic::from(
@@ -2528,6 +2544,12 @@ fn lower_graph(
         if let Some(prefix) = prefix {
             functions[id].body.insert(0, prefix);
         }
+        // A guarded module's start function runs its segments, the first time it is imported.
+        let id = match starts.startup(graph, id) {
+            None => id,
+            Some(Some(start)) => start,
+            Some(None) => continue,
+        };
         startup.push(Statement::Expr(Expr {
             ty: Type::None,
             kind: ExprKind::Call(id, ir::CallArgs::positional(Vec::new())),
@@ -8320,8 +8342,22 @@ impl<'a> Checker<'a> {
         let checking = output.is_none();
         let mut discarded = Vec::new();
         let body = output.unwrap_or(&mut discarded);
-        if self.graph.local_static_import(self.module, statement) {
-            return Ok(true);
+        // The import runs each module that has not started, parents first.
+        let starts = match statement {
+            ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => {
+                self.graph.import_starts(self.module, statement)
+            }
+            _ => &[],
+        };
+        // A Python frame imports a source module itself, when it runs.
+        let python_import = self.bound_function_imports && !starts.is_empty();
+        if !python_import {
+            if !self.globals.registered_initializers {
+                body.extend(starts.iter().map(|&module| Statement::start_module(module)));
+            }
+            if self.graph.local_static_import(self.module, statement) {
+                return Ok(true);
+            }
         }
         if let ast::Stmt::ImportFrom(import) = statement
             && let Some(bindings) = self.local_sys_import(import)?
@@ -9063,7 +9099,9 @@ impl<'a> Checker<'a> {
                 return Err(error(
                     self.source,
                     statement,
-                    "unsupported statement in the Imre subset",
+                    self.graph
+                        .local_import_error(self.module, statement)
+                        .unwrap_or("unsupported statement in the Imre subset"),
                 ));
             }
         };

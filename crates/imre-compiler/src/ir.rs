@@ -2116,6 +2116,9 @@ pub(crate) enum Builtin {
     Document(DocumentOp),
     /// Runs the static archive's module initializer in ordinary import order.
     ExtensionImport(String),
+    /// Runs a source module's initializer unless it has started. The frontend
+    /// replaces this with a call once every initializer has its function.
+    StartModule(usize),
     /// Calls a checked declaration in a rebuilt extension's method table.
     ExtensionCall {
         module: String,
@@ -4321,6 +4324,13 @@ impl Statement {
 
     pub(crate) fn assign_item(receiver: Expr, key: Expr, value: Expr) -> Self {
         Self::SetItem(ItemOrder::Assignment, receiver, key, value)
+    }
+
+    pub(crate) fn start_module(module: usize) -> Self {
+        Self::Expr(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(Builtin::StartModule(module), vec![]),
+        })
     }
 
     pub(crate) fn store_global(slot: usize, value: Expr) -> Self {

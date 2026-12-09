@@ -4202,6 +4202,18 @@ fn annotation_with_aliases(
                 Ok(types.deque(nested(&value.slice)?))
             }
             item if graph.resolve_type(module, item)
+                == Some(Binding::Intrinsic(Intrinsic::NominalClass("array.array"))) =>
+            {
+                match nested(&value.slice)? {
+                    Type::Int => Ok(Type::Native(crate::netstd::NativeClass::IntArray)),
+                    Type::Float => Ok(Type::Native(crate::netstd::NativeClass::FloatArray)),
+                    _ => Err(invalid_at(
+                        &value.slice,
+                        "array requires an int or float element type",
+                    )),
+                }
+            }
+            item if graph.resolve_type(module, item)
                 == Some(Binding::Intrinsic(Intrinsic::Counter)) =>
             {
                 let key = nested(&value.slice)?;
@@ -4956,6 +4968,35 @@ impl<'a> Checker<'a> {
             ExprKind::Local(_) => true,
             ExprKind::Unwrap(inner) | ExprKind::Field(inner, _) => Self::stored_place(inner),
             _ => false,
+        }
+    }
+
+    /// bytearray(source): an empty array extended with the evaluated source.
+    fn bytearray_copy(&mut self, source: Expr) -> Expr {
+        let input = self.hidden(source.ty);
+        let output = self.hidden(Type::ByteArray);
+        let fill = Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(
+                Builtin::ByteArrayExtend,
+                vec![self.local(output), self.local(input)],
+            ),
+        };
+        let empty = Expr {
+            ty: Type::ByteArray,
+            kind: ExprKind::Builtin(Builtin::ByteArrayNew, Vec::new()),
+        };
+        Expr {
+            ty: Type::ByteArray,
+            kind: ExprKind::Scope {
+                body: vec![
+                    Statement::Assign(input, source),
+                    Statement::Assign(output, empty),
+                    Statement::Expr(fill),
+                ],
+                value: Box::new(self.local(output)),
+                clear: vec![input, output],
+            },
         }
     }
 
@@ -12874,6 +12915,15 @@ impl<'a> Checker<'a> {
                         ),
                     });
                 }
+                if let Type::Native(class) = list.ty
+                    && matches!(
+                        class,
+                        crate::netstd::NativeClass::IntArray
+                            | crate::netstd::NativeClass::FloatArray
+                    )
+                {
+                    return self.array_item(class, list, &subscript.slice);
+                }
                 if list.ty == Type::BuiltinClass {
                     // The registered initializer evaluates this subscription and
                     // can raise NameError after earlier import effects have run.
@@ -14970,6 +15020,9 @@ impl<'a> Checker<'a> {
                 return Ok(self.ordered_builtin(Builtin::ZipImportIndex, Type::ZipFile, args));
             }
             Some(Binding::Intrinsic(Intrinsic::Deque)) => return self.deque_new(call, None),
+            Some(Binding::Intrinsic(Intrinsic::NominalClass("array.array"))) => {
+                return self.array_new(call);
+            }
             Some(Binding::Intrinsic(Intrinsic::Counter)) => return self.counter(call, None, None),
             Some(Binding::Intrinsic(Intrinsic::ChainMap)) => return self.chainmap(call, None),
             Some(Binding::Intrinsic(Intrinsic::CountElements)) => return self.count_elements(call),
@@ -15047,6 +15100,9 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport(
                 name @ ("bisect.bisect_left" | "bisect.bisect_right"),
             ))) => {
+                if let Some(searched) = self.array_bisect(name, call)? {
+                    return Ok(searched);
+                }
                 let bounded = call.arguments.args.len() > 2
                     || call.arguments.keywords.iter().any(|keyword| {
                         keyword
@@ -16262,7 +16318,28 @@ impl<'a> Checker<'a> {
             if matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
                 && attribute.attr.as_str() == "encode"
             {
+                if codecs::names_punycode(call) {
+                    return Ok(Expr {
+                        ty: Type::Bytes,
+                        kind: ExprKind::Builtin(
+                            Builtin::Native("imre_net_punycode_encode"),
+                            vec![Self::string_value(receiver)],
+                        ),
+                    });
+                }
                 return self.str_encode(Self::string_value(receiver), call);
+            }
+            if receiver.ty == Type::Bytes
+                && attribute.attr.as_str() == "decode"
+                && codecs::names_punycode(call)
+            {
+                return Ok(Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Builtin(
+                        Builtin::Native("imre_net_punycode_decode"),
+                        vec![receiver],
+                    ),
+                });
             }
             if receiver.ty == Type::Bytes && attribute.attr.as_str() == "decode" {
                 if call.arguments.keywords.is_empty() {
@@ -16306,6 +16383,17 @@ impl<'a> Checker<'a> {
             if let Type::Native(class) = receiver.ty {
                 return self.native_method(
                     crate::netstd::Receiver::Class(class),
+                    receiver,
+                    attribute,
+                    call,
+                );
+            }
+            if receiver.ty == Type::Bytes
+                && crate::netstd::native_method(crate::netstd::Receiver::Bytes, &attribute.attr)
+                    .is_some()
+            {
+                return self.native_method(
+                    crate::netstd::Receiver::Bytes,
                     receiver,
                     attribute,
                     call,
@@ -17911,13 +17999,24 @@ impl<'a> Checker<'a> {
         }
         let (builtin, ty) = match name {
             "bytearray" if self.unshadowed_builtin(&call.func, "bytearray") => {
-                if !args.is_empty() || !call.arguments.keywords.is_empty() {
+                if args.len() > 1
+                    || !call.arguments.keywords.is_empty()
+                    || args
+                        .iter()
+                        .any(|source| !matches!(source.ty, Type::Bytes | Type::ByteArray))
+                {
                     return Err(self.object_builtin_error("bytearray", call));
                 }
                 // The scalar-default caller cache cannot replay object-provider eligibility.
                 self.default_reads = None;
                 self.graph.has_object_constructor_fallback.set(true);
-                (Builtin::ByteArrayNew, Type::ByteArray)
+                if let Some(source) = args.into_iter().next() {
+                    return Ok(self.bytearray_copy(source));
+                }
+                return Ok(Expr {
+                    ty: Type::ByteArray,
+                    kind: ExprKind::Builtin(Builtin::ByteArrayNew, Vec::new()),
+                });
             }
             "input" if args.is_empty() => (Builtin::Input, Type::Str),
             "input" if args.len() == 1 && self.unshadowed_builtin(&call.func, "input") => {
@@ -18061,6 +18160,18 @@ impl<'a> Checker<'a> {
             }
             "len" if args.len() == 1 && self.types.is_text_bytes_union(args[0].ty) => {
                 (Builtin::Len, Type::Int)
+            }
+            "len"
+                if args.len() == 1
+                    && matches!(
+                        args[0].ty,
+                        Type::Native(
+                            crate::netstd::NativeClass::IntArray
+                                | crate::netstd::NativeClass::FloatArray
+                        )
+                    ) =>
+            {
+                (Builtin::Native("imre_net_array_len"), Type::Int)
             }
             "len" if args.len() == 1 && args[0].ty == Type::Context => {
                 (Builtin::ContextVar(ir::ContextOperation::Len), Type::Int)

@@ -2912,6 +2912,8 @@ pub(crate) struct SourceModule {
     local_import_errors: HashMap<TextSize, String>,
     /// Imports that raise ModuleNotFoundError where they run, by the end of their statement.
     absent_imports: HashMap<TextSize, local_imports::AbsentImport>,
+    /// Module-level imports nested in control flow that the loader bound, by their end.
+    nested_imports: HashSet<TextSize>,
     /// Set when the module's own start always raises: the import it ends at.
     absent: Option<local_imports::AbsentImport>,
     pub(crate) aliases: Vec<TypeAlias>,
@@ -5330,6 +5332,14 @@ fn unresolved_module(error: &str) -> Option<&str> {
 struct Loader<'a> {
     /// Modules from this id on are first loaded by a function-local import.
     lazy_from: Option<ModuleId>,
+    /// What each module-level import nested in control flow starts, by its module and end.
+    nested_sites: Vec<((ModuleId, TextSize), Vec<ModuleId>)>,
+    /// Modules first loaded by such an import. They start where an import of them runs.
+    lazy: BTreeSet<ModuleId>,
+    /// (importer, module) for each module such an import of the importer loaded.
+    site_started: HashSet<(ModuleId, ModuleId)>,
+    /// The first module the nested import being resolved loaded.
+    lazy_floor: Option<ModuleId>,
     /// `--strict`: an import that cannot be resolved is an error wherever it is written.
     strict: bool,
     local_declarations: BTreeSet<String>,
@@ -5443,6 +5453,10 @@ impl<'a> Loader<'a> {
             zip_sources,
             zip_files: zip_inputs.files,
             lazy_from: None,
+            nested_sites: Vec::new(),
+            lazy: BTreeSet::new(),
+            site_started: HashSet::new(),
+            lazy_floor: None,
             strict: options.is_some_and(|options| options.strict),
             checked_builtin_imports: Vec::new(),
             needs_object_imports: false,
@@ -5559,6 +5573,7 @@ impl<'a> Loader<'a> {
             local_static_imports: Vec::new(),
             local_import_errors: HashMap::new(),
             absent_imports: HashMap::new(),
+            nested_imports: HashSet::new(),
             absent: None,
             aliases: Vec::new(),
             overloads: HashSet::new(),
@@ -6047,7 +6062,37 @@ impl<'a> Loader<'a> {
                                     )
                                 })
                             };
-                        if is_entry && !entry_ordered || !is_entry && !simple && !ordered {
+                        // The import runs where it is written: the statements before it
+                        // form a segment of the initializer that runs first, and the
+                        // initializer check proves each read of it finds its value.
+                        let refused = is_entry && !entry_ordered || !is_entry && !simple && !ordered;
+                        // Statements that the static order cannot place before the
+                        // import stay where they are. The import starts what it names
+                        // when it runs, as an import inside a function does.
+                        if refused && self.runs_imports_in_place(id) {
+                            match self.lazy_import(id, statement)? {
+                                None => {}
+                                Some(absent)
+                                    if self.starts_lazily(id)
+                                        && !self.modules[id].parsed.protected(statement.range()) =>
+                                {
+                                    // The module's start raises here, every time it runs.
+                                    self.cut(id, statement, absent);
+                                    end = index + 1;
+                                    break;
+                                }
+                                Some(absent) => {
+                                    return Err(self.modules[id].error(
+                                        statement,
+                                        &format!("{UNRESOLVED_MODULE}{absent:?}"),
+                                    ));
+                                }
+                            }
+                            executable = true;
+                            self.modules[id].executable.push(index);
+                            continue;
+                        }
+                        if refused {
                             self.import_failure = if is_entry {
                                 Some(EntryImportFailure::AfterStatement)
                             } else if module.is_program_source()
@@ -6158,7 +6203,10 @@ impl<'a> Loader<'a> {
                     )?;
                 }
                 _ => {
-                    if let Some(names) = conditional_imports(&self.modules, id, statement) {
+                    let nested = self.nested_imports(id, statement)?;
+                    if !nested
+                        && let Some(names) = conditional_imports(&self.modules, id, statement)
+                    {
                         for (name, binding) in names {
                             // An assignment to an established module value keeps its slot.
                             // scan_value_writes records its rebinding and checks cyclic reads.

@@ -87,7 +87,9 @@ impl Starts {
                 };
                 run.extend((index + 1..end).filter_map(|between| {
                     let loaded = order[between].module;
-                    (segments.get(&loaded)?[0] == between).then(|| call(starts.functions[&loaded]))
+                    // An import inside control flow starts its module where it runs.
+                    (segments.get(&loaded)?[0] == between && !graph.starts_at_site(module, loaded))
+                        .then(|| call(starts.functions[&loaded]))
                 }));
             }
             let calls = run

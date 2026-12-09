@@ -34,6 +34,11 @@ pub(super) enum LocalTarget {
 pub(crate) struct GuardedModules {
     /// Modules from this id on were first loaded by a function-local import.
     first_local: ModuleId,
+    /// Modules first loaded by a module-level import nested in control flow.
+    lazy: BTreeSet<ModuleId>,
+    /// (importer, module): an import nested in the importer's control flow loaded the
+    /// module, so the importer starts it at that statement and nowhere else.
+    site_started: HashSet<(ModuleId, ModuleId)>,
     guarded: BTreeSet<ModuleId>,
     /// The guarded modules an import statement starts, in order, by its module and end.
     sites: HashMap<(ModuleId, TextSize), Vec<ModuleId>>,
@@ -50,6 +55,9 @@ pub(crate) struct AbsentImport {
 
 /// A statement the general rule does not cover keeps the ordinary diagnostic.
 const UNSUPPORTED: &str = "unsupported function-local import";
+
+/// An import in module-level control flow that the general rule does not cover.
+const UNSUPPORTED_NESTED: &str = "an import that runs after other module statements must name a source module or a sealed standard-library export";
 
 /// Why a function-local import is not bound by the loader.
 enum Refusal {
@@ -121,8 +129,15 @@ impl Loader<'_> {
     pub(super) fn load_local_imports(&mut self, entry: ModuleId) -> Result<GuardedModules, String> {
         let mut guards = GuardedModules {
             first_local: self.modules.len(),
+            lazy: std::mem::take(&mut self.lazy),
+            site_started: std::mem::take(&mut self.site_started),
             ..GuardedModules::default()
         };
+        guards.guarded.extend(guards.lazy.iter().copied());
+        for (site, started) in std::mem::take(&mut self.nested_sites) {
+            guards.guarded.extend(started.iter().copied());
+            guards.sites.insert(site, started);
+        }
         self.lazy_from = Some(guards.first_local);
         let mut next = 0;
         while let Some(&id) = self.scanned.get(next) {
@@ -358,6 +373,156 @@ impl Loader<'_> {
         Ok((names, started))
     }
 
+    /// Bind the imports that a module-level `if`, `try`, loop or `with` statement of
+    /// `id` contains. Each starts the modules it names where it runs, once: a module
+    /// that only such an import loads stays out of the start-up order. `false` when
+    /// the statement has no import this rule covers.
+    pub(super) fn nested_imports(
+        &mut self,
+        id: ModuleId,
+        statement: &ast::Stmt,
+    ) -> Result<bool, String> {
+        if !self.runs_imports_in_place(id)
+            || !matches!(
+                statement,
+                ast::Stmt::If(_)
+                    | ast::Stmt::Try(_)
+                    | ast::Stmt::With(_)
+                    | ast::Stmt::For(_)
+                    | ast::Stmt::While(_)
+            )
+        {
+            return Ok(false);
+        }
+        let mut statements = Vec::new();
+        match statement {
+            // The suite of a type-checking test never runs.
+            ast::Stmt::If(guard)
+                if resolve_binding(&self.modules, id, &guard.test)
+                    == Some(Binding::Intrinsic(Intrinsic::TypeChecking)) =>
+            {
+                for clause in &guard.elif_else_clauses {
+                    module_imports(&clause.body, &mut statements);
+                }
+            }
+            _ => module_imports(std::slice::from_ref(statement), &mut statements),
+        }
+        if statements.is_empty()
+            || statements.iter().any(|nested| match nested {
+                ast::Stmt::Import(import) => import.is_lazy,
+                ast::Stmt::ImportFrom(import) => {
+                    import.is_lazy || import.names.iter().any(|alias| alias.name.as_str() == "*")
+                }
+                _ => false,
+            })
+        {
+            return Ok(false);
+        }
+        for nested in statements {
+            if let Some(absent) = self.lazy_import(id, nested)? {
+                self.record_absent(id, nested, absent);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Bind one module-level import of `id` that runs after other statements of the
+    /// module, or inside its control flow. The modules it names start where it runs.
+    /// `Some` names the module that cannot be found: the statement raises there.
+    pub(super) fn lazy_import(
+        &mut self,
+        id: ModuleId,
+        nested: &ast::Stmt,
+    ) -> Result<Option<String>, String> {
+        let modules = self.modules.len();
+        let segments = self.initialization.len();
+        let outermost = self.lazy_floor.is_none();
+        if outermost {
+            self.lazy_floor = Some(modules);
+        }
+        let bound = self.local_import(id, nested);
+        if outermost {
+            self.lazy_floor = None;
+        }
+        // What the statement loaded starts where the statement runs. Its segments keep
+        // their place in the order, before the segment that reads their values.
+        self.lazy.extend(modules..self.modules.len());
+        self.site_started
+            .extend((modules..self.modules.len()).map(|loaded| (id, loaded)));
+        let partial = segments != self.initialization.len() || modules != self.modules.len();
+        let mut absent = None;
+        let started = match bound {
+            Ok((names, mut started)) => {
+                started.extend(modules..self.modules.len());
+                for (name, alias, target) in names {
+                    let binding = match target {
+                        LocalTarget::Bound(binding) => Some(binding),
+                        LocalTarget::Sealed { module, symbol } => IntrinsicModule::named(&module)
+                            .and_then(|owner| match symbol {
+                                None => Some(Binding::IntrinsicModule(owner)),
+                                Some(symbol) => owner.symbol(&symbol),
+                            }),
+                    };
+                    let Some(binding) = binding else {
+                        return Err(self.modules[id].error(nested, UNSUPPORTED_NESTED));
+                    };
+                    self.bind(id, &name, binding, &alias).map_err(|error| {
+                        format!("{error}; an import that runs after other module statements needs a name that nothing else binds")
+                    })?;
+                }
+                self.modules[id].nested_imports.insert(nested.end());
+                started
+            }
+            Err(Refusal::Absent(started, name)) => {
+                absent = Some(name);
+                started
+            }
+            Err(Refusal::Load(error)) if partial => {
+                return Err(self.modules[id].error(nested, &error));
+            }
+            Err(Refusal::Load(reason) | Refusal::Statement(reason)) => {
+                let reason = if reason == UNSUPPORTED {
+                    UNSUPPORTED_NESTED
+                } else {
+                    &reason
+                };
+                return Err(self.modules[id].error(nested, reason));
+            }
+        };
+        let mut seen = HashSet::new();
+        let started: Vec<_> = started
+            .into_iter()
+            .filter(|target| *target != id && seen.insert(*target))
+            .collect();
+        if !started.is_empty() {
+            self.nested_sites.push(((id, nested.end()), started));
+        }
+        Ok(absent)
+    }
+
+    /// Whether an import of module `id` that runs after other module statements, or
+    /// inside module-level control flow, starts what it names where it runs.
+    ///
+    /// Never in the program's entry module: the shared trunk refuses an import after an
+    /// executable statement there on purpose ("imports must precede executable module
+    /// statements"; the .NET backend relies on it). Lifting that for the entry module is
+    /// a separate decision, and this is the one place it would be made.
+    pub(super) fn runs_imports_in_place(&self, id: ModuleId) -> bool {
+        let module = &self.modules[id];
+        crate::NATIVE_ONLY
+            && !self.strict
+            && !self.is_entry(id)
+            && !module.bundled
+            && module.archive.is_none()
+    }
+
+    /// Whether module `id` starts at an import statement, not at start-up.
+    pub(super) fn starts_lazily(&self, id: ModuleId) -> bool {
+        self.lazy_from.is_some_and(|first| id >= first)
+            || self.lazy_floor.is_some_and(|first| id >= first)
+            || self.lazy.contains(&id)
+    }
+
     /// Whether importing `name` raises `ModuleNotFoundError` where it runs: a module on
     /// the way to it is not found (`error` is what loading it reported), or one that is
     /// found never finishes starting. The modules that do start are added to `started`.
@@ -436,8 +601,7 @@ impl Loader<'_> {
         error: Option<&String>,
     ) -> Option<String> {
         // A handler of an enclosing `try` could catch the error and continue the module.
-        if self.lazy_from.is_none_or(|first| id < first)
-            || self.modules[id].parsed.protected(statement.range())
+        if !self.starts_lazily(id) || self.modules[id].parsed.protected(statement.range())
         {
             return None;
         }
@@ -538,6 +702,52 @@ impl Loader<'_> {
                     add(target, &mut pending);
                 }
                 guards.sites.insert((id, statement.end()), started);
+            }
+        }
+        // A module that start-up reaches imports a lazy module where the statement runs.
+        for (id, module) in self.modules.iter().enumerate() {
+            if guards.guarded.contains(&id) || guards.lazy.is_empty() {
+                continue;
+            }
+            let mut statements = Vec::new();
+            module_imports(
+                &module.parsed.suite()[module.checked_statements()],
+                &mut statements,
+            );
+            for statement in statements {
+                if guards.sites.contains_key(&(id, statement.end())) {
+                    continue;
+                }
+                let mut started = Vec::new();
+                let mut start = |name: &str| {
+                    started.extend(
+                        import_chain(name)
+                            .filter_map(|part| self.by_name.get(part))
+                            .filter(|target| guards.lazy.contains(target)),
+                    );
+                };
+                match statement {
+                    ast::Stmt::Import(import) => {
+                        for alias in &import.names {
+                            start(alias.name.as_str());
+                        }
+                    }
+                    ast::Stmt::ImportFrom(import) => {
+                        let Ok(name) = self.import_name(id, import) else {
+                            continue;
+                        };
+                        start(&name);
+                        for alias in &import.names {
+                            start(&format!("{name}.{}", alias.name));
+                        }
+                    }
+                    _ => unreachable!("collected an import statement"),
+                }
+                let mut seen = HashSet::new();
+                started.retain(|target| *target != id && seen.insert(*target));
+                if !started.is_empty() {
+                    guards.sites.insert((id, statement.end()), started);
+                }
             }
         }
         if guards.guarded.contains(&entry) {
@@ -659,10 +869,11 @@ impl SourceGraph {
     /// The loader has already resolved this import and recorded the scope of its binding.
     pub(crate) fn local_static_import(&self, module: ModuleId, stmt: &ast::Stmt) -> bool {
         matches!(stmt, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_))
-            && self.modules[module]
-                .local_static_imports
-                .iter()
-                .any(|i| i.initialized == stmt.end())
+            && (self.modules[module].nested_imports.contains(&stmt.end())
+                || self.modules[module]
+                    .local_static_imports
+                    .iter()
+                    .any(|i| i.initialized == stmt.end()))
     }
 
     /// The root name of `expression` is bound by a function-local import of a source module.
@@ -714,12 +925,18 @@ impl SourceGraph {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Only an import statement inside `importer`'s control flow starts `module` for it.
+    pub(crate) fn starts_at_site(&self, importer: ModuleId, module: ModuleId) -> bool {
+        self.guards.site_started.contains(&(importer, module))
+    }
+
     pub(crate) fn is_guarded(&self, module: ModuleId) -> bool {
         self.guards.guarded.contains(&module)
     }
 
     /// No module-level import reaches this module: it starts at a function-local import.
     pub(crate) fn starts_locally(&self, module: ModuleId) -> bool {
-        module >= self.guards.first_local && self.is_guarded(module)
+        self.guards.lazy.contains(&module)
+            || module >= self.guards.first_local && self.is_guarded(module)
     }
 }

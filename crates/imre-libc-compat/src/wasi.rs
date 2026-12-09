@@ -155,7 +155,7 @@ macro_rules! enosys {
     )*};
 }
 
-// Sockets: stubs on p1; on p2 wasi-libc implements them over wasi:sockets.
+// Sockets: stubs on p1; on p2 and p3 wasi-libc implements them over wasi:sockets.
 mod sockets;
 pub use sockets::*;
 
@@ -231,7 +231,7 @@ pub unsafe extern "C" fn uname(buf: *mut utsname) -> c_int {
     unsafe {
         copy_c(u.sysname.as_mut_ptr(), 65, c"wasi");
         copy_c(u.nodename.as_mut_ptr(), 65, c"localhost");
-        copy_c(u.release.as_mut_ptr(), 65, if cfg!(target_env = "p2") { c"preview2" } else { c"preview1" });
+        copy_c(u.release.as_mut_ptr(), 65, if cfg!(target_env = "p3") { c"preview3" } else if cfg!(target_env = "p2") { c"preview2" } else { c"preview1" });
         copy_c(u.version.as_mut_ptr(), 65, c"");
         copy_c(u.machine.as_mut_ptr(), 65, c"wasm32");
         copy_c(u.domainname.as_mut_ptr(), 65, c"");

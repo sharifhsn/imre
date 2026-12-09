@@ -1,17 +1,18 @@
 //! Socket items.
 //!
 //! wasm32-wasip1 has no sockets: every item has its Linux value and every
-//! function fails with `ENOSYS`. On wasm32-wasip2, wasi-libc implements the
-//! BSD socket API over `wasi:sockets` and the `libc` crate binds most of it,
-//! with wasi-libc's own numbering; only the items `libc` lacks are defined
-//! here, with the values from wasi-libc's wasm32-wasip2 headers.
+//! function fails with `ENOSYS`. On wasm32-wasip2 and wasm32-wasip3, wasi-libc
+//! implements the BSD socket API over `wasi:sockets` and the `libc` crate binds
+//! most of it, with wasi-libc's own numbering; only the items `libc` lacks are
+//! defined here, with the values from wasi-libc's wasm32-wasip2 headers (the
+//! wasi-sdk 34 wasm32-wasip3 headers give the same values).
 
-#[cfg(not(target_env = "p2"))]
+#[cfg(target_env = "p1")]
 pub use p1::*;
-#[cfg(target_env = "p2")]
+#[cfg(not(target_env = "p1"))]
 pub use p2::*;
 
-#[cfg(not(target_env = "p2"))]
+#[cfg(target_env = "p1")]
 mod p1 {
     use super::super::fail;
     use core::ffi::{c_char, c_int, c_uint, c_void};
@@ -192,7 +193,7 @@ mod p1 {
         c"host lookup is unavailable on WASI".as_ptr()
     }}
 
-#[cfg(target_env = "p2")]
+#[cfg(not(target_env = "p1"))]
 mod p2 {
     use super::super::fail;
     use core::ffi::{c_char, c_int, c_uint};

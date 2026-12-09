@@ -58,6 +58,8 @@ mod string_owner;
 mod sumprod;
 mod tee;
 mod zstd_streams;
+#[cfg(all(target_os = "wasi", target_env = "p3"))]
+mod wasip3_entropy;
 use shared::Shared;
 type ObjectOwner = Shared<objects::Object>;
 type ListOwner = Shared<List>;

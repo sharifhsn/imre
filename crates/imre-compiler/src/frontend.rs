@@ -16178,7 +16178,28 @@ impl<'a> Checker<'a> {
             if matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
                 && attribute.attr.as_str() == "encode"
             {
+                if codecs::names_punycode(call) {
+                    return Ok(Expr {
+                        ty: Type::Bytes,
+                        kind: ExprKind::Builtin(
+                            Builtin::Native("imre_net_punycode_encode"),
+                            vec![Self::string_value(receiver)],
+                        ),
+                    });
+                }
                 return self.str_encode(Self::string_value(receiver), call);
+            }
+            if receiver.ty == Type::Bytes
+                && attribute.attr.as_str() == "decode"
+                && codecs::names_punycode(call)
+            {
+                return Ok(Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Builtin(
+                        Builtin::Native("imre_net_punycode_decode"),
+                        vec![receiver],
+                    ),
+                });
             }
             if receiver.ty == Type::Bytes && attribute.attr.as_str() == "decode" {
                 if call.arguments.keywords.is_empty() {
@@ -16222,6 +16243,17 @@ impl<'a> Checker<'a> {
             if let Type::Native(class) = receiver.ty {
                 return self.native_method(
                     crate::netstd::Receiver::Class(class),
+                    receiver,
+                    attribute,
+                    call,
+                );
+            }
+            if receiver.ty == Type::Bytes
+                && crate::netstd::native_method(crate::netstd::Receiver::Bytes, &attribute.attr)
+                    .is_some()
+            {
+                return self.native_method(
+                    crate::netstd::Receiver::Bytes,
                     receiver,
                     attribute,
                     call,

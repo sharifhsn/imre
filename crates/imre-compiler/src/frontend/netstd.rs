@@ -58,6 +58,10 @@ impl Checker<'_> {
                 let names = self.types.list(Type::Str);
                 self.direct_argument(node, names, false)
             }
+            Operand::BytesList => {
+                let parts = self.types.list(Type::Bytes);
+                self.direct_argument(node, parts, false)
+            }
             Operand::Int | Operand::Str | Operand::Bytes | Operand::ByteArray => {
                 self.direct_argument(node, operand.ty(), false)
             }
@@ -332,10 +336,10 @@ impl Checker<'_> {
                 let preset = param.preset.map(|preset| match preset {
                     Preset::Int(value) => Expr::integer(value),
                 });
-                let ty = if param.operand == Operand::StrList {
-                    names
-                } else {
-                    param.operand.ty()
+                let ty = match param.operand {
+                    Operand::StrList => names,
+                    Operand::BytesList => self.types.list(Type::Bytes),
+                    operand => operand.ty(),
                 };
                 kind.parameter(param.name, ty, preset)
             })
@@ -380,6 +384,7 @@ impl Checker<'_> {
         let Some(method) = crate::netstd::native_method(kind, attr.attr.as_str()) else {
             let class = match kind {
                 Receiver::Socket => "socket",
+                Receiver::Bytes => "bytes",
                 Receiver::Class(class) => class.name(),
             };
             return Err(error(

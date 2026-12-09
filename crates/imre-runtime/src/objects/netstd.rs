@@ -88,6 +88,81 @@ pub extern "C" fn imre_net_atexit_pop() -> usize {
     integer_word(at_exit().pop().unwrap_or(-1))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_punycode_encode(value: &Str) -> *const Bytes {
+    finish(
+        bytes(super::codecs::idna::punycode_encode(value.as_str())),
+        ptr::null(),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_punycode_decode(data: &Bytes) -> *const Str {
+    finish(
+        super::codecs::idna::punycode_decode(data).and_then(|decoded| text(&decoded)),
+        ptr::null(),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_bytes_isascii(value: &Bytes) -> bool {
+    value.is_ascii()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_bytes_lower(value: &Bytes) -> *const Bytes {
+    finish(bytes(value.to_ascii_lowercase()), ptr::null())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_bytes_upper(value: &Bytes) -> *const Bytes {
+    finish(bytes(value.to_ascii_uppercase()), ptr::null())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_bytes_startswith(value: &Bytes, prefix: &Bytes) -> bool {
+    value.starts_with(prefix)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_bytes_endswith(value: &Bytes, suffix: &Bytes) -> bool {
+    value.ends_with(suffix)
+}
+
+/// bytes.join for an exact list[bytes].
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_net_bytes_join(separator: &Bytes, parts: &super::Object) -> *const Bytes {
+    let result = (|| {
+        // SAFETY: the rooted list and its bytes are only read while copied out.
+        let joined = unsafe {
+            parts.0.with(|storage| -> Result<Vec<u8>> {
+                let values = &storage.sequence()?.values;
+                let part = |word| &**(word as *const Bytes);
+                let length = values
+                    .iter()
+                    .try_fold(0_usize, |total, &word| {
+                        total.checked_add(part(word).len())
+                    })
+                    .and_then(|total| {
+                        let between = values.len().saturating_sub(1);
+                        total.checked_add(separator.len().checked_mul(between)?)
+                    })
+                    .ok_or_else(Error::memory_error)?;
+                let mut joined = super::bytes::allocate(length)?;
+                for (index, &word) in values.iter().enumerate() {
+                    if index != 0 {
+                        joined.extend_from_slice(separator);
+                    }
+                    joined.extend_from_slice(part(word));
+                }
+                Ok(joined)
+            })
+        }?;
+        bytes(joined)
+    })();
+    finish(result, ptr::null())
+}
+
 /// time.monotonic() and time.perf_counter(): seconds on the monotonic clock.
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_net_monotonic() -> f64 {

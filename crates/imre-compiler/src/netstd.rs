@@ -51,6 +51,8 @@ pub(crate) enum Operand {
     ByteArray,
     /// An exact list[str]; the frontend supplies the interned list type.
     StrList,
+    /// An exact list[bytes], supplied like StrList.
+    BytesList,
 }
 
 impl Operand {
@@ -61,7 +63,7 @@ impl Operand {
             Self::Str | Self::Path => Type::Str,
             Self::Bytes => Type::Bytes,
             Self::ByteArray => Type::ByteArray,
-            Self::StrList => Type::PythonObject,
+            Self::StrList | Self::BytesList => Type::PythonObject,
         }
     }
 }
@@ -272,6 +274,7 @@ pub(crate) fn exception_kind(key: &str) -> Option<u32> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Receiver {
     Socket,
+    Bytes,
     Class(NativeClass),
 }
 
@@ -394,6 +397,48 @@ pub(crate) static NATIVE_METHODS: &[NativeMethod] = &[
         name: "flush",
         symbol: "imre_net_zlib_obj_flush",
         params: &[opt("length", Operand::Int, Preset::Int(16384))],
+        returns: Type::Bytes,
+    },
+    NativeMethod {
+        receiver: Receiver::Bytes,
+        name: "isascii",
+        symbol: "imre_net_bytes_isascii",
+        params: &[],
+        returns: Type::Bool,
+    },
+    NativeMethod {
+        receiver: Receiver::Bytes,
+        name: "lower",
+        symbol: "imre_net_bytes_lower",
+        params: &[],
+        returns: Type::Bytes,
+    },
+    NativeMethod {
+        receiver: Receiver::Bytes,
+        name: "upper",
+        symbol: "imre_net_bytes_upper",
+        params: &[],
+        returns: Type::Bytes,
+    },
+    NativeMethod {
+        receiver: Receiver::Bytes,
+        name: "startswith",
+        symbol: "imre_net_bytes_startswith",
+        params: &[req("prefix", Operand::Bytes)],
+        returns: Type::Bool,
+    },
+    NativeMethod {
+        receiver: Receiver::Bytes,
+        name: "endswith",
+        symbol: "imre_net_bytes_endswith",
+        params: &[req("suffix", Operand::Bytes)],
+        returns: Type::Bool,
+    },
+    NativeMethod {
+        receiver: Receiver::Bytes,
+        name: "join",
+        symbol: "imre_net_bytes_join",
+        params: &[req("iterable_of_bytes", Operand::BytesList)],
         returns: Type::Bytes,
     },
 ];
@@ -535,6 +580,8 @@ declare zeroext i1 @imre_net_defaulttimeout_none()
 declare double @imre_net_defaulttimeout()
 declare ptr @imre_net_sock_makefile(ptr)
 declare ptr @imre_net_resource_context(ptr)
+declare ptr @imre_net_punycode_encode(ptr)
+declare ptr @imre_net_punycode_decode(ptr)
 declare ptr @imre_net_resource_enter(ptr)
 declare void @imre_net_resource_exit(ptr)
 declare void @imre_net_atexit_register(i64)

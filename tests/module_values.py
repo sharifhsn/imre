@@ -90,6 +90,18 @@ REJECTED = {
         "main.py": "from library import VALUE\n",
         "library.py": "if True:\n    VALUE = 1\n",
     },
+    # A function name rebound to a callable has two versions. A body that runs
+    # between them reads the first in CPython, so it cannot use the final value.
+    "rebound_function_observed": {
+        "library.py": (
+            "from typing import Callable\n"
+            "def wrap(fn: Callable[[int], int]) -> Callable[[int], int]:\n"
+            "    def inner(value: int) -> int:\n        return fn(value) + 100\n    return inner\n"
+            "def legacy(value: int) -> int:\n    return value + 1\n"
+            "def use(value: int) -> int:\n    return legacy(value)\n"
+            "between = use(1)\nlegacy = wrap(legacy)\nafter = use(1)\n"
+        ),
+    },
 }
 
 
@@ -291,6 +303,8 @@ def main() -> None:
                 assert "references a class before it is available" in actual.stderr, actual.stderr
             if name == "early_builtin_shadow_in_callback":
                 assert "calls a definition before it is available" in actual.stderr, actual.stderr
+            if name == "rebound_function_observed":
+                assert "may read a value before it is initialized" in actual.stderr, actual.stderr
             if name == "uninitialized_rebinding":
                 assert "module value is not initialized on this path" in actual.stderr, actual.stderr
             checks += 1

@@ -2907,6 +2907,9 @@ pub(crate) struct SourceModule {
     pub(crate) optional_imports: HashMap<TextRange, Vec<String>>,
     /// First physical binding of each mutable module value.
     pub(crate) rebound_values: HashSet<usize>,
+    /// Module-scope reads of a function name that run before an assignment rebinds
+    /// it; each still sees the function. Every other read sees the assigned value.
+    pub(crate) versioned: HashMap<TextRange, Binding>,
     /// The real initializer must bind these imports even if the callable is never read.
     pub(crate) registered_imports: HashMap<usize, TextRange>,
     /// Mutable exports read at the source from-import, keyed by statement.
@@ -5171,7 +5174,11 @@ fn resolve_binding_in(
     session: Option<&Session>,
 ) -> Option<Binding> {
     match expression {
-        ast::Expr::Name(name) => modules[module].bindings.get(name.id.as_str()).copied(),
+        ast::Expr::Name(name) => modules[module]
+            .versioned
+            .get(&name.range())
+            .or_else(|| modules[module].bindings.get(name.id.as_str()))
+            .copied(),
         ast::Expr::Attribute(attribute) => {
             match resolve_binding(modules, module, &attribute.value)? {
                 Binding::Module(target) => {
@@ -5601,6 +5608,7 @@ impl<'a> Loader<'a> {
             entry_globals: Vec::new(),
             optional_imports: HashMap::new(),
             rebound_values: HashSet::new(),
+            versioned: HashMap::new(),
             registered_imports: HashMap::new(),
             snapshots: HashMap::new(),
             executable: Vec::new(),
@@ -6263,6 +6271,22 @@ impl<'a> Loader<'a> {
                         && (!is_entry || entry_global)
                         && self.modules[id].rebound_target(id, statement).is_none()
                     {
+                        if statement.is_assign_stmt()
+                            && !global_writes.contains(name)
+                            && let Some(&previous @ Binding::Definition(function)) =
+                                self.modules[id].bindings.get(name)
+                            && self.modules[function.module].parsed.syntax().body
+                                [function.statement]
+                                .is_function_def_stmt()
+                        {
+                            // The value is a second version of the name, initialized here.
+                            let reads = module_scope_reads(&parsed.syntax().body[..=index], name);
+                            let module = &mut self.modules[id];
+                            module
+                                .versioned
+                                .extend(reads.into_iter().map(|read| (read, previous)));
+                            module.bindings.remove(name);
+                        }
                         self.bind(
                             id,
                             name,
@@ -8760,6 +8784,54 @@ pub(crate) fn declaration_name(statement: &ast::Stmt) -> Option<&ast::Identifier
         ast::Stmt::ClassDef(c) => Some(&c.name),
         _ => None,
     }
+}
+
+/// Loads of `name` that execute while the module body runs these statements:
+/// everything outside function and lambda bodies, including decorators, parameter
+/// defaults and class bodies.
+fn module_scope_reads(body: &[ast::Stmt], name: &str) -> Vec<TextRange> {
+    use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
+    struct Reads<'a>(&'a str, Vec<TextRange>);
+    impl Reads<'_> {
+        fn defaults<'a>(&mut self, parameters: &'a ast::Parameters) {
+            for parameter in parameters.iter_non_variadic_params() {
+                if let Some(default) = parameter.default.as_deref() {
+                    self.visit_expr(default);
+                }
+            }
+        }
+    }
+    impl<'a> Visitor<'a> for Reads<'_> {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            if let ast::Stmt::FunctionDef(function) = stmt {
+                for decorator in &function.decorator_list {
+                    self.visit_expr(&decorator.expression);
+                }
+                self.defaults(&function.parameters);
+            } else {
+                walk_stmt(self, stmt);
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            match expr {
+                ast::Expr::Lambda(lambda) => {
+                    if let Some(parameters) = lambda.parameters.as_deref() {
+                        self.defaults(parameters);
+                    }
+                }
+                ast::Expr::Name(read)
+                    if read.id.as_str() == self.0 && read.ctx == ast::ExprContext::Load =>
+                {
+                    self.1.push(read.range());
+                }
+                _ => walk_expr(self, expr),
+            }
+        }
+    }
+    let mut reads = Reads(name, Vec::new());
+    reads.visit_body(body);
+    reads.1
 }
 
 /// A single named assignment can initialize or replace a module value.

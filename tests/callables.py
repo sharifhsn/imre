@@ -9,6 +9,10 @@ from assignments import main
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "callables"
 IMPORT = "from typing import Callable\n"
 FUNCTION = "def identity(value: int) -> int:\n    return value\n"
+WRAP = (
+    IMPORT + "def wrap(fn: Callable[[int], int]) -> Callable[[int], int]:\n"
+    + "    def inner(value: int) -> int:\n        return fn(value) + 100\n    return inner\n"
+)
 
 REJECTED = {
     "redefined_first_return": (
@@ -90,6 +94,15 @@ REJECTED = {
         IMPORT + "def make() -> list[Callable[[], int]]:\n    readers: list[Callable[[], int]] = []\n"
         + "    for index in range(3):\n        def read() -> int:\n            return index\n"
         + "        readers.append(read)\n    return readers\nprint([reader() for reader in make()])\n"
+    ),
+    # A function body that runs between the two bindings of its name would see the first.
+    "rebound_function_observed": (
+        WRAP + FUNCTION
+        + "def use() -> int:\n    return identity(1)\nearly = use()\nidentity = wrap(identity)\n"
+        + "def later() -> int:\n    return use()\nprint(early, later())\n"
+    ),
+    "rebound_function_other_type": (
+        FUNCTION + "identity = 5\ndef later() -> int:\n    return identity(1)\nprint(later())\n"
     ),
 }
 

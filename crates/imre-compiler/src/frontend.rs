@@ -4926,6 +4926,35 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// bytearray(source): an empty array extended with the evaluated source.
+    fn bytearray_copy(&mut self, source: Expr) -> Expr {
+        let input = self.hidden(source.ty);
+        let output = self.hidden(Type::ByteArray);
+        let fill = Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(
+                Builtin::ByteArrayExtend,
+                vec![self.local(output), self.local(input)],
+            ),
+        };
+        let empty = Expr {
+            ty: Type::ByteArray,
+            kind: ExprKind::Builtin(Builtin::ByteArrayNew, Vec::new()),
+        };
+        Expr {
+            ty: Type::ByteArray,
+            kind: ExprKind::Scope {
+                body: vec![
+                    Statement::Assign(input, source),
+                    Statement::Assign(output, empty),
+                    Statement::Expr(fill),
+                ],
+                value: Box::new(self.local(output)),
+                clear: vec![input, output],
+            },
+        }
+    }
+
     fn hidden(&mut self, ty: Type) -> usize {
         let slot = self.locals.len();
         self.locals.push(ty);
@@ -17842,13 +17871,24 @@ impl<'a> Checker<'a> {
         }
         let (builtin, ty) = match name {
             "bytearray" if self.unshadowed_builtin(&call.func, "bytearray") => {
-                if !args.is_empty() || !call.arguments.keywords.is_empty() {
+                if args.len() > 1
+                    || !call.arguments.keywords.is_empty()
+                    || args
+                        .iter()
+                        .any(|source| !matches!(source.ty, Type::Bytes | Type::ByteArray))
+                {
                     return Err(self.object_builtin_error("bytearray", call));
                 }
                 // The scalar-default caller cache cannot replay object-provider eligibility.
                 self.default_reads = None;
                 self.graph.has_object_constructor_fallback.set(true);
-                (Builtin::ByteArrayNew, Type::ByteArray)
+                if let Some(source) = args.into_iter().next() {
+                    return Ok(self.bytearray_copy(source));
+                }
+                return Ok(Expr {
+                    ty: Type::ByteArray,
+                    kind: ExprKind::Builtin(Builtin::ByteArrayNew, Vec::new()),
+                });
             }
             "input" if args.is_empty() => (Builtin::Input, Type::Str),
             "input" if args.len() == 1 && self.unshadowed_builtin(&call.func, "input") => {

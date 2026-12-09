@@ -2783,6 +2783,9 @@ pub(crate) enum Builtin {
     CacheProbe(i64),
     CacheInsert(i64),
     CacheStat(u32),
+    /// Stores the capacity a decorator computed in its cache state: an integer
+    /// operand, or none for `maxsize=None`.
+    CacheConfigure,
     CacheClear,
     /// Read the public maxsize (false) or typed (true) of a constructed cache.
     CacheParameter(bool),
@@ -2791,6 +2794,8 @@ pub(crate) enum Builtin {
     EmptyPartial,
     HashStr,
     HashBytes,
+    /// `hash(frozenset[str])`, by CPython's frozenset algorithm.
+    HashFrozenStrings,
     HashRecord,
     FractionHash(usize, usize),
     /// A dictionary with a read-only JSON receiver and a literal string key.

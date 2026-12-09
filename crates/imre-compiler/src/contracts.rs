@@ -656,12 +656,14 @@ impl Builtin {
             | Self::CacheNew
             | Self::CacheTable
             | Self::CacheStat(_)
+            | Self::CacheConfigure
             | Self::CacheParameter(_)
             | Self::CacheClear
             | Self::CallableContext
             | Self::ModuleCache(_)
             | Self::HashStr
             | Self::HashBytes
+            | Self::HashFrozenStrings
             | Self::SequenceGetInBounds
             | Self::ListGetBoundedInBounds { .. }
             | Self::ListSum
@@ -1210,17 +1212,21 @@ impl Builtin {
             }
             Self::CacheTable => matches!(args, [state] if state.ty.cache_table() == Some(result)),
             Self::CacheProbe(capacity) => {
-                *capacity >= -1
+                (*capacity >= -1 || *capacity == crate::types::CachePolicy::RUNTIME)
                     && matches!(args, [state, key] if state.ty.cache_table().and_then(|t| types.mapping(t)).is_some_and(|(k, _)| k == key.ty))
                     && result == Type::Bool
             }
             Self::CacheInsert(capacity) => {
-                *capacity > 0
+                (*capacity > 0 || *capacity == crate::types::CachePolicy::RUNTIME)
                     && matches!(args, [state, key, value] if state.ty.cache_table().and_then(|t| types.mapping(t)) == Some((key.ty, value.ty)))
                     && result == Type::None
             }
+            Self::CacheConfigure => {
+                matches!(args, [state] | [state, Expr { ty: Type::Int, .. }] if state.ty.cache_table().is_some())
+                    && result == Type::None
+            }
             Self::CacheStat(field) => {
-                matches!(field, 0 | 1 | 3)
+                matches!(field, 0..=5)
                     && matches!(args, [state] if state.ty.cache_table().is_some())
                     && result == Type::Int
             }

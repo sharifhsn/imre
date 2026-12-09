@@ -7,7 +7,10 @@ See the [standard library support table](stdlib.md) for module examples and nati
 ## Accepted source
 
 Module functions with annotated results can use `functools.cache` or
-`functools.lru_cache` with a literal capacity. The native cache accepts fixed
+`functools.lru_cache`. A literal capacity is part of the generated code. Any other
+`maxsize` expression of type `int`, `None` or `int | None` is evaluated once, where
+the function is defined, and kept in the cache; `cache_info().maxsize` then has type
+`int | None`. `typed` stays a literal. The native cache accepts fixed
 positional arguments with immutable key types, including `bool` and nullable
 ones such as `str | None`. Bounded caches evict the least
 recently used key; zero disables storage, and `None` keeps all results.
@@ -270,6 +273,9 @@ list order matters, dictionary key order does not, and numbers compare by value.
 Select a value into a concrete scalar or
 `dict[str, Any]` at a checked boundary. The latter is a read-only JSON view,
 with literal-key `.get()`, scalar or empty-list defaults, and nested iteration.
+A display with literal string keys also builds one from computed values of type
+`None`, `bool`, `int`, `float` or `str`, nullable or not, beside constant lists and
+dicts; `--strict` accepts constant displays only.
 Original array roots keep their mutable list identity. Malformed JSON raises
 `json.JSONDecodeError`, with the original decoded `doc`, short `msg`, character
 offset `pos`, and one-based `lineno` and `colno`. The standard decoder uses a heap stack for
@@ -688,7 +694,7 @@ An optional `if __name__ == "__main__":` guard without an `else` is supported. E
 
 Static imports search the module root and configured extension paths for `.py` files, regular packages with `__init__.py`, and namespace package directories. A regular package or module takes precedence over namespace portions. Wildcards, dynamic or function-local imports, import cycles, dependencies outside the module root and explicit extension paths, and general standard-library imports or shadowing are rejected. The compiler recognizes sealed bindings for `itertools.groupby`, `enum.StrEnum`, `enum.auto`, `typing.Literal`, `typing.assert_never`, `typing.TextIO`, `typing.BinaryIO`, `typing.Union`, `typing.Callable`, `typing.Self`, `collections.abc.Callable`, `dataclasses.dataclass`, `dataclasses.field`, `pathlib.Path`, `tempfile.TemporaryDirectory`, `subprocess.run`, `subprocess.CompletedProcess`, `subprocess.SubprocessError`, `subprocess.CalledProcessError`, `subprocess.TimeoutExpired`, `os.environ` for `copy()`, `sys.argv`, `io.UnsupportedOperation`, `urllib.parse.unquote`, `imre.json.decode`/`encode`, and `imre.toml.decode`; these do not execute standard-library Python code. Their import aliases and first-party re-exports preserve identity. A package can re-export definitions from its children. A child may import literal exports already initialized by its parent, but cannot read later exports or the unfinished parent's definitions. Symlinks cannot escape the module root or give one source file multiple module identities. The source-string library APIs accept sealed bindings but remain isolated from filesystem imports, which use the path-based APIs.
 
-Closed built-in generic aliases such as `Pair = tuple[str, int]` can be shared between modules. `typing.NewType("Name", str)` can annotate values and its positional constructor returns the original value. Imports and type aliases under a sealed `if TYPE_CHECKING:` introduce annotation-only names.
+Closed built-in generic aliases such as `Pair = tuple[str, int]` can be shared between modules. In annotations and aliases, `typing.List`, `Dict`, `Set`, `FrozenSet` and `Tuple` spell the built-in generics. `typing.NewType("Name", str)` can annotate values and its positional constructor returns the original value. Imports and type aliases under a sealed `if TYPE_CHECKING:` introduce annotation-only names. A `TypedDict` class there, holding key declarations only, names plain string-keyed dicts: its annotation has the read-only `dict[str, Any]` layout and no class exists at run time. Other classes under the guard are refused.
 
 The I/O surface is intentionally small. `input()` reads a UTF-8 line and removes its trailing LF. A preceding CR remains part of the value, matching CPython's piped input on both hosts. `int(str)` accepts signed decimal digits, optional underscores between digits, and surrounding Python numeric whitespace. Decimal classification is pinned to Unicode 16, matching CPython 3.14; mixed decimal digit families are accepted, while superscripts and other numeric lookalikes are rejected. Other bases remain unsupported. Surrogate escapes in non-raw string literals are rejected: Ruff's analysis AST substitutes replacement characters for them, which is unsuitable for executable semantics. Strings support `+` and local `+=`; `text.split()` groups Python whitespace and omits empty fields, returning `list[str]`. `text.splitlines()` recognizes LF, CR, CRLF, vertical tab, form feed, U+001C through U+001E, U+0085, U+2028, and U+2029. It returns no elements for empty input and no extra element for a final line break; U+001F remains ordinary text. Additional string operations and their accepted signatures are listed under [native text operations](#native-text-operations). `text.splitlines(keepends)` accepts a positional or keyword flag and truth-tests it before scanning, even for empty input. A true flag includes each original line ending (CRLF stays together); a final separator adds no trailing empty item. `text.isspace()` requires a nonempty string and checks Python’s Unicode whitespace characters, including U+001C through U+001F. General formatting protocols and arbitrary codecs remain unsupported. CPython's configurable integer conversion digit limit is not reproduced.
 
@@ -1283,7 +1289,8 @@ list of records uses identity and then `__eq__`; `bool` falls back from
 `__bool__` to `__len__`; `hash`, `len`, `int`, `float`, `bytes`, `abs`,
 `round`, `reversed`, `format` and f-string format specifications call the
 method. `hash` of a fixed tuple of integers, booleans, strings and bytes is
-stable for equal tuples but is not CPython's value. An operator with no
+stable for equal tuples but is not CPython's value. `hash` of a
+`frozenset[str]` is CPython's value for the same string hashes. An operator with no
 applicable method for the operand types is a compile-time diagnostic, not a
 runtime `TypeError`. Records with a user-defined `__eq__` or `__hash__` are
 not dictionary keys or set members, `list.index` and container equality do

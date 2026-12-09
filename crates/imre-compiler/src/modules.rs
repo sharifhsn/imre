@@ -2858,6 +2858,9 @@ pub(crate) enum TypeAlias {
     NewType(ast::Expr),
     /// A PEP 695 declaration. The checked initializer creates the lazy alias object.
     Declaration(usize),
+    /// A `TypedDict` class that only the type checker sees. Its values are plain
+    /// string-keyed dicts, stored as `dict[str, Any]`.
+    TypedDict,
 }
 
 impl TypeAlias {
@@ -2874,6 +2877,7 @@ impl TypeAlias {
                     .is_none()
                     .then_some(&declaration.value)
             }
+            Self::TypedDict => None,
         }
     }
 }
@@ -5560,25 +5564,29 @@ impl<'a> Loader<'a> {
                     };
                     let name = self.import_name(id, import)?;
                     for alias in &import.names {
-                        let binding = self
-                            .by_name
-                            .get(&name)
-                            .and_then(|&target| {
-                                let target = &self.modules[target];
-                                target
-                                    .type_bindings
-                                    .get(alias.name.as_str())
-                                    .copied()
-                                    .or_else(|| target.export(alias.name.as_str()))
-                            })
-                            .or_else(|| {
-                                stdlib_symbol(
-                                    &self.modules,
-                                    IntrinsicModule::named(&name)?,
-                                    alias.name.as_str(),
-                                )
-                                .ok()
-                            });
+                        let source = self.by_name.get(&name).and_then(|&target| {
+                            let target = &self.modules[target];
+                            target
+                                .type_bindings
+                                .get(alias.name.as_str())
+                                .copied()
+                                .or_else(|| target.export(alias.name.as_str()))
+                        });
+                        let binding = match (source, IntrinsicModule::named(&name)) {
+                            (Some(binding), _) => Some(binding),
+                            (None, Some(module)) => {
+                                match stdlib_symbol(&self.modules, module, alias.name.as_str()) {
+                                    Ok(binding) => Some(binding),
+                                    // The checked interface names the type. No module
+                                    // initializer runs and no runtime binding appears.
+                                    Err(StdlibMiss::Unclaimed) => self
+                                        .session
+                                        .demanded_shipped_declaration(&name, alias.name.as_str())?,
+                                    Err(StdlibMiss::Sealed) => None,
+                                }
+                            }
+                            (None, None) => None,
+                        };
                         if let Some(binding) = binding {
                             let local = alias.asname.as_ref().unwrap_or(&alias.name);
                             self.modules[id]
@@ -5783,10 +5791,18 @@ impl<'a> Loader<'a> {
                             type_aliases::type_statement(statement)
                                 || matches!(statement, ast::Stmt::FunctionDef(function)
                                     if signature_declaration(function))
+                                || matches!(statement, ast::Stmt::ClassDef(class)
+                                    if typed_dict_declaration(parsed.suite(), &guard.body, class))
                         }) =>
                 {
                     self.modules[id].type_guards.push(index);
                     for stmt in &guard.body {
+                        if let ast::Stmt::ClassDef(class) = stmt {
+                            let known = self.add_alias(id, TypeAlias::TypedDict);
+                            self.modules[id]
+                                .type_bindings
+                                .insert(class.name.to_string(), known);
+                        }
                         if let (Some(name), Some(value)) = (value_name(stmt), module_value(stmt)) {
                             let known = self.add_alias(id, TypeAlias::Expression(value.clone()));
                             self.modules[id]
@@ -8675,6 +8691,65 @@ fn native_declaration(statement: &ast::Stmt) -> bool {
 /// Recognize a signature-only declaration that cannot run a Python body. Both native
 /// stubs and `TYPE_CHECKING` suites use required, annotated positional parameters;
 /// native stubs additionally restrict them to positional-only parameters.
+/// A class the type checker alone sees, with `TypedDict` as its only base and a
+/// body of key declarations. No class object exists when the program runs.
+fn typed_dict_declaration(
+    module: &[ast::Stmt],
+    guard: &[ast::Stmt],
+    class: &ast::StmtClassDef,
+) -> bool {
+    let imported = |statements: &[ast::Stmt], local: &str, member: bool| {
+        statements.iter().any(|statement| match statement {
+            ast::Stmt::ImportFrom(import) if member && import.level == 0 => {
+                matches!(
+                    import.module.as_ref().map(|name| name.as_str()),
+                    Some("typing" | "typing_extensions")
+                ) && import.names.iter().any(|alias| {
+                    alias.name.as_str() == "TypedDict"
+                        && alias.asname.as_ref().unwrap_or(&alias.name).as_str() == local
+                })
+            }
+            ast::Stmt::Import(import) if !member => import.names.iter().any(|alias| {
+                matches!(alias.name.as_str(), "typing" | "typing_extensions")
+                    && alias.asname.as_ref().unwrap_or(&alias.name).as_str() == local
+            }),
+            _ => false,
+        })
+    };
+    let known = |local: &str, member: bool| {
+        imported(guard, local, member) || imported(module, local, member)
+    };
+    let Some(arguments) = class.arguments.as_deref() else {
+        return false;
+    };
+    let [base] = &*arguments.args else {
+        return false;
+    };
+    let base = match base {
+        ast::Expr::Name(name) => known(name.id.as_str(), true),
+        ast::Expr::Attribute(attribute) => {
+            attribute.attr.as_str() == "TypedDict"
+                && matches!(&*attribute.value, ast::Expr::Name(owner) if known(owner.id.as_str(), false))
+        }
+        _ => false,
+    };
+    base && class.decorator_list.is_empty()
+        && class.type_params.is_none()
+        && arguments.keywords.iter().all(|keyword| {
+            keyword.arg.as_ref().is_some_and(|name| name.as_str() == "total")
+                && keyword.value.is_boolean_literal_expr()
+        })
+        && class.body.iter().all(|statement| match statement {
+            ast::Stmt::AnnAssign(field) => field.value.is_none() && field.target.is_name_expr(),
+            ast::Stmt::Pass(_) => true,
+            ast::Stmt::Expr(expression) => {
+                expression.value.is_string_literal_expr()
+                    || expression.value.is_ellipsis_literal_expr()
+            }
+            _ => false,
+        })
+}
+
 fn signature_declaration(function: &ast::StmtFunctionDef) -> bool {
     !function.is_async
         && function.type_params.is_none()
@@ -9130,6 +9205,41 @@ else:
             .unwrap();
         assert_eq!(selected.path, child);
         assert!(selected.is_program_source());
+    }
+
+    #[test]
+    fn typed_dict_declarations_are_key_lists_with_a_typing_base() {
+        let accepts = |source: &str| {
+            let parsed = ruff_python_parser::parse_module(source).unwrap();
+            let body = &parsed.syntax().body;
+            let super::ast::Stmt::If(guard) = body.last().unwrap() else {
+                panic!("expected a guard");
+            };
+            let Some(super::ast::Stmt::ClassDef(class)) = guard.body.last() else {
+                panic!("expected a class");
+            };
+            super::typed_dict_declaration(body, &guard.body, class)
+        };
+        for source in [
+            "if TYPE_CHECKING:\n    from typing import TypedDict\n    class R(TypedDict):\n        a: int\n",
+            "from typing_extensions import TypedDict as TD\nif TYPE_CHECKING:\n    class R(TD, total=False):\n        '''Keys.'''\n        a: int\n        b: str | None\n",
+            "import typing as t\nif TYPE_CHECKING:\n    class R(t.TypedDict):\n        pass\n",
+        ] {
+            assert!(accepts(source), "{source}");
+        }
+        for source in [
+            "if TYPE_CHECKING:\n    class R(TypedDict):\n        a: int\n",
+            "from other import TypedDict\nif TYPE_CHECKING:\n    class R(TypedDict):\n        a: int\n",
+            "from typing import TypedDict\nif TYPE_CHECKING:\n    class R:\n        a: int\n",
+            "from typing import TypedDict\nif TYPE_CHECKING:\n    class R(TypedDict, Base):\n        a: int\n",
+            "from typing import TypedDict\nif TYPE_CHECKING:\n    class R(TypedDict):\n        a: int = 1\n",
+            "from typing import TypedDict\nif TYPE_CHECKING:\n    class R(TypedDict):\n        def get(self) -> int: ...\n",
+            "from typing import TypedDict\nif TYPE_CHECKING:\n    class R(TypedDict, total=flag):\n        a: int\n",
+            "from typing import TypedDict\nif TYPE_CHECKING:\n    @final\n    class R(TypedDict):\n        a: int\n",
+            "import typing\nif TYPE_CHECKING:\n    class R(typing.NamedTuple):\n        a: int\n",
+        ] {
+            assert!(!accepts(source), "{source}");
+        }
     }
 
     #[test]

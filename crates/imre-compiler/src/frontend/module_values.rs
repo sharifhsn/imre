@@ -1284,6 +1284,13 @@ impl Initialization {
                             }
                         }
                     }
+                    if let Some(signature) = checker.functions.get(&definition) {
+                        // Before any value of the function exists: its wrapper reads the size.
+                        let configure = checker.configure_cache(function, signature)?;
+                        if emit {
+                            body.extend(configure);
+                        }
+                    }
                     if let Some(first) = module.function_binding(checker.module, function) {
                         let Some(signature) = checker.functions.get(&definition) else {
                             continue;

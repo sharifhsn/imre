@@ -26,7 +26,9 @@ use phase::{Diagnostic, Failure, Kind, Result, TypeDeclaration};
 mod annotation_operands;
 mod annotations;
 pub(crate) use annotation_operands::AnnotationBody;
-pub(crate) use annotations::{parameter_annotations, spelling as annotation_spelling};
+pub(crate) use annotations::{
+    parameter_annotations, spelling as annotation_spelling, typing_generic,
+};
 pub(crate) use function_scope::ClassAnnotations;
 mod argparse;
 mod ascii;
@@ -3231,7 +3233,7 @@ fn signature(
             .unwrap_or(module);
         let source = origin.map_or(source, |id| &graph.modules[id].source);
         let sequence = parameter.annotation().is_some_and(|value|
-            matches!(value, ast::Expr::Subscript(subscript) if annotations::sequence_annotation(graph.resolve(module, &subscript.value))));
+            matches!(value, ast::Expr::Subscript(subscript) if annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))));
         let empty_sequence = sequence
             && matches!(parameter.default.as_deref(), Some(ast::Expr::Tuple(tuple)) if tuple.elts.is_empty());
         let default = parameter.default.as_deref();
@@ -3317,7 +3319,7 @@ fn signature(
         } else {
             annotation.map(|value| {
                     if let ast::Expr::Subscript(sequence) = value
-                        && annotations::sequence_annotation(graph.resolve(module, &sequence.value))
+                        && annotations::sequence_annotation(graph.resolve_type(module, &sequence.value))
                     {
                         let tuple_reads = sequences::check_reads(
                             function,
@@ -3567,7 +3569,7 @@ fn signature(
         })
         .map(|value| {
             let layout = if let ast::Expr::Subscript(subscript) = value
-                && annotations::sequence_annotation(graph.resolve(module, &subscript.value))
+                && annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))
             {
                 annotation_in_class(&subscript.slice, graph, module, classes, types, owner)
                     .map(|element| types.list(element))
@@ -3936,6 +3938,9 @@ fn annotation_with_aliases(
     let binding = graph.resolve_type(module, expression);
     if let Some(Binding::TypeAlias(origin, index)) = binding {
         let module = &graph.modules[origin];
+        if matches!(module.aliases[index], crate::modules::TypeAlias::TypedDict) {
+            return Ok(Type::JsonObject);
+        }
         if let Some(value) = module.aliases[index].annotation_value(module) {
             return annotation_with_aliases(
                 value,
@@ -4285,6 +4290,18 @@ fn annotation_with_aliases(
                 Ok(types.deque(nested(&value.slice)?))
             }
             item if graph.resolve_type(module, item)
+                == Some(Binding::Intrinsic(Intrinsic::NominalClass("array.array"))) =>
+            {
+                match nested(&value.slice)? {
+                    Type::Int => Ok(Type::Native(crate::netstd::NativeClass::IntArray)),
+                    Type::Float => Ok(Type::Native(crate::netstd::NativeClass::FloatArray)),
+                    _ => Err(invalid_at(
+                        &value.slice,
+                        "array requires an int or float element type",
+                    )),
+                }
+            }
+            item if graph.resolve_type(module, item)
                 == Some(Binding::Intrinsic(Intrinsic::Counter)) =>
             {
                 let key = nested(&value.slice)?;
@@ -4391,6 +4408,29 @@ fn annotation_with_aliases(
                     vec![nested(&value.slice)?]
                 };
                 Ok(types.tuple(fields))
+            }
+            receiver
+                if annotations::typing_generic(graph.resolve_type(module, receiver)).is_some() =>
+            {
+                // `typing.List[T]` is the annotation `list[T]`, and so on for each alias.
+                let builtin = annotations::typing_generic(graph.resolve_type(module, receiver))
+                    .expect("guarded");
+                let mut spelled = value.clone();
+                spelled.value = Box::new(ast::Expr::Name(ast::ExprName {
+                    node_index: ast::AtomicNodeIndex::NONE,
+                    range: receiver.range(),
+                    id: builtin.into(),
+                    ctx: ast::ExprContext::Load,
+                }));
+                annotation_with_aliases(
+                    &ast::Expr::Subscript(spelled),
+                    graph,
+                    (module, source),
+                    classes,
+                    types,
+                    owner,
+                    alias_depth + 1,
+                )
             }
             _ => Err(invalid(
                 "only list[T], dict[K, V], set[T], and fixed tuple[T, ...] are supported",
@@ -5016,6 +5056,35 @@ impl<'a> Checker<'a> {
             ExprKind::Local(_) => true,
             ExprKind::Unwrap(inner) | ExprKind::Field(inner, _) => Self::stored_place(inner),
             _ => false,
+        }
+    }
+
+    /// bytearray(source): an empty array extended with the evaluated source.
+    fn bytearray_copy(&mut self, source: Expr) -> Expr {
+        let input = self.hidden(source.ty);
+        let output = self.hidden(Type::ByteArray);
+        let fill = Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(
+                Builtin::ByteArrayExtend,
+                vec![self.local(output), self.local(input)],
+            ),
+        };
+        let empty = Expr {
+            ty: Type::ByteArray,
+            kind: ExprKind::Builtin(Builtin::ByteArrayNew, Vec::new()),
+        };
+        Expr {
+            ty: Type::ByteArray,
+            kind: ExprKind::Scope {
+                body: vec![
+                    Statement::Assign(input, source),
+                    Statement::Assign(output, empty),
+                    Statement::Expr(fill),
+                ],
+                value: Box::new(self.local(output)),
+                clear: vec![input, output],
+            },
         }
     }
 
@@ -6106,6 +6175,21 @@ impl<'a> Checker<'a> {
             && documents::constant(expression)
         {
             let doc = self.document_literal(expression, documents::MAP)?.unwrap();
+            return Ok(documents::op(
+                ir::DocumentOp::FreezeMap,
+                expected,
+                vec![doc],
+            ));
+        }
+        if expected == Type::JsonObject
+            && !self.graph.strict()
+            && let ast::Expr::Dict(dict) = expression
+            && dict
+                .items
+                .iter()
+                .all(|item| matches!(item.key, Some(ast::Expr::StringLiteral(_))))
+        {
+            let doc = self.computed_document_map(dict)?;
             return Ok(documents::op(
                 ir::DocumentOp::FreezeMap,
                 expected,
@@ -12979,6 +13063,15 @@ impl<'a> Checker<'a> {
                         ),
                     });
                 }
+                if let Type::Native(class) = list.ty
+                    && matches!(
+                        class,
+                        crate::netstd::NativeClass::IntArray
+                            | crate::netstd::NativeClass::FloatArray
+                    )
+                {
+                    return self.array_item(class, list, &subscript.slice);
+                }
                 if list.ty == Type::BuiltinClass {
                     // The registered initializer evaluates this subscription and
                     // can raise NameError after earlier import effects have run.
@@ -15075,6 +15168,9 @@ impl<'a> Checker<'a> {
                 return Ok(self.ordered_builtin(Builtin::ZipImportIndex, Type::ZipFile, args));
             }
             Some(Binding::Intrinsic(Intrinsic::Deque)) => return self.deque_new(call, None),
+            Some(Binding::Intrinsic(Intrinsic::NominalClass("array.array"))) => {
+                return self.array_new(call);
+            }
             Some(Binding::Intrinsic(Intrinsic::Counter)) => return self.counter(call, None, None),
             Some(Binding::Intrinsic(Intrinsic::ChainMap)) => return self.chainmap(call, None),
             Some(Binding::Intrinsic(Intrinsic::CountElements)) => return self.count_elements(call),
@@ -15152,6 +15248,9 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::ScopedObjectExport(
                 name @ ("bisect.bisect_left" | "bisect.bisect_right"),
             ))) => {
+                if let Some(searched) = self.array_bisect(name, call)? {
+                    return Ok(searched);
+                }
                 let bounded = call.arguments.args.len() > 2
                     || call.arguments.keywords.iter().any(|keyword| {
                         keyword
@@ -16367,7 +16466,28 @@ impl<'a> Checker<'a> {
             if matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
                 && attribute.attr.as_str() == "encode"
             {
+                if codecs::names_punycode(call) {
+                    return Ok(Expr {
+                        ty: Type::Bytes,
+                        kind: ExprKind::Builtin(
+                            Builtin::Native("imre_net_punycode_encode"),
+                            vec![Self::string_value(receiver)],
+                        ),
+                    });
+                }
                 return self.str_encode(Self::string_value(receiver), call);
+            }
+            if receiver.ty == Type::Bytes
+                && attribute.attr.as_str() == "decode"
+                && codecs::names_punycode(call)
+            {
+                return Ok(Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Builtin(
+                        Builtin::Native("imre_net_punycode_decode"),
+                        vec![receiver],
+                    ),
+                });
             }
             if receiver.ty == Type::Bytes && attribute.attr.as_str() == "decode" {
                 if call.arguments.keywords.is_empty() {
@@ -16411,6 +16531,17 @@ impl<'a> Checker<'a> {
             if let Type::Native(class) = receiver.ty {
                 return self.native_method(
                     crate::netstd::Receiver::Class(class),
+                    receiver,
+                    attribute,
+                    call,
+                );
+            }
+            if receiver.ty == Type::Bytes
+                && crate::netstd::native_method(crate::netstd::Receiver::Bytes, &attribute.attr)
+                    .is_some()
+            {
+                return self.native_method(
+                    crate::netstd::Receiver::Bytes,
                     receiver,
                     attribute,
                     call,
@@ -17583,6 +17714,7 @@ impl<'a> Checker<'a> {
                 }
                 Type::Str | Type::StrLiteral(_) => Builtin::HashStr,
                 Type::Bytes => Builtin::HashBytes,
+                Type::FrozenStrings => Builtin::HashFrozenStrings,
                 Type::Class(id) if self.fraction_class(id) => {
                     let fields = &self.classes.declarations.definitions[id].fields;
                     let index = |name| fields.iter().position(|field| field.name == name).unwrap();
@@ -17704,6 +17836,22 @@ impl<'a> Checker<'a> {
             && value.ty == Type::FrozenStrings
         {
             return Ok(value.clone());
+        }
+        // `frozenset((a, b))`: a tuple display of strings holds what a list of them does.
+        if name == "frozenset"
+            && let [value] = args.as_slice()
+            && let ExprKind::Tuple(items) = &value.kind
+            && !items.is_empty()
+            && items.iter().all(|item| item.ty == Type::Str)
+        {
+            let list = Expr {
+                ty: self.types.list(Type::Str),
+                kind: ExprKind::List(items.clone()),
+            };
+            return Ok(Expr {
+                ty: Type::FrozenStrings,
+                kind: ExprKind::Builtin(Builtin::FreezeStrings, vec![list]),
+            });
         }
         if name == "frozenset"
             && args.len() == 1
@@ -17999,13 +18147,24 @@ impl<'a> Checker<'a> {
         }
         let (builtin, ty) = match name {
             "bytearray" if self.unshadowed_builtin(&call.func, "bytearray") => {
-                if !args.is_empty() || !call.arguments.keywords.is_empty() {
+                if args.len() > 1
+                    || !call.arguments.keywords.is_empty()
+                    || args
+                        .iter()
+                        .any(|source| !matches!(source.ty, Type::Bytes | Type::ByteArray))
+                {
                     return Err(self.object_builtin_error("bytearray", call));
                 }
                 // The scalar-default caller cache cannot replay object-provider eligibility.
                 self.default_reads = None;
                 self.graph.has_object_constructor_fallback.set(true);
-                (Builtin::ByteArrayNew, Type::ByteArray)
+                if let Some(source) = args.into_iter().next() {
+                    return Ok(self.bytearray_copy(source));
+                }
+                return Ok(Expr {
+                    ty: Type::ByteArray,
+                    kind: ExprKind::Builtin(Builtin::ByteArrayNew, Vec::new()),
+                });
             }
             "input" if args.is_empty() => (Builtin::Input, Type::Str),
             "input" if args.len() == 1 && self.unshadowed_builtin(&call.func, "input") => {
@@ -18149,6 +18308,18 @@ impl<'a> Checker<'a> {
             }
             "len" if args.len() == 1 && self.types.is_text_bytes_union(args[0].ty) => {
                 (Builtin::Len, Type::Int)
+            }
+            "len"
+                if args.len() == 1
+                    && matches!(
+                        args[0].ty,
+                        Type::Native(
+                            crate::netstd::NativeClass::IntArray
+                                | crate::netstd::NativeClass::FloatArray
+                        )
+                    ) =>
+            {
+                (Builtin::Native("imre_net_array_len"), Type::Int)
             }
             "len" if args.len() == 1 && args[0].ty == Type::Context => {
                 (Builtin::ContextVar(ir::ContextOperation::Len), Type::Int)

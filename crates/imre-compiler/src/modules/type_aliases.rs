@@ -68,7 +68,10 @@ pub(super) fn static_type(modules: &[SourceModule], module: ModuleId, value: &as
                         | Intrinsic::Literal
                 ))
             );
-            (builtin || sealed) && static_type(modules, module, &s.slice)
+            // `typing.List[T]` and its siblings name the built-in generics.
+            let typing = crate::frontend::typing_generic(resolve_binding(modules, module, &s.value))
+                .is_some();
+            (builtin || sealed || typing) && static_type(modules, module, &s.slice)
         }
         _ => false,
     }

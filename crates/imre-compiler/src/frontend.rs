@@ -3153,6 +3153,10 @@ fn lower_function(
             )
             .into());
     }
+    if checker.fixed_sites.is_none() {
+        let flags = checker.bound_flags.values().flatten().copied().collect();
+        unbound_locals::drop_unread_flags(&mut body, &flags);
+    }
     if classes.generators.contains(&signature.id) {
         body = checker.generator_body(body);
     }

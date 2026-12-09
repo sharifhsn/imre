@@ -1587,7 +1587,7 @@ The args preserve how an error was raised. For example, a failed
 `SystemExit(1, 2).args` is the same tuple as its code, while
 `SystemExit((1, 2)).args` contains that tuple as one argument.
 
-An explicitly typed local assigned in a `try` body may be read after a handled exception. When a simple assignment did not complete on that path and no earlier value exists, the read raises `UnboundLocalError` (a `NameError`). A successfully assigned `None` remains an ordinary value.
+An explicitly typed local assigned in a `try` body may be read after a handled exception. When a simple assignment did not complete on that path and no earlier value exists, the read raises `UnboundLocalError` (a `NameError`). The same holds for any local of a function that only assignment statements bind (`name = value` or `name: T = value`): a read that an assignment may not have reached, such as one after an `if` that assigns in one branch, checks a hidden flag and raises `UnboundLocalError` with CPython's message when the name is unset. A read that every path assigns first has no check. A name that is also bound another way (a `for` target, tuple unpacking, `with ... as`, `:=`, an augmented assignment, `except ... as`, `import`) or deleted with `del`, a name captured by a nested function, and module-level names keep the compile-time diagnostic `local may be uninitialized on this path`, as does every such read under `--strict`. A successfully assigned `None` remains an ordinary value.
 
 `ImportError` and its subclass `ModuleNotFoundError` retain their positional
 arguments in `.args`. The keyword-only `name`, `path`, and `name_from` attributes

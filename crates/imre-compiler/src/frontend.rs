@@ -4583,6 +4583,12 @@ struct Checker<'a> {
     checked_callback_effects: bool,
     /// First non-parameter slot of a solved-signature registered body, when being tried.
     registered_local_start: Option<usize>,
+    /// `sum` calls placed where CPython's integer 0 for an empty float container
+    /// cannot be told from 0.0, and the ones that relied on that.
+    float_sum_sites: HashSet<TextRange>,
+    float_sums_taken: HashSet<TextRange>,
+    /// A comparison is being lowered again with its float sums admitted.
+    float_sum_comparison: bool,
     /// An operation on a live parameter can require the Python binder during lowering.
     frame_arguments: FrameArguments,
     /// The first operation whose execution requires a different representation. All
@@ -4752,6 +4758,9 @@ impl<'a> Checker<'a> {
             bound_function_imports: false,
             checked_callback_effects: false,
             registered_local_start: None,
+            float_sum_sites: HashSet::new(),
+            float_sums_taken: HashSet::new(),
+            float_sum_comparison: false,
             frame_arguments: FrameArguments::Checked,
             unrepresented: Default::default(),
             record_entry_refusal: None,
@@ -10909,6 +10918,13 @@ impl<'a> Checker<'a> {
     }
 
     fn binary_operation(&mut self, binary: &ast::ExprBinOp) -> Result<Expr, String> {
+        let arithmetic = matches!(
+            binary.op,
+            ast::Operator::Div | ast::Operator::Add | ast::Operator::Sub | ast::Operator::Mult
+        );
+        if arithmetic {
+            self.admit_float_sums([&*binary.left, &*binary.right]);
+        }
         let (left, right) = if matches!(
             binary.op,
             ast::Operator::BitOr | ast::Operator::BitAnd | ast::Operator::Sub
@@ -10934,6 +10950,9 @@ impl<'a> Checker<'a> {
         } else {
             (self.expr(&binary.left)?, self.expr(&binary.right)?)
         };
+        if arithmetic && binary.op != ast::Operator::Div {
+            self.float_sum_operands(&binary.left, &left, &binary.right, &right)?;
+        }
         // Scalar arithmetic keeps both operands in the checked operation. The
         // registered emitter guards their actual handles, including subclasses.
         // Power has a distinct fixed operation selected from the exponent.
@@ -12517,6 +12536,29 @@ impl<'a> Checker<'a> {
             ast::Expr::Compare(compare) => {
                 if let Some((left, op, right)) = self.identity_test(expression) {
                     return self.identity_comparison(left, right, op, expression);
+                }
+                if !self.float_sum_comparison
+                    && let [left, right] = &compare.operands[..]
+                    && !matches!(compare.ops[0], ast::CmpOp::In | ast::CmpOp::NotIn)
+                    && (Self::sum_call_site(left) || Self::sum_call_site(right))
+                {
+                    // An empty sum compares as 0 or as 0.0 alike against a float.
+                    self.admit_float_sums([left, right]);
+                    self.float_sum_comparison = true;
+                    let value = self.expr(expression);
+                    self.float_sum_comparison = false;
+                    let value = value?;
+                    if let ExprKind::Compare(values, _) = &value.kind
+                        && let [lowered_left, lowered_right] = values.as_slice()
+                    {
+                        self.float_sum_operands(left, lowered_left, right, lowered_right)?;
+                    } else if [left, right]
+                        .iter()
+                        .any(|operand| self.float_sums_taken.contains(&operand.range()))
+                    {
+                        return Err(error(self.source, expression, iterables::FLOAT_SUM_CONTEXT));
+                    }
+                    return Ok(value);
                 }
                 if compare.ops.len() == 1
                     && matches!(compare.ops[0], ast::CmpOp::In | ast::CmpOp::NotIn)
@@ -17969,6 +18011,11 @@ impl<'a> Checker<'a> {
         }
         let mut field_names = None;
         let mut args = Vec::with_capacity(call.arguments.args.len());
+        if name == "float"
+            && let [arg] = call.arguments.args.as_ref()
+        {
+            self.admit_float_sums([arg]);
+        }
         for arg in &call.arguments.args {
             let value = match self.expr(arg) {
                 Ok(value) => value,

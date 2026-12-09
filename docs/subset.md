@@ -115,6 +115,8 @@ The compiler chooses how to implement each operation from its operands. For exam
 
 `sum(source[, start])`, including `start=`, consumes exact integers and defaults to zero. Its source can be any supported concrete iterable whose yielded values are integers, including fixed tuples such as `divmod(...)`. An immediate generator may also yield exact booleans. For example, `sum(file.passes for file in files)` counts the true values. The generator acquires its outer iterator before `start` runs, then evaluates each projection once. The start and the result are exact, arbitrary-precision integers, including for an empty generator.
 
+`sum(values)` of a stored container of floats (a local, or a member of a local dictionary or list) adds with the compensated summation of CPython 3.12 and later, so `sum([1e100, 1.0, -1e100], 0.0)` is `1.0`. CPython's sum of an empty container is the integer `0`, not `0.0`. The call is therefore accepted with a float start, as in `sum(values, 0.0)`, and without one only where that zero cannot be told apart: as an operand of `/`, as an operand of `+`, `-`, `*` or a comparison whose other operand is a float, or inside `float(...)`. Elsewhere it is a compile-time diagnostic that says so. An int start is refused for the same reason.
+
 `math.prod(source, *, start=1)` consumes an integer iterable in order and multiplies using arbitrary-precision integers. An empty iterable returns the integer start unchanged. A zero factor does not stop iteration or mask an exception from a later element.
 
 `map(str, source)` supports scalar values, paths, and records with a checked string conversion. Conversion happens as each item is pulled.

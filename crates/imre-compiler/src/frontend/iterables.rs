@@ -3,6 +3,10 @@
 use super::*;
 use expansions::ExpansionSource;
 
+/// Why a sum of floats without a float start is refused outside the places
+/// where an empty container's integer 0 reads as 0.0.
+pub(super) const FLOAT_SUM_CONTEXT: &str = "sum of floats is the integer 0 in CPython when the container is empty; give a float start, as in sum(values, 0.0), or use the sum as an operand of /, of + - * or a comparison with a float, or inside float()";
+
 impl Checker<'_> {
     /// Consume a sealed map only when the assignment cannot retain its iterator.
     /// Fixed-arity unpacking pulls one extra item to distinguish exact arity; it
@@ -259,6 +263,204 @@ impl Checker<'_> {
 
     /// `map` acquires its source iterator before `start` is evaluated, but
     /// conversion is lazy. Ordinary `sum` acquires its iterator afterward.
+    pub(super) fn sum_call_site(expression: &ast::Expr) -> bool {
+        matches!(expression, ast::Expr::Call(call)
+            if matches!(&*call.func, ast::Expr::Name(name) if name.id.as_str() == "sum"))
+    }
+
+    /// These operands are where an empty float sum's integer 0 cannot be told from 0.0.
+    pub(super) fn admit_float_sums<'e>(
+        &mut self,
+        operands: impl IntoIterator<Item = &'e ast::Expr>,
+    ) {
+        for operand in operands {
+            if Self::sum_call_site(operand) {
+                self.float_sum_sites.insert(operand.range());
+            }
+        }
+    }
+
+    /// A float sum that relied on its place in `+`, `-`, `*` or a comparison
+    /// needs a float on the other side, and not another such sum.
+    pub(super) fn float_sum_operands(
+        &self,
+        left_node: &ast::Expr,
+        left: &Expr,
+        right_node: &ast::Expr,
+        right: &Expr,
+    ) -> Result<(), String> {
+        let taken = |node: &ast::Expr| self.float_sums_taken.contains(&node.range());
+        for (node, other_node, other) in [
+            (left_node, right_node, right),
+            (right_node, left_node, left),
+        ] {
+            if taken(node) && (other.ty != Type::Float || taken(other_node)) {
+                return Err(error(self.source, node, FLOAT_SUM_CONTEXT));
+            }
+        }
+        Ok(())
+    }
+
+    /// The declared type of a local, or of a member of a local container, read
+    /// without lowering anything.
+    fn stored_type(&self, expression: &ast::Expr) -> Option<Type> {
+        match expression {
+            ast::Expr::Name(name) => self
+                .names
+                .get(name.id.as_str())
+                .map(|&slot| self.locals[slot]),
+            ast::Expr::Subscript(subscript)
+                if !matches!(&*subscript.slice, ast::Expr::Slice(_)) =>
+            {
+                let container = self.stored_type(&subscript.value)?;
+                self.types
+                    .mapping(container)
+                    .map(|(_, value)| value)
+                    .or_else(|| self.types.element(container))
+            }
+            _ => None,
+        }
+    }
+
+    /// `sum` of a stored container of floats, with the compensated summation of
+    /// CPython 3.12 and later. CPython's sum of an empty one is the integer 0, so
+    /// the call needs a float start or a place where that zero reads as 0.0.
+    fn float_sum(&mut self, call: &ast::ExprCall) -> Result<Option<Expr>, String> {
+        let source = &call.arguments.args[0];
+        if self.registered.is_some()
+            || !self.unshadowed_builtin(&call.func, "sum")
+            || self
+                .stored_type(source)
+                .and_then(|ty| self.types.element(ty))
+                != Some(Type::Float)
+        {
+            return Ok(None);
+        }
+        let iterable = self.expr(source)?;
+        if self.types.element(iterable.ty) != Some(Type::Float) {
+            return Err(error(
+                self.source,
+                source,
+                "sum of floats requires a container of floats",
+            ));
+        }
+        let float = |kind: ExprKind| Expr {
+            ty: Type::Float,
+            kind,
+        };
+        let binary = |op: Binary, left: Expr, right: Expr| Expr {
+            ty: Type::Float,
+            kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+        };
+        let magnitude = |value: Expr| Expr {
+            ty: Type::Float,
+            kind: ExprKind::Builtin(Builtin::Abs, vec![value]),
+        };
+        let held = self.hidden(iterable.ty);
+        let total = self.hidden(Type::Float);
+        let lost = self.hidden(Type::Float);
+        let member = self.hidden(Type::Float);
+        let next = self.hidden(Type::Float);
+        let mut body = vec![Statement::Assign(held, iterable)];
+        let start = call.arguments.args.get(1).or_else(|| {
+            call.arguments
+                .keywords
+                .first()
+                .map(|keyword| &keyword.value)
+        });
+        let start = match start {
+            Some(node) => {
+                let start = self.expr(node)?;
+                if start.ty != Type::Float {
+                    return Err(error(
+                        self.source,
+                        node,
+                        "sum of floats takes a float start; CPython returns an int start unchanged for an empty container",
+                    ));
+                }
+                start
+            }
+            None if self.float_sum_sites.contains(&call.range()) => {
+                self.float_sums_taken.insert(call.range());
+                float(ExprKind::Float(0.0))
+            }
+            None => return Err(error(self.source, call, FLOAT_SUM_CONTEXT)),
+        };
+        body.push(Statement::Assign(total, start));
+        body.push(Statement::Assign(lost, float(ExprKind::Float(0.0))));
+        let input = self.iteration_value(self.local(held), false, source)?;
+        body.extend(self.expand_items(input, call, |checker, item| {
+            let (total_value, lost_value, member_value, next_value) = (
+                checker.local(total),
+                checker.local(lost),
+                checker.local(member),
+                checker.local(next),
+            );
+            // Neumaier's variant of Kahan summation: the low part lost by each
+            // addition is recovered from whichever operand is larger.
+            let recovered = |large: Expr, small: Expr| {
+                binary(
+                    Binary::Add,
+                    lost_value.clone(),
+                    binary(
+                        Binary::Add,
+                        binary(Binary::Subtract, large, next_value.clone()),
+                        small,
+                    ),
+                )
+            };
+            Ok(vec![
+                Statement::Assign(member, item),
+                Statement::Assign(
+                    next,
+                    binary(Binary::Add, total_value.clone(), member_value.clone()),
+                ),
+                Statement::If(
+                    pipelines::compare(
+                        Compare::GreaterEqual,
+                        magnitude(total_value.clone()),
+                        magnitude(member_value.clone()),
+                    ),
+                    vec![Statement::Assign(
+                        lost,
+                        recovered(total_value.clone(), member_value.clone()),
+                    )],
+                    vec![Statement::Assign(
+                        lost,
+                        recovered(member_value.clone(), total_value.clone()),
+                    )],
+                ),
+                Statement::Assign(total, next_value.clone()),
+            ])
+        })?);
+        // An infinite or NaN correction would turn an overflowed total into NaN.
+        let zero = float(ExprKind::Float(0.0));
+        body.push(Statement::If(
+            pipelines::compare(Compare::NotEqual, self.local(lost), zero.clone()),
+            vec![Statement::If(
+                pipelines::compare(
+                    Compare::Equal,
+                    binary(Binary::Subtract, self.local(lost), self.local(lost)),
+                    zero,
+                ),
+                vec![Statement::Assign(
+                    total,
+                    binary(Binary::Add, self.local(total), self.local(lost)),
+                )],
+                Vec::new(),
+            )],
+            Vec::new(),
+        ));
+        Ok(Some(Expr {
+            ty: Type::Float,
+            kind: ExprKind::Scope {
+                body,
+                value: Box::new(self.local(total)),
+                clear: vec![next, member, lost, total, held],
+            },
+        }))
+    }
+
     pub(super) fn sum_call(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
         if !(1..=2).contains(&call.arguments.args.len())
             || call.arguments.keywords.len() > 1
@@ -274,6 +476,9 @@ impl Checker<'_> {
                 call,
                 "sum requires an integer iterable and an optional integer start",
             ));
+        }
+        if let Some(sum) = self.float_sum(call)? {
+            return Ok(sum);
         }
         let source = &call.arguments.args[0];
         let mut method_input = None;

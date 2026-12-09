@@ -2707,9 +2707,28 @@ print(is_number(3))
             "        word = 'else'\n",
             "    return word\n",
         );
-        super::check(source).unwrap();
+        // A loop store reads through an assignment flag only where it may be unbound,
+        // and Python raises UnboundLocalError there at run time.
+        let checked_reads = |source: &str| {
+            super::check(source).unwrap();
+            let graph = crate::modules::SourceGraph::single(source).unwrap();
+            let module = crate::frontend::lower(&graph).unwrap();
+            let mut reads = 0;
+            crate::ir::walk_expressions(&module.functions[0].body, &mut |expression| {
+                if let crate::ir::ExprKind::Scope { body, .. } = &expression.kind
+                    && let [crate::ir::Statement::If(flag, yes, no)] = body.as_slice()
+                    && matches!(flag.kind, crate::ir::ExprKind::Local(_))
+                    && yes.is_empty()
+                    && !no.is_empty()
+                {
+                    reads += 1;
+                }
+            });
+            reads
+        };
+        assert_eq!(checked_reads(source), 0);
         let missing = source.replace("word = 'early'", "pass");
-        assert!(super::check(&missing).is_err());
+        assert_eq!(checked_reads(&missing), 1);
     }
 
     #[test]

@@ -2545,6 +2545,39 @@ impl Inference {
                             param.ty == Type::PythonObject && signature.inferred_formal(i)
                         })
             });
+        if needs_registered_entry {
+            let frames: HashSet<usize> = signatures
+                .values()
+                .filter(|signature| signature.registered_frame())
+                .map(|signature| signature.id)
+                .collect();
+            let mut causes = graph.registered_causes.borrow_mut();
+            for (module, function, signature) in definitions.iter() {
+                let cause = if function.returns.is_none() && signature.returns == Type::PythonObject
+                {
+                    "the inferred result is a Python object"
+                } else if signature.method.is_some()
+                    && signature.params.iter().enumerate().any(|(i, param)| {
+                        param.ty == Type::PythonObject && signature.inferred_formal(i)
+                    })
+                {
+                    "an inferred method parameter is a Python object"
+                } else if suspended_bodies.contains(&signature.id) || frames.contains(&signature.id)
+                {
+                    "the function has no fixed calling convention"
+                } else {
+                    continue;
+                };
+                causes.push(
+                    Diagnostic::at(
+                        &graph.modules[*module].source,
+                        &function.name,
+                        format!("{cause}; the checked program requires a registered entry"),
+                    )
+                    .in_module(graph, *module),
+                );
+            }
+        }
         // A body checked before return publication has no Python operand sites. Its
         // exact ABI must still match the solved signature, and a registered graph
         // must take the ordinary placement path instead.

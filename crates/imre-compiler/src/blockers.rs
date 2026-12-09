@@ -150,7 +150,12 @@ pub fn all_blockers(
                 .chain(causes)
                 .map(|report| Diagnosed::parse(report)),
         );
-        if !driver.take_out(&reports) {
+        let provisional: Vec<Diagnosed> = capture
+            .provisional
+            .iter()
+            .map(|report| Diagnosed::parse(report))
+            .collect();
+        if !driver.take_out(&reports, &provisional) {
             break false;
         }
         if passes == MAX_PASSES {
@@ -165,6 +170,11 @@ pub fn all_blockers(
 const MAX_PASSES: usize = 20_000;
 
 const STUB: &str = "raise NotImplementedError";
+/// What a reader of a module value reports when the initializer of the value's module
+/// did not reach the statement that binds it.
+const UNINITIALIZED: &str = "module value is not initialized on this path";
+/// How many `from ... import` statements a module value is followed through.
+const IMPORT_HOPS: usize = 8;
 const SEPARATOR: &str = ": Imre: ";
 const REFUSED: &str = "native-only compilation refused the general-purpose Python runtime: ";
 
@@ -175,6 +185,9 @@ struct Capture {
     /// The refusal, when the checker reports it.
     primary: Option<String>,
     reports: Vec<String>,
+    /// Reports the checker may still settle. They are not blockers yet, but each
+    /// shows where the pass stopped.
+    provisional: Vec<String>,
     /// Located causes of a refusal that the checker reports without a location.
     causes: Vec<String>,
 }
@@ -237,12 +250,13 @@ fn check_once(
                 };
                 let settled = refusal.kind.is_representation();
                 capture.primary = Some(located(refusal));
-                capture.reports = refusal
-                    .reports()
-                    .skip(1)
-                    .filter(|report| settled || !report.kind.is_representation())
-                    .map(located)
-                    .collect();
+                for report in refusal.reports().skip(1) {
+                    if settled || !report.kind.is_representation() {
+                        capture.reports.push(located(report));
+                    } else {
+                        capture.provisional.push(located(report));
+                    }
+                }
             }
             // Some checks fail with a line and column as plain text.
             if let Err(text) = &lowered
@@ -1586,14 +1600,164 @@ impl Driver {
         })
     }
 
+    /// Where the initializer of each module stopped in this pass: the start of its
+    /// first statement outside a function that holds a report.
+    fn halts<'a>(
+        &self,
+        reports: impl Iterator<Item = &'a Diagnosed>,
+    ) -> BTreeMap<PathBuf, TextSize> {
+        let mut halts = BTreeMap::new();
+        for location in reports.flat_map(|report| &report.chain) {
+            let file = canonical(Path::new(&location.file));
+            let Some((text, body)) = self.parse(&file) else {
+                continue;
+            };
+            let Some(offset) = offset_at(&text, location.line, location.column) else {
+                continue;
+            };
+            let mut path = Vec::new();
+            statement_path(&body, offset, &mut path);
+            let Some(top) = path.first().map(|stmt| stmt.start()) else {
+                continue;
+            };
+            if !path.iter().any(|stmt| stmt.is_function_def_stmt()) {
+                halts
+                    .entry(file)
+                    .and_modify(|first: &mut TextSize| *first = top.min(*first))
+                    .or_insert(top);
+            }
+        }
+        halts
+    }
+
+    /// The module and name of the module value that `name` is in `file`, through the
+    /// imports that pass it on.
+    fn value_owner(&self, file: &Path, name: &str, hops: usize) -> Option<(PathBuf, String)> {
+        let (_, body) = self.parse(file)?;
+        let mut statements = Vec::new();
+        scope_statements(&body, &mut statements);
+        let import = statements.iter().find_map(|stmt| {
+            let node = stmt.as_import_from_stmt()?;
+            let alias = node
+                .names
+                .iter()
+                .find(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name)?;
+            Some((node, alias.name.as_str()))
+        });
+        let Some((node, original)) = import else {
+            return Some((file.to_owned(), name.to_owned()));
+        };
+        let module = node.module.as_ref().map(ast::Identifier::as_str);
+        let source = self.resolve(file, node.level, module)?;
+        if hops == 0 {
+            return None;
+        }
+        self.value_owner(&source, original, hops - 1)
+    }
+
+    /// The module value read at `offset` of `file`: a name, or an attribute of an
+    /// imported module.
+    fn value_read(
+        &self,
+        file: &Path,
+        body: &[Stmt],
+        offset: TextSize,
+    ) -> Option<(PathBuf, String)> {
+        let mut read = None;
+        walk(
+            body,
+            |_| true,
+            |expr| {
+                if read.is_none()
+                    && expr.start() == offset
+                    && matches!(expr, Expr::Name(_) | Expr::Attribute(_))
+                {
+                    read = Some(expr);
+                }
+            },
+        );
+        match read? {
+            Expr::Name(name) => self.value_owner(file, name.id.as_str(), IMPORT_HOPS),
+            Expr::Attribute(attribute) => {
+                let Expr::Name(base) = &*attribute.value else {
+                    return None;
+                };
+                let mut statements = Vec::new();
+                scope_statements(body, &mut statements);
+                let module = statements.iter().find_map(|stmt| match stmt {
+                    Stmt::Import(node) => node.names.iter().find_map(|alias| {
+                        let bound = alias
+                            .asname
+                            .as_ref()
+                            .map_or(alias.name.as_str(), |n| n.as_str());
+                        (bound == base.id.as_str())
+                            .then(|| self.resolve(file, 0, Some(alias.name.as_str())))
+                            .flatten()
+                    }),
+                    Stmt::ImportFrom(node) => node.names.iter().find_map(|alias| {
+                        let bound = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+                        let package = node.module.as_ref().map(ast::Identifier::as_str);
+                        let member = match package {
+                            Some(package) => format!("{package}.{}", alias.name.as_str()),
+                            None => alias.name.as_str().to_owned(),
+                        };
+                        (bound == base.id.as_str())
+                            .then(|| self.resolve(file, node.level, Some(&member)))
+                            .flatten()
+                    }),
+                    _ => None,
+                })?;
+                self.value_owner(&module, attribute.attr.as_str(), IMPORT_HOPS)
+            }
+            _ => None,
+        }
+    }
+
+    /// A module value reported as uninitialized because the initializer of its module
+    /// stopped, in this pass, at a refused statement: the one that binds it or an
+    /// earlier one. The report is gone once that statement is taken out; if it is not,
+    /// it comes back.
+    fn waits_on_initializer(
+        &self,
+        report: &Diagnosed,
+        halts: &BTreeMap<PathBuf, TextSize>,
+    ) -> bool {
+        if report.message != UNINITIALIZED {
+            return false;
+        }
+        let read = || {
+            let location = report.chain.last()?;
+            let file = canonical(Path::new(&location.file));
+            let (text, body) = self.parse(&file)?;
+            let offset = offset_at(&text, location.line, location.column)?;
+            let (owner, name) = self.value_read(&file, &body, offset)?;
+            let halt = *halts.get(&owner)?;
+            let (_, body) = self.parse(&owner)?;
+            let binding = body
+                .iter()
+                .find(|stmt| Bound::of(std::slice::from_ref(stmt)).names.contains(&name))?;
+            Some(binding.start() >= halt)
+        };
+        read().unwrap_or(false)
+    }
+
     /// Records the diagnostics of one pass and takes their constructs out of the
     /// sources. False when the pass left nothing that can be taken out.
-    fn take_out(&mut self, reports: &[Diagnosed]) -> bool {
+    fn take_out(&mut self, reports: &[Diagnosed], provisional: &[Diagnosed]) -> bool {
+        let halts = self.halts(reports.iter().chain(provisional));
+        let waiting: Vec<bool> = reports
+            .iter()
+            .map(|report| self.waits_on_initializer(report, &halts))
+            .collect();
+        // A report that waits on another one is never the only report of its pass.
+        let all_wait = waiting.iter().all(|&waits| waits);
         // Every report describes the sources as they were checked, so place them all
         // before the first edit and its bookkeeping.
         let findings: Vec<Finding> = reports
             .iter()
-            .filter_map(|report| self.place(report))
+            .zip(waiting)
+            .filter(|(_, waits)| all_wait || !waits)
+            .filter_map(|(report, _)| self.place(report))
             .collect();
         let mut edits = Vec::new();
         for finding in findings {

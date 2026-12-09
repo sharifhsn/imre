@@ -77,3 +77,30 @@ fn the_ordinary_check_still_stops_at_the_first_diagnostic() {
          main.py:19:5: Imre: unsupported statement in the Imre subset\n"
     );
 }
+
+/// A refused module-level statement stops its module's initializer for the rest of the
+/// pass, and the readers of every later module value then report it as uninitialized.
+/// Those reports are not blockers: they are gone once the statement is taken out.
+#[test]
+fn a_stopped_initializer_does_not_list_the_readers_of_later_module_values() {
+    let directory = fixture().with_file_name("all_blockers_initializer");
+    let output = Command::new(env!("CARGO_BIN_EXE_imre"))
+        .arg("check")
+        .arg(directory.join("main.py"))
+        .arg("--all-blockers")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let prefix = format!("{}/", directory.display());
+    let listed = String::from_utf8(output.stdout)
+        .unwrap()
+        .replace(&prefix, "");
+    assert!(
+        !listed.contains("module value is not initialized"),
+        "{listed}"
+    );
+    assert_eq!(
+        listed,
+        std::fs::read_to_string(directory.join("expected.txt")).unwrap()
+    );
+}

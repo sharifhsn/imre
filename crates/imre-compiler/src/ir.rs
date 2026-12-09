@@ -2985,6 +2985,11 @@ pub(crate) enum Builtin {
     SetDiscard,
     SetIter,
     FreezeStrings,
+    /// `frozenset(s)` of a set. The flag marks an operand built for this call, which
+    /// is frozen in place when nothing else holds it.
+    FreezeSet(bool),
+    /// CPython's `hash` of a frozen set of integers, strings or bytes.
+    HashFrozenSet,
     ExceptionMessage,
     ExceptionName,
     JsonErrorField(u32),
@@ -3972,6 +3977,9 @@ impl InstanceType {
             }
             Self::Exact(expected) => {
                 expected == ty
+                    // `frozenset` names every frozen set, whatever its member type.
+                    || (expected == Type::FrozenStrings
+                        && types.frozen_set_element(ty).is_some())
                     || (types.time_attributes(expected).is_some()
                         && types.time_attributes(ty).is_some())
             }
@@ -3981,7 +3989,7 @@ impl InstanceType {
             Self::List => matches!(ty, Type::ListInt | Type::List(_)),
             Self::Deque => matches!(ty, Type::Deque(_)),
             Self::Dict => matches!(ty, Type::Dict(_)),
-            Self::Set => matches!(ty, Type::Set(_)),
+            Self::Set => matches!(ty, Type::Set(_)) && types.frozen_set_element(ty).is_none(),
             Self::Tuple => matches!(ty, Type::Tuple(_) | Type::VarTuple(_) | Type::CodecInfo),
             Self::SimpleNamespace => matches!(ty, Type::SimpleNamespace(_)),
             Self::ModuleSpec => matches!(ty, Type::ModuleSpec(_)),

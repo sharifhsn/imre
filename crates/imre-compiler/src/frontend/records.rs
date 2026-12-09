@@ -1802,6 +1802,32 @@ impl Checker<'_> {
 
     /// Use the declaration's fixed class object when an operation observes the
     /// class instead of invoking its constructor adapter.
+    /// A member named `__class__` anywhere in the family replaces the built-in read.
+    pub(super) fn rebinds_class_attribute(&self, class: usize) -> bool {
+        let classes = &self.classes.declarations;
+        std::iter::once(class)
+            .chain(classes.definitions[class].bases.iter().copied())
+            .chain(classes.concrete_layouts(class))
+            .any(|id| {
+                let record = &classes.definitions[id];
+                record.methods.iter().any(|method| method.name.as_str() == "__class__")
+                    || record.fields.iter().any(|field| field.name == "__class__")
+            })
+    }
+
+    /// `type(x)` or `x.__class__`, spelled where a class value is compared.
+    pub(super) fn class_of_instance(&self, expression: &ast::Expr) -> bool {
+        match expression {
+            ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "__class__",
+            ast::Expr::Call(call) => {
+                call.arguments.keywords.is_empty()
+                    && call.arguments.args.len() == 1
+                    && self.unshadowed_builtin(&call.func, "type")
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn class_object_view(&self, value: Expr) -> Expr {
         if self.types.constructor_base(value.ty).is_some() {
             Expr {

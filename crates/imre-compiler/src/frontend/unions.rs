@@ -789,6 +789,17 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether a local's finite union has this member: the fact a passed isinstance
+    /// test proves, and the one a store of that member leaves behind.
+    pub(super) fn union_member(&self, slot: usize, member: Type) -> bool {
+        let storage = self.locals[slot];
+        self.types
+            .members(self.types.payload(storage).unwrap_or(storage))
+            .is_some()
+            && member != Type::None
+            && self.instance_members(storage).contains(&member)
+    }
+
     fn instance_members(&self, ty: Type) -> Vec<Type> {
         if matches!(ty, Type::AnnotationValue(_)) {
             return self.types.children(ty);

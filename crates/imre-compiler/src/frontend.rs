@@ -9056,11 +9056,32 @@ impl<'a> Checker<'a> {
                         }));
                         continue;
                     }
+                    if matches!(receiver.ty, Type::ListInt | Type::List(_)) {
+                        let receiver = self.json_mutation_receiver(receiver, target)?;
+                        self.keep_module_list_layout(&receiver);
+                        let mut args = vec![receiver];
+                        if let ast::Expr::Slice(slice) = &*target.slice {
+                            let bound = self.types.optional(Type::Int);
+                            for part in registered::values::slice_bounds(slice) {
+                                args.push(match part {
+                                    Some(part) => self.expr_expected(part, bound)?,
+                                    None => Expr::absent(bound),
+                                });
+                            }
+                        } else {
+                            args.push(self.integer_index(&target.slice)?);
+                        }
+                        statements.push(Statement::Expr(Expr {
+                            ty: Type::None,
+                            kind: ExprKind::Builtin(Builtin::ListDelete, args),
+                        }));
+                        continue;
+                    }
                     let (key, _) = self.types.mapping(receiver.ty).ok_or_else(|| {
                         error(
                             self.source,
                             target,
-                            "deletion requires a dictionary subscript",
+                            "deletion requires a list or dictionary subscript",
                         )
                     })?;
                     let key = self.expr_expected(&target.slice, key)?;

@@ -8866,6 +8866,18 @@ impl Emitter<'_, '_> {
                 self.void_call(symbol, &[&args[0].value]);
                 none()
             }
+            Builtin::ListDelete => {
+                let integers = args[0].value.ty == Type::ListInt;
+                let symbol = match (integers, args.len()) {
+                    (true, 2) => "imre_list_delete",
+                    (false, 2) => "imre_seq_delete",
+                    (true, _) => "imre_list_delete_slice",
+                    (false, _) => "imre_seq_delete_slice",
+                };
+                let operands = args.iter().map(|arg| &arg.value).collect::<Vec<_>>();
+                self.void_call(symbol, &operands);
+                none()
+            }
             Builtin::Pop => {
                 if args[0].value.ty == Type::ListInt {
                     self.runtime_call(&LIST_POP, [&args[0].value])
@@ -11106,6 +11118,10 @@ declare i64 @imre_pair_table_row_len(ptr, i64)
 declare i64 @imre_pair_table_field(ptr, i64, i64, i32)
 declare i64 @imre_seq_pop(ptr)
 declare void @imre_list_clear(ptr)
+declare void @imre_seq_delete(ptr, i64)
+declare void @imre_seq_delete_slice(ptr, i64, i64, i64)
+declare void @imre_list_delete(ptr, i64)
+declare void @imre_list_delete_slice(ptr, i64, i64, i64)
 declare void @imre_seq_clear(ptr)
 declare void @imre_list_reverse(ptr)
 declare void @imre_seq_reverse(ptr)

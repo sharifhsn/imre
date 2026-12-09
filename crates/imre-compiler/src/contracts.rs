@@ -820,6 +820,7 @@ impl Builtin {
             | Self::DequeRotate
             | Self::DequeSet
             | Self::DequeDelete { .. }
+            | Self::ListDelete
             | Self::Pop
             | Self::Print
             | Self::SortRestore
@@ -1746,6 +1747,10 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_seq_repeat"
                 | "imre_str_repeat"
                 | "imre_seq_slice"
+                | "imre_seq_delete"
+                | "imre_seq_delete_slice"
+                | "imre_list_delete"
+                | "imre_list_delete_slice"
                 | "imre_str_list_copy"
                 | "imre_record_shallow_copy"
                 | "imre_dict_copy"

@@ -2597,6 +2597,8 @@ pub(crate) enum Builtin {
     Append,
     Pop,
     ListClear,
+    /// `del values[index]`, or `del values[lower:upper:step]` with three optional bounds.
+    ListDelete,
     ListReverse,
     IsNone,
     /// Promotes an exact str/bytes owner without allocating or changing identity.

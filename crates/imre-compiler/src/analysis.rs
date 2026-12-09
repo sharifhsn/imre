@@ -3593,6 +3593,28 @@ impl Session {
         )
     }
 
+    /// Whether ty reads this module-level value as a type rather than as an operation
+    /// on values: a union of types written `X | Y`, `Union[...]` or `Optional[...]`,
+    /// a parameterized class, a `Callable[...]` or a `Literal[...]`.
+    pub(crate) fn is_type_form_value(&self, module: usize, value: &Expr) -> bool {
+        use ty_python_semantic::types::{KnownInstanceType as Known, Type as Ty};
+        self.hint_reads.set(self.hint_reads.get() + 1);
+        let model = SemanticModel::new(&self.db, self.db.program_file(self.files[module]));
+        matches!(
+            value.inferred_type(&model),
+            Some(
+                Ty::GenericAlias(_)
+                    | Ty::KnownInstance(
+                        Known::UnionType(_)
+                            | Known::Literal(_)
+                            | Known::Annotated(_)
+                            | Known::TypeGenericAlias(_)
+                            | Known::Callable(_)
+                    )
+            )
+        )
+    }
+
     /// Resolve an indexed class reference using the annotation's declaring scope.
     pub(crate) fn annotation_class(
         &self,

@@ -17,9 +17,11 @@ def area_of(square: Square) -> int:
 
 
 def describe(square: Square) -> str:
-    import json
-
-    return json.dumps({"side": square.side})
+    try:
+        text = str(square.side)
+    except* ValueError:
+        text = "?"
+    return "side " + text
 
 
 def scale(square: Square, factor: int) -> Square:

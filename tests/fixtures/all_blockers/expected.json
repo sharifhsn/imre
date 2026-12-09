@@ -22,17 +22,17 @@
     },
     {
       "file": "geometry.py",
-      "line": 22,
-      "column": 12,
+      "line": 24,
+      "column": 22,
       "message": "name is not a local value; globals and first-class functions are unsupported",
       "module": "geometry",
       "definition": "describe",
       "cascade": true,
-      "cause": "json"
+      "cause": "text"
     },
     {
       "file": "geometry.py",
-      "line": 26,
+      "line": 28,
       "column": 5,
       "message": "a named module binding requires native Python object operations",
       "module": "geometry",
@@ -53,7 +53,7 @@
     {
       "path": "geometry.py",
       "module": "geometry",
-      "lines": 17,
+      "lines": 20,
       "blockers": 3,
       "cascades": 1,
       "compiled": false,
@@ -68,7 +68,7 @@
     {
       "path": "main.py",
       "module": "main",
-      "lines": 20,
+      "lines": 23,
       "blockers": 1,
       "cascades": 0,
       "compiled": false,

@@ -16,8 +16,10 @@ def total(sides: list[int]) -> int:
 
 
 def label(side: int) -> str:
-    import string
-
+    try:
+        pass
+    except* ValueError:
+        pass
     return describe(Square(side))
 
 

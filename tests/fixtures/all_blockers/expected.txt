@@ -1,5 +1,5 @@
 geometry.py:12:9: Imre: super().__init__ requires an explicit subclass initializer
 geometry.py:20:5: Imre: unsupported statement in the Imre subset
-geometry.py:22:12: Imre: name is not a local value; globals and first-class functions are unsupported (cascade of json)
-geometry.py:26:5: Imre: a named module binding requires native Python object operations
+geometry.py:24:22: Imre: name is not a local value; globals and first-class functions are unsupported (cascade of text)
+geometry.py:28:5: Imre: a named module binding requires native Python object operations
 main.py:19:5: Imre: unsupported statement in the Imre subset

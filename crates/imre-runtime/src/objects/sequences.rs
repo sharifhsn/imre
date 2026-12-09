@@ -445,6 +445,149 @@ pub unsafe extern "C" fn imre_seq_slice(
     )
 }
 
+/// The positions a slice selects, in ascending order.
+fn ascending(slice: &SliceIndices) -> impl Iterator<Item = usize> + use<> {
+    let first = if slice.reverse && slice.remaining != 0 {
+        slice.at - (slice.remaining - 1) * slice.stride
+    } else {
+        slice.at
+    };
+    let stride = slice.stride;
+    (0..slice.remaining).map(move |position| first + position * stride)
+}
+
+/// Moves the selected items behind the others, which keep their order, and
+/// returns how many others there are. `selected` is ascending.
+fn keep_unselected<T>(values: &mut [T], selected: impl Iterator<Item = usize>) -> usize {
+    let mut selected = selected.peekable();
+    let mut kept = 0;
+    for at in 0..values.len() {
+        if selected.peek() == Some(&at) {
+            selected.next();
+        } else {
+            values.swap(kept, at);
+            kept += 1;
+        }
+    }
+    kept
+}
+
+#[cold]
+fn deleted_index() -> Error {
+    Error::new(Kind::IndexError, "list assignment index out of range")
+}
+
+/// `del values[at]` for a list of words.
+///
+/// # Safety
+/// Root the list and the canonical Int index. A failed index leaves the list unchanged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_seq_delete(value: *const Object, at: usize) {
+    // SAFETY: the caller roots the exact canonical integer index.
+    let at = unsafe { Int::borrow(at) };
+    let at = match crate::list_subscript_index(&at) {
+        Ok(at) => at,
+        Err(error) => return error.raise(),
+    };
+    // SAFETY: the removed owner leaves mutable storage before it drops.
+    let removed = unsafe {
+        object(value).0.with_mut(|storage| {
+            let values = storage.sequence_mut()?;
+            let at = crate::normalized_index(at, values.values.len()).ok_or_else(deleted_index)?;
+            let word = values.values.remove(at);
+            values.update_header();
+            Ok(OwnedWord::from_owned(word, values.kind))
+        })
+    };
+    finish(removed.map(drop), ());
+}
+
+/// `del values[start:stop:step]` for a list of words.
+///
+/// # Safety
+/// Root the list and every nonzero canonical Int component. Zero denotes an
+/// omitted/None component. A failure leaves the list unchanged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_seq_delete_slice(
+    value: *const Object,
+    start: usize,
+    stop: usize,
+    step: usize,
+) {
+    // SAFETY: the removed owners leave mutable storage before any of them drops.
+    let removed = unsafe {
+        object(value).0.with_mut(|storage| {
+            let values = storage.sequence_mut()?;
+            let slice = SliceIndices::new(values.values.len(), start, stop, step)?;
+            let mut removed = Vec::new();
+            removed
+                .try_reserve_exact(slice.len())
+                .map_err(|_| Error::allocation())?;
+            let kept = keep_unselected(&mut values.values, ascending(&slice));
+            let kind = values.kind;
+            removed.extend(
+                values
+                    .values
+                    .drain(kept..)
+                    .map(|word| OwnedWord::from_owned(word, kind)),
+            );
+            values.update_header();
+            Ok(removed)
+        })
+    };
+    finish(removed.map(drop), ());
+}
+
+/// `del values[at]` for a list of integers.
+///
+/// # Safety
+/// Root the list and the canonical Int index. A failed index leaves the list unchanged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_delete(value: *const List, at: usize) {
+    // SAFETY: the caller roots the exact canonical integer index.
+    let at = unsafe { Int::borrow(at) };
+    let at = match crate::list_subscript_index(&at) {
+        Ok(at) => at,
+        Err(error) => return error.raise(),
+    };
+    // SAFETY: the removed integer leaves the storage borrow before it drops.
+    let removed = unsafe {
+        (&*value).0.with_mut(|values| {
+            let at = crate::normalized_index(at, values.len()).ok_or_else(deleted_index)?;
+            Ok(values.remove(at))
+        })
+    };
+    finish(removed.map(drop), ());
+}
+
+/// `del values[start:stop:step]` for a list of integers.
+///
+/// # Safety
+/// Root the list and every nonzero canonical Int component. Zero denotes an
+/// omitted/None component. A failure leaves the list unchanged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_delete_slice(
+    value: *const List,
+    start: usize,
+    stop: usize,
+    step: usize,
+) {
+    // SAFETY: the removed integers leave the storage borrow before they drop.
+    let removed = unsafe {
+        (&*value).0.with_mut(|values| {
+            let slice = SliceIndices::new(values.len(), start, stop, step)?;
+            let mut removed = Vec::new();
+            removed
+                .try_reserve_exact(slice.len())
+                .map_err(|_| Error::allocation())?;
+            let kept = keep_unselected(values, ascending(&slice));
+            removed.extend(values.drain(kept..));
+            Ok(removed)
+        })
+    };
+    finish(removed.map(drop), ());
+}
+
 /// Roots the immutable source and advances a UTF-8 byte boundary once per code
 /// point. No character-index lookup or iterator borrow survives a loop body.
 pub(super) struct StringIterator {

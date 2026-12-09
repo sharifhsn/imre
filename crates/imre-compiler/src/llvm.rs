@@ -4712,6 +4712,9 @@ impl Emitter<'_, '_> {
                     }
                 }
             }
+            Builtin::StartModule(_) => {
+                unreachable!("the frontend replaces a module start with its call")
+            }
             Builtin::ExtensionImport(module) => {
                 self.checked_line(format!(
                     "call void @imre_extension_import(ptr @PyInit_{module})"
@@ -5621,6 +5624,7 @@ impl Emitter<'_, '_> {
             Builtin::HashFrozenStrings => {
                 self.call("imre_frozen_strings_hash", returns, &[&args[0].value])
             }
+            Builtin::HashFrozenSet => self.call("imre_frozenset_hash", returns, &[&args[0].value]),
             Builtin::FractionHash(numerator, denominator) => {
                 let [n, d] = [numerator, denominator].map(|index| {
                     let pointer = self.field_pointer(&args[0].value, *index);
@@ -8670,6 +8674,15 @@ impl Emitter<'_, '_> {
                 }
                 value
             }
+            Builtin::FreezeSet(fresh) => Value {
+                ty: returns,
+                operand: self.checked_instruction(format!(
+                    "call ptr @imre_set_freeze(ptr {}, i32 {})",
+                    args[0].value.operand,
+                    u32::from(*fresh)
+                )),
+                small_integer: false,
+            },
             Builtin::FreezeStrings => Value {
                 ty: returns,
                 operand: self.checked_instruction(format!(
@@ -8901,6 +8914,18 @@ impl Emitter<'_, '_> {
                     _ => "imre_seq_reverse",
                 };
                 self.void_call(symbol, &[&args[0].value]);
+                none()
+            }
+            Builtin::ListDelete => {
+                let integers = args[0].value.ty == Type::ListInt;
+                let symbol = match (integers, args.len()) {
+                    (true, 2) => "imre_list_delete",
+                    (false, 2) => "imre_seq_delete",
+                    (true, _) => "imre_list_delete_slice",
+                    (false, _) => "imre_seq_delete_slice",
+                };
+                let operands = args.iter().map(|arg| &arg.value).collect::<Vec<_>>();
+                self.void_call(symbol, &operands);
                 none()
             }
             Builtin::Pop => {
@@ -11144,6 +11169,10 @@ declare i64 @imre_pair_table_row_len(ptr, i64)
 declare i64 @imre_pair_table_field(ptr, i64, i64, i32)
 declare i64 @imre_seq_pop(ptr)
 declare void @imre_list_clear(ptr)
+declare void @imre_seq_delete(ptr, i64)
+declare void @imre_seq_delete_slice(ptr, i64, i64, i64)
+declare void @imre_list_delete(ptr, i64)
+declare void @imre_list_delete_slice(ptr, i64, i64, i64)
 declare void @imre_seq_clear(ptr)
 declare void @imre_list_reverse(ptr)
 declare void @imre_seq_reverse(ptr)
@@ -11223,6 +11252,8 @@ declare void @imre_dict_delete(ptr, i64)
 declare void @imre_dict_clear(ptr)
 declare ptr @imre_dict_iter(ptr, i32)
 declare ptr @imre_set_new(i32)
+declare ptr @imre_set_freeze(ptr, i32)
+declare i64 @imre_frozenset_hash(ptr)
 declare i64 @imre_set_len(ptr)
 declare i32 @imre_set_contains(ptr, i64)
 declare i32 @imre_set_case_length_possible(ptr, ptr)

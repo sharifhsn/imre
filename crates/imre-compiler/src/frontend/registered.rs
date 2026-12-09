@@ -6400,7 +6400,9 @@ publish(5, callback)
         .unwrap();
 
         let mut graph = SourceGraph::load(&entry, Some(root), &[]).unwrap();
-        assert!(graph.python_file("helper").is_none());
+        // The module joins the graph, but only the import starts it.
+        let helper = graph.python_file("helper").unwrap();
+        assert!(graph.starts_locally(helper));
         crate::checked_lower(&mut graph).unwrap();
 
         let publish = graph.modules[graph.entry].parsed.syntax().body[0].start();

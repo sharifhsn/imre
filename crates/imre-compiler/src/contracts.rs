@@ -193,6 +193,8 @@ impl Builtin {
             | Self::ExceptionArgument(_)
             | Self::NamedException { .. } => Contract::new(false, PreservesLists),
             // Even a zero-argument call may mutate a retained native list or reenter Python.
+            // A module initializer runs arbitrary compiled code.
+            Self::StartModule(_) => Contract::new(true, Unknown),
             Self::ExtensionImport(_) | Self::ExtensionCall { .. } => Contract::new(true, Unknown),
             Self::SequenceTakeInBounds => Contract::new(false, Unknown),
             Self::Text(operation) => Contract::new(
@@ -519,6 +521,7 @@ impl Builtin {
             | Self::DecodeSplitLines
             | Self::SplitLines
             | Self::FreezeStrings
+            | Self::FreezeSet(_)
             | Self::SetAdd
             | Self::SetDiscard
             | Self::CounterUpdate
@@ -662,6 +665,7 @@ impl Builtin {
             | Self::HashStr
             | Self::HashBytes
             | Self::HashFrozenStrings
+            | Self::HashFrozenSet
             | Self::SequenceGetInBounds
             | Self::ListGetBoundedInBounds { .. }
             | Self::ListSum
@@ -820,6 +824,7 @@ impl Builtin {
             | Self::DequeRotate
             | Self::DequeSet
             | Self::DequeDelete { .. }
+            | Self::ListDelete
             | Self::Pop
             | Self::Print
             | Self::SortRestore
@@ -1750,6 +1755,10 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_seq_repeat"
                 | "imre_str_repeat"
                 | "imre_seq_slice"
+                | "imre_seq_delete"
+                | "imre_seq_delete_slice"
+                | "imre_list_delete"
+                | "imre_list_delete_slice"
                 | "imre_str_list_copy"
                 | "imre_record_shallow_copy"
                 | "imre_dict_copy"

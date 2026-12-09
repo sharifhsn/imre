@@ -766,7 +766,15 @@ impl Checker<'_> {
         output: Option<&mut Vec<Statement>>,
     ) -> Result<(), String> {
         if target.is_name_expr() {
-            self.assign(target, value, output)
+            match self.store_unpacked_global(target, value) {
+                Ok(store) => {
+                    if let Some(output) = output {
+                        output.push(store);
+                    }
+                    Ok(())
+                }
+                Err(value) => self.assign(target, value, output),
+            }
         } else {
             self.store_place(target, value, value_site, output)
         }

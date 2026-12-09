@@ -42,6 +42,10 @@ pub(crate) struct ForwardingInitializer {
     pub owner: DefinitionId,
     pub receiver: String,
     pub parameters: Vec<(String, Option<crate::ir::Expr>)>,
+    /// The declared type of each parameter, checked where the constructor is called.
+    pub annotations: Vec<Option<ast::Expr>>,
+    /// Each default as written, to check against its parameter's declared type.
+    pub defaults: Vec<Option<ast::Expr>>,
     pub positional: usize,
     pub variadic: Option<String>,
     pub stores: Vec<(String, String)>,
@@ -74,13 +78,14 @@ impl ForwardingInitializer {
                             "__new__" | "__setattr__" | "__delattr__" | "__getattribute__"
                         )
                 })
-            || node
-                .body
-                .iter()
-                .any(|s| matches!(s, ast::Stmt::AnnAssign(_)))
+            || node.body.iter().any(|s| {
+                // A bare `name: T` declares a field the constructor stores.
+                matches!(s, ast::Stmt::AnnAssign(a) if a.value.is_some() || !a.target.is_name_expr())
+            })
         {
             return None;
         }
+        let declares_fields = node.body.iter().any(ast::Stmt::is_ann_assign_stmt);
         let Some(init) = node
             .body
             .iter()
@@ -100,7 +105,13 @@ impl ForwardingInitializer {
         }
         if (p.vararg.is_none() && inherited.is_none())
             || p.kwarg.is_some()
-            || p.vararg.as_ref().is_some_and(|v| v.annotation.is_some())
+            // `*args: object` admits every argument, as no annotation does.
+            || p.vararg.as_ref().is_some_and(|v| {
+                v.annotation.as_deref().is_some_and(|declared| {
+                    declared.as_name_expr().is_none_or(|name| name.id != "object")
+                        || module.bindings.contains_key("object")
+                })
+            })
             || p.iter_non_variadic_params()
                 .next()
                 .is_none_or(|p| p.default.is_some())
@@ -111,12 +122,22 @@ impl ForwardingInitializer {
                 .as_deref()
                 .is_some_and(|r| !matches!(r, ast::Expr::NoneLiteral(_)))
             || parent.is_some() && inherited.is_none()
-            || p.iter_non_variadic_params()
-                .skip(1)
-                .any(|param| param.annotation().is_some())
         {
             return None;
         }
+        let annotations: Vec<_> = p
+            .iter_non_variadic_params()
+            .skip(1)
+            .map(|param| param.annotation().cloned())
+            .collect();
+        let defaults: Vec<_> = p
+            .iter_non_variadic_params()
+            .skip(1)
+            .map(|param| param.default().cloned())
+            .collect();
+        let annotated = declares_fields
+            || annotations.iter().any(Option::is_some)
+            || p.vararg.as_ref().is_some_and(|v| v.annotation.is_some());
         let receiver = p.iter_non_variadic_params().next()?.name().as_str();
         let positional = (p.args.len() + p.posonlyargs.len()).checked_sub(1)?;
         let parameters: Vec<_> = p
@@ -191,10 +212,17 @@ impl ForwardingInitializer {
             }
         }
         let (arguments, keywords, before_super) = forwarded?;
+        // A typed root constructor is a forwarder only when it passes its positional
+        // tail on. Any other typed constructor keeps its ordinary checked body.
+        if annotated && inherited.is_none() && !arguments.iter().any(|(_, spread)| *spread) {
+            return None;
+        }
         Some(Self {
             owner: definition,
             receiver: receiver.to_owned(),
             parameters,
+            annotations,
+            defaults,
             positional,
             variadic,
             stores,

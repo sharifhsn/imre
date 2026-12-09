@@ -70,6 +70,9 @@ impl PartialEq for ObjectKey {
                     | (_, Storage::Logger(_) | Storage::LogManager(_) | Storage::Socket(_)) => {
                         false
                     }
+                    // A frozen set is a key by its members.
+                    (Storage::Set(left), Storage::Set(right)) => left.equal(right),
+                    (Storage::Set(_), _) | (_, Storage::Set(_)) => false,
                     (left, right) => left.path_equal(right),
                 })
             })
@@ -85,6 +88,7 @@ impl Hash for ObjectKey {
                 Storage::Logger(_) | Storage::LogManager(_) | Storage::Socket(_) => {
                     crate::ObjectOwner::as_ptr(&self.0).hash(state)
                 }
+                Storage::Set(set) => set.hash_members(state),
                 path => path.hash_path(state),
             })
         };
@@ -1620,6 +1624,19 @@ impl Set {
                 })
             });
         Self::string_set(keys, frozen)
+    }
+
+    /// Feed a table hasher the members in any order: each entry keeps the hash its
+    /// own table computed, so equal frozen sets of one key kind agree.
+    fn hash_members<H: Hasher>(&self, state: &mut H) {
+        let mut sum = 0_u64;
+        table!(&self.tables, table => {
+            for entry in table.entries.iter().flatten() {
+                sum = sum.wrapping_add(entry.hash ^ (entry.hash >> 29));
+            }
+        });
+        self.tables.len().hash(state);
+        sum.hash(state);
     }
 
     /// Deep-copy admission proves each set member is unchanged by deepcopy.
@@ -3284,6 +3301,80 @@ pub unsafe extern "C" fn imre_set_len(value: *const Object) -> usize {
     // SAFETY: only the copied length escapes storage.
     Int::from_usize(unsafe { object(value).0.with(|s| s.set().tables.len()) }).into_raw()
 }
+/// `frozenset(s)`: an immutable set with the members of `source`. A frozen source is
+/// its own result. A fresh temporary that nothing else holds is frozen in place.
+///
+/// # Safety
+/// `source` is a rooted set; `fresh` is nonzero only for a value no name refers to.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_set_freeze(source: *const Object, fresh: u32) -> *const Object {
+    // SAFETY: the caller roots the set while this owner is acquired.
+    let owner = unsafe { crate::ObjectOwner::acquire_word(source as usize) };
+    // SAFETY: only the copied flag escapes storage.
+    if unsafe { owner.0.with(|storage| storage.set().frozen) } {
+        return crate::ObjectOwner::into_raw(owner);
+    }
+    // The caller's temporary and this owner are the only two references.
+    if fresh != 0 && crate::ObjectOwner::strong_count(&owner) == 2 {
+        // SAFETY: no cursor or other owner can observe the set become immutable.
+        unsafe { owner.0.with_mut(|storage| storage.set_mut().frozen = true) };
+        return crate::ObjectOwner::into_raw(owner);
+    }
+    // SAFETY: key copies run no callback; the copy is private until returned.
+    let result = unsafe {
+        owner.0.with(|storage| {
+            let mut copy = storage.set().copy_keys()?;
+            copy.frozen = true;
+            let copy = TableOwner::try_new(copy)?;
+            crate::ObjectOwner::try_new(Object(StorageCell::new(Storage::Set(copy))))
+                .map_err(|_| Error::allocation())
+        })
+    };
+    crate::finish(result.map(crate::ObjectOwner::into_raw), std::ptr::null())
+}
+
+/// CPython's `frozenset.__hash__` for integer, string and bytes members.
+///
+/// # Safety
+/// `value` is a rooted set whose members have one of those exact types.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_frozenset_hash(value: *const Object) -> usize {
+    fn shuffle(hash: i64) -> u64 {
+        let hash = hash as u64;
+        ((hash ^ 89_869_747) ^ (hash << 16)).wrapping_mul(3_644_798_167)
+    }
+    // SAFETY: scalar hashing runs no callback, and only the mixed hash escapes storage.
+    let hash = unsafe {
+        object(value).0.with(|storage| {
+            let set = storage.set();
+            let mut hash = 0_u64;
+            match &set.tables {
+                Tables::Str(table) => {
+                    for entry in table.entries.iter().flatten() {
+                        hash ^= shuffle(crate::python_hash::text(entry.key.as_str()));
+                    }
+                }
+                Tables::Int(table) => {
+                    for entry in table.entries.iter().flatten() {
+                        hash ^= shuffle(crate::python_hash::integer_hash(&entry.key.0));
+                    }
+                }
+                Tables::Bytes(table) => {
+                    for entry in table.entries.iter().flatten() {
+                        hash ^= shuffle(crate::python_hash::bytes(entry.key.as_slice()));
+                    }
+                }
+                _ => fail("SystemError", "frozenset hash of an unsupported member kind"),
+            }
+            hash ^= (set.tables.len() as u64 + 1).wrapping_mul(1_927_868_237);
+            hash ^= (hash >> 11) ^ (hash >> 25);
+            hash = hash.wrapping_mul(69_069).wrapping_add(907_133_923);
+            if hash == u64::MAX { 590_923_713 } else { hash as i64 }
+        })
+    };
+    Int::from(hash).into_raw()
+}
+
 /// CPython's `frozenset.__hash__`: an order-independent mix of the element hashes
 /// and the length.
 ///

@@ -2928,6 +2928,10 @@ pub(crate) struct SourceModule {
     pub(crate) optional_imports: HashMap<TextRange, Vec<String>>,
     /// First physical binding of each mutable module value.
     pub(crate) rebound_values: HashSet<usize>,
+    /// Reserved builtin names this module re-exports unchanged, by `NAME = NAME` before
+    /// any binding of NAME or by importing such a re-export. They bind nothing: every
+    /// reader, here or in an importer, sees the builtin itself.
+    pub(crate) builtin_reexports: HashSet<String>,
     /// Module-scope reads of a function name that run before an assignment rebinds
     /// it; each still sees the function. Every other read sees the assigned value.
     pub(crate) versioned: HashMap<TextRange, Binding>,
@@ -3123,8 +3127,12 @@ impl SourceModule {
     }
 
     pub(crate) fn value_name_at(&self, index: usize) -> Option<&str> {
-        self.implicit_value_name(index)
-            .or_else(|| value_name(&self.parsed.syntax().body[index]))
+        let statement = &self.parsed.syntax().body[index];
+        // A builtin re-export stores no module value.
+        if builtin_reexport(statement).is_some_and(|name| self.builtin_reexports.contains(name)) {
+            return None;
+        }
+        self.implicit_value_name(index).or_else(|| value_name(statement))
     }
 
     fn local_value(&self, id: ModuleId, statement: &ast::Stmt) -> Option<DefinitionId> {
@@ -5603,6 +5611,7 @@ impl<'a> Loader<'a> {
             entry_globals: Vec::new(),
             optional_imports: HashMap::new(),
             rebound_values: HashSet::new(),
+            builtin_reexports: HashSet::new(),
             versioned: HashMap::new(),
             registered_imports: HashMap::new(),
             snapshots: HashMap::new(),
@@ -5928,6 +5937,13 @@ impl<'a> Loader<'a> {
                     );
                     self.modules[id].executable.push(index);
                 }
+                _ if let Some(name) = builtin_reexport(statement)
+                    && !self.modules[id].bindings.contains_key(name)
+                    && !global_writes.contains(name) =>
+                {
+                    // `str = str` stores the builtin under its own name; it stays the builtin.
+                    self.modules[id].builtin_reexports.insert(name.to_owned());
+                }
                 _ if self.alias_declaration(id, statement)? => {
                     self.modules[id].type_guards.push(index);
                 }
@@ -6005,7 +6021,7 @@ impl<'a> Loader<'a> {
                             .take_while(|&&at| at >= segment)
                             .map(|&at| &parsed.syntax().body[at]);
                         let simple = prefix.clone().all(|stmt| {
-                            module_name_guard(stmt)
+                            module_name_guard(module, stmt)
                                 || conditional_imports(&self.modules, id, stmt).is_some()
                                 || (module.is_package
                                     && value_name(stmt).is_some()
@@ -6049,7 +6065,7 @@ impl<'a> Loader<'a> {
                             || closed_package)
                             && module.archive.is_none()
                             && all_closed(&|stmt| {
-                                module_name_guard(stmt)
+                                module_name_guard(module, stmt)
                                     || value_name(stmt).is_some()
                                         && module_value(stmt).is_some_and(|value| {
                                             nested_source
@@ -6968,6 +6984,29 @@ impl<'a> Loader<'a> {
                 };
                 self.register_namespace_import(id, index, statement.range(), target);
                 for (member, alias) in import.names.iter().enumerate() {
+                    if self.modules[target]
+                        .builtin_reexports
+                        .contains(alias.name.as_str())
+                        && !self.modules[target]
+                            .bindings
+                            .contains_key(alias.name.as_str())
+                    {
+                        // The module re-exports a builtin unchanged; importing it
+                        // under its own name leaves this module's name the builtin.
+                        let local = alias.asname.as_ref().unwrap_or(&alias.name);
+                        if local.id != alias.name.id
+                            || self.modules[id].bindings.contains_key(local.as_str())
+                        {
+                            return Err(format!(
+                                "importing the builtin {:?} re-exported by {name:?} under another binding is unsupported",
+                                alias.name.as_str()
+                            ));
+                        }
+                        self.modules[id]
+                            .builtin_reexports
+                            .insert(local.id.to_string());
+                        continue;
+                    }
                     let binding = if let Some(binding) =
                         self.modules[target].export(alias.name.as_str())
                     {
@@ -8467,7 +8506,7 @@ fn single_import_binding(stmt: &ast::Stmt) -> Option<&str> {
 
 /// Allow an identity check with a closed builtin raise before importing a dependency.
 /// Keep it in the initializer so even a failing guard runs in source order.
-fn module_name_guard(statement: &ast::Stmt) -> bool {
+fn module_name_guard(module: &SourceModule, statement: &ast::Stmt) -> bool {
     let ast::Stmt::If(guard) = statement else {
         return false;
     };
@@ -8503,7 +8542,10 @@ fn module_name_guard(statement: &ast::Stmt) -> bool {
         }
         _ => return false,
     };
+    // A module binding of the name (an exception class shadowing the builtin) may run
+    // the program's own initializer.
     crate::frontend::exception_kind(exception.id.as_str()).is_some()
+        && !module.bindings.contains_key(exception.id.as_str())
 }
 
 const CLOSED_DEPTH: usize = 16;
@@ -8978,6 +9020,21 @@ fn module_scope_reads(body: &[ast::Stmt], name: &str) -> Vec<TextRange> {
 }
 
 /// A single named assignment can initialize or replace a module value.
+/// The reserved builtin name of a `NAME = NAME` statement.
+pub(crate) fn builtin_reexport(statement: &ast::Stmt) -> Option<&str> {
+    let ast::Stmt::Assign(assign) = statement else {
+        return None;
+    };
+    let [ast::Expr::Name(target)] = assign.targets.as_slice() else {
+        return None;
+    };
+    let ast::Expr::Name(value) = &*assign.value else {
+        return None;
+    };
+    (target.id == value.id && crate::frontend::reserved(target.id.as_str()))
+        .then_some(target.id.as_str())
+}
+
 pub(crate) fn value_name(statement: &ast::Stmt) -> Option<&str> {
     Some(value_target(statement)?.as_name_expr()?.id.as_str())
 }

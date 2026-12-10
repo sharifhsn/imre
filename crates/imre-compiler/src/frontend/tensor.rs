@@ -25,6 +25,16 @@ impl Checker<'_> {
             TensorOp::Matmul | TensorOp::Add => (&[Type::Tensor, Type::Tensor], Type::Tensor),
             TensorOp::Relu => (&[Type::Tensor], Type::Tensor),
             TensorOp::ArgmaxRow => (&[Type::Tensor, Type::Int], Type::Int),
+            TensorOp::FromU8 => (&[Type::Bytes, Type::Int, Type::Int], Type::Tensor),
+            TensorOp::Reshape => (&[Type::Tensor, Type::Int, Type::Int], Type::Tensor),
+            TensorOp::DivScalar => (&[Type::Tensor, Type::Float], Type::Tensor),
+            TensorOp::Linear => (&[Type::Tensor, Type::Tensor, Type::Tensor], Type::Tensor),
+            TensorOp::SoftmaxRows => (&[Type::Tensor], Type::Tensor),
+            TensorOp::ArgmaxRows => (&[Type::Tensor], Type::Tensor),
+            TensorOp::MaxRows => (&[Type::Tensor], Type::Tensor),
+            TensorOp::Eq => (&[Type::Tensor, Type::Tensor], Type::Tensor),
+            TensorOp::Sum => (&[Type::Tensor], Type::Float),
+            TensorOp::SliceCols => (&[Type::Tensor, Type::Int, Type::Int], Type::Tensor),
         };
         let args = call.arguments.args.as_ref();
         if args.len() != params.len() {

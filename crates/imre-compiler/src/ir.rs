@@ -3595,6 +3595,26 @@ pub(crate) enum TensorOp {
     Relu,
     /// `argmax_row(t, row)`
     ArgmaxRow,
+    /// `from_u8(data, rows, cols)`: one byte per value.
+    FromU8,
+    /// `reshape(t, rows, cols)`: same values, new shape.
+    Reshape,
+    /// `div_scalar(t, x)`: float32 division by `x`.
+    DivScalar,
+    /// `linear(x, w, b)`: `x @ w.T + b`, with `w` (out, in) and `b` (1, out).
+    Linear,
+    /// `softmax_rows(t)`: softmax along each row.
+    SoftmaxRows,
+    /// `argmax_rows(t)`: (1, rows) of each row's first largest column.
+    ArgmaxRows,
+    /// `max_rows(t)`: (1, rows) of each row's largest value.
+    MaxRows,
+    /// `eq(a, b)`: 1.0 where equal, else 0.0; same shapes.
+    Eq,
+    /// `sum(t)`: the sum of every value, accumulated in float64.
+    Sum,
+    /// `slice_cols(t, start, stop)`: columns `start..stop` (clamped).
+    SliceCols,
 }
 
 /// Kernel readiness for exact integer descriptors.

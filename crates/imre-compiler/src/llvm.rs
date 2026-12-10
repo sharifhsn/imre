@@ -6871,6 +6871,16 @@ impl Emitter<'_, '_> {
                     T::Add => ("imre_tensor_add", Type::Tensor),
                     T::Relu => ("imre_tensor_relu", Type::Tensor),
                     T::ArgmaxRow => ("imre_tensor_argmax_row", Type::Int),
+                    T::FromU8 => ("imre_tensor_from_u8", Type::Tensor),
+                    T::Reshape => ("imre_tensor_reshape", Type::Tensor),
+                    T::DivScalar => ("imre_tensor_div_scalar", Type::Tensor),
+                    T::Linear => ("imre_tensor_linear", Type::Tensor),
+                    T::SoftmaxRows => ("imre_tensor_softmax_rows", Type::Tensor),
+                    T::ArgmaxRows => ("imre_tensor_argmax_rows", Type::Tensor),
+                    T::MaxRows => ("imre_tensor_max_rows", Type::Tensor),
+                    T::Eq => ("imre_tensor_eq", Type::Tensor),
+                    T::Sum => ("imre_tensor_sum", Type::Float),
+                    T::SliceCols => ("imre_tensor_slice_cols", Type::Tensor),
                 };
                 if ty == Type::None {
                     self.void_call(symbol, &operands);
@@ -10758,6 +10768,16 @@ declare ptr @imre_tensor_matmul(ptr, ptr)
 declare ptr @imre_tensor_add(ptr, ptr)
 declare ptr @imre_tensor_relu(ptr)
 declare i64 @imre_tensor_argmax_row(ptr, i64)
+declare ptr @imre_tensor_from_u8(ptr, i64, i64)
+declare ptr @imre_tensor_reshape(ptr, i64, i64)
+declare ptr @imre_tensor_div_scalar(ptr, double)
+declare ptr @imre_tensor_linear(ptr, ptr, ptr)
+declare ptr @imre_tensor_softmax_rows(ptr)
+declare ptr @imre_tensor_argmax_rows(ptr)
+declare ptr @imre_tensor_max_rows(ptr)
+declare ptr @imre_tensor_eq(ptr, ptr)
+declare double @imre_tensor_sum(ptr)
+declare ptr @imre_tensor_slice_cols(ptr, i64, i64)
 declare ptr @imre_sha256_new(ptr)
 declare ptr @imre_hash_name(ptr)
 declare ptr @imre_hash_type(ptr)

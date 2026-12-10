@@ -58,6 +58,25 @@ pub(super) fn slice_equality(
 
 /// Constructs a fixed signature slot for the shared argument binder.
 impl Checker<'_> {
+    pub(super) fn unicode_combining(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        let ([arg], []) = (
+            call.arguments.args.as_ref(),
+            call.arguments.keywords.as_ref(),
+        ) else {
+            return self.one_positional_error(call, "unicodedata.combining", "chr", Type::Int);
+        };
+        let value = Self::string_value(self.evaluated_argument(arg)?);
+        if !matches!(value.ty, Type::Str | Type::StrLiteral(_)) {
+            return Err(self.scoped_builtin_error("unicodedata.combining", call));
+        }
+        self.graph.checked_overload(self.module, call.range());
+        Ok(Expr {
+            ty: Type::Int,
+            kind: ExprKind::Builtin(Builtin::Text(TextOperation::UnicodeCombining), vec![value]),
+        })
+    }
+
     pub(super) fn unicode_character_property(
         &mut self,
         call: &ast::ExprCall,
@@ -84,7 +103,7 @@ impl Checker<'_> {
             let kind = if matches!(
                 property,
                 ir::UnicodeProperty::Category | ir::UnicodeProperty::Bidirectional
-            ) && let ExprKind::Builtin(Builtin::Chr, ordinal) = value.kind
+            ) && let ExprKind::Builtin(Builtin::Chr(..), ordinal) = value.kind
             {
                 ExprKind::Builtin(Builtin::UnicodePropertyOfOrdinal(property), ordinal)
             } else {
@@ -188,6 +207,93 @@ impl Checker<'_> {
     }
 
     /// Evaluate a nullable text operand once and use the present class's normal str method.
+    /// `print(a, b, ...)` where an operand is `T | None` or an instance. Every
+    /// operand is evaluated first, as in CPython, and then each one the writer
+    /// cannot take is turned into its text: `None`, the payload's text, or the
+    /// instance's `__str__`.
+    pub(super) fn print_mixed_operands(
+        &mut self,
+        args: &mut Vec<Expr>,
+        call: &ast::ExprCall,
+    ) -> Result<Option<Expr>, String> {
+        #[derive(PartialEq)]
+        enum Operand {
+            Plain,
+            Instance,
+            Nullable(Type),
+            Other,
+        }
+        let instance = |ty| matches!(ty, Type::Class(_) | Type::RecordUnion(_));
+        let kinds: Vec<Operand> = args
+            .iter()
+            .map(|arg| match self.types.payload(arg.ty) {
+                Some(payload)
+                    if instance(payload)
+                        || matches!(payload, Type::Str | Type::Int | Type::Float | Type::Bool) =>
+                {
+                    Operand::Nullable(payload)
+                }
+                Some(_) => Operand::Other,
+                None if instance(arg.ty) => Operand::Instance,
+                None if matches!(
+                    arg.ty,
+                    Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes | Type::None
+                ) =>
+                {
+                    Operand::Plain
+                }
+                None => Operand::Other,
+            })
+            .collect();
+        if kinds.contains(&Operand::Other) || kinds.iter().all(|kind| *kind == Operand::Plain) {
+            return Ok(None);
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let mut operands = Vec::with_capacity(args.len());
+        for value in std::mem::take(args) {
+            operands.push(scope.hold(self, value));
+        }
+        for (value, kind) in operands.iter_mut().zip(kinds) {
+            let held = value.clone();
+            *value = match kind {
+                Operand::Instance => self.record_text(held, call)?,
+                Operand::Nullable(payload) => {
+                    let absent = Expr {
+                        ty: Type::Bool,
+                        kind: ExprKind::Builtin(Builtin::IsNone, vec![held.clone()]),
+                    };
+                    let present = Expr {
+                        ty: payload,
+                        kind: ExprKind::Unwrap(Box::new(held)),
+                    };
+                    let present = if payload == Type::Str {
+                        present
+                    } else if instance(payload) {
+                        self.record_text(present, call)?
+                    } else {
+                        Expr {
+                            ty: Type::Str,
+                            kind: ExprKind::Builtin(Builtin::Str, vec![present]),
+                        }
+                    };
+                    Expr {
+                        ty: Type::Str,
+                        kind: ExprKind::Conditional(
+                            Box::new(absent),
+                            Box::new(unpacking::string("None")),
+                            Box::new(present),
+                        ),
+                    }
+                }
+                _ => held,
+            };
+        }
+        Ok(Some(scope.finish(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(Builtin::Print, operands),
+        })))
+    }
+
     pub(super) fn optional_text(
         &mut self,
         value: Expr,
@@ -204,7 +310,7 @@ impl Checker<'_> {
             ty: payload,
             kind: ExprKind::Unwrap(Box::new(local)),
         };
-        let present = if matches!(payload, Type::Class(_)) {
+        let present = if matches!(payload, Type::Class(_) | Type::RecordUnion(_)) {
             self.record_text(present, at)?
         } else {
             present
@@ -323,7 +429,7 @@ impl Checker<'_> {
             Type::ListInt | Type::List(_) => "list",
             Type::Tuple(_) => "tuple",
             Type::Dict(_) => "dict",
-            Type::Set(_) => "set",
+            Type::FrozenStrings | Type::Set(_) => self.types.set_name(value.ty),
             Type::Deque(_) => "deque",
             _ => {
                 return Err(error(
@@ -812,6 +918,16 @@ impl Checker<'_> {
                         start,
                         Some(Expr::absent(start)),
                     ));
+                    // `end` is bound only when written, as `start` is.
+                    if call.arguments.args.len() > 2
+                        || call.arguments.args.iter().any(ast::Expr::is_starred_expr)
+                    {
+                        parameters.push(PositionalOnly.parameter(
+                            "end",
+                            start,
+                            Some(Expr::absent(start)),
+                        ));
+                    }
                 }
                 (TextOperation::Find, Type::Int, parameters)
             }
@@ -825,7 +941,7 @@ impl Checker<'_> {
         let arguments =
             self.arguments_with(call, &parameters, Some(receiver), |checker, i, arg| {
                 let parameter = &parameters[i];
-                if name == "find" && parameter.name == "start" {
+                if name == "find" && matches!(parameter.name.as_str(), "start" | "end") {
                     let bound = checker.optional_scalar_argument(arg, parameter.ty)?;
                     // An Int is already the nonzero word accepted by the search ABI.
                     Ok(match bound.kind {
@@ -882,7 +998,7 @@ impl Checker<'_> {
             Type::Bytes => "bytes",
             Type::List(_) | Type::ListInt | Type::ByteOutput => "list",
             Type::Dict(_) => "dict",
-            Type::Set(_) => "set",
+            Type::FrozenStrings | Type::Set(_) => self.types.set_name(value.ty),
             Type::Tuple(_) => "tuple",
             _ => return self.coerce(value, Type::Str, site),
         };

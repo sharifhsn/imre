@@ -156,6 +156,10 @@ pub extern "C" fn imre_enum_string(tag: Word) -> *const Str {
 }
 
 pub(super) fn compare(left: Word, right: Word) -> std::cmp::Ordering {
+    // Integer members order by their tagged values, not by their decimal text.
+    if let (Some(a @ 1..), Some(b @ 1..)) = (http_code(left), http_code(right)) {
+        return a.cast_signed().cmp(&b.cast_signed());
+    }
     with_member(left, |a| with_member(right, |b| a[2].cmp(b[2])))
 }
 

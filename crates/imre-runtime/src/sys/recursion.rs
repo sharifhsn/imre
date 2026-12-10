@@ -41,6 +41,29 @@ pub extern "C" fn imre_recursion_leave() {
     DEPTH.set(DEPTH.get() - 1);
 }
 
+/// The source frames a suspended native fiber has entered and not yet left.
+#[derive(Default)]
+pub(crate) struct SuspendedFrames {
+    depth: u32,
+    modules: Vec<StrOwner>,
+}
+
+/// Mark the consumer's frames before a fiber's own frames are stacked above them.
+pub(crate) fn resume_frames(suspended: SuspendedFrames) -> (u32, usize) {
+    let mark = (DEPTH.get(), MODULES.with_borrow(Vec::len));
+    DEPTH.set(mark.0 + suspended.depth);
+    MODULES.with_borrow_mut(|frames| frames.extend(suspended.modules));
+    mark
+}
+
+/// Detach a suspended fiber's frames, so its consumer's depth excludes them.
+pub(crate) fn suspend_frames(mark: (u32, usize)) -> SuspendedFrames {
+    let depth = DEPTH.get().saturating_sub(mark.0);
+    DEPTH.set(DEPTH.get() - depth);
+    let modules = MODULES.with_borrow_mut(|frames| frames.split_off(mark.1.min(frames.len())));
+    SuspendedFrames { depth, modules }
+}
+
 /// Run a checked callback whose compiled body does not count its own frame.
 pub(crate) fn with_recursion_frame<T>(call: impl FnOnce() -> T) -> Option<T> {
     imre_recursion_enter();

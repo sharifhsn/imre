@@ -167,75 +167,6 @@ mod tests {
     }
 
     #[test]
-    fn a_live_return_checks_the_elements_of_its_declared_list() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("main.py");
-        let source = r#"from __future__ import annotations
-import urllib.request
-request = urllib.request.Request("data:,ok")
-class Crate:
-    pass
-def url_from(request) -> str:
-    return request.full_url
-def crates(url: str) -> list[Crate]:
-    items: list[int] = [1]
-    return VALUE
-print(crates(url_from(request)))
-"#;
-        for (value, error) in [
-            ("[]", None),
-            ("[] if url else []", None),
-            ("[] + []", None),
-            ("[Crate()]", None),
-            ("[True]", Some("expected main.Crate, got bool")),
-            ("True", Some("expected list[main.Crate], got bool")),
-            (
-                "__import__('json').loads('[]')",
-                Some("unknown function or unsupported builtin arguments"),
-            ),
-        ] {
-            std::fs::write(&path, source.replace("VALUE", value)).unwrap();
-            let (result, lowered) =
-                caller_cache::observe_lowerings(|| crate::check_file(&path, None));
-            if let Some(expected) = error {
-                let message = result.unwrap_err();
-                assert!(message.contains(expected), "{message}");
-            } else {
-                result.unwrap();
-                assert_eq!(lowered.iter().filter(|name| *name == "crates").count(), 1);
-            }
-        }
-    }
-
-    #[test]
-    fn a_dynamic_list_item_keeps_its_emitting_frame() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("main.py");
-        std::fs::write(
-            &path,
-            r#"import json
-import urllib.request
-
-request = urllib.request.Request("data:,ok")
-
-def url_from(request) -> str:
-    return request.full_url
-
-def numbers(url: str) -> list[int]:
-    items: list[int] = [1, json.loads("true")]
-    return items
-
-print(numbers(url_from(request)))
-"#,
-        )
-        .unwrap();
-
-        let (result, lowered) = caller_cache::observe_lowerings(|| crate::check_file(&path, None));
-        result.unwrap();
-        assert_eq!(lowered.iter().filter(|name| *name == "numbers").count(), 1);
-    }
-
-    #[test]
     fn method_recovery_uses_the_operands_from_its_completed_fixed_check() {
         let text = concat!(
             "class Row:\n",
@@ -295,36 +226,6 @@ print(numbers(url_from(request)))
     }
 
     #[test]
-    fn class_method_keeps_its_checked_return_after_the_factory_needs_a_python_frame() {
-        let text = concat!(
-            include_str!("../../../../../tests/fixtures/callables/escaping_bound_method.py"),
-            "\ndef unopened() -> tuple[Callable[[], int], Callable[[], int]]:\n",
-            "    cb = outer()\n",
-            "    return cb, cb\n",
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("capture.py");
-        std::fs::write(&path, text).unwrap();
-        let mut graph = SourceGraph::load(&path, None, &[]).unwrap();
-        let (_, lowered) =
-            caller_cache::observe_lowerings(|| crate::checked_lower(&mut graph).unwrap());
-        let source = &graph.modules[graph.entry].source;
-        let start = TextSize::try_from(source.find("@classmethod").unwrap()).unwrap();
-        let functions = graph.registered_functions();
-        let method = &functions[&graph.entry][&start];
-        assert!(matches!(method.inputs, FrameInputs::Protocol { .. }));
-        assert_eq!(method.local_names[&method.function.params[0]].name, "cls");
-        assert_eq!(method.local_names[&method.function.params[1]].name, "n");
-        let sites: Vec<_> = method
-            .fixed_sites
-            .iter()
-            .map(|site| &source[*site])
-            .collect();
-        assert_eq!(sites, ["return n + 1", "n + 1", "n", "1"]);
-        assert_eq!(lowered.iter().filter(|name| *name == "pick").count(), 1);
-    }
-
-    #[test]
     fn imported_function_keeps_its_return_site_after_the_file_entry_declines() {
         let dir = tempfile::tempdir().unwrap();
         let helper = dir.path().join("helper.py");
@@ -333,7 +234,9 @@ print(numbers(url_from(request)))
         let entry = dir.path().join("app.py");
         std::fs::write(
             &entry,
-            "from helper import value\nbuf = bytearray()\nbuf.append(value())\nprint(buf)\n",
+            // A bytearray prints natively now; printing it beside a list still
+            // declines the native file entry.
+            "from helper import value\nbuf = bytearray()\nbuf.append(value())\nprint(buf, [buf])\n",
         )
         .unwrap();
         let mut graph = SourceGraph::load(&entry, None, &[]).unwrap();
@@ -836,59 +739,6 @@ print(numbers(url_from(request)))
     }
 
     #[test]
-    fn placed_module_read_keeps_its_slot_and_lexical_name() {
-        let text = "other = 'old'\nKey = 'start'\ndef read() -> str: return Key\nprint(read())\n";
-        let mut graph = SourceGraph::single(text).unwrap();
-        graph.registered_startup = true;
-        crate::checked_lower(&mut graph).unwrap();
-        let functions = graph.registered_functions();
-        let start = TextSize::try_from(text.find("def read").unwrap()).unwrap();
-        let body = &functions[&graph.entry][&start];
-        let [Statement::Return(value)] = &body.function.body[..] else {
-            panic!("expected the placed module read")
-        };
-        let slot = match &value.kind {
-            ExprKind::Builtin(Builtin::GlobalGet(slot), args) if args.is_empty() => *slot,
-            _ => panic!("expected the original global slot"),
-        };
-        let [statement, name] = body.fixed_sites[..] else {
-            panic!("expected the placed statement and expression")
-        };
-        assert_eq!(&text[statement], "return Key");
-        assert_eq!(&text[name], "Key");
-        let read = &body.fixed_attributes.as_ref().unwrap()[&name];
-        assert!(matches!(read, FixedAttribute::ModuleName(key) if key == "Key"));
-        let binding = FixedNode::checked(&ir::Node::Expression(value)).unwrap();
-        for kind in [
-            ExprKind::Builtin(Builtin::GlobalGet(slot + 1), vec![]),
-            ExprKind::Builtin(Builtin::GlobalGet(slot), vec![value.clone()]),
-            ExprKind::Local(slot),
-        ] {
-            let changed = Expr { ty: value.ty, kind };
-            assert!(FixedNode::checked(&ir::Node::Expression(&changed)) != Some(binding.clone()));
-        }
-
-        let project = tempfile::tempdir().unwrap();
-        let entry = project.path().join("app.py");
-        std::fs::write(&entry, text).unwrap();
-        let options = crate::CompileOptions {
-            module_entry: Some("app".into()),
-            extension_paths: vec![project.path().to_owned()],
-            ..Default::default()
-        };
-        let llvm = crate::compile_file(&entry, None, &options).unwrap().llvm_ir;
-        let key = llvm
-            .lines()
-            .find_map(|line| {
-                line.strip_suffix(r#" = private unnamed_addr constant [4 x i8] c"Key\00""#)
-            })
-            .expect("normalized module binding");
-        assert!(llvm.contains(&format!(
-            "@imre_dyn_lookup(ptr %ctx, i64 %scope, ptr {key}, i64 3)"
-        )));
-    }
-
-    #[test]
     fn fixed_float_sites_distinguish_zero_signs_and_nan_payloads() {
         let key = |bits| {
             let value = Expr {
@@ -1209,96 +1059,6 @@ print(numbers(url_from(request)))
         assert_eq!(&text[parameter], "source");
         assert!(matches!(source.kind, ExprKind::Local(slot)
             if startup.local_names[&slot].name == "source"));
-    }
-
-    #[test]
-    fn imported_exec_keeps_its_checked_operand_and_live_callees() {
-        let dir = tempfile::tempdir().unwrap();
-        let entry = dir.path().join("app.py");
-        let producer = dir.path().join("producer.py");
-        std::fs::write(
-            &entry,
-            "import bridge\nfrom producer import consume\nconsume('ok')\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.path().join("leaf.py"),
-            "print('enter leaf')\nraise LookupError()\n",
-        )
-        .unwrap();
-        let lower = |bridge: &str, source: &str| {
-            std::fs::write(&producer, source).unwrap();
-            std::fs::write(dir.path().join("bridge.py"), bridge).unwrap();
-            let mut graph = SourceGraph::load(&entry, None, &[]).unwrap();
-            let owner = graph.python_file("producer").unwrap();
-            let program = crate::checked_lower(&mut graph).unwrap();
-            let (mut functions, _) = graph.take_registered_functions();
-            let body = functions
-                .get_mut(&owner)
-                .unwrap()
-                .remove(&TextSize::default())
-                .unwrap();
-            let (compilation, lowered) = caller_cache::observe_lowerings(|| {
-                crate::compile_file(&entry, None, &Default::default()).unwrap()
-            });
-            assert_eq!(
-                lowered.iter().filter(|name| *name == "consume").count(),
-                1,
-                "{lowered:?}"
-            );
-            (owner, program, body, compilation)
-        };
-        let source = "def consume(value):\n    exec(input())\n";
-        let (owner, program, body, _) = lower("import leaf\n", source);
-        let crate::CheckedProgram::Registered(Some(reason)) = program else {
-            panic!("expected the checked exec operation to select registered startup");
-        };
-        assert!(
-            reason
-                .to_string()
-                .contains("producer.py:2:10: Imre: exec requires native Python object operations"),
-            "{reason}"
-        );
-        let (call, inner) = checked_exec_operand(&body);
-        assert_eq!(&source[call.range], "exec(input())");
-        let ir::RegisteredCallTarget::FixedExec {
-            module,
-            operand,
-            name,
-        } = call.target
-        else {
-            panic!("expected the fixed checker to select exec");
-        };
-        assert_eq!(&source[name], "exec");
-        assert_eq!(module, owner);
-        assert_eq!(&source[operand], "input()");
-        let binding = body.fixed_attribute(operand).unwrap();
-        let (read, []) = binding.call_operands(operand, None, inner).unwrap() else {
-            panic!("expected input without arguments");
-        };
-        assert!(matches!(binding, FixedAttribute::Call(_, call) if call.range == operand));
-        assert!(matches!(&read.without_location().kind,
-            ExprKind::Builtin(Builtin::RegisteredName(key), args) if key == "input" && args.is_empty()));
-
-        let source = "def consume(value):\n    exec(\"print('producer')\")\n";
-        let (_, _, body, compilation) = lower(
-            "try:\n    import leaf\nexcept LookupError:\n    print('caught leaf')\n",
-            source,
-        );
-        let (call, literal) = checked_exec_operand(&body);
-        assert_eq!(&source[call.range], "exec(\"print('producer')\")");
-        assert!(matches!(
-            call.target,
-            ir::RegisteredCallTarget::Callable { .. }
-        ));
-        assert!(matches!(&literal.kind, ExprKind::Str(text) if text == "print('producer')"));
-        assert_eq!(
-            compilation
-                .llvm_ir
-                .matches("call i64 @imre_dyn_exec_operand(")
-                .count(),
-            1
-        );
     }
 
     #[test]

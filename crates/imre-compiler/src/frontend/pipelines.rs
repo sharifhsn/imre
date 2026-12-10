@@ -159,6 +159,7 @@ pub(super) fn indexed_item(source: Expr, index: Expr, element: Type, take: bool)
     let get = match source.ty {
         Type::VarTuple(_) => Builtin::TupleIndex,
         Type::Bytes => Builtin::BytesGet,
+        Type::ByteArray => Builtin::ByteArrayGet,
         _ if take => Builtin::SequenceTakeInBounds,
         Type::List(_) | Type::Tuple(_) => Builtin::SequenceGetInBounds,
         _ => Builtin::ListGet(None),
@@ -219,7 +220,7 @@ impl ClauseLowering for GeneratorClauses<'_, '_> {
             .iter()
             .filter_map(|name| checker.names.get(name).copied())
             .collect::<HashSet<_>>();
-        for (slot, _) in &checker.narrowed.clone() {
+        for (slot, _) in checker.narrowed.clone().iter() {
             if !stable.contains(slot) {
                 checker.narrowed.remove_mut(slot);
             }
@@ -1022,33 +1023,9 @@ impl<'s> Checker<'s> {
         }
         if let Some((signature, element)) = self.generator_signature(binding) {
             let frame = self.source_call(call, &signature, None, 0)?;
-            let handle = self.hidden(Type::GeneratorContext);
-            let value = self.hidden(element);
-            let ready = self.hidden(Type::Bool);
-            let op = |kind, ty| contexts::op(kind, ty, vec![self.local(handle)]);
-            let next = vec![
-                Statement::Clear(value),
-                Statement::Assign(ready, op(ir::ProcessOperation::GeneratorNext, Type::Bool)),
-                Statement::If(
-                    self.local(ready),
-                    vec![Statement::Assign(
-                        value,
-                        op(ir::ProcessOperation::GeneratorTake, element),
-                    )],
-                    Vec::new(),
-                ),
-            ];
-            return Ok(Some(Iteration::Prepared(Prepared {
-                evaluate: vec![Statement::Assign(handle, frame)],
-                acquire: Vec::new(),
-                next,
-                value,
-                ready,
-                elementless: false,
-                eager_list: None,
-                writes: HashSet::new(),
-                clear: vec![handle, value, ready],
-            })));
+            return Ok(Some(Iteration::Prepared(
+                self.prepare_generator(frame, element),
+            )));
         }
         if binding.is_some() {
             return Ok(None);
@@ -1099,6 +1076,13 @@ impl<'s> Checker<'s> {
                     ));
                 }
                 let source = &call.arguments.args[0];
+                if matches!(source, ast::Expr::Name(_))
+                    && let Ok(value) = self.expr(source)
+                    && self.special_slot(value.ty, "__reversed__").is_some()
+                {
+                    let iterable = self.record_primitive(value, "__reversed__", &[], call)?;
+                    return self.iteration_value(iterable, false, call).map(Some);
+                }
                 let input = self.expansion_input(source, element)?;
                 let mut input = self.prepare_iteration(input, source, true)?;
                 input.evaluate.append(&mut input.acquire);
@@ -1546,6 +1530,38 @@ impl<'s> Checker<'s> {
         input.value = value;
         input.clear.push(value);
         Ok(Iteration::Prepared(input))
+    }
+
+    /// Pull a first-class generator through its frame. Resuming runs user code,
+    /// so this is a call with unknown effects, never a runtime cursor step.
+    pub(super) fn prepare_generator(&mut self, generator: Expr, element: Type) -> Prepared {
+        let handle = self.hidden(generator.ty);
+        let value = self.hidden(element);
+        let ready = self.hidden(Type::Bool);
+        let op = |kind, ty| contexts::op(kind, ty, vec![self.local(handle)]);
+        let next = vec![
+            Statement::Clear(value),
+            Statement::Assign(ready, op(ir::ProcessOperation::GeneratorNext, Type::Bool)),
+            Statement::If(
+                self.local(ready),
+                vec![Statement::Assign(
+                    value,
+                    op(ir::ProcessOperation::GeneratorTake, element),
+                )],
+                Vec::new(),
+            ),
+        ];
+        Prepared {
+            evaluate: vec![Statement::Assign(handle, generator)],
+            acquire: Vec::new(),
+            next,
+            value,
+            ready,
+            elementless: false,
+            eager_list: None,
+            writes: HashSet::new(),
+            clear: vec![handle, value, ready],
+        }
     }
 
     pub(super) fn prepare_cursor(&mut self, cursor: Expr, element: Type) -> Prepared {
@@ -2026,6 +2042,16 @@ impl<'s> Checker<'s> {
         };
         if !reverse && iterable.ty == Type::CsvReader {
             return Ok(self.prepare_csv_reader(iterable));
+        }
+        if let Some(element) = self.types.generator_element(iterable.ty) {
+            if reverse {
+                return Err(error(
+                    self.source,
+                    node,
+                    "reversed requires a list, tuple, string, bytes, or range",
+                ));
+            }
+            return Ok(self.prepare_generator(iterable, element));
         }
         if !reverse
             && matches!(
@@ -2525,7 +2551,7 @@ impl<'s> Checker<'s> {
         let scope = self.enter_comprehension(plan.collect_target_names::<Vec<_>>());
         // Suspended generators can observe later enclosing writes. Facts about
         // those mutable slots must be proved again inside the lazy body.
-        self.narrowed = assignments::Narrowed::new();
+        self.narrowed = self.narrowed.without_facts();
         first.evaluate.append(&mut first.acquire);
         // Only the outer iterable runs in the defining frame. The generator owns
         // the source sites for its filters, inner iterables and yielded value.
@@ -3128,6 +3154,9 @@ impl<'s> Checker<'s> {
         minimum: bool,
     ) -> Result<Expr, String> {
         let name = if minimum { "min" } else { "max" };
+        if let Some(value) = self.special_extremum(call, minimum)? {
+            return Ok(value);
+        }
         let order = if minimum {
             Compare::Less
         } else {
@@ -3135,21 +3164,77 @@ impl<'s> Checker<'s> {
         };
         if call.arguments.args.len() >= 2 {
             self.reject_builtin_keywords(call)?;
-            let args = call
-                .arguments
-                .args
-                .iter()
-                .map(|arg| self.expr_expected(arg, Type::Int))
-                .collect::<std::result::Result<_, _>>()?;
+            let first = self.expr_expected_if(&call.arguments.args[0], Type::Int, |_, ty| {
+                ty == Type::Float
+            })?;
+            if first.ty == Type::Float {
+                // Floats compare in place: the first of equal arguments wins, and a
+                // NaN never replaces the best so far, as in CPython.
+                let best = self.hidden(Type::Float);
+                let item = self.hidden(Type::Float);
+                let mut body = vec![Statement::Assign(best, first)];
+                for arg in &call.arguments.args[1..] {
+                    let value = self.expr(arg)?;
+                    if value.ty != Type::Float {
+                        return Err(error(
+                            self.source,
+                            arg,
+                            &format!(
+                                "{name} of a float compares floats only; CPython returns the winning argument unconverted"
+                            ),
+                        ));
+                    }
+                    body.push(Statement::Assign(item, value));
+                    body.push(Statement::If(
+                        compare(order, self.local(item), self.local(best)),
+                        vec![Statement::Assign(best, self.local(item))],
+                        Vec::new(),
+                    ));
+                }
+                return Ok(Expr {
+                    ty: Type::Float,
+                    kind: ExprKind::Scope {
+                        body,
+                        value: Box::new(self.local(best)),
+                        clear: vec![item, best],
+                    },
+                });
+            }
+            let mut args = vec![first];
+            for arg in &call.arguments.args[1..] {
+                args.push(self.expr_expected(arg, Type::Int)?);
+            }
             return Ok(Expr {
                 ty: Type::Int,
                 kind: ExprKind::Builtin(Builtin::IntExtremum { minimum }, args),
             });
         }
         let mut default = None;
+        let mut member = Type::Int;
         let input = match (call.arguments.args.as_ref(), call.arguments.keywords.as_ref()) {
             ([source @ ast::Expr::Generator(_)], []) => {
                 Some(self.expansion_input(source, Some(Type::Int))?)
+            }
+            (
+                [
+                    source @ (ast::Expr::Name(_)
+                    | ast::Expr::Attribute(_)
+                    | ast::Expr::Subscript(_)
+                    | ast::Expr::List(_)),
+                ],
+                [],
+            ) if self.enum_iteration(source).is_none()
+                && self.unshadowed_builtin(&call.func, name) =>
+            {
+                // A stored container of ordered scalars: the first of equal members wins.
+                let iterable = self.expr(source)?;
+                match self.types.element(iterable.ty) {
+                    Some(ty @ (Type::Int | Type::Float | Type::Str)) => {
+                        member = ty;
+                        Some(self.iteration_value(iterable, false, source)?)
+                    }
+                    _ => None,
+                }
             }
             ([source], []) => self.pipeline_input(source, None, None)?.filter(|input| {
                 matches!(input, Iteration::Prepared(cursor) if self.locals[cursor.value] == Type::Int)
@@ -3180,7 +3265,7 @@ impl<'s> Checker<'s> {
                 &format!("{name} requires at least two integers or one integer generator"),
             ));
         };
-        let element = default.as_ref().map_or(Type::Int, |value| value.ty);
+        let element = default.as_ref().map_or(member, |value| value.ty);
         let best = self.hidden(element);
         let empty = self.hidden(Type::Bool);
         let mut clear = vec![empty, best];

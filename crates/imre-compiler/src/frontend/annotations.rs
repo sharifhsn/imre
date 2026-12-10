@@ -77,6 +77,21 @@ pub(super) fn sequence_annotation(binding: Option<Binding>) -> bool {
     )
 }
 
+/// The built-in generic a deprecated `typing` alias stands for in an annotation.
+pub(crate) fn typing_generic(binding: Option<Binding>) -> Option<&'static str> {
+    let Some(Binding::Intrinsic(Intrinsic::ObjectRuntimeExport(name))) = binding else {
+        return None;
+    };
+    Some(match name {
+        "typing.List" => "list",
+        "typing.Dict" => "dict",
+        "typing.Set" => "set",
+        "typing.FrozenSet" => "frozenset",
+        "typing.Tuple" => "tuple",
+        _ => return None,
+    })
+}
+
 impl Checker<'_> {
     pub(super) fn collection_class_name(binding: Option<Binding>) -> Option<&'static str> {
         match binding {

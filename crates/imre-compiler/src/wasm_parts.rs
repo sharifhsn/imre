@@ -19,7 +19,7 @@ use ruff_python_ast::{Expr, Stmt};
 
 /// `(part name, symbol, what needs it)`.
 pub(crate) const PARTS: &[(&str, &str, &str)] = &[
-    ("names", "IMRE_OPT_NAMES", "the `namereplace` error handler"),
+    ("names", "IMRE_OPT_NAMES", "unicodedata.name and the `namereplace` error handler"),
     ("cjk", "IMRE_OPT_CJK", "the Shift JIS, EUC-JP and Big5 codecs"),
     ("normalization", "IMRE_OPT_NORMALIZATION", "unicodedata.normalize and the IDNA codec"),
     ("parser", "IMRE_OPT_PARSER", "multi-line call anchors in tracebacks"),
@@ -75,6 +75,9 @@ impl Finder {
         }
         if TRACEBACK_MODULES.contains(&top) {
             self.parts.insert("parser");
+        }
+        if top == "unicodedata" {
+            self.parts.insert("names");
         }
         if module.starts_with("encodings.") {
             self.literal(&module["encodings.".len()..]);

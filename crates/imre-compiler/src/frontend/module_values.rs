@@ -8,6 +8,25 @@ use super::*;
 
 type ClassLiteral = (Option<ModuleId>, Rc<[String]>);
 
+/// What the stores to rebindable `T | None` module cells have shown. It outlives one
+/// lowering, so it holds only types that are not interned per lowering.
+#[derive(Default)]
+pub(super) struct CellFacts {
+    /// Cells that start as None, with the type a later store gives them.
+    payloads: HashMap<DefinitionId, Type>,
+    /// Cells that a store after initialization can set back to None.
+    nullable: HashSet<DefinitionId>,
+}
+
+impl CellFacts {
+    /// Grows when the program must be lowered again.
+    pub(super) fn len(&self) -> usize {
+        self.payloads.len() + self.nullable.len()
+    }
+}
+
+pub(super) type OptionalCells = Rc<RefCell<CellFacts>>;
+
 struct ModuleSlot {
     index: usize,
     provisional_return: bool,
@@ -23,10 +42,15 @@ pub(super) struct ModuleValues {
     pub(super) class_data: RefCell<class_data::Storage>,
     /// The current body or initializer used a return that can still change this round.
     pub(super) provisional_return: Cell<bool>,
+    /// The `a, b = value` statement whose targets are being stored as module values.
+    unpacking: Cell<Option<DefinitionId>>,
     definitions: RefCell<HashMap<(DefinitionId, usize), ModuleSlot>>,
     container_origins: RefCell<HashMap<usize, ValueSource>>,
     /// Readers of an inferred cell must agree on its layout across functions.
     object_cells: Rc<RefCell<HashSet<DefinitionId>>>,
+    optional_cells: Option<OptionalCells>,
+    /// atexit callbacks by registration index, as (function, return type).
+    pub(super) atexit: RefCell<Vec<(usize, Type)>>,
     class_slots: RefCell<HashMap<(DefinitionId, usize), usize>>,
     pub(super) unittest_skips: RefCell<HashMap<(DefinitionId, usize), (usize, usize)>>,
     literal_tuples: RefCell<HashMap<ClassLiteral, usize>>,
@@ -44,6 +68,7 @@ impl ModuleValues {
         Self {
             registered_initializers,
             object_cells: Rc::clone(&inference.object_cells),
+            optional_cells: inference.optional_cells.clone(),
             ..Self::default()
         }
     }
@@ -138,6 +163,22 @@ impl ModuleValues {
             }
             _ => None,
         }
+    }
+
+    /// The current fact count, when a rebindable cell still holds only None.
+    pub(super) fn unwidened_cells(&self, types: &Types) -> Option<usize> {
+        let facts = self.optional_cells.as_ref()?;
+        self.types
+            .borrow()
+            .iter()
+            .any(|&ty| types.element(ty) == Some(Type::None))
+            .then(|| facts.borrow().len())
+    }
+
+    pub(super) fn cells_widened_since(&self, count: usize) -> bool {
+        self.optional_cells
+            .as_ref()
+            .is_some_and(|facts| facts.borrow().len() != count)
     }
 
     fn publish_function(&self, slot: usize, function: usize) {
@@ -241,6 +282,34 @@ impl ModuleValues {
             }
             _ => None,
         }
+    }
+}
+
+/// Whether a function body statement, or one nested in its blocks, is `global`.
+pub(super) fn declares_global(statement: &ast::Stmt) -> bool {
+    let suite = |body: &[ast::Stmt]| body.iter().any(declares_global);
+    match statement {
+        ast::Stmt::Global(_) => true,
+        ast::Stmt::If(node) => {
+            suite(&node.body)
+                || node
+                    .elif_else_clauses
+                    .iter()
+                    .any(|clause| suite(&clause.body))
+        }
+        ast::Stmt::For(node) => suite(&node.body) || suite(&node.orelse),
+        ast::Stmt::While(node) => suite(&node.body) || suite(&node.orelse),
+        ast::Stmt::With(node) => suite(&node.body),
+        ast::Stmt::Try(node) => {
+            suite(&node.body)
+                || suite(&node.orelse)
+                || suite(&node.finalbody)
+                || node.handlers.iter().any(|handler| {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    suite(&handler.body)
+                })
+        }
+        _ => false,
     }
 }
 
@@ -374,15 +443,15 @@ impl Checker<'_> {
         for (ordinal, stmt) in class.node.body.iter().enumerate() {
             let (name, binding) = match stmt {
                 ast::Stmt::Expr(_) if ordinal == 0 => ("__doc__", initial_doc.as_ref()),
-                ast::Stmt::Assign(assign)
-                    if let [ast::Expr::Name(target)] = assign.targets.as_slice() =>
-                {
+                _ => {
+                    let Some((target, _, _)) = crate::classes::data_assignment(stmt) else {
+                        continue;
+                    };
                     (
                         target.id.as_str(),
                         class.static_bindings.get(target.id.as_str()),
                     )
                 }
-                _ => continue,
             };
             let start = body.as_deref().map_or(0, Vec::len);
             let initialized = self.globals.types.borrow().len();
@@ -390,11 +459,12 @@ impl Checker<'_> {
                 Some(ClassValue::Runtime { owner, ordinal: at })
                     if *owner == definition
                         && *at == ordinal
-                        && let ast::Stmt::Assign(assign) = stmt =>
+                        && let Some((_, source, annotation)) =
+                            crate::classes::data_assignment(stmt) =>
                 {
-                    if class_scoped_child(&assign.value)
-                        && !(matches!(&*assign.value, ast::Expr::DictComp(_))
-                            && !ast::helpers::any_over_expr(&assign.value, |expr| {
+                    if class_scoped_child(source)
+                        && !(matches!(source, ast::Expr::DictComp(_))
+                            && !ast::helpers::any_over_expr(source, |expr| {
                                 expr.as_name_expr().is_some_and(|n| {
                                     self.shadowing_locals.contains(n.id.as_str())
                                         || n.id == "__class__"
@@ -403,15 +473,42 @@ impl Checker<'_> {
                     {
                         return Err(error(
                             self.source,
-                            assign.value.as_ref(),
+                            source,
                             "nested scopes in a class initializer are unsupported",
                         ));
                     }
-                    let value = self.expr(&assign.value)?;
+                    // `NAME: T = value` declares the attribute's type: the value, an
+                    // override in a subclass and a store through an instance all have it.
+                    let declared = annotation
+                        .and_then(|annotation| {
+                            crate::classes::declared_data_type(self.graph, self.module, annotation)
+                        })
+                        .map(|annotation| {
+                            annotation_in_class(
+                                annotation,
+                                self.graph,
+                                self.module,
+                                self.classes.declarations,
+                                self.types,
+                                Some(class_id),
+                            )
+                        })
+                        .transpose()?;
+                    let declared = declared.or_else(|| self.inherited_data_type(class_id, name));
+                    let value = match declared {
+                        Some(ty) => self.expr_in_context(
+                            source,
+                            ty,
+                            |_, _| false,
+                            |checker, value, ty, site| checker.coerce(value, ty, site),
+                            None,
+                        )?,
+                        None => self.expr(source)?,
+                    };
                     if !class_data_type(value.ty, self.types) {
                         return Err(error(
                             self.source,
-                            assign.value.as_ref(),
+                            source,
                             "a shared class attribute requires plain scalar or container values",
                         ));
                     }
@@ -482,6 +579,10 @@ impl Checker<'_> {
         })?;
         let storage = self.globals.slot_value(slot);
         let ty = self.types.element(storage.ty).expect("module cell");
+        if ty == Type::None && self.globals.optional_cells.is_some() {
+            let value = self.module_assignment(statement)?;
+            return self.widen_none_cell(first, storage, value, statement);
+        }
         let value = match statement {
             ast::Stmt::Assign(assign) => self.assignment_rhs(
                 &assign.targets[0],
@@ -494,6 +595,7 @@ impl Checker<'_> {
                 self.coerce(value, ty, statement)?
             }
         };
+        self.record_cell_store(first, slot, &value);
         // A widened destination keeps the unrepresented object type instead
         // of the initializer's type. Revisit readers checked before this write.
         if value.ty == Type::PythonObject
@@ -509,6 +611,176 @@ impl Checker<'_> {
         {
             inference.layout_changed();
         }
+        Ok(Statement::assign_item(storage, Expr::integer(0), value))
+    }
+
+    /// Store one name of the module-level `a, b = value` being initialized. Any
+    /// other store to such a name is a rebinding, which `declare` refuses.
+    pub(super) fn store_unpacked_global(
+        &mut self,
+        target: &ast::Expr,
+        value: Expr,
+    ) -> std::result::Result<Statement, Expr> {
+        let Some(definition) = self.globals.unpacking.get() else {
+            return Err(value);
+        };
+        let member = target.as_name_expr().and_then(|name| {
+            match self.graph.modules[self.module].bindings.get(name.id.as_str()) {
+                Some(&Binding::ImportedValue(owner, member)) if owner == definition => Some(member),
+                _ => None,
+            }
+        });
+        let Some(member) = member.filter(|&member| self.globals.slot(definition, member).is_none())
+        else {
+            return Err(value);
+        };
+        let slot = self.globals.insert_member(definition, member, value.ty);
+        if self.types.is_display_container(value.ty)
+            && let Some(origin) = self.value_source(&value)
+        {
+            self.globals
+                .container_origins
+                .borrow_mut()
+                .insert(slot, origin);
+        }
+        if let Some(function) = self.globals.saved_function(&value) {
+            self.globals.publish_function(slot, function);
+        }
+        Ok(Statement::store_global(slot, value))
+    }
+
+    /// The mutable module value an assignment to `name` writes in this scope.
+    pub(super) fn rebound_global(
+        &self,
+        name: &ast::ExprName,
+        target: &ast::Expr,
+    ) -> Option<DefinitionId> {
+        let module = &self.graph.modules[self.module];
+        let Some(&Binding::Value(first)) = module.bindings.get(name.id.as_str()) else {
+            return None;
+        };
+        (first.module == self.module
+            && module.rebound_values.contains(&first.statement)
+            && module.value_name_at(first.statement) == Some(name.id.as_str())
+            && (self.module_scope || self.graph.session.explicitly_global(self.module, target)))
+        .then_some(first)
+    }
+
+    /// Store an already computed value into a mutable module value.
+    pub(super) fn store_global(
+        &mut self,
+        first: DefinitionId,
+        value: Expr,
+        statement: &ast::Stmt,
+    ) -> Result<Statement, String> {
+        let slot = self.globals.slot(first, 0).ok_or_else(|| {
+            error(
+                self.source,
+                statement,
+                "module value is not initialized on this path",
+            )
+        })?;
+        let storage = self.globals.slot_value(slot);
+        let ty = self.types.element(storage.ty).expect("module cell");
+        if ty == Type::None && self.globals.optional_cells.is_some() {
+            return self.widen_none_cell(first, storage, value, statement);
+        }
+        self.record_cell_store(first, slot, &value);
+        let value = self.coerce(value, ty, statement)?;
+        Ok(Statement::assign_item(storage, Expr::integer(0), value))
+    }
+
+    /// The `T` of a `T | None` module cell that stays a `T` once it holds one: no
+    /// store after initialization can set it to None, so no call can undo the fact.
+    pub(super) fn settled_cell(&self, name: &str) -> Option<(usize, Type)> {
+        if self.names.contains_key(name) {
+            return None;
+        }
+        let cells = self.globals.optional_cells.as_ref()?;
+        let module = &self.graph.modules[self.module];
+        let Some(&Binding::Value(first)) = module.bindings.get(name) else {
+            return None;
+        };
+        if first.module != self.module
+            || !module.rebound_values.contains(&first.statement)
+            || cells.borrow().nullable.contains(&first)
+        {
+            return None;
+        }
+        let slot = self.globals.slot(first, 0)?;
+        let element = self.types.element(self.globals.slot_value(slot).ty)?;
+        Some((slot, self.types.payload(element)?))
+    }
+
+    /// The narrowing key of a module cell in this body.
+    pub(super) fn cell_key(&mut self, slot: usize) -> usize {
+        if let Some(&key) = self.cell_keys.get(&slot) {
+            return key;
+        }
+        let key = self.hidden(Type::None);
+        self.cell_keys.insert(slot, key);
+        key
+    }
+
+    fn record_cell_store(&mut self, first: DefinitionId, slot: usize, value: &Expr) {
+        let Some(cells) = self.globals.optional_cells.clone() else {
+            return;
+        };
+        let present = matches!(value.kind, ExprKind::Present(_))
+            || self.types.payload(value.ty).is_none()
+                && !matches!(
+                    value.ty,
+                    Type::None
+                        | Type::Union(_)
+                        | Type::Dyn
+                        | Type::PythonObject
+                        | Type::ObjectValue
+                );
+        let key = self.cell_key(slot);
+        let element = self.types.element(self.globals.slot_value(slot).ty);
+        match element.and_then(|element| self.types.payload(element)) {
+            Some(payload) if present => self.narrowed.insert_mut(key, payload),
+            Some(_) => {
+                cells.borrow_mut().nullable.insert(first);
+                self.narrowed.remove_mut(&key);
+            }
+            None => {}
+        }
+    }
+
+    /// A cell that starts as None takes `T | None` storage once a store supplies a `T`.
+    /// The next inference round declares the cell with that type.
+    fn widen_none_cell(
+        &mut self,
+        first: DefinitionId,
+        storage: Expr,
+        value: Expr,
+        statement: &ast::Stmt,
+    ) -> Result<Statement, String> {
+        let payload = match self.types.payload(value.ty).unwrap_or(value.ty) {
+            Type::StrLiteral(_) => Type::Str,
+            payload => payload,
+        };
+        if matches!(
+            payload,
+            Type::Str
+                | Type::Bytes
+                | Type::Bool
+                | Type::Int
+                | Type::Float
+                | Type::Path
+                | Type::Native(_)
+        ) && let Some(cells) = &self.globals.optional_cells
+        {
+            if cells.borrow_mut().payloads.insert(first, payload).is_none()
+                && let Some(inference) = self.inference
+            {
+                inference.layout_changed();
+            }
+            // The driver lowers the program again with the wider cell.
+            return Ok(Statement::Expr(value));
+        }
+        let value = self.coerce(value, Type::None, statement)?;
         Ok(Statement::assign_item(storage, Expr::integer(0), value))
     }
 
@@ -604,6 +876,14 @@ impl Checker<'_> {
             }
             return Ok(());
         }
+        if let Some(ImportSnapshot::Unpacked(_)) = snapshot {
+            // The ordinary unpacking evaluates the value and checks its length. Each
+            // name then stores into its own module value instead of a local.
+            let previous = self.globals.unpacking.replace(Some(definition));
+            let lowered = self.statement(statement, body, None);
+            self.globals.unpacking.set(previous);
+            return lowered.map(drop);
+        }
         let module = &self.graph.modules[self.module];
         let rebound = if module.rebound_values.contains(&definition.statement) {
             Some(definition)
@@ -624,7 +904,6 @@ impl Checker<'_> {
         } else {
             self.saved_datetime_parser(statement, calendar::ParserBinding::Global(definition))
         };
-        let exact_parser = parser.is_some();
         let value = if let Some((_, value)) = parser {
             value
         } else if let Some(ImportSnapshot::Intrinsic(symbol)) = snapshot {
@@ -636,44 +915,17 @@ impl Checker<'_> {
         } else {
             self.module_assignment(statement)?
         };
-        // A native frozenset predicate captures only its already-initialized immutable set.
-        let frozen_predicate = matches!(&value.kind, ExprKind::Callable { receiver: Some(set), .. }
-            if set.ty == Type::FrozenStrings);
+        // A module value owns a callable record like any other counted value.
         let saved = self
             .globals
             .saved_function(&value)
             .filter(|_| rebound.is_none());
-        if !exact_parser
-            && !frozen_predicate
-            && saved.is_none()
-            && callables::contains_callable(value.ty, self.types)
-            && callables::handler_signature(value.ty, self.types).is_none()
-        {
-            if matches!(value.ty, Type::Callable(_))
-                && let ast::Stmt::Assign(assign) = statement
-                && let [target] = assign.targets.as_slice()
-                && target.is_name_expr()
-                && self.graph.modules[self.module].is_program_source()
-                && self
-                    .graph
-                    .session
-                    .unannotated_module_store(self.module, target)
-            {
-                return Err(self.scoped_builtin_error("module callable storage", statement));
-            }
-            return Err(error(
-                self.source,
-                statement,
-                "imported module values cannot contain callable values",
-            )
-            .classify(Kind::UnsupportedRepresentation));
-        }
         let value = if rebound.is_some() {
             if !statement.is_expr_stmt()
                 && !class_data_type(value.ty, self.types)
                 && !matches!(
                     self.types.payload(value.ty).unwrap_or(value.ty),
-                    Type::Class(_) | Type::SourceModule
+                    Type::Class(_) | Type::SourceModule | Type::Callable(_)
                 )
             {
                 return Err(error(
@@ -683,8 +935,18 @@ impl Checker<'_> {
                 )
                 .classify(Kind::UnsupportedRepresentation));
             }
+            let later = self
+                .globals
+                .optional_cells
+                .as_ref()
+                .and_then(|cells| cells.borrow().payloads.get(&definition).copied());
             let value = if statement.is_expr_stmt() {
                 self.coerce(value, Type::ObjectValue, statement)?
+            } else if value.ty == Type::None
+                && let Some(payload) = later
+            {
+                let optional = self.types.optional(payload);
+                self.coerce(value, optional, statement)?
             } else {
                 value
             };
@@ -756,10 +1018,14 @@ fn class_data_type(ty: Type, types: &Types) -> bool {
         | Type::Str
         | Type::Bytes
         | Type::IntEnum(_)
-        | Type::ListInt => true,
+        | Type::ListInt
+        | Type::FrozenStrings
+        // An instance is shared by reference, like one a module value holds.
+        | Type::Class(_) => true,
         Type::List(_) => types.element(ty).is_some_and(|t| class_data_type(t, types)),
         Type::Set(_) => types
             .set_element(ty)
+            .or_else(|| types.frozen_set_element(ty))
             .is_some_and(|t| class_data_type(t, types)),
         Type::Tuple(_) if types.tuple_origin(ty).is_none() => types
             .fields(ty)
@@ -806,6 +1072,8 @@ pub(super) struct Initialization {
 /// Source-order checks index the original statements of the module initializer.
 pub(super) struct InitializationOrder {
     pub module: ModuleId,
+    /// The module values this segment reserved.
+    pub(super) slots: Range<usize>,
     checkpoints: Vec<Checkpoint>,
     pub(super) source: Option<Box<FixedBodySource>>,
 }
@@ -836,12 +1104,17 @@ impl Initialization {
         match result {
             Err(reason) if reason.is_object() || provider_layout => {
                 graph.register_import_effects.set(true);
+                if let Failure::Diagnostic(cause) = &reason {
+                    let cause = (**cause).clone().in_module(graph, module);
+                    graph.registered_causes.borrow_mut().push(cause);
+                }
                 // Helpers were numbered after the initializers. Reserve this
                 // slot for placement, with no native source to publish.
                 if let Some(output) = output {
                     output.push(Self {
                         order: InitializationOrder {
                             module,
+                            slots: 0..0,
                             checkpoints: Vec::new(),
                             source: None,
                         },
@@ -862,6 +1135,8 @@ impl Initialization {
                 return Err(reason.into());
             }
             graph.register_import_effects.set(true);
+            let cause = reason.in_module(graph, module);
+            graph.registered_causes.borrow_mut().push(cause);
         }
         Ok(())
     }
@@ -874,6 +1149,7 @@ impl Initialization {
     ) -> Result<(), String> {
         checker.module_scope = true;
         let module = &checker.graph.modules[checker.module];
+        let first_slot = checker.globals.types.borrow().len();
         let mut body = Vec::new();
         let mut checkpoints = output.as_ref().map(|_| Vec::new());
         let mut pending = None;
@@ -945,9 +1221,35 @@ impl Initialization {
             {
                 available.insert(definition);
             }
+            if emit && matches!(statement, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_)) {
+                // A guarded module starts what it imports, wherever it starts itself.
+                body.extend(
+                    checker
+                        .graph
+                        .import_starts(checker.module, statement)
+                        .iter()
+                        .map(|&target| Statement::start_module(target)),
+                );
+            }
+            let graph = checker.graph;
+            if let Some(absent) = graph.absent_import(checker.module, statement) {
+                // The loader ended the module here: its start raises every time.
+                let raise = checker.absent_import_raise(statement, absent)?;
+                if emit {
+                    body.push(raise);
+                }
+                continue;
+            }
             if let Some(site) = module.registered_imports.get(&index) {
                 if module.unread_imports.contains(&statement.range()) {
                     checker.graph.register_import_effects.set(true);
+                    let cause = Diagnostic::at(
+                        &module.source,
+                        statement,
+                        "imports must execute at their original statement sites".to_owned(),
+                    )
+                    .in_module(checker.graph, checker.module);
+                    checker.graph.registered_causes.borrow_mut().push(cause);
                 } else {
                     checker.require_registered_operation(site)?;
                 }
@@ -1003,6 +1305,13 @@ impl Initialization {
                                 checker.typed_expr(default)?;
                                 checker.require_registered_operation(default)?;
                             }
+                        }
+                    }
+                    if let Some(signature) = checker.functions.get(&definition) {
+                        // Before any value of the function exists: its wrapper reads the size.
+                        let configure = checker.configure_cache(function, signature)?;
+                        if emit {
+                            body.extend(configure);
                         }
                     }
                     if let Some(first) = module.function_binding(checker.module, function) {
@@ -1131,6 +1440,20 @@ impl Initialization {
                                 checker.globals.insert_member(definition, member, ty);
                             }
                         }
+                        if let Some(&crate::modules::ImportSnapshot::Unpacked(count)) =
+                            module.snapshots.get(&index)
+                        {
+                            // A name the failed statement never stored is still bound.
+                            for member in 1..count {
+                                if checker.globals.slot(definition, member).is_none() {
+                                    checker.globals.insert_member(
+                                        definition,
+                                        member,
+                                        Type::PythonObject,
+                                    );
+                                }
+                            }
+                        }
                     }
                     Err(error) if checker.defer_object_error(&error) => continue,
                     Err(error) => {
@@ -1181,6 +1504,7 @@ impl Initialization {
             output.push(Self {
                 order: InitializationOrder {
                     module: checker.module,
+                    slots: first_slot..checker.globals.types.borrow().len(),
                     checkpoints,
                     source: checker.fixed_sites.take().and_then(|sites| {
                         let (_, tail) = tail?;
@@ -1220,56 +1544,89 @@ impl ModuleValues {
         binding_reads: &[HashSet<DefinitionId>],
         callables: &[DefinitionId],
         targets: &crate::callables::SourceTargets,
+        starts: &super::module_starts::Starts,
     ) -> std::result::Result<(), String> {
         for (initializer, order) in initializers {
             let module = &graph.modules[order.module];
             for checkpoint in &order.checkpoints {
-                let mut reads = HashSet::new();
-                let mut calls = Vec::new();
-                let mut references = Vec::new();
-                let mut visited = HashSet::new();
-                let mut required_bindings = checkpoint.binding_reads.clone();
-                // A deferred reader sees the most recently executed declaration. An immutable
-                // snapshot has just the one physical target it copied at its own store.
-                let current = |value: &Expr| {
-                    self.invoked_functions(value)?
-                        .iter()
-                        .rev()
-                        .copied()
-                        .find(|&id| checkpoint.definitions.contains(&callables[id]))
-                };
-                collect(
-                    &functions[initializer].body[checkpoint.body.clone()],
-                    &mut reads,
-                    &mut calls,
-                    &mut references,
-                    targets,
-                    &current,
-                );
-                while let Some(id) = calls.pop() {
-                    if !visited.insert(id) {
-                        continue;
-                    }
-                    if let Some(definition) = callables.get(id)
-                        && !checkpoint.definitions.contains(definition)
-                    {
-                        return Err(module.error(
-                            &module.parsed.syntax().body[checkpoint.statement],
-                            "module initialization calls a definition before it is available",
-                        ));
-                    }
-                    required_bindings.extend(&binding_reads[id]);
+                // A start function reached from here runs a whole module initializer
+                // now. Its definitions and values exist for whatever follows it, and
+                // what it reads must already exist at this checkpoint.
+                let mut started = HashSet::new();
+                let (reads, references, required_bindings, unavailable) = loop {
+                    let has = |definition: &DefinitionId| {
+                        checkpoint.definitions.contains(definition)
+                            || started.contains(&definition.module)
+                    };
+                    let mut found = HashSet::new();
+                    let mut reads = HashSet::new();
+                    let mut calls = Vec::new();
+                    let mut references = Vec::new();
+                    let mut visited = HashSet::new();
+                    let mut unavailable = false;
+                    let mut required_bindings = checkpoint.binding_reads.clone();
+                    // A deferred reader sees the most recently executed declaration. An immutable
+                    // snapshot has just the one physical target it copied at its own store.
+                    let current = |value: &Expr| {
+                        self.invoked_functions(value)?
+                            .iter()
+                            .rev()
+                            .copied()
+                            .find(|&id| has(&callables[id]))
+                    };
+                    // A callable value exists only once its definition has run. Any earlier
+                    // construction is itself rejected below, so an indirect call cannot
+                    // reach a definition that is not yet available.
+                    let available = |id: usize| callables.get(id).is_none_or(&has);
                     collect(
-                        &functions[id].body,
+                        &functions[initializer].body[checkpoint.body.clone()],
                         &mut reads,
                         &mut calls,
                         &mut references,
                         targets,
                         &current,
+                        &available,
                     );
+                    while let Some(id) = calls.pop() {
+                        if !visited.insert(id) {
+                            continue;
+                        }
+                        if let Some(definition) = callables.get(id)
+                            && !has(definition)
+                        {
+                            unavailable = true;
+                            continue;
+                        }
+                        found.extend(starts.started_by(id));
+                        required_bindings.extend(&binding_reads[id]);
+                        collect(
+                            &functions[id].body,
+                            &mut reads,
+                            &mut calls,
+                            &mut references,
+                            targets,
+                            &current,
+                            &available,
+                        );
+                    }
+                    if found.is_subset(&started) {
+                        break (reads, references, required_bindings, unavailable);
+                    }
+                    started.extend(found);
+                };
+                let has = |definition: &DefinitionId| {
+                    checkpoint.definitions.contains(definition)
+                        || started.contains(&definition.module)
+                };
+                if unavailable {
+                    return Err(module.error(
+                        &module.parsed.syntax().body[checkpoint.statement],
+                        "module initialization calls a definition before it is available",
+                    ));
                 }
                 if let Some(read) = required_bindings
-                    .difference(&checkpoint.definitions)
+                    .iter()
+                    .filter(|read| !has(read))
                     .min_by_key(|read| (read.module, read.statement))
                 {
                     let reason = match graph.modules[read.module]
@@ -1290,17 +1647,19 @@ impl ModuleValues {
                         module.error(&module.parsed.syntax().body[checkpoint.statement], reason)
                     );
                 }
-                if references.iter().any(|&id| {
-                    callables
-                        .get(id)
-                        .is_some_and(|definition| !checkpoint.definitions.contains(definition))
-                }) {
+                if references
+                    .iter()
+                    .any(|&id| callables.get(id).is_some_and(|definition| !has(definition)))
+                {
                     return Err(module.error(
                         &module.parsed.syntax().body[checkpoint.statement],
                         "module initialization references a function before it is available",
                     ));
                 }
-                if reads.iter().any(|&slot| slot >= checkpoint.initialized) {
+                if reads.iter().any(|&slot| {
+                    slot >= checkpoint.initialized
+                        && !starts.stores(slot, &|module| started.contains(&module))
+                }) {
                     return Err(module.error(
                         &module.parsed.syntax().body[checkpoint.statement],
                         "module initialization may read a value before it is initialized",
@@ -1335,6 +1694,7 @@ fn collect(
     references: &mut Vec<usize>,
     targets: &crate::callables::SourceTargets,
     current: &impl Fn(&Expr) -> Option<usize>,
+    available: &impl Fn(usize) -> bool,
 ) {
     ir::walk_expressions(body, &mut |value| match &value.kind {
         ExprKind::Builtin(Builtin::GlobalGet(slot), _) => {
@@ -1365,7 +1725,12 @@ fn collect(
             } else if let Some(targets) =
                 callables::invoked_signature(value).and_then(|ty| targets.get(&ty))
             {
-                calls.extend(targets.iter().map(|target| target.function));
+                calls.extend(
+                    targets
+                        .iter()
+                        .map(|target| target.function)
+                        .filter(|&id| available(id)),
+                );
             }
         }
         _ => {}

@@ -911,6 +911,18 @@ impl Session {
         annotation: &Expr,
         actual: Type<'db>,
     ) -> bool {
+        Self::written_union_accepts(model, annotation, actual, 0)
+    }
+
+    fn written_union_accepts<'db>(
+        model: &SemanticModel<'db>,
+        annotation: &Expr,
+        actual: Type<'db>,
+        depth: usize,
+    ) -> bool {
+        if depth >= 32 {
+            return false;
+        }
         use ruff_python_ast::Operator;
         use ty_python_semantic::types::SpecialFormType;
 
@@ -919,15 +931,45 @@ impl Session {
             if super::annotation_type(model.db(), model, annotation).is_none() {
                 return false;
             }
-            return super::with_alias_value(
+            if let Some(accepts) = super::with_alias_value(
                 model.db(),
                 &model.program_environment(),
                 alias,
                 |_, alias_model, value, _| {
-                    Self::written_scalar_union_accepts(alias_model, value, actual)
+                    Self::written_union_accepts(alias_model, value, actual, depth + 1)
                 },
+            ) {
+                return accepts;
+            }
+        }
+        // `Number = Union[int, float]` and `Number: TypeAlias = int | float` name
+        // their arms in an assignment, which ty reads as the simplified union:
+        // follow the name to the arms as written.
+        if let Expr::Name(name) = annotation
+            && let Some(definition) = super::resolved_name_definition(
+                model,
+                name,
+                super::ImportAliasResolution::ResolveAliases,
             )
-            .unwrap_or(false);
+        {
+            let db = model.db();
+            let parsed = ruff_db::parsed::parsed_module(db, definition.python_file(db)).load(db);
+            let value = match definition.kind(db) {
+                DefinitionKind::Assignment(assignment) if assignment.unpack().is_none() => {
+                    Some(assignment.value(&parsed))
+                }
+                DefinitionKind::AnnotatedAssignment(assignment) => assignment.value(&parsed),
+                _ => None,
+            };
+            return value.is_some_and(|value| {
+                matches!(value, Expr::BinOp(_) | Expr::Subscript(_))
+                    && Self::written_union_accepts(
+                        &SemanticModel::new(db, definition.program_file(db)),
+                        value,
+                        actual,
+                        depth + 1,
+                    )
+            });
         }
         let mut pending = match annotation {
             Expr::BinOp(union) if union.op == Operator::BitOr => {
@@ -946,6 +988,7 @@ impl Session {
         };
         let db = model.db();
         let env = model.program_environment();
+        let value = actual;
         let Some(actual) = Self::scalar_layout(db, &env, actual, ScalarMatch::Assignable) else {
             return false;
         };
@@ -954,14 +997,47 @@ impl Session {
                 && part.op == Operator::BitOr
             {
                 pending.extend([part.left.as_ref(), part.right.as_ref()]);
+            } else if arm.is_name_expr()
+                && Self::written_union_accepts(model, arm, value, depth + 1)
+            {
+                // An arm naming another alias contributes its own written arms.
+                return true;
             } else if super::annotation_type(db, model, arm)
                 .and_then(|ty| Self::scalar_layout(db, &env, ty, ScalarMatch::Exact))
                 == Some(actual)
+                || Self::value_scalar_class(db, &env, model, arm) == Some(actual)
             {
                 return true;
             }
         }
         false
+    }
+
+    /// An arm in the value of an implicit alias is evaluated: ty reads `int` there as
+    /// the class object, not as the type it names in an annotation.
+    fn value_scalar_class<'db>(
+        db: &'db dyn Db,
+        env: &ty_python_semantic::types::ProgramEnvironment<'db>,
+        model: &SemanticModel<'db>,
+        arm: &Expr,
+    ) -> Option<crate::ir::Type> {
+        use ty_python_semantic::types::KnownClass;
+        let class @ Type::ClassLiteral(_) = arm.inferred_type(model)? else {
+            return None;
+        };
+        let definition = class.definition(db, env)?;
+        [
+            (KnownClass::Bool, crate::ir::Type::Bool),
+            (KnownClass::Int, crate::ir::Type::Int),
+            (KnownClass::Float, crate::ir::Type::Float),
+            (KnownClass::Str, crate::ir::Type::Str),
+            (KnownClass::Bytes, crate::ir::Type::Bytes),
+        ]
+        .into_iter()
+        .find(|(known, _)| {
+            known.to_subclass_of(db, env).definition(db, env).as_ref() == Some(&definition)
+        })
+        .map(|(_, layout)| layout)
     }
 
     fn initialized_member(

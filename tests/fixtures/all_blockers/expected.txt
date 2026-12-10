@@ -1,0 +1,5 @@
+geometry.py:12:9: Imre: super().__init__ requires an explicit subclass initializer
+geometry.py:20:13: Imre: unknown function or unsupported builtin arguments
+geometry.py:22:20: Imre: name is not a local value; globals and first-class functions are unsupported (cascade of names)
+geometry.py:26:5: Imre: a named module binding requires native Python object operations
+main.py:20:9: Imre: deletion requires a dictionary subscript

@@ -410,7 +410,7 @@ impl Checker<'_> {
             Type::ListInt | Type::List(_) => "list",
             Type::Tuple(_) => "tuple",
             Type::Dict(_) => "dict",
-            Type::Set(_) => "set",
+            Type::FrozenStrings | Type::Set(_) => self.types.set_name(value.ty),
             Type::Class(class) => &self.classes.declarations.definitions[class].name,
             _ => {
                 return Err(error(
@@ -880,6 +880,9 @@ fn len_argument_class(types: &Types, ty: Type) -> Option<(&'static str, Option<&
         // neither operation visits its elements.
         Type::ListInt | Type::List(_) => ("list", Some("list")),
         Type::Dict(_) => ("dict", Some("dict")),
+        Type::Set(_) if types.frozen_set_element(ty).is_some() => {
+            ("frozenset", Some("frozenset"))
+        }
         Type::Set(_) => ("set", Some("set")),
         Type::Tuple(_) => {
             let mut invalid = None;

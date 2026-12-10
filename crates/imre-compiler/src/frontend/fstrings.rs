@@ -233,6 +233,9 @@ impl Checker<'_> {
                     }
                     methods.push(method.id);
                 }
+            } else if let Some(classes) = self.types.record_union_classes(ty) {
+                // An element typed as a union of classes is one of its members.
+                pending.extend(classes.into_iter().map(Type::Class));
             } else if self.inherits_object_format(ty) || matches!(ty, Type::Optional(_)) {
                 pending.extend(self.types.children(ty));
             } else if !ty.is_format_scalar() && !matches!(ty, Type::StrLiteral(_)) {

@@ -139,6 +139,9 @@ impl Checker<'_> {
     pub(super) fn read_local(&self, slot: usize) -> Expr {
         let value = self.local(slot);
         let Some(&ty) = self.narrowed.get(&slot) else {
+            if value.ty == Type::Dyn {
+                return Self::dyn_object_view(value);
+            }
             return value;
         };
         if ty == Type::None {
@@ -148,17 +151,45 @@ impl Checker<'_> {
             };
         }
         if ty == value.ty {
+            if ty == Type::Dyn {
+                // Only a failed bool test is known; the value reads as before.
+                return Self::dyn_object_view(value);
+            }
             return value;
         }
         if self.unevaluated_views.contains(&(slot, ty)) {
             return Expr::local(slot, ty);
         }
+        if value.ty == Type::Dyn {
+            // The cast repeats the test that narrowed the slot and cannot fail. A
+            // declared word narrowed to its last member has no such test behind
+            // it: there the cast is the check that the declared set holds.
+            let annotation = self.word_annotation(slot);
+            return self
+                .dyn_cast_declared(value.clone(), ty, annotation.as_deref())
+                .unwrap_or_else(|| Self::dyn_object_view(value));
+        }
         let storage = self.types.payload(value.ty).unwrap_or(value.ty);
+        if self.types.is_record_union(storage) {
+            // Narrowing a union of classes keeps the same record pointer.
+            let record = if storage == value.ty || self.types.payload(ty).is_some() {
+                value
+            } else {
+                Expr {
+                    ty: storage,
+                    kind: ExprKind::Unwrap(Box::new(value)),
+                }
+            };
+            return Expr {
+                ty,
+                kind: ExprKind::Builtin(Builtin::RecordView, vec![record]),
+            };
+        }
         if storage == Type::Calendar(CalendarType::Date)
             && ty == Type::Calendar(CalendarType::DateTime)
             || matches!((storage, ty), (Type::Class(parent), Type::Class(child))
                 if self.classes.parsers.child_of(child, parent)
-                    || self.classes.declarations.definitions[child].bases.contains(&parent))
+                    || (child != parent && self.classes.declarations.views_as(child, parent)))
         {
             let record = if storage == value.ty {
                 value
@@ -210,6 +241,14 @@ impl Checker<'_> {
                 ty,
                 kind: ExprKind::Builtin(Builtin::ObjectStreamProject, vec![value]),
             };
+        }
+        if value.ty == Type::ObjectValue
+            && (matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Bytes)
+                || matches!(ty, Type::Class(class) if !self.boxed_dataclass(class)))
+            && !self.graph.strict()
+            && let Some(cast) = self.dyn_cast(Self::into_dyn(value.clone()), ty)
+        {
+            return cast;
         }
         if value.ty == Type::ObjectValue
             && let Type::Class(class) = ty
@@ -651,6 +690,15 @@ impl Checker<'_> {
                 "isinstance on readonly JSON is unsupported; select into an exact type",
             ));
         }
+        if let Some(word) = Self::dyn_operand(&value)
+            && Self::dyn_instance_classes(&classes)
+        {
+            // The class id of the word answers the test without boxing it.
+            return Ok(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::IsInstance(classes), vec![word.clone()]),
+            });
+        }
         Ok(Expr {
             ty: Type::Bool,
             kind: ExprKind::Builtin(Builtin::IsInstance(classes), vec![value]),
@@ -741,6 +789,21 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether a local's finite union has this member: the fact a passed isinstance
+    /// test proves, and the one a store of that member leaves behind. A universal
+    /// word declared by a union of built-in types has the members it declares.
+    pub(super) fn union_member(&self, slot: usize, member: Type) -> bool {
+        if let Some(declared) = self.narrowed.declared(slot) {
+            return Self::word_admits(declared, member);
+        }
+        let storage = self.locals[slot];
+        self.types
+            .members(self.types.payload(storage).unwrap_or(storage))
+            .is_some()
+            && member != Type::None
+            && self.instance_members(storage).contains(&member)
+    }
+
     fn instance_members(&self, ty: Type) -> Vec<Type> {
         if matches!(ty, Type::AnnotationValue(_)) {
             return self.types.children(ty);
@@ -759,7 +822,7 @@ impl Checker<'_> {
     /// Tests for derived records or exception kinds can require runtime inspection.
     /// A stored builtin exception can be either a SystemExit or an Exception.
     fn instance_member_matches(&self, ty: Type, classes: &[InstanceType]) -> Option<bool> {
-        if matches!(ty, Type::ObjectValue | Type::StringIterable) {
+        if matches!(ty, Type::ObjectValue | Type::Dyn | Type::StringIterable) {
             return None;
         }
         let mut unknown = false;
@@ -905,7 +968,7 @@ impl Checker<'_> {
                 || (self.has_static_namespace_root(value)
                     && self.resolve(value) == Some(Binding::Intrinsic(Intrinsic::SysBuiltinModuleNames)))
                 || self.graph.session.is_string_tuple(self.module, value));
-        ((local_type == Some(Type::ObjectValue) || exact_tuple)
+        ((matches!(local_type, Some(Type::ObjectValue | Type::Dyn)) || exact_tuple)
             && self
                 .graph
                 .session
@@ -1003,18 +1066,80 @@ impl Checker<'_> {
         })
     }
 
+    /// The tested classes that are `base` or derive from it, without those that
+    /// derive from another one of them. A class reached only through a second
+    /// base is found here too: every instance that passed the test is one of these.
+    fn tested_heirs(&self, base: usize, classes: &[InstanceType]) -> Vec<Type> {
+        let records = &self.classes.declarations;
+        let heirs: Vec<usize> = classes
+            .iter()
+            .filter_map(|class| match *class {
+                InstanceType::Exact(Type::Class(id)) if records.subclass(id, base) => Some(id),
+                _ => None,
+            })
+            .collect();
+        heirs
+            .iter()
+            .filter(|&&id| {
+                !heirs
+                    .iter()
+                    .any(|&other| other != id && records.subclass(id, other))
+            })
+            .map(|&id| Type::Class(id))
+            .collect()
+    }
+
     pub(super) fn apply_instance_facts(&mut self, test: &ast::Expr, truth: bool) {
         for (name, constraints) in self.instance_facts(test, truth) {
             let Some(&slot) = self.names.get(&name) else {
                 continue;
             };
+            if self.locals[slot] == Type::Dyn
+                && let Some(mut members) = self.narrowed.word(slot)
+            {
+                // Each test keeps the declared members that pass it, or drops them.
+                for (classes, truth) in &constraints {
+                    let passing = classes
+                        .iter()
+                        .fold(WordMembers::EMPTY, |all, class| {
+                            all.union(WordMembers::passing(*class))
+                        });
+                    members = if *truth {
+                        members.intersection(passing)
+                    } else {
+                        members.without(passing)
+                    };
+                }
+                // No member left means the path is not taken by a declared value.
+                if !members.is_empty() {
+                    self.narrowed.restrict(slot, members);
+                }
+                continue;
+            }
             let current = self
                 .narrowed
                 .get(&slot)
                 .copied()
                 .unwrap_or(self.locals[slot]);
+            if current == Type::Dyn {
+                // A passed test proves what the universal word holds.
+                for (classes, truth) in &constraints {
+                    if !*truth {
+                        self.dyn_excludes_bool(slot, classes);
+                    } else if let Some(ty) = self.dyn_narrowed(classes, self.dyn_not_bool(slot)) {
+                        self.narrowed.insert_mut(slot, ty);
+                    }
+                }
+                continue;
+            }
             if current == Type::ObjectValue {
                 for (classes, truth) in &constraints {
+                    if !*truth {
+                        if !self.graph.strict() {
+                            self.dyn_excludes_bool(slot, classes);
+                        }
+                        continue;
+                    }
                     if *truth && matches!(classes.as_slice(), [InstanceType::ExactText]) {
                         self.narrowed.insert_mut(slot, Type::Str);
                     }
@@ -1029,6 +1154,18 @@ impl Checker<'_> {
                         && self.boxed_dataclass(*class)
                     {
                         self.narrowed.insert_mut(slot, Type::Class(*class));
+                    } else if *truth
+                        && !self.graph.strict()
+                        && let Some(
+                            ty @ (Type::Class(_)
+                            | Type::Int
+                            | Type::Float
+                            | Type::Bool
+                            | Type::Bytes),
+                        ) = self.dyn_narrowed(classes, self.dyn_not_bool(slot))
+                    {
+                        // The boxed value holds a universal word a checked cast reads.
+                        self.narrowed.insert_mut(slot, ty);
                     }
                 }
                 continue;
@@ -1067,11 +1204,31 @@ impl Checker<'_> {
                 continue;
             }
             let mut members = self.instance_members(current);
+            // The storage decides: an earlier test may already have narrowed the
+            // local to one member of its union.
+            let record_union = self
+                .types
+                .is_record_union(self.types.payload(storage).unwrap_or(storage));
             for (classes, truth) in &constraints {
                 members.retain(|&ty| {
                     self.instance_member_matches(ty, classes)
                         .is_none_or(|matches| matches == *truth)
                 });
+                if *truth && record_union {
+                    // A successful test that only some instances of a member pass
+                    // proves the tested classes below that member.
+                    members = members
+                        .into_iter()
+                        .flat_map(|member| match member {
+                            Type::Class(base)
+                                if self.instance_member_matches(member, classes).is_none() =>
+                            {
+                                self.tested_heirs(base, classes)
+                            }
+                            _ => vec![member],
+                        })
+                        .collect();
+                }
                 if *truth
                     && matches!(
                         classes.as_slice(),

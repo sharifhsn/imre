@@ -1730,6 +1730,7 @@ mod tests {
         let second = spawn("second", "first");
         const KINDS: [u32; 2] = [8, 8];
         let descriptor = RecordDescriptor {
+            class_id: 0,
             length: 2,
             kinds: KINDS.as_ptr(),
             semantics: std::ptr::null(),
@@ -1763,6 +1764,7 @@ mod tests {
     ) -> std::result::Result<Completed, crate::ObjectOwner> {
         const KINDS: [u32; 4] = [5, 2, 3, 3];
         let descriptor = Box::new(RecordDescriptor {
+            class_id: 0,
             length: KINDS.len() as Word,
             kinds: KINDS.as_ptr(),
             semantics: std::ptr::null(),

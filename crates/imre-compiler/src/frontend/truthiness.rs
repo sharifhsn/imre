@@ -32,7 +32,8 @@ impl Checker<'_> {
             return self.conditional_with(value, false, Self::condition);
         }
         if let ast::Expr::BoolOp(boolean) = expression {
-            return self.with_fixed_site(boolean.range(), |cx| {
+            let proved = self.prove_boolean_field_reads(boolean);
+            let result = self.with_fixed_site(boolean.range(), |cx| {
                 let and = boolean.op == ast::BoolOp::And;
                 let mut values = Vec::new();
                 let mut exits = assignments::BooleanExits::default();
@@ -59,6 +60,8 @@ impl Checker<'_> {
                     },
                 ))
             });
+            self.present_reads.truncate(proved);
+            return result;
         }
         // A fixed callable signature checks the arguments. The frame tests the
         // actual Python result, which can implement its own truth protocol.
@@ -82,6 +85,16 @@ impl Checker<'_> {
                 .unwrap()
                 .into_iter()
                 .any(|member| self.needs_truth_dispatch(member)),
+            // The pointer alone cannot say which member's truth protocol applies.
+            Type::RecordUnion(_) => {
+                self.types.truthiness(ty).is_none()
+                    || self
+                        .types
+                        .members(ty)
+                        .unwrap()
+                        .into_iter()
+                        .any(|member| self.needs_truth_dispatch(member))
+            }
             _ => false,
         }
     }
@@ -117,8 +130,13 @@ impl Checker<'_> {
             return self.record_truth(class, value, at, site);
         }
         // An optional or tagged value holds the receiver until the chosen arm finishes.
-        let (slot, tag, first, second) = self
-            .protocol_alternatives(value.ty)
+        // A union of classes peels one member per test; the rest stay a narrower union.
+        let alternatives = if self.types.is_record_union(value.ty) {
+            self.split_protocol_union(value.ty)
+        } else {
+            self.protocol_alternatives(value.ty)
+        };
+        let (slot, tag, first, second) = alternatives
             .ok_or_else(|| error(self.source, at, "unsupported record union in a truth test"))?;
         let yes = self.test_truth_at(first, at, site)?;
         let no = self.test_truth_at(second, at, site)?;
@@ -228,6 +246,18 @@ impl Checker<'_> {
     }
 
     fn boolean_result(
+        &mut self,
+        boolean: &ast::ExprBoolOp,
+        expected: Option<Type>,
+        class_skip: bool,
+    ) -> Result<Expr, String> {
+        let proved = self.prove_boolean_field_reads(boolean);
+        let result = self.boolean_operands(boolean, expected, class_skip);
+        self.present_reads.truncate(proved);
+        result
+    }
+
+    fn boolean_operands(
         &mut self,
         boolean: &ast::ExprBoolOp,
         mut expected: Option<Type>,

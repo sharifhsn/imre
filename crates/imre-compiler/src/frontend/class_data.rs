@@ -90,6 +90,34 @@ impl Checker<'_> {
             kind: ExprKind::List(vec![value]),
         })
     }
+    /// The type a base class declared, with an annotation, for class data that
+    /// `class` binds again. The override keeps it, so a read through the base and a
+    /// store through an instance see one type.
+    pub(super) fn inherited_data_type(&self, class: usize, name: &str) -> Option<Type> {
+        let classes = self.classes.declarations;
+        classes.definitions[class].bases.iter().find_map(|&base| {
+            let crate::classes::ClassValue::Runtime { owner, ordinal } =
+                classes.definitions[base].static_bindings.get(name)?
+            else {
+                return None;
+            };
+            let declaring = classes.ids[owner];
+            let (_, _, annotation) = crate::classes::data_assignment(
+                &classes.definitions[declaring].node.body[*ordinal],
+            )?;
+            let annotation =
+                crate::classes::declared_data_type(self.graph, owner.module, annotation?)?;
+            annotation_in_class(
+                annotation,
+                self.graph,
+                owner.module,
+                classes,
+                self.types,
+                Some(declaring),
+            )
+            .ok()
+        })
+    }
     pub(super) fn record_class_cell(&self, class: usize, name: &str, slot: usize, storage: Type) {
         if !self
             .classes

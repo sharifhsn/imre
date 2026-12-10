@@ -118,7 +118,7 @@ pub(super) fn symbol(name: &str) -> Option<Intrinsic> {
         "getrandom" if cfg!(target_os = "linux") => {
             Intrinsic::ObjectRuntimeExport("posix.getrandom")
         }
-        "urandom" if cfg!(unix) => Intrinsic::ObjectRuntimeExport("posix.urandom"),
+        "urandom" if cfg!(unix) => Intrinsic::Native("os.urandom"),
         "umask" if cfg!(unix) => Intrinsic::ObjectRuntimeExport("posix.umask"),
         "utime" if cfg!(unix) => Intrinsic::ObjectRuntimeExport("posix.utime"),
         "chdir" if cfg!(unix) => Intrinsic::Chdir,

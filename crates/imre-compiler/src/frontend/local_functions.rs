@@ -13,6 +13,10 @@ pub(super) struct Function {
     pub definition: Rc<ast::StmtFunctionDef>,
     captures: Vec<usize>,
     bound_capture: bool,
+    /// The entry and tuple layout of a closure value that owns copies of its captures.
+    environment: Option<(usize, Type)>,
+    /// Why this capturing function has no closure value, reported where one is read.
+    closure_refusal: Option<String>,
 }
 
 #[derive(Clone)]
@@ -21,6 +25,8 @@ struct Site {
     value_read: bool,
     cmp_input: bool,
     later_writes: HashSet<String>,
+    /// Names the enclosing suite binds after a definition that is read as a value.
+    rebound_after: HashSet<String>,
 }
 
 impl Site {
@@ -30,15 +36,21 @@ impl Site {
         cmp_input: bool,
         source_contracts: bool,
     ) -> Self {
+        let value_read = reads_function_value(
+            following,
+            |expr| matches!(expr, ast::Expr::Name(n) if n.id == function.name.as_str()),
+            None,
+            |_| true,
+        );
         Self {
             range: function.range,
             cmp_input,
-            value_read: reads_function_value(
-                following,
-                |expr| matches!(expr, ast::Expr::Name(n) if n.id == function.name.as_str()),
-                None,
-                |_| true,
-            ),
+            value_read,
+            rebound_after: if value_read {
+                narrowing::assigned_names(following)
+            } else {
+                HashSet::new()
+            },
             later_writes: if function.is_async || source_contracts {
                 narrowing::assigned_names(following)
             } else {
@@ -66,6 +78,7 @@ pub(super) struct Binding {
     pub(super) generic: Option<Rc<ast::StmtFunctionDef>>,
     instances: HashMap<Type, Function>,
     later_writes: HashSet<String>,
+    rebound_after: HashSet<String>,
     pub(super) value_slot: Option<usize>,
 }
 
@@ -175,6 +188,11 @@ impl Binding {
             .map(|function| function.signature.id)
     }
 
+    /// Why the bound function cannot be read as a closure value, when that is known.
+    pub(super) fn closure_refusal(&self) -> Option<&str> {
+        self.function.as_ref()?.closure_refusal.as_deref()
+    }
+
     pub(super) fn is_bound(&self) -> bool {
         self.function.is_some() || self.generic.is_some()
     }
@@ -204,7 +222,12 @@ impl Function {
         if self.signature.asynchronous {
             types.set_coroutine_target(self.signature.id, crate::types::CoroutineTarget::Coroutine);
         }
-        if (!self.captures.is_empty() && !self.bound_capture)
+        let capturing =
+            !self.captures.is_empty() && !self.bound_capture && self.environment.is_none();
+        if capturing && let Some(reason) = &self.closure_refusal {
+            return Err(reason.clone());
+        }
+        if capturing
             || self.signature.params.iter().any(|p| {
                 matches!(
                     p.kind,
@@ -227,11 +250,27 @@ impl Function {
                     self.signature.returns
                 },
             ),
-            kind: ExprKind::Callable {
-                function: self.signature.id,
-                receiver: self
-                    .bound_capture
-                    .then(|| Box::new(checker.local(self.captures[0]))),
+            kind: if let Some((entry, layout)) = self.environment {
+                // The closure owns the values its captures hold at this definition.
+                ExprKind::Callable {
+                    function: entry,
+                    receiver: Some(Box::new(Expr {
+                        ty: layout,
+                        kind: ExprKind::Tuple(
+                            self.captures
+                                .iter()
+                                .map(|&slot| checker.local(slot))
+                                .collect(),
+                        ),
+                    })),
+                }
+            } else {
+                ExprKind::Callable {
+                    function: self.signature.id,
+                    receiver: self
+                        .bound_capture
+                        .then(|| Box::new(checker.local(self.captures[0]))),
+                }
             },
         })
     }
@@ -359,6 +398,7 @@ impl Checker<'_> {
                     value_slot: None,
                     instances: HashMap::new(),
                     later_writes: HashSet::new(),
+                    rebound_after: HashSet::new(),
                 },
             );
         }
@@ -413,6 +453,7 @@ impl Checker<'_> {
             old.value_slot = None;
             old.overload_stub = overload;
             old.later_writes = site.later_writes;
+            old.rebound_after = site.rebound_after;
         }
         if site.cmp_input {
             if comprehensions::function_reads(definition)
@@ -477,6 +518,43 @@ impl Checker<'_> {
         } else {
             implementation.decorator_list.as_slice()
         };
+        // A local generator suspends on its own frame; its captures are taken at the call.
+        let produced = if definition.decorator_list.is_empty() {
+            native_generators::item_type(
+                implementation,
+                self.graph,
+                self.module,
+                self.classes,
+                self.types,
+                None,
+                false,
+            )?
+        } else {
+            None
+        };
+        let producer;
+        let implementation = if produced.is_some() {
+            if site.value_read {
+                return Err(error(
+                    self.source,
+                    definition,
+                    "a local generator function can only be called directly",
+                ));
+            }
+            producer = {
+                let mut def = implementation.clone();
+                native_generators::expand_delegations(&mut def);
+                let range = def.returns.as_ref().unwrap().range();
+                def.returns = Some(Box::new(ast::Expr::NoneLiteral(ast::ExprNoneLiteral {
+                    range,
+                    node_index: ast::AtomicNodeIndex::NONE,
+                })));
+                def
+            };
+            &producer
+        } else {
+            implementation
+        };
         let mut signature = signature(
             implementation,
             decorators,
@@ -493,6 +571,7 @@ impl Checker<'_> {
             implementation,
             signature,
             site.value_read && !overload && definition.decorator_list.is_empty(),
+            produced,
         )?;
         let value = if let Some(config) = wraps {
             let (scope, wrapped) = self.wraps_config(config)?;
@@ -608,6 +687,7 @@ impl Checker<'_> {
             .collect();
         let signature = Signature {
             parameter_declarations: Arc::default(),
+            word_parameters: Arc::default(),
             id: 0,
             physical_frame: false,
             asynchronous: false,
@@ -615,7 +695,7 @@ impl Checker<'_> {
             returns: Type::None,
             params,
         };
-        let function = self.lift_local(&definition, signature, false)?;
+        let function = self.lift_local(&definition, signature, false, None)?;
         let value = function.callback(self, node)?;
         self.local_functions
             .get_mut(&name)
@@ -683,6 +763,7 @@ impl Checker<'_> {
         } else {
             let signature = Signature {
                 parameter_declarations: Arc::default(),
+                word_parameters: Arc::default(),
                 id: 0,
                 physical_frame: false,
                 asynchronous: true,
@@ -696,7 +777,7 @@ impl Checker<'_> {
                     sign_only: false,
                 }],
             };
-            let function = self.lift_local(definition, signature, false)?;
+            let function = self.lift_local(definition, signature, false, None)?;
             self.local_functions
                 .get_mut(name)
                 .unwrap()
@@ -712,8 +793,12 @@ impl Checker<'_> {
         definition: &ast::StmtFunctionDef,
         mut signature: Signature,
         materialize: bool,
+        produced: Option<Type>,
     ) -> Result<Function, String> {
         signature.id = self.helpers.reserve();
+        if let Some(element) = produced {
+            self.types.set_local_producer(signature.id, element);
+        }
         self.types.bind_function_site(
             self.module,
             definition.name.range().start().to_u32(),
@@ -736,6 +821,7 @@ impl Checker<'_> {
         helper.inferred_returns =
             (definition.returns.is_none() && !annotations::inert_body(definition)).then(Vec::new);
         helper.asynchronous = signature.asynchronous;
+        helper.generator_item = produced;
         let mut params = Vec::new();
         for (index, (parameter, layout)) in closed_calls::parameters(&definition.parameters)
             .zip(&signature.params)
@@ -838,7 +924,7 @@ impl Checker<'_> {
         // A cold coroutine can start after its caller has returned. Capturing a
         // stable binding preserves cell reads without allocating a heap cell.
         // References to mutable objects still observe changes to their contents.
-        if signature.asynchronous
+        if (signature.asynchronous || produced.is_some())
             && let Some(name) = self.local_functions[definition.name.as_str()]
                 .later_writes
                 .iter()
@@ -851,7 +937,11 @@ impl Checker<'_> {
             return Err(error(
                 self.source,
                 definition,
-                &format!("asynchronous capture '{name}' may be rebound before the coroutine runs"),
+                &format!(
+                    "{} capture '{name}' may be rebound before the {} runs",
+                    if produced.is_some() { "generator" } else { "asynchronous" },
+                    if produced.is_some() { "generator" } else { "coroutine" },
+                ),
             ));
         }
         let capture = match captures.as_slice() {
@@ -907,6 +997,7 @@ impl Checker<'_> {
             ));
         }
         helper.finish_region(Ok(()))?;
+        let emitted = body.is_some();
         if python_frame && let Some(statements) = body.take() {
             // The Python binder installs only source parameters. Captured names use the
             // original closure cells each time the checked body reads or assigns them.
@@ -958,12 +1049,127 @@ impl Checker<'_> {
                 },
             );
         }
+        // A definition whose captures cannot be copied keeps every direct call; only
+        // reading it as a value reports the reason.
+        let (environment, closure_refusal) = if materialize
+            && !captures.is_empty()
+            && !bound_capture
+            && !python_frame
+            && !signature.asynchronous
+            && produced.is_none()
+            && signature.params.iter().all(|p| {
+                !matches!(
+                    p.kind,
+                    ParameterKind::KeywordOnly | ParameterKind::KeywordRest
+                )
+            }) {
+            match self.closure_entry(definition, &signature, &captures, emitted) {
+                Ok(environment) => (Some(environment), None),
+                Err(reason) => (None, Some(reason)),
+            }
+        } else {
+            (None, None)
+        };
         Ok(Function {
             signature,
             captures,
             bound_capture,
+            environment,
+            closure_refusal,
             definition: Rc::new(definition.clone()),
         })
+    }
+
+    /// A capturing local function read as a value becomes a callable that owns a
+    /// tuple of its captures. Python closes over the variables, not their values,
+    /// so each capture must be bound when the definition runs and never again.
+    fn closure_entry(
+        &mut self,
+        definition: &ast::StmtFunctionDef,
+        signature: &Signature,
+        captures: &[usize],
+        emit: bool,
+    ) -> std::result::Result<(usize, Type), String> {
+        let name_of = |slot: usize| {
+            self.names
+                .iter()
+                .find(|(_, bound)| **bound == slot)
+                .map_or("a local function", |(name, _)| name.as_str())
+                .to_owned()
+        };
+        if !self.loop_breaks.is_empty() {
+            return Err(diagnostic_message(
+                self.source,
+                definition,
+                "a closure value defined inside a loop needs a cell for each iteration",
+            ));
+        }
+        let binding = &self.local_functions[definition.name.as_str()];
+        for &slot in captures {
+            let name = name_of(slot);
+            if !self.assigned.contains(&slot) {
+                return Err(diagnostic_message(
+                    self.source,
+                    definition,
+                    &format!("closure capture '{name}' is not bound when the function is defined"),
+                ));
+            }
+            if binding.rebound_after.contains(&name) {
+                return Err(diagnostic_message(
+                    self.source,
+                    definition,
+                    &format!("closure capture '{name}' is rebound after the function is defined"),
+                ));
+            }
+        }
+        let layout = self
+            .types
+            .tuple(captures.iter().map(|&slot| self.locals[slot]).collect());
+        let entry = self.helpers.reserve();
+        if emit {
+            // entry(environment, explicit...) = function(explicit..., captures...)
+            let mut locals = vec![layout];
+            locals.extend(signature.params.iter().map(|p| p.ty));
+            let local = |slot: usize, ty: Type| Expr {
+                ty,
+                kind: ExprKind::Local(slot),
+            };
+            let mut arguments: Vec<_> = signature
+                .params
+                .iter()
+                .enumerate()
+                .map(|(index, p)| local(index + 1, p.ty))
+                .collect();
+            arguments.extend(captures.iter().enumerate().map(|(index, &slot)| Expr {
+                ty: self.locals[slot],
+                kind: ExprKind::Field(Box::new(local(0, layout)), index),
+            }));
+            let call = Expr {
+                ty: signature.returns,
+                kind: ExprKind::Call(signature.id, ir::CallArgs::positional(arguments)),
+            };
+            let body = if signature.returns == Type::None {
+                vec![Statement::Expr(call)]
+            } else {
+                vec![Statement::Return(call)]
+            };
+            self.helpers.finish(
+                entry,
+                comprehensions::Helper {
+                    module: self.module,
+                    function: ir::Function {
+                        params: (0..locals.len()).collect(),
+                        returns: signature.returns,
+                        locals,
+                        body,
+                    },
+                    calls: HashSet::from([signature.id]),
+                    class_reads: HashSet::new(),
+                    source_frame: false,
+                },
+            );
+        }
+        Ok((entry, layout))
     }
 
     pub(super) fn call_local_function(

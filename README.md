@@ -510,7 +510,7 @@ imre run totals.py -- 10 20 12
 # Output: Total: 42
 ```
 
-Use `imre check --watch totals.py` to see diagnostics as you edit the script or its imports.
+Use `imre check --watch totals.py` to see diagnostics as you edit the script or its imports. Use `imre check --all-blockers totals.py` to list every construct Imre refuses in the script and its imports, not only the first.
 
 Use `imre build` to create a native executable in the current directory. You can then run `./totals` directly.
 

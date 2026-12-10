@@ -1,0 +1,4 @@
+describe: ["option verbose: '--verbose'", "argument SRC: 'SRC'", "argument REST: 'REST...'"]
+super() into abstract body: ['--x'] parameter finished: 
+class attribute override: ['option', 'argument', 'argument'] parameter
+isinstance/issubclass: True True False

@@ -43,7 +43,7 @@ flate2 = { version = "=1.1.10", default-features = false, features = ["zlib-rs",
 zlib-rs = { version = "=0.6.8", default-features = false, features = ["__internal-api"] }
 ruff_python_literal = "=0.0.23"
 ruff_python_ast.workspace = true
-ruff_python_parser.workspace = true
+ruff_python_parser = { workspace = true, features = ["stacker"] }
 ruff_python_stdlib.workspace = true
 ruff_text_size.workspace = true
 icu_properties = "=2.3.0"

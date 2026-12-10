@@ -133,6 +133,10 @@ pub(super) struct BuildOptions {
     pub source_path: Option<PathBuf>,
     pub help: bool,
     pub watch: bool,
+    /// Report every blocker of the import closure instead of the first diagnostic.
+    pub all_blockers: bool,
+    /// Where `--all-blockers` writes its JSON report; `-` is standard output.
+    pub blockers_json: Option<PathBuf>,
     pub no_cache: bool,
     pub whole_program: bool,
     pub verbosity: Verbosity,
@@ -394,12 +398,23 @@ impl BuildOptions {
                 self.watch = true;
                 continue;
             }
+            if command == "check" && flag == "--all-blockers" {
+                self.all_blockers = true;
+                continue;
+            }
+            if command == "check" && flag == "--blockers-json" {
+                let file = args.next().ok_or("--blockers-json requires a value")?;
+                self.blockers_json = Some(file.into());
+                self.all_blockers = true;
+                continue;
+            }
             if command == "check"
                 && flag != "--module-root"
                 && flag != "--extension-path"
                 && flag != "--site-packages"
                 && flag != "--include-module"
                 && flag != "--reachable-only"
+                && flag != "--strict"
                 && flag != "--entry-profile"
             {
                 return Err(USAGE.to_owned());
@@ -429,6 +444,7 @@ impl BuildOptions {
                     self.compile.reachable_only = true;
                 }
                 Some("--reachable-only") => self.compile.reachable_only = true,
+                Some("--strict") => self.compile.strict = true,
                 Some("--module-root") => self.module_root = Some(value()?.into()),
                 Some("--extension-path") => {
                     let path: PathBuf = value()?.into();
@@ -557,6 +573,31 @@ mod tests {
                 assert_eq!(options.watch, command == "check");
             }
         }
+    }
+
+    #[test]
+    fn all_blockers_is_a_check_option_and_its_report_file_implies_it() {
+        for command in ["check", "build"] {
+            let mut options = BuildOptions::default();
+            let mut args = ["main.py", "--all-blockers"]
+                .map(OsString::from)
+                .into_iter();
+            let result = options.read(OsStr::new(command), &mut args, true);
+            assert_eq!(result.is_ok(), command == "check");
+            assert_eq!(options.all_blockers, command == "check");
+        }
+        let mut options = BuildOptions::default();
+        let mut args = ["main.py", "--blockers-json", "report.json"]
+            .map(OsString::from)
+            .into_iter();
+        options.read(OsStr::new("check"), &mut args, true).unwrap();
+        assert!(options.all_blockers);
+        assert_eq!(options.blockers_json, Some(PathBuf::from("report.json")));
+        let mut args = ["main.py", "--blockers-json"]
+            .map(OsString::from)
+            .into_iter();
+        let mut options = BuildOptions::default();
+        assert!(options.read(OsStr::new("check"), &mut args, true).is_err());
     }
 
     #[test]

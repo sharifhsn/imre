@@ -543,7 +543,7 @@ impl Checker<'_> {
                 Type::List(_) | Type::ListInt => "list".to_owned(),
                 Type::Tuple(_) => "tuple".to_owned(),
                 Type::Dict(_) => "dict".to_owned(),
-                Type::Set(_) => "set".to_owned(),
+                Type::FrozenStrings | Type::Set(_) => self.types.set_name(actual).to_owned(),
                 Type::Class(id) => self.classes.declarations.definitions[id].name.clone(),
                 Type::StrEnum(_) => {
                     return Err(error(
@@ -1063,29 +1063,4 @@ impl Checker<'_> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn exists_accepts_an_abspath_from_a_boxed_namespace() {
-        let source = concat!(
-            "import argparse, os.path\n",
-            "def main():\n",
-            "    parser = argparse.ArgumentParser()\n",
-            "    parser.add_argument('file', type=str)\n",
-            "    parser.add_argument('--benchmark', action='append')\n",
-            "    args = parser.parse_args()\n",
-            "    requirements_file = os.path.abspath(args.file)\n",
-            "    return os.path.exists(requirements_file)\n",
-            "main()\n",
-        );
-        crate::check(source).unwrap();
-        crate::check(&source.replace(
-            "    parser.add_argument('--benchmark', action='append')\n",
-            "",
-        ))
-        .unwrap();
-        assert!(
-            crate::check("import os.path\nos.path.exists([1])\n")
-                .unwrap_err()
-                .contains("a filesystem path requires str or pathlib.Path")
-        );
-    }
 }

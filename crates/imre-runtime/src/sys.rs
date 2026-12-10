@@ -10,7 +10,8 @@ mod recursion;
 
 use super::{Int, LazyLock, Mutex, OUTPUT, Output, Str, flush_stdout, initialize_io};
 pub(crate) use recursion::{
-    on_call_stack, recursion_limit, set_recursion_limit, with_recursion_frame,
+    SuspendedFrames, on_call_stack, recursion_limit, resume_frames, set_recursion_limit,
+    suspend_frames, with_recursion_frame,
 };
 mod intern;
 use crate::StrOwner;

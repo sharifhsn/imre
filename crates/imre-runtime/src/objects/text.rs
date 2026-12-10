@@ -223,6 +223,37 @@ pub(crate) fn ucd_character(name: &str, mut points: impl Iterator<Item = u32>) -
 /// # Safety
 /// The caller retains the input string until the result is returned.
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_unicode_combining(text: *const Str) -> Word {
+    // SAFETY: the checked caller provides a rooted UTF-8 string.
+    let text = unsafe { &*text };
+    let result = ucd_character("combining", text.chars().map(u32::from))
+        .map(|point| Int::from_usize(usize::from(legacy::combining(point))).into_raw());
+    finish(result, 0)
+}
+
+/// `unicodedata.name` without a default. Unicode 16.0 names, as in CPython 3.14.
+///
+/// # Safety
+/// The caller retains the input string until the result is returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_unicode_name(text: *const Str) -> *const Str {
+    // SAFETY: the checked caller provides a rooted UTF-8 string.
+    let text = unsafe { &*text };
+    let result = ucd_character("name", text.chars().map(u32::from))
+        .and_then(|point| {
+            // The name database is an optional runtime part (crate::optional).
+            char::from_u32(point)
+                .and_then(|ch| crate::optional::names().and_then(|names| (names.name)(ch)))
+                .ok_or_else(|| Error::new(Kind::ValueError, "no such name"))
+        })
+        .and_then(|name| try_owned_string(&name))
+        .map(StrOwner::into_raw);
+    finish(result, std::ptr::null())
+}
+
+/// # Safety
+/// The caller retains the input string until the result is returned.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_unicode_east_asian_width(text: *const Str) -> *const Str {
     // SAFETY: the checked caller provides a rooted UTF-8 string.
     unicode_property(unsafe { &*text }, "east_asian_width", east_asian_width)
@@ -301,6 +332,22 @@ pub(crate) fn ord_byte(bytes: &[u8]) -> Result<u32> {
 
 /// Returns the scalar value of one character or the unsigned value of one byte.
 ///
+/// # Safety
+/// The caller roots a checked union of str and bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_text_union_len(word: Word, kind: u32) -> Word {
+    debug_assert_eq!(kind & !super::words::NULLABLE, 9);
+    let (payload, member) = super::unions::member(word);
+    let length = match member.base() {
+        // SAFETY: the member tag identifies a rooted UTF-8 string.
+        3 => crate::string_cursor::length(unsafe { &*(payload as *const Str) }),
+        // SAFETY: the member tag identifies an immutable rooted bytes value.
+        8 => unsafe { &*(payload as *const crate::Bytes) }.as_slice().len(),
+        _ => unreachable!("len's checked text layout"),
+    };
+    Int::from_usize(length).into_raw()
+}
+
 /// # Safety
 /// The caller roots a string, bytes, bytearray, or a checked nullable union of them.
 #[unsafe(no_mangle)]
@@ -1192,14 +1239,25 @@ fn search_start(source: &str, start: Option<&Int>) -> Option<(usize, usize)> {
 /// Returns the first matching Unicode-scalar position, or -1 when absent.
 ///
 /// # Safety
-/// Both strings are rooted native string owners. A nonzero start is a rooted Int.
+/// Both strings are rooted native string owners. A nonzero start or end is a
+/// rooted Int; zero means the bound was not given.
 /// The returned canonical Int is owned and reports Unicode-scalar offsets.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_find(value: *const Str, needle: *const Str, start: Word) -> Word {
-    // SAFETY: strings and a nonzero optional integer are rooted ABI arguments.
+pub unsafe extern "C" fn imre_str_find(
+    value: *const Str,
+    needle: *const Str,
+    start: Word,
+    end: Word,
+) -> Word {
+    // SAFETY: strings and nonzero optional integers are rooted ABI arguments.
     let (source, needle) = unsafe { (&*value, &*needle) };
     // SAFETY: a nonzero start is an exact canonical integer handle.
     let start = (start != 0).then(|| unsafe { Int::borrow(start) });
+    // SAFETY: a nonzero end is an exact canonical integer handle.
+    let end = (end != 0).then(|| unsafe { Int::borrow(end) });
+    if end.is_some() {
+        return find_text(source, needle, start.as_deref(), end.as_deref(), false).into_raw();
+    }
     if source.len() >= crate::string_cursor::MIN_BYTES
         && let Some(at) = start.as_deref().and_then(Int::as_small)
         && at > 0

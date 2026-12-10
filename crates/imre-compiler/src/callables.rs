@@ -39,6 +39,8 @@ pub(crate) type SourceTargets = HashMap<Type, Vec<Target>>;
 pub(crate) struct TargetCollector {
     pub(crate) constructed: SourceTargets,
     wrapped: Vec<(Type, Target)>,
+    /// The wrapped entries that are source methods saved with their receiver.
+    methods: Vec<(Type, Target)>,
     open: HashSet<Type>,
     wrapper_owners: Vec<(usize, Type)>,
     source_frames: Vec<bool>,
@@ -100,6 +102,9 @@ impl TargetCollector {
                 // A wrapper can cross a plain Callable parameter or return
                 // without losing its real invocation target.
                 self.wrapped.push((signature, target));
+                if types.source_method_site(value.ty).is_some() {
+                    self.methods.push((signature, target));
+                }
             }
         }
     }
@@ -110,15 +115,19 @@ impl TargetCollector {
         }
     }
 
-    pub(crate) fn plain_sources(&self, ty: Type, source: impl Fn(usize) -> bool) -> bool {
+    /// Whether every value of this callable type is a source function, bound or
+    /// not, that `source` accepts: no runtime entry point and no wrapper link
+    /// other than a method saved with its receiver.
+    pub(crate) fn closed_sources(&self, ty: Type, source: impl Fn(usize) -> bool) -> bool {
         !self.open.contains(&ty)
-            && !self.wrapped.iter().any(|(signature, _)| *signature == ty)
-            && self.constructed.get(&ty).is_some_and(|targets| {
-                !targets.is_empty()
-                    && targets
-                        .iter()
-                        .all(|target| !target.bound && source(target.function))
-            })
+            && !self
+                .wrapped
+                .iter()
+                .any(|entry| entry.0 == ty && !self.methods.contains(entry))
+            && self
+                .constructed
+                .get(&ty)
+                .is_none_or(|targets| targets.iter().all(|target| source(target.function)))
     }
 
     pub(crate) fn deduplicate(&mut self) {

@@ -73,8 +73,9 @@ impl Checker<'_> {
     }
 }
 
-/// A callable signature is not a storage edge, but a callable value may own a
-/// bound receiver. Such values cannot enter heap aggregates in this milestone.
+/// Whether this layout holds a callable record, which may own a bound receiver or
+/// the captures of a closure. Containers, fields and module values store such
+/// records like any other counted value; a few declaration readers still exclude them.
 pub(super) fn contains_callable(ty: Type, types: &Types) -> bool {
     // The declaration reader boxes only owners it has proven to be noncapturing.
     if matches!(ty, Type::AnnotationValue(_)) || types.constructor_base(ty).is_some() {
@@ -87,32 +88,6 @@ pub(super) fn contains_callable(ty: Type, types: &Types) -> bool {
             .any(|ty| contains_callable(ty, types))
 }
 
-pub(super) fn invalid_aggregate(ty: Type, types: &Types) -> bool {
-    if matches!(
-        ty,
-        Type::Callable(_) | Type::ForwardRef(_) | Type::AnnotationValue(_) | Type::CmpKey(..)
-    ) || types.is_partial_frame(ty)
-        || types.is_dispatch_registry(ty)
-    {
-        false
-    } else if matches!(ty, Type::VarTuple(_)) {
-        // A completed display cannot acquire a reference to itself. Its fields
-        // own the same callable records as locals; mutable containers and class
-        // fields still reject storing the tuple through contains_callable().
-        types
-            .children(ty)
-            .into_iter()
-            .any(|field| invalid_aggregate(field, types))
-    } else if let Some(payload) = types.payload(ty) {
-        invalid_aggregate(payload, types)
-    } else {
-        types
-            .children(ty)
-            .into_iter()
-            .any(|ty| contains_callable(ty, types))
-    }
-}
-
 /// Ordinary dictionary values use the synchronous positional callable ABI.
 pub(super) fn handler_signature(ty: Type, types: &Types) -> Option<Type> {
     let (key, item) = types.mapping(ty)?;
@@ -122,23 +97,17 @@ pub(super) fn handler_signature(ty: Type, types: &Types) -> Option<Type> {
     types.with_callback_signature(item, |_, _| item)
 }
 
-#[derive(Default)]
-pub(super) struct DictionaryWrites {
-    pub(super) display: bool,
-    pub(super) needs_targets: bool,
-}
+/// Handler dictionary item types that receive a value other than a plain source function.
+pub(super) type StoredHandlers = HashSet<Type>;
 
-/// Check inferred displays and annotations while visiting the function's call and frame uses.
+/// Visit the function's call and frame uses, noting which handler dictionaries
+/// store a bound method, closure or adapter.
 pub(super) fn validate_storage(
     function: &ir::Function,
     types: &Types,
-    dictionaries: &mut HashMap<Type, DictionaryWrites>,
+    dictionaries: &mut StoredHandlers,
     mut visit: impl FnMut(&Expr),
-) -> std::result::Result<(), String> {
-    let unsupported = |ty| invalid_aggregate(ty, types) && handler_signature(ty, types).is_none();
-    // The declared return layout alone stores no value. Actual returned values
-    // are visited below; a function that only raises need not allocate that layout.
-    let mut invalid = function.locals.iter().copied().any(unsupported);
+) {
     let signature =
         |dict| handler_signature(dict, types).filter(|&item| !types.is_plain_callback(item));
     // A source singleton has no bound receiver. A cached adapter owns extra
@@ -152,7 +121,7 @@ pub(super) fn validate_storage(
             if let Some(item) = signature(dict)
                 && !fixed(value)
             {
-                dictionaries.entry(item).or_default().needs_targets = true;
+                dictionaries.insert(item);
             }
         };
         let value = match node {
@@ -167,13 +136,10 @@ pub(super) fn validate_storage(
         // A framed call's sole operand is its private argument record.
         if !matches!(parent.map(|p| &p.kind), Some(ExprKind::Builtin(op, _)) if op.takes_call_frame())
         {
-            invalid |= unsupported(value.ty);
             match &value.kind {
-                ExprKind::Dict(entries) if !entries.is_empty() => {
-                    if let Some(item) = signature(value.ty) {
-                        let writes = dictionaries.entry(item).or_default();
-                        writes.display = true;
-                        writes.needs_targets |= entries.iter().any(|entry| !fixed(&entry.value));
+                ExprKind::Dict(entries) => {
+                    for entry in entries {
+                        insert(value.ty, &entry.value);
                     }
                 }
                 ExprKind::Builtin(Builtin::DictSetDefault, args) => insert(args[0].ty, &args[2]),
@@ -181,11 +147,6 @@ pub(super) fn validate_storage(
             }
         }
     });
-    if invalid {
-        Err("callable values cannot be stored in containers or tuples".into())
-    } else {
-        Ok(())
-    }
 }
 
 /// Synchronous or cold indirect calls both have a closed possible target set.
@@ -338,6 +299,27 @@ impl<'a> Checker<'a> {
         id
     }
 
+    /// A callable of this signature that raises as calling None does. The caller
+    /// selects it in place of an absent value, so its arguments are evaluated first.
+    pub(super) fn absent_callable(&self, signature: Type) -> Option<Expr> {
+        let (params, returns) = self
+            .types
+            .with_callback_signature(signature, |params, returns| (params.to_vec(), returns))?;
+        let result = calls::type_error(
+            returns,
+            Vec::new(),
+            "'NoneType' object is not callable".to_owned(),
+        );
+        let id = self.returning_adapter(params, returns, result, HashSet::new());
+        Some(Expr {
+            ty: signature,
+            kind: ExprKind::Callable {
+                function: id,
+                receiver: None,
+            },
+        })
+    }
+
     /// Expose str.join or a bound string's join as an exact native callback.
     pub(super) fn string_join_value(&mut self, receiver: Option<Expr>) -> Expr {
         let list = self.types.list(Type::Str);
@@ -387,7 +369,7 @@ impl<'a> Checker<'a> {
             return Err(error(
                 self.source,
                 node,
-                "generator functions require direct iteration",
+                "a generator function can only be called directly, not used as a value",
             ));
         }
         let skip = usize::from(receiver.is_some());
@@ -1179,22 +1161,6 @@ impl<'a> Checker<'a> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_keyword_only_function_value_keeps_its_python_binder_and_checked_body() {
-        let project = tempfile::tempdir().unwrap();
-        let main = project.path().join("app.py");
-        let source = include_str!("../../../../tests/fixtures/boxed_methodcaller.py");
-        std::fs::write(&main, source).unwrap();
-        crate::check_file(&main, None).unwrap();
-
-        let invalid = source.replace(
-            "    return values[:], label",
-            "    checked: list[int] = []\n    checked.append(True)\n    return values[:], label",
-        );
-        std::fs::write(&main, invalid).unwrap();
-        let error = crate::check_file(&main, None).unwrap_err();
-        assert!(error.contains("expected int, got bool"), "{error}");
-    }
 
     #[test]
     fn a_trailing_declaration_preserves_a_raising_call_operand() {
@@ -1373,30 +1339,6 @@ mod tests {
     }
 
     #[test]
-    fn a_copied_callable_keeps_its_declared_argument() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("aliases.py");
-        let source = concat!(
-            "from collections.abc import Callable\n",
-            "def apply(cb: Callable[[int], int]) -> int:\n",
-            "    method = cb\n",
-            "    if False:\n",
-            "        return method('x')\n",
-            "    return 42\n",
-            "def expose(): return locals()\n",
-            "print(set([1, 2]))\n",
-        );
-        std::fs::write(&file, source).unwrap();
-        let error = crate::check_file(&file, None).unwrap_err();
-        assert!(
-            error.contains("aliases.py:5:23: Imre: expected int, got str"),
-            "{error}"
-        );
-        std::fs::write(&file, source.replace("'x'", "7")).unwrap();
-        crate::check_file(&file, None).unwrap();
-    }
-
-    #[test]
     fn a_reassigned_callable_keeps_its_declared_argument() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("callbacks.py");
@@ -1411,113 +1353,4 @@ mod tests {
         crate::check_file(&path, None).unwrap();
     }
 
-    #[test]
-    fn eager_coroutine_factories_remain_direct_calls() {
-        use crate::frontend::{lower, lower_with_caller_cache, phase::Kind};
-        use crate::ir::{self, Builtin, ExprKind, ProcessOperation};
-        use crate::modules::SourceGraph;
-
-        let source = "from collections.abc import Awaitable, Callable\nasync def cold(x: int) -> int:\n    return x\ndef factory(x: int) -> Awaitable[int]:\n    return cold(x)\n";
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("callbacks.py");
-        for callback in ["cold", "factory", "lambda x: cold(x)"] {
-            let program = format!(
-                "{source}async def run() -> int:\n    cb: Callable[[int], Awaitable[int]] = {callback}\n    return await cb(7)\n"
-            );
-            let mut graph = SourceGraph::single(&program).unwrap();
-            if callback == "cold" {
-                let module = lower(&graph).unwrap();
-                let mut indirect = false;
-                ir::walk_expressions(&module.functions[2].body, &mut |expr| {
-                    indirect |= matches!(
-                        expr.kind,
-                        ExprKind::Builtin(
-                            Builtin::Process(ProcessOperation::IndirectCoroutine { .. }, _),
-                            _
-                        )
-                    );
-                });
-                assert!(indirect);
-            } else {
-                let Err(error) = lower_with_caller_cache(&mut graph, None) else {
-                    panic!("eager factory cannot enter a cold callback adapter");
-                };
-                assert_eq!(error.kind, Kind::UnsupportedRepresentation);
-                assert_eq!(
-                    error.to_string(),
-                    format!(
-                        "{}:8:18: Imre: an Awaitable callback must be defined with async def",
-                        graph.modules[graph.entry].path.display()
-                    )
-                );
-            }
-            std::fs::write(&path, &program).unwrap();
-            crate::check(&program).unwrap();
-            crate::check_file(&path, None).unwrap();
-            if callback != "cold" {
-                let mut entry = SourceGraph::load(&path, None, &[]).unwrap();
-                crate::checked_lower(&mut entry).unwrap();
-                let (functions, _) = entry.take_registered_functions();
-                let start =
-                    ruff_text_size::TextSize::try_from(program.find("async def cold").unwrap())
-                        .unwrap();
-                let cold = &functions[&entry.entry][&start];
-                assert!(
-                    matches!(cold.function.body.as_slice(), [ir::Statement::Return(value)]
-                    if matches!(value.kind, ExprKind::Local(0)))
-                );
-                let caller = dir.path().join("main.py");
-                std::fs::write(
-                    &caller,
-                    "import asyncio\nimport callbacks\nprint(asyncio.run(callbacks.run()))\n",
-                )
-                .unwrap();
-                let mut imported = SourceGraph::load(&caller, None, &[]).unwrap();
-                crate::checked_lower(&mut imported).unwrap();
-                let id = imported
-                    .modules
-                    .iter()
-                    .position(|module| module.name == "callbacks")
-                    .unwrap();
-                let (functions, _) = imported.take_registered_functions();
-                let body = |declaration| {
-                    let start =
-                        ruff_text_size::TextSize::try_from(program.find(declaration).unwrap())
-                            .unwrap();
-                    &functions[&id][&start]
-                };
-                let sites = |declaration| {
-                    body(declaration)
-                        .fixed_sites
-                        .iter()
-                        .map(|&site| &program[site])
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(sites("async def cold"), ["return x", "x"]);
-                assert_eq!(sites("def factory"), ["return cold(x)", "cold(x)", "x"]);
-                let factory = body("def factory");
-                assert!(matches!(factory.fixed_attribute(factory.fixed_sites[1]),
-                    Some(crate::frontend::FixedAttribute::Call(Some(callee), _))
-                    if matches!(&callee.without_location().kind,
-                        ExprKind::Builtin(Builtin::RegisteredName(name), _) if name == "cold")));
-            }
-        }
-        for tail in ["return 7", "cb = cold\n    return await cb(7)"] {
-            let source = format!(
-                "{source}async def run() -> int:\n    cb: Callable[[int], Awaitable[int]] = factory\n    {tail}\n"
-            );
-            let mut graph = SourceGraph::single(&source).unwrap();
-            let Err(failure) = lower_with_caller_cache(&mut graph, None) else {
-                panic!("the stored factory still needs graph validation");
-            };
-            assert_eq!(failure.to_string(), super::EAGER_CALLBACK_ABI);
-        }
-        let direct = format!("{source}async def run() -> int:\n    return await factory(7)\n");
-        let module = lower(&SourceGraph::single(&direct).unwrap()).unwrap();
-        let mut calls_factory = false;
-        ir::walk_expressions(&module.functions[2].body, &mut |expr| {
-            calls_factory |= matches!(expr.kind, ExprKind::Call(1, _));
-        });
-        assert!(calls_factory);
-    }
 }

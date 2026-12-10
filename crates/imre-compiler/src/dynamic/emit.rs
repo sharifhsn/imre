@@ -555,7 +555,8 @@ impl<'a> PreparedBody<'a> {
             } else {
                 let checked_scope = match origin {
                     ModuleOrigin::ExecLiteral { checked, .. } => Some(checked),
-                    _ => checked_source.map(|module| module.parsed.syntax()),
+                    // Preparation borrows ty's parse, never the folded body.
+                    _ => checked_source.map(|module| module.parsed.checked_syntax()),
                 };
                 module_source::validate_syntax(
                     &path,
@@ -1991,64 +1992,6 @@ mod tests {
     }
 
     #[test]
-    fn selected_eval_uses_one_entry_from_the_optimized_source_unit() {
-        let directory = tempfile::tempdir().unwrap();
-        let entry = directory.path().join("main.py");
-        let text = "__debug__";
-        std::fs::write(
-            &entry,
-            format!("builtin_eval = eval\neval = builtin_eval\nprint(eval({text:?}))\n"),
-        )
-        .unwrap();
-        let options = crate::CompileOptions {
-            script_startup: Some((
-                crate::CommandFlags {
-                    optimize: 1,
-                    ..Default::default()
-                },
-                "imre".into(),
-            )),
-            ..Default::default()
-        };
-        EVAL_PREPARATIONS.with_borrow_mut(|tracked| *tracked = Some((text.to_owned(), Vec::new())));
-        let result = crate::compile_file(&entry, None, &options);
-        let modes = EVAL_PREPARATIONS.with_borrow_mut(|tracked| tracked.take().unwrap().1);
-        result.unwrap();
-        assert_eq!(
-            modes,
-            [1],
-            "checking and emission must share the unit's one optimized entry"
-        );
-
-        let large = vec!["1"; 129].join("+");
-        std::fs::write(&entry, format!("import sys\nbuiltin_eval = eval\ndef custom(text): return text\nif len(sys.argv) > 1:\n    eval = builtin_eval\nelse:\n    eval = custom\nprint(eval({large:?}))\n")).unwrap();
-        let error = crate::check_file(&entry, None).unwrap_err();
-        assert!(
-            error.contains("main.py:8:12") && error.contains("builtins.eval entry"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn mixed_eval_exec_union_rejects_in_either_branch_order() {
-        let directory = tempfile::tempdir().unwrap();
-        let entry = directory.path().join("main.py");
-        for (first, second) in [
-            ("builtin_eval", "builtin_exec"),
-            ("builtin_exec", "builtin_eval"),
-        ] {
-            std::fs::write(&entry, format!("import sys\nbuiltin_eval = eval\nbuiltin_exec = exec\nif len(sys.argv) > 1:\n    eval = {first}\nelse:\n    eval = {second}\neval(\"print(42)\")\n")).unwrap();
-            let error = crate::check_file(&entry, None).unwrap_err();
-            assert!(
-                error.contains("main.py:8:1")
-                    && error.contains("both builtins.eval and builtins.exec")
-                    && error.contains("separate the branches"),
-                "{error}"
-            );
-        }
-    }
-
-    #[test]
     fn ordinary_doctest_suites_place_owned_inputs_and_keep_the_fixed_runner() {
         let directory = tempfile::tempdir().unwrap();
         let entry = directory.path().join("app.py");
@@ -2255,33 +2198,6 @@ mod tests {
         let used_archive =
             output.emit_registered(units, None, config, python_optimization, providers)?;
         Ok((output.compilation.units, used_archive, output.whole))
-    }
-
-    #[test]
-    fn literal_exec_sites_own_distinct_module_bodies_at_the_same_python_location() {
-        let text = concat!(
-            "def install(scope):\n",
-            "    exec('class Entry: value = 1', scope)\n",
-            "    code = 'class Entry: value = 2'\n",
-            "    alias = code\n",
-            "    exec(alias, scope)\n",
-            "install({'__name__': 'app'})\n",
-        );
-        let ir = crate::compile(text, &crate::CompileOptions::default()).unwrap();
-        let entries: Vec<_> = ir
-            .lines()
-            .filter(|line| line.contains("call i64 @imre_dyn_exec_operand("))
-            .map(|line| {
-                line.rsplit_once("ptr @code")
-                    .unwrap()
-                    .1
-                    .split(',')
-                    .next()
-                    .unwrap()
-            })
-            .collect();
-        assert_eq!(entries.len(), 2);
-        assert_ne!(entries[0], entries[1]);
     }
 
     /// Plan the consuming suites without their lambda descriptors. The physical

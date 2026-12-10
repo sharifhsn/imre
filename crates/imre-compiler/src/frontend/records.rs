@@ -46,8 +46,14 @@ pub(super) fn executable_method<'a>(
         ));
     }
     let origin = classes.definitions[context.class].method_origins[context.index].module;
-    let returns_iterator = matches!(method.returns.as_deref(), Some(ast::Expr::Subscript(annotation))
+    let mut returns_iterator = matches!(method.returns.as_deref(), Some(ast::Expr::Subscript(annotation))
         if graph.resolve(origin, &annotation.value) == Some(Binding::Intrinsic(Intrinsic::Iterator)));
+    // A single terminal delegation returns its source to an immediate consumer.
+    // Every other shape is an ordinary method or a producer with its own frame.
+    let annotated = returns_iterator;
+    if returns_iterator && !terminal_delegation(&method.body, graph, origin) {
+        returns_iterator = false;
+    }
     if returns_iterator {
         let Some(ast::Stmt::Expr(stmt)) = method.body.last() else {
             return Err(graph.modules[origin].error(
@@ -102,7 +108,17 @@ pub(super) fn executable_method<'a>(
             node_index: ast::AtomicNodeIndex::NONE,
             value: Some(value),
         });
-    } else if method.name.as_str() == "__iter__" {
+        // The delegated source is returned as the list its consumer iterates.
+        if let Some(ast::Expr::Subscript(annotation)) = method.to_mut().returns.as_deref_mut() {
+            let range = annotation.value.range();
+            *annotation.value = ast::Expr::Name(ast::ExprName {
+                range,
+                node_index: ast::AtomicNodeIndex::NONE,
+                id: "list".into(),
+                ctx: ast::ExprContext::Load,
+            });
+        }
+    } else if method.name.as_str() == "__iter__" && !annotated {
         return Err(graph.modules[origin].error(
             method.as_ref(),
             "__iter__ requires an Iterator[T] return annotation",
@@ -132,6 +148,27 @@ pub(super) fn executable_method<'a>(
         }
     }
     Ok((method, returns_iterator))
+}
+
+/// Whether the body is a prelude without exits followed by one `yield from`
+/// whose source can be returned to an immediate consumer.
+fn terminal_delegation(body: &[ast::Stmt], graph: &SourceGraph, module: usize) -> bool {
+    let Some((ast::Stmt::Expr(stmt), prelude)) = body.split_last() else {
+        return false;
+    };
+    let ast::Expr::YieldFrom(yielded) = &*stmt.value else {
+        return false;
+    };
+    if early_generator_exit(prelude) {
+        return false;
+    }
+    if let ast::Expr::Call(call) = &*yielded.value
+        && let ast::Expr::Attribute(method) = &*call.func
+        && method.attr.as_str() == "items"
+    {
+        return private_items(prelude, &method.value, graph, module);
+    }
+    true
 }
 
 /// A generator's early return ends iteration and discards its value. Only a
@@ -536,7 +573,9 @@ impl Checker<'_> {
                 return require_object_receiver(receiver, payload, attr.attr.as_str());
             }
             Type::Str if attr.attr.as_str() == "encode" => {}
-            Type::Class(_)
+            // A handle kept in an optional cell raises like any other missing receiver.
+            Type::Native(_) => {}
+            Type::Class(_) | Type::RecordUnion(_)
                 if matches!(&*attr.value, ast::Expr::Attribute(_))
                     && self
                         .graph
@@ -622,6 +661,7 @@ impl Checker<'_> {
             let origin = classes.definitions[context.class].method_origins[context.index];
             classes.ids[&origin]
         });
+        self.method_owner = lexical_owner;
         self.super_method_owner = context
             .filter(|context| {
                 let classes = &self.classes.declarations;
@@ -642,7 +682,8 @@ impl Checker<'_> {
         });
         self.super_initializer = context.and_then(|context| {
             let record = &self.classes.declarations.definitions[context.class];
-            if record.methods[context.index].name.as_str() != "__init__" {
+            let name = record.methods[context.index].name.as_str();
+            if name != "__init__" && !crate::classes::is_base_initializer(name) {
                 return None;
             }
             let storage = lexical_owner
@@ -690,6 +731,12 @@ impl Checker<'_> {
         }
         let name = root.as_name_expr()?.id.as_str();
         if self.unbound_assert_root(root).is_some() {
+            return None;
+        }
+        // A Python frame binds the names of its own source imports when it runs.
+        if self.bound_function_imports
+            && self.graph.local_source_import(self.module, expression)
+        {
             return None;
         }
         if let ast::Expr::Attribute(attr) = expression
@@ -888,6 +935,11 @@ impl Checker<'_> {
         at: &impl Ranged,
         method: &'static str,
     ) -> Result<Expr, String> {
+        if self.types.is_record_union(value.ty) {
+            return self.dispatch_union(value, at, |checker, member| {
+                checker.record_display(member, at, method)
+            });
+        }
         if let Type::Class(class) = value.ty
             && self.classes.has_concrete_subclasses(class)
         {
@@ -970,6 +1022,10 @@ impl Checker<'_> {
     }
 
     pub(super) fn declared_field(&self, class: usize, name: &str) -> Option<(usize, Type)> {
+        // A presence word is storage of the layout, not an attribute of the class.
+        if crate::classes::is_presence_field(name) {
+            return None;
+        }
         let field = self.classes.declarations.definitions[class]
             .fields
             .iter()
@@ -1147,7 +1203,17 @@ impl Checker<'_> {
                         "class value is read before its declaration",
                     )
                 })?;
-                return self.data_attribute(class, attribute, receiver, value);
+                // An `is not None` test of this attribute reaches this read (`field_facts`).
+                let present =
+                    receiver.is_some() && self.present_reads.contains(&attribute.range());
+                let value = self.data_attribute(class, attribute, receiver, value)?;
+                return Ok(match self.types.payload(value.ty) {
+                    Some(payload) if present => Expr {
+                        ty: payload,
+                        kind: ExprKind::Unwrap(Box::new(value)),
+                    },
+                    _ => value,
+                });
             }
             Some(ClassValue::String(text)) => unpacking::string(text.clone()),
             Some(ClassValue::Strings { owner, ordinal, .. }) => {
@@ -1233,6 +1299,13 @@ impl Checker<'_> {
                 attribute.attr.as_str(),
                 "__str__" | "__post_init__" | "__copy__" | "__fspath__" | "__enter__" | "__exit__"
             )
+            // Reading a property calls its getter whatever its name is.
+            && !self.classes.methods[class]
+                .get(attribute.attr.as_str())
+                .and_then(|signature| signature.method)
+                .is_some_and(|method| {
+                    method.kind(self.classes.declarations) == MethodKind::Property
+                })
         {
             return Err(error(
                 self.source,
@@ -1368,6 +1441,11 @@ impl Checker<'_> {
         if attribute.attr.as_str() == "__repr__" {
             self.require_record_repr(class, attribute)?;
         }
+        if let Some(receiver) = &receiver
+            && let Some(value) = self.special_explicit_call(call, attribute, class, receiver)?
+        {
+            return Ok(value);
+        }
         if self.mock_implementation_method(class, attribute.attr.as_str()) {
             return Err(error(
                 self.source,
@@ -1397,6 +1475,7 @@ impl Checker<'_> {
             return Err(self.scoped_builtin_error("Decimal.__float__", call));
         }
         if attribute.attr.starts_with("__")
+            && !special_methods::admitted(attribute.attr.as_str())
             && !matches!(
                 attribute.attr.as_str(),
                 "__str__" | "__post_init__" | "__copy__" | "__fspath__" | "__enter__" | "__exit__"
@@ -1533,6 +1612,43 @@ impl Checker<'_> {
             let child = self.mock_child(class, object.clone(), attribute)?;
             return self.record_mock_call(call, class, child);
         }
+        // A callable stored in a field is read and called as a value; only functions
+        // found on the class are bound to the instance.
+        if receiver.is_some()
+            && !self.classes.methods[class].contains_key(attribute.attr.as_str())
+            && let Ok(stored) = self.expr(&call.func)
+        {
+            if matches!(stored.ty, Type::Callable(_)) {
+                return self.invoke(call, stored);
+            }
+            // An optional field is tested where it is called. Python evaluates the
+            // arguments before it finds that None is not callable, so an absent
+            // value selects a callable of the same signature that raises.
+            if let Some(payload) = self.types.payload(stored.ty)
+                && matches!(payload, Type::Callable(_))
+                && let Some(raising) = self.absent_callable(payload)
+            {
+                let mut scope = calls::ArgumentScope::default();
+                let held = scope.hold(self, stored);
+                let absent = Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Builtin(Builtin::IsNone, vec![held.clone()]),
+                };
+                let callable = Expr {
+                    ty: payload,
+                    kind: ExprKind::Conditional(
+                        Box::new(absent),
+                        Box::new(raising),
+                        Box::new(Expr {
+                            ty: payload,
+                            kind: ExprKind::Unwrap(Box::new(held)),
+                        }),
+                    ),
+                };
+                let result = self.invoke(call, callable)?;
+                return Ok(scope.finish(result));
+            }
+        }
         let signature = self.classes.methods[class]
             .get(attribute.attr.as_str())
             .ok_or_else(|| {
@@ -1636,8 +1752,7 @@ impl Checker<'_> {
             return Err(self.object_builtin_error("Fraction constructor callback", at));
         }
         let declared = &self.classes.declarations.definitions[class];
-        if (class != base && !declared.bases.contains(&base))
-            || !declared.abstract_methods.is_empty()
+        if !self.classes.declarations.views_as(class, base) || !declared.abstract_methods.is_empty()
         {
             return Err(error(
                 self.source,
@@ -1697,6 +1812,32 @@ impl Checker<'_> {
 
     /// Use the declaration's fixed class object when an operation observes the
     /// class instead of invoking its constructor adapter.
+    /// A member named `__class__` anywhere in the family replaces the built-in read.
+    pub(super) fn rebinds_class_attribute(&self, class: usize) -> bool {
+        let classes = &self.classes.declarations;
+        std::iter::once(class)
+            .chain(classes.definitions[class].bases.iter().copied())
+            .chain(classes.concrete_layouts(class))
+            .any(|id| {
+                let record = &classes.definitions[id];
+                record.methods.iter().any(|method| method.name.as_str() == "__class__")
+                    || record.fields.iter().any(|field| field.name == "__class__")
+            })
+    }
+
+    /// `type(x)` or `x.__class__`, spelled where a class value is compared.
+    pub(super) fn class_of_instance(&self, expression: &ast::Expr) -> bool {
+        match expression {
+            ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "__class__",
+            ast::Expr::Call(call) => {
+                call.arguments.keywords.is_empty()
+                    && call.arguments.args.len() == 1
+                    && self.unshadowed_builtin(&call.func, "type")
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn class_object_view(&self, value: Expr) -> Expr {
         if self.types.constructor_base(value.ty).is_some() {
             Expr {
@@ -1804,7 +1945,7 @@ impl Checker<'_> {
         if self.classes.declarations.definitions[class]
             .enum_members
             .as_ref()
-            .is_some_and(|members| members.plain || members.http.is_some())
+            .is_some_and(|members| members.plain || members.integer || members.http.is_some())
         {
             self.reject_builtin_keywords(call)?;
             let [value] = call.arguments.args.as_ref() else {
@@ -1856,7 +1997,12 @@ impl Checker<'_> {
                     },
                 });
             }
-            let text = if matches!(ty, Type::IntEnum(_) | Type::StrEnum(_)) && value.ty == Type::Int
+            let integers = self.classes.declarations.definitions[class]
+                .enum_members
+                .as_ref()
+                .is_some_and(|members| members.plain && !members.http_members.is_empty());
+            let text = if (matches!(ty, Type::IntEnum(_) | Type::StrEnum(_)) || integers)
+                && value.ty == Type::Int
             {
                 value
             } else {
@@ -2041,6 +2187,95 @@ impl Checker<'_> {
         Ok(None)
     }
 
+    /// In a class with several bases, `super()` continues after the calling
+    /// method's class in the order of the class the method was compiled for.
+    pub(super) fn combined_super(
+        &self,
+        name: &str,
+    ) -> Option<Option<(usize, crate::classes::BaseMethod)>> {
+        let declarations = self.classes.declarations;
+        let record = &declarations.definitions[self.class?];
+        if !record.combined {
+            return None;
+        }
+        if name == "__init__" {
+            self.super_initializer?;
+        } else {
+            self.super_method_owner?;
+        }
+        let owner = declarations.definitions[self.method_owner?].definition;
+        Some(crate::classes::super_target(
+            record,
+            &|id| &declarations.definitions[id],
+            owner,
+            name,
+        ))
+    }
+
+    pub(super) fn call_combined_super(
+        &mut self,
+        call: &ast::ExprCall,
+        method: &ast::ExprAttribute,
+        target: Option<(usize, crate::classes::BaseMethod)>,
+    ) -> Result<Expr, String> {
+        use crate::classes::BaseMethod;
+        let name = method.attr.as_str();
+        let class = self.class.expect("a combined class method");
+        let Some((base, bound)) = target else {
+            // No later class declares the method; only object.__init__ remains.
+            if name == "__init__" && call.arguments.is_empty() {
+                return Ok(Expr::none());
+            }
+            return Err(error(
+                self.source,
+                method,
+                "super() requires a known base instance method",
+            ));
+        };
+        if name == "__init__" {
+            let Some(&receiver) = self.names.get("self") else {
+                return Err(error(
+                    self.source,
+                    call,
+                    "super().__init__ requires an explicit subclass initializer",
+                ));
+            };
+            return self.call_record_base_initializer(base, call, receiver);
+        }
+        if bound == BaseMethod::View {
+            return self.call_super_method(call, method, base);
+        }
+        let key = match bound {
+            BaseMethod::Entry => name.to_owned(),
+            _ => crate::classes::super_copy(
+                self.classes.declarations.definitions[base].definition,
+                name,
+            ),
+        };
+        let signature = self.classes.methods[class]
+            .get(key.as_str())
+            .filter(|signature| {
+                signature.method.unwrap().kind(self.classes.declarations) == MethodKind::Instance
+            })
+            .ok_or_else(|| {
+                error(
+                    self.source,
+                    method,
+                    "super() requires a known base instance method",
+                )
+            })?
+            .clone();
+        if !self.assigned.contains(&0) {
+            return Err(error(
+                self.source,
+                method,
+                "super() requires a bound first argument",
+            ));
+        }
+        let receiver = self.local(0);
+        self.source_call(call, &signature, Some(receiver), 1)
+    }
+
     /// Start lookup after the declaring class and bind that implementation to the same object.
     pub(super) fn call_super_method(
         &mut self,
@@ -2085,15 +2320,27 @@ impl Checker<'_> {
         let declarations = &self.classes.declarations.definitions;
         let owner = &declarations[class];
         let init = &owner.methods[owner.initializer.expect("initializer context")];
-        if !crate::classes::direct_base_init(
+        let base = if crate::classes::direct_base_init(
             self.graph,
             self.module,
             declarations[base].definition,
             init,
             call,
         ) {
+            base
+        } else if let ast::Expr::Attribute(method) = &*call.func
+            && let Some(Binding::Definition(definition)) =
+                self.graph.resolve(self.module, &method.value)
+            && let Some(&further) = self.classes.declarations.ids.get(&definition)
+            && owner.bases.contains(&further)
+            && !self.classes.declarations.views_as(class, further)
+            && crate::classes::direct_base_init(self.graph, self.module, definition, init, call)
+        {
+            // A further storage base starts through its initializer compiled for this layout.
+            further
+        } else {
             return Ok(None);
-        }
+        };
         let mut bound = call.clone();
         bound.arguments.args = call.arguments.args.iter().skip(1).cloned().collect();
         let receiver = call.arguments.args[0]
@@ -2175,7 +2422,43 @@ impl Checker<'_> {
         receiver: usize,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let signature = self.classes.methods[base]["__init__"].clone();
+        let declarations = self.classes.declarations;
+        let (signature, receiver) = if let Some(class) = self.class
+            && (!declarations.views_as(class, base)
+                || (declarations.definitions[class].combined
+                    && declarations.definitions[class]
+                        .bases
+                        .iter()
+                        .position(|&id| id == base)
+                        .is_some_and(|position| {
+                            !crate::classes::runs_as_base(
+                                &declarations.definitions[class],
+                                &|id| &declarations.definitions[id],
+                                position,
+                            )
+                        }))) {
+            // The instance is not laid out as this base. Its initializer was compiled
+            // again for the instance's own class under a private name.
+            let parent = &declarations.definitions[base];
+            let copy = parent
+                .initializer
+                .map(|index| crate::classes::base_initializer(parent.method_origins[index]))
+                .and_then(|name| self.classes.methods[class].get(&name));
+            let Some(signature) = copy else {
+                return Err(error(
+                    self.source,
+                    call,
+                    "this base initializer needs the layout of a further storage base",
+                ));
+            };
+            (signature.clone(), self.local(receiver))
+        } else {
+            let view = Expr {
+                ty: Type::Class(base),
+                kind: ExprKind::Builtin(Builtin::RecordView, vec![self.local(receiver)]),
+            };
+            (self.classes.methods[base]["__init__"].clone(), view)
+        };
         if self.classes.declarations.definitions[base].generated_initializer
             && self.classes.methods[base].contains_key("__post_init__")
         {
@@ -2185,10 +2468,6 @@ impl Checker<'_> {
                 "a base initializer with a dynamic post-init hook is unsupported",
             ));
         }
-        let receiver = Expr {
-            ty: Type::Class(base),
-            kind: ExprKind::Builtin(Builtin::RecordView, vec![self.local(receiver)]),
-        };
         let mut scope = calls::ArgumentScope::default();
         let args = if self.inference.is_some() {
             self.bind_source(call, &signature, Some(receiver), 1, None)?

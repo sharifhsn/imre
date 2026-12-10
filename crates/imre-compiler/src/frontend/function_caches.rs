@@ -9,13 +9,25 @@ pub(super) fn policy(
     module: ModuleId,
     def: &ast::StmtFunctionDef,
 ) -> Result<Option<Policy>, String> {
-    decorator_policy(graph, module, def, |expr| graph.resolve(module, expr))
+    decorator_policy(graph, module, def, true, |expr| graph.resolve(module, expr))
+}
+
+/// The `maxsize` operand of a decorator call, positional or by keyword.
+fn maxsize(call: &ast::ExprCall) -> Option<&ast::Expr> {
+    call.arguments.args.first().or_else(|| {
+        call.arguments
+            .keywords
+            .iter()
+            .find(|keyword| keyword.arg.as_deref() == Some("maxsize"))
+            .map(|keyword| &keyword.value)
+    })
 }
 
 fn decorator_policy(
     graph: &SourceGraph,
     module: ModuleId,
     def: &ast::StmtFunctionDef,
+    computed_size: bool,
     resolve: impl Fn(&ast::Expr) -> Option<Binding>,
 ) -> Result<Option<Policy>, String> {
     let [decorator] = def.decorator_list.as_slice() else {
@@ -43,13 +55,16 @@ fn decorator_policy(
     if resolve(&call.func) != Some(Binding::Intrinsic(Intrinsic::LruCache)) {
         return Ok(None);
     }
-    configuration(graph, module, call).map(Some)
+    configuration(graph, module, call, computed_size).map(Some)
 }
 
+/// A module function's decorator may compute its size: the definition evaluates
+/// it once and the cache state keeps it. Elsewhere the size is a literal.
 fn configuration(
     graph: &SourceGraph,
     module: ModuleId,
     call: &ast::ExprCall,
+    computed_size: bool,
 ) -> Result<Policy, String> {
     let invalid = || {
         graph.modules[module].error(call, "lru_cache requires a constant maxsize and typed flag")
@@ -85,6 +100,7 @@ fn configuration(
         {
             0
         }
+        Some(_) if computed_size => Policy::RUNTIME,
         _ => return Err(invalid()),
     };
     Ok(Policy {
@@ -130,6 +146,12 @@ fn field(owner: Expr, slot: usize, ty: Type) -> Expr {
     }
 }
 
+/// Whether a cached function can key on an argument of this type: a dictionary key,
+/// or an immutable value that a tuple key carries, such as a nullable string or a bool.
+pub(super) fn cache_parameter(types: &Types, ty: Type) -> bool {
+    types.hashable_key(ty) || types.immutable_key_field(ty)
+}
+
 fn cache_table(types: &Types, params: &[Type], result: Type) -> Type {
     if let [arg] = params
         && types.is_len_argument(*arg)
@@ -138,7 +160,8 @@ fn cache_table(types: &Types, params: &[Type], result: Type) -> Type {
     }
     let key = match params {
         [] => Type::Int,
-        [key] => *key,
+        [key] if types.hashable_key(*key) => *key,
+        // One argument that is no dictionary key by itself travels in a tuple.
         _ => types.tuple(params.to_vec()),
     };
     types.dict(key, result)
@@ -171,10 +194,11 @@ fn build_wrapper(
         _ => None,
     };
     if policy.capacity != 0 {
+        let mut checks = Vec::new();
         for arg in &args {
             if types.is_len_argument(arg.ty) {
                 let message = field(arg.clone(), 1, Type::Str);
-                body.push(Statement::If(
+                checks.push(Statement::If(
                     builtin(Builtin::Bool, Type::Bool, vec![message.clone()]),
                     vec![Statement::raise(Expr {
                         ty: Type::Exception,
@@ -187,11 +211,21 @@ fn build_wrapper(
                 ));
             }
         }
+        if policy.runtime()
+            && !checks.is_empty()
+            && let Backing::Module { id, .. } = backing
+        {
+            // A size of zero never hashes its arguments.
+            let state_ty = cache_table(types, parameters, value).cache_state();
+            let state = builtin(Builtin::ModuleCache(id), state_ty, vec![]);
+            checks = vec![Statement::If(stores(state), checks, vec![])];
+        }
+        body.extend(checks);
     }
     let key = match args.as_slice() {
         [] => Expr::integer(0),
         [arg] if types.is_len_argument(arg.ty) => field(arg.clone(), 2, types.len_key()),
-        [arg] => arg.clone(),
+        [arg] if types.hashable_key(arg.ty) => arg.clone(),
         _ => {
             let ty = types.tuple(parameters.to_vec());
             let slot = locals.len();
@@ -259,7 +293,7 @@ fn build_wrapper(
         },
         None => Expr::local(result_slot, value),
     };
-    if policy.capacity < 0 {
+    if policy.capacity < 0 && !policy.runtime() {
         // A callback can clear its own cache. Use the table installed after it returns.
         body.push(Statement::Assign(table_slot, cache()));
         body.push(Statement::assign_item(
@@ -267,7 +301,7 @@ fn build_wrapper(
             key,
             entry,
         ));
-    } else if policy.capacity > 0 {
+    } else if policy.capacity > 0 || policy.runtime() {
         body.push(Statement::Expr(builtin(
             Builtin::CacheInsert(policy.capacity),
             Type::None,
@@ -297,11 +331,76 @@ fn context_field(
 }
 
 impl Checker<'_> {
+    /// The definition of a module function whose decorator computes its size:
+    /// evaluate the size once, here, and keep it in the cache state.
+    pub(super) fn configure_cache(
+        &mut self,
+        def: &ast::StmtFunctionDef,
+        signature: &Signature,
+    ) -> phase::Result<Vec<Statement>, String> {
+        if !self
+            .classes
+            .cached
+            .get(&signature.id)
+            .is_some_and(|policy| policy.runtime())
+        {
+            return Ok(Vec::new());
+        }
+        let [decorator] = def.decorator_list.as_slice() else {
+            unreachable!("a cached declaration has one decorator");
+        };
+        let size = decorator
+            .expression
+            .as_call_expr()
+            .and_then(maxsize)
+            .expect("a computed cache size has an operand");
+        let params: Vec<_> = signature.params.iter().map(|p| p.ty).collect();
+        let table = cache_table(self.types, &params, signature.returns);
+        let state_ty = table.cache_state();
+        let state = || builtin(Builtin::ModuleCache(signature.id), state_ty, vec![]);
+        let configure =
+            |operands| Statement::Expr(builtin(Builtin::CacheConfigure, Type::None, operands));
+        let value = self.expr(size)?;
+        let invalid = || {
+            error(
+                self.source,
+                size,
+                "lru_cache maxsize must be an int or None",
+            )
+        };
+        Ok(match self.types.payload(value.ty) {
+            _ if value.ty == Type::Int => vec![configure(vec![state(), value])],
+            // The operand still runs, for its effects.
+            _ if value.ty == Type::None => vec![Statement::Expr(value), configure(vec![state()])],
+            Some(Type::Int) => {
+                let slot = self.hidden(value.ty);
+                let ty = value.ty;
+                let held = || Expr::local(slot, ty);
+                vec![
+                    Statement::Assign(slot, value),
+                    Statement::If(
+                        builtin(Builtin::IsNone, Type::Bool, vec![held()]),
+                        vec![configure(vec![state()])],
+                        vec![configure(vec![
+                            state(),
+                            Expr {
+                                ty: Type::Int,
+                                kind: ExprKind::Unwrap(Box::new(held())),
+                            },
+                        ])],
+                    ),
+                    Statement::Clear(slot),
+                ]
+            }
+            _ => return Err(invalid().into()),
+        })
+    }
+
     pub(super) fn local_cache_policy(
         &self,
         def: &ast::StmtFunctionDef,
     ) -> Result<Option<Policy>, String> {
-        decorator_policy(self.graph, self.module, def, |expr| self.resolve(expr))
+        decorator_policy(self.graph, self.module, def, false, |expr| self.resolve(expr))
     }
 
     pub(super) fn local_annotation_origin(
@@ -338,7 +437,7 @@ impl Checker<'_> {
                 if self.resolve(&config.func) != Some(Binding::Intrinsic(Intrinsic::LruCache)) {
                     return Ok(None);
                 }
-                configuration(self.graph, self.module, config)?
+                configuration(self.graph, self.module, config, false)?
             }
         };
         let [source] = call.arguments.args.as_ref() else {
@@ -383,7 +482,7 @@ impl Checker<'_> {
         if matches!(returns, Type::Coroutine(_))
             || !params
                 .iter()
-                .all(|&ty| self.types.hashable_key(ty) || self.types.is_len_argument(ty))
+                .all(|&ty| cache_parameter(self.types, ty) || self.types.is_len_argument(ty))
         {
             return Err(error(
                 self.source,
@@ -577,11 +676,13 @@ impl Checker<'_> {
         };
         let (state, capacity) = if let Some((id, params, result)) = declaration {
             let policy = self.classes.cached[&id];
-            if name == "cache_parameters" {
-                return self.cache_parameters(Some(policy), wrapper, call).map(Some);
-            }
             let table = cache_table(self.types, &params, result);
             let state = builtin(Builtin::ModuleCache(id), table.cache_state(), vec![]);
+            if name == "cache_parameters" {
+                return self
+                    .cache_parameters(Some((policy, state)), wrapper, call)
+                    .map(Some);
+            }
             (after_receiver(wrapper, state), policy.capacity)
         } else {
             let wrapper = wrapper.expect("the cache control receiver was evaluated");
@@ -627,7 +728,7 @@ impl Checker<'_> {
     /// Return a fresh ordered dictionary, preserving the Python types of both values.
     fn cache_parameters(
         &mut self,
-        declaration: Option<Policy>,
+        declaration: Option<(Policy, Expr)>,
         receiver: Option<Expr>,
         call: &ast::ExprCall,
     ) -> phase::Result<Expr, String> {
@@ -640,13 +741,31 @@ impl Checker<'_> {
         }
         let mut body = Vec::new();
         let mut clear = Vec::new();
-        let (size, typed) = if let Some(policy) = declaration {
+        let (size, typed) = if let Some((policy, state)) = declaration {
             body.extend(receiver.map(Statement::Expr));
             let typed = Expr::boolean(policy.typed);
-            (
-                self.document_coerce(cache_size(policy.capacity), documents::ANY, call)?,
-                self.document_coerce(typed, documents::ANY, call)?,
-            )
+            let size = if policy.runtime() {
+                // The definition stored the size it computed in the cache state.
+                let slot = self.hidden(state.ty);
+                let ty = state.ty;
+                body.push(Statement::Assign(slot, state));
+                clear.push(slot);
+                let stat = |field| {
+                    builtin(
+                        Builtin::CacheStat(field),
+                        Type::Int,
+                        vec![Expr::local(slot, ty)],
+                    )
+                };
+                select_size(
+                    stat,
+                    self.document_coerce(Expr::none(), documents::ANY, call)?,
+                    self.document_coerce(stat(2), documents::ANY, call)?,
+                )
+            } else {
+                self.document_coerce(cache_size(policy.capacity), documents::ANY, call)?
+            };
+            (size, self.document_coerce(typed, documents::ANY, call)?)
         } else {
             let wrapper = receiver.expect("an applied cache has a native wrapper");
             let ty = wrapper.ty;
@@ -681,7 +800,12 @@ impl Checker<'_> {
     }
 
     fn cache_snapshot(&self, capacity: i64, stat: impl Fn(u32) -> Expr) -> Expr {
-        let fields = vec![stat(0), stat(1), cache_size(capacity), stat(3)];
+        let size = if capacity == Policy::RUNTIME {
+            computed_size(self.types, &stat)
+        } else {
+            cache_size(capacity)
+        };
+        let fields = vec![stat(0), stat(1), size, stat(3)];
         Expr {
             ty: self.types.namedtuple_layout(
                 crate::types::CACHE_INFO,
@@ -689,6 +813,44 @@ impl Checker<'_> {
             ),
             kind: ExprKind::Tuple(fields),
         }
+    }
+}
+
+/// Whether a cache with a computed size stores anything.
+fn stores(state: Expr) -> Expr {
+    let stored = builtin(Builtin::CacheStat(5), Type::Int, vec![state]);
+    pipelines::compare(Compare::NotEqual, stored, Expr::integer(0))
+}
+
+/// The size a decorator computed, as `cache_info` reports it: `None` or an integer.
+fn computed_size(types: &Types, stat: impl Fn(u32) -> Expr) -> Expr {
+    let ty = types.optional(Type::Int);
+    select_size(
+        &stat,
+        Expr {
+            ty,
+            kind: ExprKind::Absent(Box::new(Expr::none())),
+        },
+        Expr {
+            ty,
+            kind: ExprKind::Present(Box::new(stat(2))),
+        },
+    )
+}
+
+/// One of two values of a common type: for `maxsize=None`, or for an integer size.
+fn select_size(stat: impl Fn(u32) -> Expr, unbounded: Expr, bounded: Expr) -> Expr {
+    Expr {
+        ty: bounded.ty,
+        kind: ExprKind::Conditional(
+            Box::new(pipelines::compare(
+                Compare::NotEqual,
+                stat(4),
+                Expr::integer(0),
+            )),
+            Box::new(unbounded),
+            Box::new(bounded),
+        ),
     }
 }
 

@@ -34,12 +34,305 @@ fn contains_loop(statements: &[ast::Stmt]) -> bool {
     scan.0
 }
 
+/// Names that only plain assignment statements bind and that some read may reach
+/// before any of them ran. The walk is in source order and joins branches; the
+/// checker's own flow still decides at each read, so this only chooses which
+/// names carry a bound flag.
+fn maybe_unbound(function: &ast::StmtFunctionDef) -> HashSet<String> {
+    #[derive(Default)]
+    struct Flow<'a> {
+        bound: HashSet<&'a str>,
+        unbound: HashSet<&'a str>,
+        plain: HashSet<&'a str>,
+        other: HashSet<&'a str>,
+        patterns: HashSet<String>,
+    }
+    fn names<'a>(target: &'a ast::Expr, found: &mut Vec<&'a str>) {
+        match target {
+            ast::Expr::Name(name) => found.push(name.id.as_str()),
+            ast::Expr::Tuple(ast::ExprTuple { elts, .. })
+            | ast::Expr::List(ast::ExprList { elts, .. }) => {
+                elts.iter().for_each(|member| names(member, found));
+            }
+            ast::Expr::Starred(starred) => names(&starred.value, found),
+            _ => {}
+        }
+    }
+    impl<'a> Visitor<'a> for Flow<'a> {
+        fn visit_expr(&mut self, expression: &'a ast::Expr) {
+            match expression {
+                ast::Expr::Name(name) if name.ctx == ast::ExprContext::Load => {
+                    if !self.bound.contains(name.id.as_str()) {
+                        self.unbound.insert(name.id.as_str());
+                    }
+                }
+                ast::Expr::Named(named) => {
+                    self.visit_expr(&named.value);
+                    self.bind_other(&named.target);
+                }
+                // A lambda body runs later, and a comprehension binds its own names.
+                ast::Expr::Lambda(_) => {}
+                ast::Expr::ListComp(_)
+                | ast::Expr::SetComp(_)
+                | ast::Expr::DictComp(_)
+                | ast::Expr::Generator(_) => {
+                    let generators: &[ast::Comprehension] = match expression {
+                        ast::Expr::ListComp(comprehension) => &comprehension.generators,
+                        ast::Expr::SetComp(comprehension) => &comprehension.generators,
+                        ast::Expr::DictComp(comprehension) => &comprehension.generators,
+                        ast::Expr::Generator(comprehension) => &comprehension.generators,
+                        _ => &[],
+                    };
+                    let mut own = Vec::new();
+                    for generator in generators {
+                        names(&generator.target, &mut own);
+                    }
+                    own.retain(|name| self.bound.insert(name));
+                    walk_expr(self, expression);
+                    for name in own {
+                        self.bound.remove(name);
+                    }
+                }
+                _ => walk_expr(self, expression),
+            }
+        }
+
+        fn visit_stmt(&mut self, statement: &'a ast::Stmt) {
+            self.statement(statement);
+        }
+    }
+    impl<'a> Flow<'a> {
+        fn bind_other(&mut self, target: &'a ast::Expr) {
+            let mut found = Vec::new();
+            names(target, &mut found);
+            self.other.extend(found.iter().copied());
+            self.bound.extend(found);
+        }
+
+        /// Whether control reaches the end of the suite.
+        fn suite(&mut self, body: &'a [ast::Stmt]) -> bool {
+            body.iter().all(|statement| self.statement(statement))
+        }
+
+        /// Walk the arms from the same start and keep what every arm that ends binds.
+        fn arms(&mut self, arms: impl IntoIterator<Item = &'a [ast::Stmt]>, open: bool) -> bool {
+            let start = self.bound.clone();
+            let mut joined: Option<HashSet<&'a str>> = open.then(|| start.clone());
+            for arm in arms {
+                self.bound = start.clone();
+                if self.suite(arm) {
+                    joined = Some(match joined {
+                        Some(prior) => prior.intersection(&self.bound).copied().collect(),
+                        None => self.bound.clone(),
+                    });
+                }
+            }
+            match joined {
+                Some(bound) => {
+                    self.bound = bound;
+                    true
+                }
+                None => false,
+            }
+        }
+
+        /// Whether control reaches the next statement.
+        fn statement(&mut self, statement: &'a ast::Stmt) -> bool {
+            match statement {
+                ast::Stmt::Assign(assign) => {
+                    self.visit_expr(&assign.value);
+                    if let [ast::Expr::Name(name)] = assign.targets.as_slice() {
+                        self.plain.insert(name.id.as_str());
+                        self.bound.insert(name.id.as_str());
+                    } else {
+                        for target in &assign.targets {
+                            self.visit_expr(target);
+                            self.bind_other(target);
+                        }
+                    }
+                }
+                ast::Stmt::AnnAssign(assign) => {
+                    if let Some(value) = &assign.value {
+                        self.visit_expr(value);
+                        if let ast::Expr::Name(name) = &*assign.target {
+                            self.plain.insert(name.id.as_str());
+                            self.bound.insert(name.id.as_str());
+                        } else {
+                            self.visit_expr(&assign.target);
+                        }
+                    }
+                }
+                ast::Stmt::AugAssign(assign) => {
+                    if let ast::Expr::Name(name) = &*assign.target {
+                        if !self.bound.contains(name.id.as_str()) {
+                            self.unbound.insert(name.id.as_str());
+                        }
+                    } else {
+                        self.visit_expr(&assign.target);
+                    }
+                    self.visit_expr(&assign.value);
+                    self.bind_other(&assign.target);
+                }
+                ast::Stmt::Return(_) | ast::Stmt::Raise(_) => {
+                    walk_stmt(self, statement);
+                    return false;
+                }
+                ast::Stmt::Break(_) | ast::Stmt::Continue(_) => return false,
+                ast::Stmt::If(branch) => {
+                    self.visit_expr(&branch.test);
+                    let mut arms = vec![&*branch.body];
+                    let mut open = true;
+                    let start = self.bound.clone();
+                    for clause in &branch.elif_else_clauses {
+                        match &clause.test {
+                            Some(test) => self.visit_expr(test),
+                            None => open = false,
+                        }
+                        arms.push(&clause.body);
+                    }
+                    self.bound = start;
+                    return self.arms(arms, open);
+                }
+                ast::Stmt::For(repeat) => {
+                    self.visit_expr(&repeat.iter);
+                    let start = self.bound.clone();
+                    self.visit_expr(&repeat.target);
+                    self.bind_other(&repeat.target);
+                    self.suite(&repeat.body);
+                    // The body may not have run.
+                    self.bound = start;
+                    self.arms([&*repeat.orelse], true);
+                }
+                ast::Stmt::While(repeat) => {
+                    self.visit_expr(&repeat.test);
+                    self.arms([&*repeat.body, &*repeat.orelse], true);
+                }
+                ast::Stmt::Try(attempt) => {
+                    let start = self.bound.clone();
+                    let mut ends = Vec::new();
+                    if self.suite(&attempt.body) && self.suite(&attempt.orelse) {
+                        ends.push(self.bound.clone());
+                    }
+                    for handler in &attempt.handlers {
+                        let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                        // Any part of the body may have been skipped.
+                        self.bound = start.clone();
+                        if let Some(class) = &handler.type_ {
+                            self.visit_expr(class);
+                        }
+                        if let Some(name) = &handler.name {
+                            self.other.insert(name.as_str());
+                            self.bound.insert(name.as_str());
+                        }
+                        if self.suite(&handler.body) {
+                            ends.push(self.bound.clone());
+                        }
+                    }
+                    self.bound = start.clone();
+                    let finished = self.suite(&attempt.finalbody);
+                    let last: HashSet<&'a str> =
+                        self.bound.difference(&start).copied().collect();
+                    let Some(joined) = ends.into_iter().reduce(|joined, end| {
+                        joined.intersection(&end).copied().collect()
+                    }) else {
+                        return false;
+                    };
+                    self.bound = joined.union(&last).copied().collect();
+                    return finished;
+                }
+                ast::Stmt::With(with) => {
+                    for item in &with.items {
+                        self.visit_expr(&item.context_expr);
+                        if let Some(target) = &item.optional_vars {
+                            self.visit_expr(target);
+                            self.bind_other(target);
+                        }
+                    }
+                    return self.suite(&with.body);
+                }
+                ast::Stmt::Match(matched) => {
+                    // Patterns bind names this walk does not follow.
+                    self.patterns
+                        .extend(narrowing::assigned_names(std::slice::from_ref(statement)));
+                    self.visit_expr(&matched.subject);
+                    let start = self.bound.clone();
+                    for case in &matched.cases {
+                        self.bound = start.clone();
+                        self.suite(&case.body);
+                    }
+                    self.bound = start;
+                }
+                ast::Stmt::FunctionDef(definition) => {
+                    self.other.insert(definition.name.as_str());
+                    self.bound.insert(definition.name.as_str());
+                }
+                ast::Stmt::ClassDef(definition) => {
+                    self.other.insert(definition.name.as_str());
+                    self.bound.insert(definition.name.as_str());
+                }
+                ast::Stmt::Import(import) => {
+                    for alias in &import.names {
+                        let name = alias.asname.as_ref().map_or_else(
+                            || alias.name.as_str().split('.').next().unwrap_or_default(),
+                            |name| name.as_str(),
+                        );
+                        self.other.insert(name);
+                        self.bound.insert(name);
+                    }
+                }
+                ast::Stmt::ImportFrom(import) => {
+                    for alias in &import.names {
+                        let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+                        self.other.insert(name);
+                        self.bound.insert(name);
+                    }
+                }
+                ast::Stmt::Delete(delete) => {
+                    for target in &delete.targets {
+                        if let ast::Expr::Name(name) = target {
+                            self.other.insert(name.id.as_str());
+                            self.bound.remove(name.id.as_str());
+                        } else {
+                            self.visit_expr(target);
+                        }
+                    }
+                }
+                ast::Stmt::Global(ast::StmtGlobal { names, .. })
+                | ast::Stmt::Nonlocal(ast::StmtNonlocal { names, .. }) => {
+                    self.other.extend(names.iter().map(|name| name.as_str()));
+                }
+                _ => walk_stmt(self, statement),
+            }
+            true
+        }
+    }
+    let mut flow = Flow::default();
+    for parameter in function.parameters.iter() {
+        flow.bound.insert(parameter.name().as_str());
+    }
+    flow.suite(&function.body);
+    flow.unbound
+        .into_iter()
+        .filter(|name| {
+            flow.plain.contains(name) && !flow.other.contains(name) && !flow.patterns.contains(*name)
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Collect guarded local stores and the optional layouts needed by earlier assignments.
 pub(super) fn local_assignments(
     checker: &Checker<'_>,
     statements: &[ast::Stmt],
     function: Option<&ast::StmtFunctionDef>,
 ) -> (HashSet<String>, HashMap<String, Type>) {
+    // `--strict` keeps the refusal of a read that an assignment may not have reached.
+    let unbound = match function {
+        Some(function) if !checker.graph.strict() && !checker.interactive_names => {
+            maybe_unbound(function)
+        }
+        _ => HashSet::new(),
+    };
     if let Some(function) = function {
         let mut nullable = HashMap::new();
         let plain =
@@ -60,7 +353,7 @@ pub(super) fn local_assignments(
                     }
                     Some(())
                 });
-        if plain.is_some() && !contains_loop(statements) {
+        if plain.is_some() && !contains_loop(statements) && unbound.is_empty() {
             return (HashSet::new(), nullable);
         }
     }
@@ -73,6 +366,7 @@ pub(super) fn local_assignments(
         guarded: HashSet<String>,
         other: HashSet<String>,
         nullable: HashMap<String, Type>,
+        unbound: HashSet<String>,
     }
     impl<'a> Visitor<'a> for Scan<'_, '_> {
         fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
@@ -85,6 +379,7 @@ pub(super) fn local_assignments(
                     if !self.inside_match
                         && (self.inside_loop
                             || (self.checker.interactive_names && self.inside)
+                            || self.unbound.contains(name.as_str())
                             || self.checker.mapping_class_import(name.as_str()))
                     {
                         self.guarded.insert(name.to_string());
@@ -102,6 +397,7 @@ pub(super) fn local_assignments(
                     let name = &s.target.as_name_expr().unwrap().id;
                     if self.inside
                         || self.inside_loop
+                        || self.unbound.contains(name.as_str())
                         || self.checker.mapping_class_import(name.as_str())
                     {
                         self.guarded.insert(name.to_string());
@@ -176,6 +472,7 @@ pub(super) fn local_assignments(
         guarded: HashSet::new(),
         other: HashSet::new(),
         nullable: HashMap::new(),
+        unbound,
     };
     scan.visit_body(statements);
     scan.guarded.retain(|n| !scan.other.contains(n));
@@ -216,6 +513,56 @@ pub(super) fn assigned(target: &ast::Stmt) -> Option<&str> {
             s.target.as_name_expr().map(|n| n.id.as_str())
         }
         _ => None,
+    }
+}
+
+/// Removes the writes of assignment flags that no checked read uses. Loop stores get
+/// their flags before the body is lowered, but most of their reads turn out to be
+/// definitely assigned. A dead flag write would sit between the statements of a loop
+/// body and hide its shape from the loop passes.
+pub(super) fn drop_unread_flags(body: &mut Vec<Statement>, flags: &HashSet<usize>) {
+    let mut read = HashSet::new();
+    crate::ir::walk_expressions(body, &mut |expression| {
+        if let ExprKind::Local(slot) = expression.kind
+            && flags.contains(&slot)
+        {
+            read.insert(slot);
+        }
+    });
+    let dead: HashSet<usize> = flags.difference(&read).copied().collect();
+    if !dead.is_empty() {
+        drop_writes(body, &dead);
+    }
+}
+
+fn drop_writes(body: &mut Vec<Statement>, dead: &HashSet<usize>) {
+    body.retain(|statement| !matches!(statement, Statement::Assign(slot, _) if dead.contains(slot)));
+    for statement in body {
+        match statement {
+            Statement::Scope { body, .. } => drop_writes(body, dead),
+            Statement::If(_, yes, no) => {
+                drop_writes(yes, dead);
+                drop_writes(no, dead);
+            }
+            Statement::For { body, orelse, .. } | Statement::While(_, body, orelse) => {
+                drop_writes(body, dead);
+                drop_writes(orelse, dead);
+            }
+            Statement::Try {
+                body,
+                handlers,
+                orelse,
+                finalbody,
+            } => {
+                drop_writes(body, dead);
+                for handler in handlers {
+                    drop_writes(&mut handler.body, dead);
+                }
+                drop_writes(orelse, dead);
+                drop_writes(finalbody, dead);
+            }
+            _ => {}
+        }
     }
 }
 

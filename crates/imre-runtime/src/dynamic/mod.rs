@@ -65,6 +65,11 @@ mod slice;
 mod slot_member;
 mod source_code;
 mod stdlib;
+#[cfg(unix)]
+pub(crate) use stdlib::ssl::native as native_tls;
+#[cfg(not(unix))]
+#[path = "native_tls_absent.rs"]
+pub(crate) mod native_tls;
 mod super_object;
 mod templatelib;
 mod thread_callback;

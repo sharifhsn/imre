@@ -202,6 +202,9 @@ impl Emitter<'_, '_> {
                 "call ptr @imre_unicode_{}(ptr {source})",
                 property.name()
             )),
+            TextOperation::UnicodeCombining => {
+                self.checked_instruction(format!("call i64 @imre_unicode_combining(ptr {source})"))
+            }
             TextOperation::Normalize => self.checked_instruction(format!(
                 "call ptr @imre_unicode_normalize(ptr {source}, ptr {})",
                 args[1].value.operand,
@@ -246,9 +249,10 @@ impl Emitter<'_, '_> {
                 self.instruction(format!("icmp ne i32 {byte}, 0"))
             }
             TextOperation::Find => self.instruction(format!(
-                "call i64 @imre_str_find(ptr {source}, ptr {}, i64 {})",
+                "call i64 @imre_str_find(ptr {source}, ptr {}, i64 {}, i64 {})",
                 args[1].value.operand,
                 args.get(2).map_or("0", |start| &start.value.operand),
+                args.get(3).map_or("0", |end| &end.value.operand),
             )),
             TextOperation::Partition => {
                 // A failed partition leaves zeroed fields, so ordinary pending

@@ -122,8 +122,13 @@ impl Checker<'_> {
         result: Type,
         mut args: ir::CallArgs,
     ) -> Expr {
-        let context = self.classes.contexts.contains(&signature.id)
-            || self.classes.producer_items.contains_key(&signature.id);
+        let produced = self
+            .classes
+            .producer_items
+            .get(&signature.id)
+            .copied()
+            .or_else(|| self.types.local_producer(signature.id));
+        let context = self.classes.contexts.contains(&signature.id) || produced.is_some();
         if !signature.asynchronous && !context {
             if let ir::CallSite::Written(range, end) = args.site {
                 args.site = ir::CallSite::Fixed(self.fixed_origin(range, Some((end, b'('))));
@@ -135,7 +140,8 @@ impl Checker<'_> {
         }
         let (ty, op) = if context {
             (
-                Type::GeneratorContext,
+                // A producer's frame is a first-class iterator of its yielded items.
+                produced.map_or(Type::GeneratorContext, |item| self.types.generator(item)),
                 Op::ContextNew {
                     function: signature.id,
                 },

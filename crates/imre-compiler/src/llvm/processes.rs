@@ -178,6 +178,13 @@ impl Emitter<'_, '_> {
                 self.checked_line("call void @imre_context_yield()");
                 none()
             }
+            ProcessOperation::GeneratorClose => {
+                self.checked_line(format!(
+                    "call void @imre_generator_close(ptr {})",
+                    args[0].value.operand
+                ));
+                none()
+            }
             ProcessOperation::GeneratorNext | ProcessOperation::GeneratorYield => {
                 let byte = if matches!(operation, ProcessOperation::GeneratorNext) {
                     self.checked_instruction(format!(

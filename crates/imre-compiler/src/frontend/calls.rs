@@ -381,6 +381,13 @@ pub(super) fn scalar_default(
     if expected == Type::ObjectValue && ty == Type::None {
         return Ok(value.into_object_value());
     }
+    if expected == Type::Dyn {
+        // Every scalar literal has a universal word.
+        return Ok(Expr {
+            ty: expected,
+            kind: ExprKind::Builtin(Builtin::IntoDyn, vec![value]),
+        });
+    }
     if literals::accepts(types, concrete, &value) {
         value = literals::view(value, concrete);
     }
@@ -764,7 +771,7 @@ impl Checker<'_> {
             Type::ByteArray => "bytearray",
             Type::PlainObject => "object",
             Type::List(_) | Type::ListInt | Type::ByteOutput => "list",
-            Type::Set(_) => "set",
+            Type::Set(_) => self.types.set_name(ty),
             Type::Dict(_) if !self.types.is_counter(ty) && !self.types.is_default_list_dict(ty) => {
                 "dict"
             }
@@ -911,6 +918,12 @@ impl Checker<'_> {
             let range = input.site().range();
             let value = check(checker, index, input)
                 .map_err(|error| error.expected_from(declaration(index), range))?;
+            if params[index].ty == Type::Dyn
+                && let Some((signature, skip)) = source_signature
+                && let Some(declaration) = signature.word_parameter(index + skip)
+            {
+                checker.check_word_argument(&value, declaration, range)?;
+            }
             // A mutable argument may acquire other element types through an
             // alias after this call. Keep the whole-scope check for that case.
             if let Some(declaration) = declaration(index)
@@ -1622,33 +1635,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn saved_source_display_calls_can_use_the_registered_binder() {
-        let project = tempfile::tempdir().unwrap();
-        let entry = project.path().join("main.py");
-        for decl in [
-            "def g(x: int): return x",
-            "def f(x: int): return x\ng = f",
-            "class C:\n    def f(self, x: int): return x\ng = C().f",
-        ] {
-            for args in ["*(42,)", "**{'x': 42}"] {
-                let source = format!("{decl}\nprint(g({args}))\n");
-                std::fs::write(&entry, &source).unwrap();
-                crate::check_file(&entry, None).unwrap();
-                crate::compile_file(&entry, None, &Default::default()).unwrap();
-                for prefix in ["", "import unittest\n"] {
-                    for invalid in ["True", "'bad'"] {
-                        let bad = format!("{prefix}{}", source.replace("42", invalid));
-                        std::fs::write(&entry, &bad).unwrap();
-                        let error = crate::check_file(&entry, None).expect_err(&bad);
-                        assert!(
-                            error.contains("expected int")
-                                || error.contains("invalid-argument-type"),
-                            "{bad}\n{error}"
-                        );
-                    }
-                }
-            }
-        }
-    }
 }

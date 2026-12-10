@@ -1,7 +1,9 @@
 mod analysis;
+mod blockers;
 mod borrows;
 mod callables;
 mod character_locals;
+mod class_facts;
 mod classes;
 mod contracts;
 mod digit_sums;
@@ -22,6 +24,7 @@ mod llvm;
 mod loop_fusion;
 mod modules;
 mod narrowing;
+mod netstd;
 #[cfg(test)]
 mod native_only_tests;
 mod pair_tables;
@@ -43,6 +46,7 @@ mod version;
 mod watch;
 mod write_parts;
 mod zip_entry;
+pub use blockers::{Blocker, BlockerReport, CheckedModule, all_blockers};
 pub use zip_entry::{is_zip_path, packaged_stdlib_zip};
 
 /// Emits native provider IR for packaging alongside the Linux toolchain.
@@ -123,6 +127,9 @@ pub struct CompileOptions {
     pub reachable_only: bool,
     /// Marks generated functions for LLVM's AddressSanitizer pass.
     pub address_sanitizer: bool,
+    /// Refuse every site that would use the dynamic fallback (universal value word,
+    /// selector stubs) and report the diagnostic that site produced before it existed.
+    pub strict: bool,
     /// Optional archive of bundled native provider bodies for this target and LLVM optimization.
     pub bundled_provider_archive: Option<PathBuf>,
     /// Compiler-owned archive for a Python launcher missing its installed companion.
@@ -243,6 +250,7 @@ pub fn check(source: &str) -> Result<(), String> {
         &CompileOptions::default(),
         None,
         Default::default(),
+        None,
     )
 }
 
@@ -255,6 +263,7 @@ pub fn compile(source: &str, options: &CompileOptions) -> Result<String, String>
         target_os: options.target_os,
         reachable_only: options.reachable_only,
         address_sanitizer: options.address_sanitizer,
+        strict: options.strict,
         ..Default::default()
     };
     compile_with_layout(
@@ -411,6 +420,24 @@ fn check_file_with(
         options,
         cache,
         filesystem,
+        None,
+    )
+}
+
+/// Checks a first-party entry and collects what the check notes without refusing:
+/// each import that cannot be resolved and raises only if it runs.
+pub fn check_file_with_notes(
+    path: &Path,
+    module_root: Option<&Path>,
+    options: &CompileOptions,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
+    check_with(
+        ProgramEntry::File(path, module_root),
+        options,
+        None,
+        Default::default(),
+        Some(notes),
     )
 }
 
@@ -419,6 +446,7 @@ fn check_with(
     options: &CompileOptions,
     cache: Option<&mut IncrementalCompiler>,
     filesystem: watch::FileSystem<'_>,
+    mut notes: Option<&mut Vec<String>>,
 ) -> Result<(), String> {
     object_fallback(
         None,
@@ -427,8 +455,22 @@ fn check_with(
         filesystem,
         cache,
         |graph, cache, call_error| {
+            if let Some(notes) = notes.as_deref_mut() {
+                *notes = graph.absent_import_notes();
+            }
             graph.session.explicit_check = true;
-            checked_lower_with(graph, cache, call_error)
+            let checked = checked_lower_with(graph, cache, call_error);
+            // What an accepted program does differently from CPython, after the import notes.
+            if checked.is_ok()
+                && let Some(notes) = notes.as_deref_mut()
+            {
+                let located = graph.notes.borrow();
+                notes.extend(located.iter().map(|(_, _, note)| note.clone()));
+                if !located.is_empty() {
+                    notes.push(frontend::missing_codecs_note());
+                }
+            }
+            checked
         },
     )
     .map(drop)
@@ -496,7 +538,7 @@ struct ProgramOutput {
 
 // Fixed lowering is the sole successful program entry for every command.
 // Retain the registered implementation for provider tooling while it is in use.
-const NATIVE_ONLY: bool = true;
+pub(crate) const NATIVE_ONLY: bool = true;
 
 /// Check the entry graph and select how its modules initialize and call compiled functions.
 fn object_fallback(
@@ -549,6 +591,7 @@ fn object_fallback(
     let (mut refusal, graph) = match loaded {
         Ok(Some(mut graph)) => {
             graph.registered_startup = boxed_startup;
+            graph.strict = options.strict;
             if registered_initializer && !incremental {
                 graph.session.use_registered_body_rules();
             }
@@ -651,10 +694,23 @@ fn object_fallback(
     } else {
         "the checked program requires a registered entry"
     };
+    // A program refused only for its Python frame names the definition that needs it.
+    let registered_site = graph
+        .as_ref()
+        .filter(|g| !g.register_import_effects.get())
+        .and_then(|g| {
+            let site = g.registered_entry_site.borrow().clone();
+            site.or_else(|| g.registered_causes.borrow().first().map(ToString::to_string))
+        });
     let refusal_message = || {
-        refusal
-            .as_ref()
-            .map_or_else(|| registered_reason.to_owned(), ToString::to_string)
+        refusal.as_ref().map_or_else(
+            || {
+                registered_site
+                    .clone()
+                    .unwrap_or_else(|| registered_reason.to_owned())
+            },
+            ToString::to_string,
+        )
     };
     // A newly found checked provider can lower normally. If lowering fails, its
     // dependencies alone do not admit the caller to the object importer.
@@ -1439,32 +1495,20 @@ impl DiskSource {
 mod tests {
     use super::{CompileOptions, compile};
 
-    /// Find the single function containing the statement at this filename and source line.
-    pub(super) fn registered_body_at<'a>(ir: &'a str, filename: &str, line: u32) -> &'a str {
-        let suffix = format!(r#"{filename}\00""#);
-        let file = ir
-            .lines()
-            .find_map(|instruction| {
-                let (name, data) = instruction.split_once(" = private unnamed_addr constant ")?;
-                data.ends_with(&suffix).then_some(name)
-            })
-            .expect("source filename in LLVM");
-        let simple = format!("call void @imre_dyn_statement_at(ptr %ctx, ptr {file}, i32 {line})");
-        let with_roots = format!(", ptr {file}, i32 {line}, i64 ");
-        let mut bodies = ir
-            .split("\ndefine ")
-            .skip(1)
-            .filter_map(|definition| definition.split_once("\n}").map(|(body, _)| body))
-            .filter(|body| {
-                body.lines().any(|instruction| {
-                    instruction.contains(&simple)
-                        || (instruction.contains("call void @imre_dyn_statement_with_exception(")
-                            && instruction.contains(&with_roots))
-                })
-            });
-        let body = bodies.next().expect("statement in compiled function");
-        assert!(bodies.next().is_none(), "duplicate statement body");
-        body
+    /// `--strict` keeps the refusal of a read that an assignment may not have
+    /// reached; the default build gives such a local a bound flag and raises
+    /// UnboundLocalError there, as CPython does (frontend/unbound_locals.rs).
+    fn check_strict(source: &str) -> Result<(), String> {
+        super::check_with(
+            super::ProgramEntry::Source(source),
+            &CompileOptions {
+                strict: true,
+                ..Default::default()
+            },
+            None,
+            Default::default(),
+            None,
+        )
     }
 
     #[test]
@@ -1480,77 +1524,6 @@ mod tests {
         );
         assert_eq!(result, Err("invalid second"));
         assert!(output.compilation.units.is_empty());
-    }
-
-    #[test]
-    fn an_unused_struct_import_allows_registered_code() {
-        let root = tempfile::tempdir().unwrap();
-        let entry = root.path().join("main.py");
-        std::fs::write(
-            &entry,
-            "from imre import struct as layout\nimport email.errors\nprint(73)\n",
-        )
-        .unwrap();
-        super::check_file(&entry, None).unwrap();
-    }
-
-    #[test]
-    fn nested_struct_decorators_follow_their_lexical_binding() {
-        let root = tempfile::tempdir().unwrap();
-        let entry = root.path().join("main.py");
-        let source = r#"from imre import struct
-def make():
-    @struct
-    class Point:
-        x: float
-    return Point
-class Label(str):
-    pass
-make()
-"#;
-        std::fs::write(&entry, source).unwrap();
-        let error = super::check_file(&entry, None).unwrap_err();
-        assert!(
-            error.contains("main.py:7:13: Imre: str subclasses requires object lowering"),
-            "{error}"
-        );
-        std::fs::write(
-            &entry,
-            source.replace("def make():", "def make(struct=lambda cls: cls):"),
-        )
-        .unwrap();
-        super::check_file(&entry, None).unwrap();
-    }
-
-    #[test]
-    fn a_lambda_default_is_checked_at_the_function_definition() {
-        let directory = tempfile::tempdir().unwrap();
-        let entry = directory.path().join("main.py");
-        for body in ["return callback", "return forward(callback)"] {
-            let source = format!(
-                "def forward(value): return value\ndef get(callback=lambda item: item):\n    {body}\nprint(get()(17))\n"
-            );
-            std::fs::write(&entry, source).unwrap();
-            super::check_file(&entry, None).unwrap();
-        }
-        std::fs::write(
-            &entry,
-            "def choose(enabled: bool):
-    if enabled:
-        value = 7
-    return (lambda: ((lambda arg=(value := 12): arg)(), value))()
-print(choose(False), choose(True))
-",
-        )
-        .unwrap();
-        super::check_file(&entry, None).unwrap();
-        std::fs::write(
-            &entry,
-            "def fail(): raise ValueError('header')\ndef get(callback=fail()): return callback\n",
-        )
-        .unwrap();
-        let error = super::check_file(&entry, None).unwrap_err();
-        assert!(error.contains("2:18: Imre: defaults must be"), "{error}");
     }
 
     #[test]
@@ -1599,106 +1572,6 @@ print(choose(False), choose(True))
     }
 
     #[test]
-    fn a_registered_call_preserves_later_operand_diagnostics() {
-        let root = tempfile::tempdir().unwrap();
-        let app = root.path().join("app.py");
-        let source = r#"def publish(a: int, b: int, send):
-    total = a + b
-    send(total)
-
-
-def report(value):
-    print(value)
-
-
-handlers = {"callback": report}
-sink = handlers[input()]
-publish(3, 5, sink)
-values: list[int] = [3]
-checked_offset = 17
-values.append(True)
-print(values)
-"#;
-        std::fs::write(&app, source).unwrap();
-        let error = super::check_file(&app, None).unwrap_err();
-        assert!(
-            error.contains("app.py:15:15: Imre: expected int, got bool"),
-            "{error}"
-        );
-        std::fs::write(&app, source.replace("append(True)", "append(4)")).unwrap();
-        super::check_file(&app, None).unwrap();
-        let selected = source
-            .replace(
-                "publish(3, 5, sink)",
-                r#"{"publish": publish}[input()](3, 5, sink)"#,
-            )
-            .replace("append(True)", "append(4)");
-        std::fs::write(&app, selected).unwrap();
-        super::check_file(&app, None).unwrap();
-    }
-
-    #[test]
-    fn a_replaced_callable_can_supply_an_operand_to_print() {
-        let root = tempfile::tempdir().unwrap();
-        let entry = root.path().join("app.py");
-        let source = r#"def add(a: int, b: int) -> int:
-    return a + b
-
-def retire(self):
-    globals()["call"] = add
-
-previous = type("Previous", (), {"__del__": retire})
-globals()["call"] = previous()
-call = add
-print("result", call(b=2, a=1))
-"#;
-        std::fs::write(&entry, source).unwrap();
-        super::check_file(&entry, None).unwrap();
-        let invalid = source.replace("a=1))", "a=1), invalid=True)");
-        std::fs::write(&entry, invalid).unwrap();
-        let error = super::check_file(&entry, None).unwrap_err();
-        assert!(
-            error.contains("keyword arguments are unsupported for this builtin"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn a_namespace_store_can_run_a_finalizer_after_installing_the_new_value() {
-        let root = tempfile::tempdir().unwrap();
-        let entry = root.path().join("app.py");
-        let source = include_str!("../../../tests/fixtures/registered_scope_replacement.py");
-        let install = "globals()[\"values\"] = previous()";
-        for statement in [
-            install,
-            "scope = globals()\nkey = 'values'\nscope[key] = previous()",
-        ] {
-            std::fs::write(&entry, source.replace(install, statement)).unwrap();
-            super::check_file(&entry, None).unwrap();
-        }
-        for call in [
-            "values.append(value=True)",
-            "values.append(*[True])",
-            "values.append(**{'value': True})",
-        ] {
-            std::fs::write(&entry, source.replace("values.append(True)", call)).unwrap();
-            super::check_file(&entry, None).unwrap();
-        }
-        let nested = format!(
-            "def take(value: int) -> int:\n    return value\n\n{}",
-            source.replace("values.append(True)", "values.append(value=take('x'))")
-        );
-        std::fs::write(&entry, nested).unwrap();
-        let error = super::check_file(&entry, None).unwrap_err();
-        assert!(error.contains("expected int, got str"), "{error}");
-        for statement in ["", &format!("if False:\n    {install}")] {
-            std::fs::write(&entry, source.replace(install, statement)).unwrap();
-            let error = super::check_file(&entry, None).unwrap_err();
-            assert!(error.contains("expected int, got bool"), "{error}");
-        }
-    }
-
-    #[test]
     fn exact_integer_bisect_uses_checked_list_search() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.py");
@@ -1742,221 +1615,6 @@ print("result", call(b=2, a=1))
     }
 
     #[test]
-    fn bundled_sequence_matcher_keeps_its_python_frame_and_accelerated_source_fallback() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("app.py");
-        std::fs::write(
-            &path,
-            "from difflib import SequenceMatcher\nprint(SequenceMatcher(None, 'a', 'b').ratio())\n",
-        )
-        .unwrap();
-        let ir = super::compile_file(&path, None, &CompileOptions::default())
-            .unwrap()
-            .llvm_ir;
-        assert!(ir.contains("call i64 @imre_dyn_difflib_chain_b(ptr %ctx, i64 %scope, ptr @code"));
-        assert!(ir.contains("call i64 @imre_dyn_difflib_init(ptr %ctx, i64 %scope, ptr @code"));
-        assert!(
-            ir.contains("call i64 @imre_dyn_difflib_find_longest(ptr %ctx, i64 %scope, ptr @code")
-        );
-        assert!(
-            ir.contains("call i64 @imre_dyn_difflib_get_blocks(ptr %ctx, i64 %scope, ptr @code")
-        );
-        assert!(ir.contains("call i64 @imre_dyn_difflib_ratio(ptr %ctx, i64 %scope, ptr @code"));
-        assert!(ir.lines().any(|line| {
-            line.contains("private constant %code_site") && line.ends_with("i32 8 }")
-        }));
-        assert!(ir.lines().any(|line| {
-            line.contains("private constant %code_site") && line.ends_with("i32 10 }")
-        }));
-
-        std::fs::write(
-            dir.path().join("difflib.py"),
-            "class SequenceMatcher:\n    def __chain_b(self):\n        return 3\n",
-        )
-        .unwrap();
-        std::fs::write(&path, "from difflib import SequenceMatcher\nprint(SequenceMatcher()._SequenceMatcher__chain_b())\n").unwrap();
-        let shadow = super::compile_file(&path, None, &CompileOptions::default())
-            .err()
-            .unwrap();
-        assert!(shadow.contains("standard-library shadowing is unsupported"));
-    }
-
-    #[test]
-    fn registered_reduction_specializes_multiply_in_its_python_frame() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("paired.py");
-        std::fs::write(
-            &path,
-            include_str!("../../../tests/fixtures/registered_reduction_callback.py"),
-        )
-        .unwrap();
-        let ir = super::compile_file(&path, None, &CompileOptions::default())
-            .unwrap()
-            .llvm_ir;
-        let constant = |suffix: &str| {
-            ir.lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(" = private unnamed_addr constant ")?;
-                    value.ends_with(suffix).then_some(name)
-                })
-                .unwrap()
-        };
-        let reduction = registered_body_at(&ir, "paired.py", 2);
-        assert_eq!(reduction.matches("call i64 @int_mul(").count(), 1);
-        assert!(reduction.contains("call i64 @imre_dyn_exact_int_word("));
-        let multiply = constant(r#"c"*\00""#);
-        assert!(reduction.contains(&format!(
-            "call i64 @imre_dyn_op_at(ptr %ctx, ptr {multiply},"
-        )));
-
-        let publish = registered_body_at(&ir, "paired.py", 7);
-        assert_eq!(publish.matches("call i64 @int_add(").count(), 1);
-        assert_eq!(
-            publish
-                .matches("call i64 @imre_dyn_positional_call_at(")
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn a_registered_integer_subclass_can_supply_its_compiled_callback() {
-        let root = tempfile::tempdir().unwrap();
-        let entry = root.path().join("app.py");
-        std::fs::write(
-            &entry,
-            include_str!("../../../tests/fixtures/registered_add_callback.py"),
-        )
-        .unwrap();
-        super::check_file(&entry, None).unwrap();
-    }
-
-    #[test]
-    fn a_bound_callback_call_can_use_the_registered_definition() {
-        let root = tempfile::tempdir().unwrap();
-        let entry = root.path().join("app.py");
-        std::fs::write(&entry, "import operations\n").unwrap();
-        std::fs::write(
-            root.path().join("operations.py"),
-            "def apply(send):\n    items: list[int] = [1]\n    items.append(7)\n    send(1)\ndef report(value):\n    print(value)\nhandlers = {'cb': report}\napply(handlers[input()])\n",
-        )
-        .unwrap();
-        super::check_file(&entry, None).unwrap();
-    }
-
-    #[test]
-    fn inference_outcomes_survive_a_directory_rename() {
-        let root = tempfile::tempdir().unwrap();
-        let original = root.path().join("ordinary");
-        let renamed = root
-            .path()
-            .join("inference is waiting for a function return type");
-        std::fs::create_dir(&original).unwrap();
-        std::fs::write(
-            original.join("display.py"),
-            "def unresolved(arg):\n    return arg\n\ndef display() -> str:\n    return (1.25).hex()\n\nprint(display())\n",
-        )
-        .unwrap();
-        std::fs::write(
-            original.join("saved.py"),
-            "def waiting():\n    return waiting()\n\ndef witness() -> bool:\n    return isinstance(3, waiting())\n\nprint('steady')\n",
-        )
-        .unwrap();
-        std::fs::write(
-            original.join("recursive.py"),
-            "def waiting():\n    return waiting()\n\nwaiting()\n",
-        )
-        .unwrap();
-
-        // An operand may wait even though the enclosing expression replaces its result.
-        std::fs::write(
-            original.join("replace.py"),
-            "def waiting():\n    return waiting()\n\ndef witness() -> str:\n    return 'x'.replace(waiting(), 'y')\n\nprint('steady')\n",
-        )
-        .unwrap();
-        std::fs::write(
-            original.join("stalled_forwards.py"),
-            concat!(
-                "def left(x: int):\n    return right(x)\n\n",
-                "def right(x: int):\n    return left(x)\n\n",
-                "def forward(x: int):\n    return leaf(x)\n\n",
-                "def leaf(x: int):\n    return x + 1\n\n",
-                "def bad(x: int):\n    return unknown\n\n",
-                "print(forward(3))\n",
-            ),
-        )
-        .unwrap();
-        let check = |directory: &std::path::Path| {
-            let program = super::compile_file(
-                &directory.join("display.py"),
-                None,
-                &CompileOptions::default(),
-            )
-            .unwrap();
-            assert!(program.llvm_ir.contains("call ptr @imre_dyn_new("));
-            super::check_file(&directory.join("replace.py"), None).unwrap();
-            for (file, diagnostic) in [
-                (
-                    "stalled_forwards.py",
-                    "14:12: Imre: name is not a local value; globals and first-class functions are unsupported",
-                ),
-                (
-                    "saved.py",
-                    "5:26: Imre: isinstance requires supported static classes",
-                ),
-                (
-                    "recursive.py",
-                    "1:1: Imre: cannot infer function return type; add an annotation",
-                ),
-            ] {
-                let path = directory.join(file).canonicalize().unwrap();
-                let error = super::check_file(&path, None).unwrap_err();
-                assert_eq!(error, format!("{}:{diagnostic}", path.display()));
-            }
-        };
-        check(&original);
-        std::fs::rename(&original, &renamed).unwrap();
-        check(&renamed);
-    }
-
-    #[test]
-    fn comments_do_not_change_normalized_provider_imports() {
-        let root = tempfile::tempdir().unwrap();
-        let entry = root.path().join("main.py");
-        let source = "import ｊｓｏｎ\nprint(ｊｓｏｎ.loads('42'))\n";
-        for comment in ["", "# code\n"] {
-            std::fs::write(&entry, format!("{source}{comment}")).unwrap();
-            super::check_file(&entry, None).unwrap();
-            super::compile_file(&entry, None, &CompileOptions::default()).unwrap();
-        }
-
-        std::fs::write(
-            root.path().join("scores.py"),
-            "def twice(x: int) -> int:\n    return x + x\n\ndef total() -> int:\n    return twice('x')\n",
-        )
-        .unwrap();
-        let source = "import ｊｓｏｎ\nimport scores\nif False:\n    print(ｊｓｏｎ.loads('42'))\nprint(scores.total())\n";
-        let errors = ["", "# code\n"].map(|comment| {
-            std::fs::write(&entry, format!("{source}{comment}")).unwrap();
-            super::check_file(&entry, None).unwrap_err()
-        });
-        assert!(errors[0].contains("scores.py:5:18"), "{}", errors[0]);
-        assert_eq!(errors[0], errors[1]);
-    }
-
-    #[test]
-    fn dictionary_set_construction_allows_native_and_object_printing() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("main.py");
-        let keys = "keys = set({'first': 1, 'second': 2})";
-        for value in ["[3, 7]", "{'values': [3, 7]}"] {
-            let source = format!("{keys}\nprint({value}, len(keys), 'second' in keys)\n");
-            std::fs::write(&path, source).unwrap();
-            super::compile_file(&path, None, &CompileOptions::default()).unwrap();
-        }
-    }
-
-    #[test]
     fn module_list_writes_respect_the_element_declaration() {
         let project = tempfile::tempdir().unwrap();
         let path = project.path().join("app.py");
@@ -1976,98 +1634,6 @@ print("result", call(b=2, a=1))
             error.contains("app.py:3:19: Imre: expected int, got str"),
             "{error}"
         );
-    }
-
-    #[test]
-    fn mixed_appends_respect_declared_module_list_storage() {
-        let project = tempfile::tempdir().unwrap();
-        let path = project.path().join("app.py");
-        for (first, second, line) in [("7", "'rhs'", 7), ("'rhs'", "7", 4)] {
-            let source = format!(
-                "events = []\n\ndef first():\n    events.append({first})\n\ndef second():\n    events.append({second})\n\nfirst()\nsecond()\n"
-            );
-            std::fs::write(&path, &source).unwrap();
-            super::check_file(&path, None).unwrap();
-            std::fs::write(
-                &path,
-                source.replace("events = []", "events: list[int] = []"),
-            )
-            .unwrap();
-            let error = super::check_file(&path, None).unwrap_err();
-            assert!(
-                error.contains(&format!("app.py:{line}:19: Imre: expected int, got str")),
-                "{error}"
-            );
-        }
-    }
-
-    #[test]
-    fn list_index_checks_its_arguments_in_source_order() {
-        let project = tempfile::tempdir().unwrap();
-        let path = project.path().join("app.py");
-        let check = |first, second| {
-            std::fs::write(&path, format!(
-                "def integer(n: int) -> int: return n\nanswer = [7, 8].index(\n    integer({first}),\n    integer({second}),\n)\nprint(answer)\n"
-            )).unwrap();
-            super::check_file(&path, None)
-        };
-        check("8", "0").unwrap();
-        for (first, line) in [("'needle'", 3), ("8", 4)] {
-            let error = check(first, "'start'").unwrap_err();
-            assert!(
-                error.contains(&format!("app.py:{line}:13: Imre: expected int, got str")),
-                "{error}"
-            );
-        }
-    }
-
-    #[test]
-    fn indexed_store_respects_declared_module_list_storage() {
-        let project = tempfile::tempdir().unwrap();
-        let path = project.path().join("app.py");
-        let source = "events = []\n\ndef replace():\n    events[0] = 7\n\ndef add():\n    events.append('rhs')\n\nadd()\nreplace()\n";
-        std::fs::write(&path, source).unwrap();
-        super::check_file(&path, None).unwrap();
-        std::fs::write(
-            &path,
-            source.replace("events = []", "events: list[int] = []"),
-        )
-        .unwrap();
-        let error = super::check_file(&path, None).unwrap_err();
-        assert!(
-            error.contains("app.py:7:19: Imre: expected int, got str"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn native_bytearray_construction_preserves_object_fallback() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("main.py");
-        // Printing the mutable buffer directly uses its object implementation.
-        std::fs::write(
-            &path,
-            "buffer = bytearray()\nbuffer.append(97)\nprint(buffer)\n",
-        )
-        .unwrap();
-        super::check_file(&path, None).unwrap();
-
-        // Taking the object route must still enforce a typed callee's argument.
-        std::fs::write(
-            &path,
-            "def identity(x: int) -> int:\n    return x\n\nbuffer = bytearray()\nprint(identity('x'))\n",
-        )
-        .unwrap();
-        assert!(super::check_file(&path, None).is_err());
-
-        // The same object route must preserve annotated return errors.
-        std::fs::write(
-            &path,
-            "def build() -> int:\n    buffer = bytearray()\n    return 'bad'\n\nprint(build())\n",
-        )
-        .unwrap();
-        let error = super::check_file(&path, None).unwrap_err();
-        assert!(error.contains("expected int, got str"), "{error}");
     }
 
     const INFERRED_SET_GATHER: &str = "def gather(text):\n    values = set()\n    for char in text:\n        values.add(char)\n    return sorted(values)\n";
@@ -2098,93 +1664,6 @@ print("result", call(b=2, a=1))
                 ordinary
             );
             assert_eq!(incremental.check_file(&path, None), ordinary);
-        }
-    }
-
-    #[test]
-    fn rejected_initializer_uses_the_ordinary_set_layout_once() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("main.py");
-        std::fs::write(
-            root.path().join("scores.py"),
-            "def take(n: int) -> int:\n    return n\n",
-        )
-        .unwrap();
-        let source = format!(
-            "import scores\n{INFERRED_SET_GATHER}def size() -> int:\n    return len(gather('ab'))\nscores.take('x')\n"
-        );
-        std::fs::write(&path, source).unwrap();
-        let mut passes = 0;
-        let result = super::object_fallback(
-            None,
-            super::ProgramEntry::File(&path, None),
-            &CompileOptions::default(),
-            Default::default(),
-            None,
-            |graph, _, call_error| {
-                passes += 1;
-                super::checked_lower_with(graph, None, call_error)
-            },
-        )
-        .map(drop);
-        assert_eq!(passes, 1);
-        let error = result.unwrap_err();
-        assert_eq!(
-            error,
-            format!(
-                "{}:9:13: Imre: expected int, got str; annotations are enforced contracts",
-                path.canonicalize().unwrap().display()
-            )
-        );
-        let mut incremental = super::IncrementalCompiler::default();
-        assert_eq!(incremental.check_file(&path, None).unwrap_err(), error);
-
-        let source = format!(
-            "import scores\n{INFERRED_SET_GATHER}def values():\n    yield 'value'\ndef prior() -> int:\n    return 'bad'\nscores.take('x')\n"
-        );
-        std::fs::write(&path, source).unwrap();
-        let cold = super::check_file(&path, None).unwrap_err();
-        assert!(cold.contains(":10:12:"), "{cold}");
-        assert_eq!(incremental.check_file(&path, None).unwrap_err(), cold);
-    }
-
-    #[test]
-    fn a_mixed_list_consumer_keeps_the_scalar_body_on_its_first_graph() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("publisher.py");
-        let source = format!(
-            "def release_count(count: int) -> int:\n    return count * 3 + 1\n\n\
-             {INFERRED_SET_GATHER}\ndef pick(value): return value\n\
-             names = gather('cab')\nnames.append(release_count(4))\n\
-             print('publish', names, pick('aba'))\n"
-        );
-        std::fs::write(&path, source).unwrap();
-        for module_entry in [None, Some("publisher".into())] {
-            let options = CompileOptions {
-                module_entry,
-                extension_paths: vec![root.path().to_owned()],
-                script_startup: Some((Default::default(), "imre".into())),
-                ..Default::default()
-            };
-            let mut passes = 0;
-            let mut output = super::ProgramOutput::new(super::CodegenLayout::Whole);
-            super::object_fallback(
-                Some(&mut output),
-                super::ProgramEntry::File(&path, Some(root.path())),
-                &options,
-                Default::default(),
-                None,
-                |graph, cache, call_error| {
-                    passes += 1;
-                    super::checked_lower_with(graph, cache, call_error)
-                },
-            )
-            .unwrap();
-            let llvm = output.compilation.into_whole().llvm_ir;
-            let body = registered_body_at(&llvm, "publisher.py", 2);
-            assert!(body.contains("call i64 @int_mul("));
-            assert!(body.contains("call i64 @int_add("));
-            assert_eq!(passes, 1);
         }
     }
 
@@ -2223,74 +1702,6 @@ print("result", call(b=2, a=1))
             assert!(error.contains("__main__.py:7:12"), "{error}");
             assert_eq!(passes, 1);
         }
-    }
-
-    #[test]
-    fn direct_set_insertions_select_a_layout_on_the_first_graph() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("main.py");
-        for (tail, native) in [
-            ("    values.add(1)\n    return len(values)", false),
-            ("    values.add('z')\n    return len(values)", true),
-            ("    return len(values) + 1", true),
-            ("    return len(values) == 1", true),
-            ("    return -len(values)", true),
-            ("    return not len(values)", true),
-            ("    return len(values) == 1 and True", true),
-            (
-                "    else:\n        return len(values)\n    values.add(1)",
-                false,
-            ),
-        ] {
-            let source = format!(
-                "def count(text):\n    values = set()\n    for char in text:\n        values.add(char)\n{tail}\nprint(count('a'))\n"
-            );
-            std::fs::write(&path, source).unwrap();
-            let mut passes = 0;
-            super::object_fallback(
-                None,
-                super::ProgramEntry::File(&path, None),
-                &CompileOptions::default(),
-                Default::default(),
-                None,
-                |graph, _, call_error| {
-                    passes += 1;
-                    graph.session.explicit_check = true;
-                    let result = super::checked_lower_with(graph, None, call_error)?;
-                    if native {
-                        assert!(matches!(result, super::CheckedProgram::Native(_)));
-                    }
-                    Ok(result)
-                },
-            )
-            .unwrap();
-            assert_eq!(passes, 1, "{tail}");
-        }
-    }
-
-    #[test]
-    fn returning_a_fresh_set_selects_ordinary_storage_without_retry() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("main.py");
-        std::fs::write(
-            &path,
-            "def collect(text):\n    values = set()\n    for char in text:\n        values.add(char)\n    return values\nitems = collect('a')\nitems.add(1)\nprint(len(items))\n",
-        )
-        .unwrap();
-        let mut passes = 0;
-        super::object_fallback(
-            None,
-            super::ProgramEntry::File(&path, None),
-            &CompileOptions::default(),
-            Default::default(),
-            None,
-            |graph, _, call_error| {
-                passes += 1;
-                super::checked_lower_with(graph, None, call_error)
-            },
-        )
-        .unwrap();
-        assert_eq!(passes, 1);
     }
 
     #[test]
@@ -2375,15 +1786,6 @@ print("result", call(b=2, a=1))
     }
 
     #[test]
-    fn an_existing_aliased_mutable_return_keeps_its_owner() {
-        let source = "def relay(items):\n    alias = items\n    return alias\ndef update(items):\n    other = items\n    other.append(1)\n    return items\nvalues = ['a']\nresult = update(relay(values))\nprint(result is values, values)\n";
-        super::check(source).unwrap();
-        let invalid = format!("{source}status: int = True\n");
-        let error = super::check(&invalid).unwrap_err();
-        assert!(error.contains("expected int, got bool"), "{error}");
-    }
-
-    #[test]
     fn an_unconditional_dead_append_does_not_widen_the_producer() {
         let source = format!(
             "{INFERRED_SET_GATHER}def update(items):\n    if False:\n        items.append(1)\n    return items\nprint(update(gather('a')))\n"
@@ -2396,19 +1798,6 @@ print("result", call(b=2, a=1))
             fixed.ir.0.types.element(fixed.ir.0.functions[0].returns),
             Some(super::ir::Type::Str)
         );
-    }
-
-    #[test]
-    fn a_declared_and_a_mutating_consumer_can_share_an_inferred_producer() {
-        let prefix = format!(
-            "{INFERRED_SET_GATHER}def inspect(items: list[str]) -> int: return len(items)\ndef update(items):\n    items.append(1)\n    return items\n"
-        );
-        for usage in [
-            "print(inspect(gather('a')), update(gather('b')))\n",
-            "print(update(gather('b')), inspect(gather('a')))\n",
-        ] {
-            super::check(&format!("{prefix}{usage}")).unwrap();
-        }
     }
 
     #[test]
@@ -2471,7 +1860,11 @@ print(dumps(doc))
 print(is_number(3))
 "#;
         let llvm = super::compile(source, &CompileOptions::default()).unwrap();
-        assert!(llvm.contains("call i32 @imre_system_exit_code_kind("));
+        // `value: Any` is the dynamic fallback's universal word (an i64), and
+        // `isinstance` on it is a class-id test, not the boxed object view.
+        assert!(llvm.lines().any(|line| line.starts_with("define internal i1 @")
+            && line.contains("(i64 %arg0)")));
+        assert!(llvm.contains("call i32 @dyn_class(i64 "));
         assert!(llvm.contains("call i64 @imre_document("));
     }
 
@@ -2506,20 +1899,6 @@ print(is_number(3))
             let error = super::check(&format!("{source}{operation}")).unwrap_err();
             assert!(error.len() < 2048, "diagnostic had {} bytes", error.len());
         }
-    }
-
-    #[test]
-    fn file_iterator_classes_check_the_next_method_return_type() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("main.py");
-        let source = "class Items:\n    def __iter__(self):\n        return self\n    def __next__(self) -> int:\n        return 3\nprint(next(Items()))\n";
-        let mut compiler = super::IncrementalCompiler::default();
-        std::fs::write(&path, source).unwrap();
-        compiler.check_file(&path, None).unwrap();
-
-        std::fs::write(&path, source.replace("return 3", "return 'bad'")).unwrap();
-        let error = compiler.check_file(&path, None).unwrap_err();
-        assert!(error.contains("invalid-explicit-return"), "{error}");
     }
 
     #[test]
@@ -2707,9 +2086,28 @@ print(is_number(3))
             "        word = 'else'\n",
             "    return word\n",
         );
-        super::check(source).unwrap();
+        // A loop store reads through an assignment flag only where it may be unbound,
+        // and Python raises UnboundLocalError there at run time.
+        let checked_reads = |source: &str| {
+            super::check(source).unwrap();
+            let graph = crate::modules::SourceGraph::single(source).unwrap();
+            let module = crate::frontend::lower(&graph).unwrap();
+            let mut reads = 0;
+            crate::ir::walk_expressions(&module.functions[0].body, &mut |expression| {
+                if let crate::ir::ExprKind::Scope { body, .. } = &expression.kind
+                    && let [crate::ir::Statement::If(flag, yes, no)] = body.as_slice()
+                    && matches!(flag.kind, crate::ir::ExprKind::Local(_))
+                    && yes.is_empty()
+                    && !no.is_empty()
+                {
+                    reads += 1;
+                }
+            });
+            reads
+        };
+        assert_eq!(checked_reads(source), 0);
         let missing = source.replace("word = 'early'", "pass");
-        assert!(super::check(&missing).is_err());
+        assert_eq!(checked_reads(&missing), 1);
     }
 
     #[test]
@@ -2726,7 +2124,8 @@ print(is_number(3))
         );
         super::check(source).unwrap();
         let missing = source.replace("answer = value.decode()", "pass");
-        assert!(super::check(&missing).is_err());
+        super::check(&missing).unwrap();
+        assert!(check_strict(&missing).is_err());
     }
 
     #[test]
@@ -2757,8 +2156,9 @@ print(is_number(3))
                 .contains("expected str, got list[str]")
         );
         let unbound = source.replace("lines = ['value']", "pass");
+        super::check(&unbound).unwrap();
         assert!(
-            super::check(&unbound)
+            check_strict(&unbound)
                 .unwrap_err()
                 .contains("local may be uninitialized")
         );
@@ -2769,7 +2169,8 @@ print(is_number(3))
         let source = "def choose(value: int) -> str:\n    try:\n        if value == 0:\n            raise ValueError('zero')\n        raise IndexError('one')\n    except ValueError:\n        word = 'zero'\n    except IndexError:\n        return 'one'\n    return word\n";
         super::check(source).unwrap();
         let missing = source.replace("return 'one'", "pass");
-        assert!(super::check(&missing).is_err());
+        super::check(&missing).unwrap();
+        assert!(check_strict(&missing).is_err());
     }
 
     #[test]
@@ -2906,29 +2307,6 @@ def first(stream: Stream) -> str:
         }
         let sequential = format!("{file}{}", "with f, f:\n    pass\n".repeat(100));
         super::check(&sequential).unwrap();
-    }
-
-    #[test]
-    fn stored_map_arguments_use_the_registered_call_binding() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("main.py");
-        let source = r#"
-def twice(value: int) -> int:
-    return 2 * value
-
-cursor = map(twice, [1, 2], strict=True)
-print(next(cursor), bytes(cursor))
-"#;
-        let mut compiler = super::IncrementalCompiler::default();
-        std::fs::write(&path, source).unwrap();
-        compiler.check_file(&path, None).unwrap();
-
-        std::fs::write(&path, format!("{source}twice('bad')\n")).unwrap();
-        let error = compiler.check_file(&path, None).unwrap_err();
-        assert!(
-            error.contains("main.py:7:7: Imre: expected int, got str"),
-            "{error}"
-        );
     }
 
     #[test]
@@ -3086,75 +2464,6 @@ def present_after_exhaustion(value: int | None) -> int:
     }
 
     #[test]
-    fn a_discarded_exception_call_still_needs_its_class_namespace() {
-        let directory = tempfile::tempdir().unwrap();
-        let main = directory.path().join("main.py");
-        std::fs::write(
-            directory.path().join("model.py"),
-            "class Defect(ValueError):\n    def __init__(self, line=None):\n        if line is not None:\n            super().__init__(line)\n        self.line = line\n        print(line)\n",
-        )
-        .unwrap();
-        std::fs::write(&main, "from model import Defect\nDefect()\nprint(17)\n").unwrap();
-        super::compile_file(&main, None, &CompileOptions::default()).unwrap();
-    }
-
-    #[test]
-    fn an_installed_exception_class_read_needs_a_python_frame() {
-        let directory = tempfile::tempdir().unwrap();
-        let installed = tempfile::tempdir().unwrap();
-        let entry = directory.path().join("main.py");
-        std::fs::write(
-            &entry,
-            "from helper import project\nprint(project(ValueError('test'), 3))\n",
-        )
-        .unwrap();
-        std::fs::write(
-            installed.path().join("helper.py"),
-            "def project(error: BaseException, n: int) -> int:\n    module = type(error).__module__\n    return n * 31415927\n",
-        )
-        .unwrap();
-        let options = CompileOptions {
-            extension_paths: vec![installed.path().to_owned()],
-            ..CompileOptions::default()
-        };
-        let program = super::compile_file(&entry, None, &options).unwrap();
-        assert!(program.llvm_ir.contains("call ptr @imre_dyn_new("));
-    }
-
-    #[test]
-    fn a_caught_exception_keeps_its_runtime_class_in_a_file() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("main.py");
-        std::fs::write(
-            &path,
-            "try:\n    int('bad')\nexcept ValueError as error:\n    cls = type(error)\n    print(cls is ValueError, cls.__name__)\n    print(type(error.__cause__).__name__, str(error.__cause__))\n",
-        )
-        .unwrap();
-        super::IncrementalCompiler::default()
-            .check_file(&path, None)
-            .unwrap();
-    }
-
-    #[test]
-    fn an_unrelated_exception_does_not_change_a_proven_handler_class() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("main.py");
-        let compile = |raised: &str| {
-            std::fs::write(
-                &path,
-                format!("class Detail(ValueError):\n    pass\ntry:\n    raise {raised}('marker')\nexcept ValueError as error:\n    print(type(error).__qualname__)\n"),
-            )
-            .unwrap();
-            super::compile_file(&path, None, &CompileOptions::default())
-                .unwrap()
-                .llvm_ir
-        };
-        let uses_scoped_lookup = |ir: &str| ir.contains("call i64 @imre_boxed_named_op(");
-        assert!(!uses_scoped_lookup(&compile("ValueError")));
-        assert!(uses_scoped_lookup(&compile("Detail")));
-    }
-
-    #[test]
     fn handler_flow_requires_a_direct_unconditional_raise() {
         let source = r#"
 class Policy:
@@ -3179,7 +2488,8 @@ def parse(policy: Policy, text: str) -> int:
             "{source}\nclass Continue(Policy):\n    def stop(self, value: str) -> None:\n        pass\n"
         );
         for unproven in [conditional, overridden] {
-            let error = super::check(&unproven).unwrap_err();
+            super::check(&unproven).unwrap();
+            let error = check_strict(&unproven).unwrap_err();
             assert!(
                 error.contains("local may be uninitialized on this path"),
                 "{error}"

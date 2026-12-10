@@ -128,6 +128,7 @@ impl TupleBuilder {
             .map_err(|_| Error::allocation())?;
         let metadata = Rc::new(TupleLayout {
             descriptor: RecordDescriptor {
+                class_id: 0,
                 length: 0,
                 kinds: kinds.as_ptr(),
                 semantics: &SEMANTICS,

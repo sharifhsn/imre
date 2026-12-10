@@ -28,7 +28,7 @@ fn tables() -> &'static imre_opt_normalization::Normalization {
 
 // Modules/unicodedata.c uses historical decomposition but *current* canonical
 // ordering and composition, even for characters unassigned in UCD 3.2.
-fn combining(point: u32) -> u8 {
+pub(crate) fn combining(point: u32) -> u8 {
     char::from_u32(point)
         .filter(|&ch| !newer_printable(ch))
         .map_or(0, |ch| (tables().combining_class)(ch))

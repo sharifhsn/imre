@@ -255,6 +255,28 @@ pub unsafe extern "C" fn imre_codec_decode(
     finish(text.and_then(crate::checked_owned_str), std::ptr::null())
 }
 
+/// Decode bytes with a codec and an error handler named at run time, as
+/// `bytes.decode(encoding, errors)` and `str(bytes, encoding, errors)` do.
+///
+/// # Safety
+/// All three operands are rooted and immutable for the duration of the conversion.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytes_decode_options(
+    bytes: *const Bytes,
+    encoding: *const Str,
+    errors: *const Str,
+) -> *const Str {
+    // SAFETY: the typed compiler passes a live byte buffer and two live strings.
+    let (data, encoding, errors) = unsafe { (&*bytes, &*encoding, &*errors) };
+    let text = check_encode_names(encoding, errors)
+        .and_then(|()| Codec::lookup(encoding))
+        .and_then(|codec| match codec {
+            Codec::Latin1 => latin1_string(data),
+            _ => codec.decode(data, Some(errors)).map(Str::from),
+        });
+    finish(text.and_then(crate::checked_owned_str), std::ptr::null())
+}
+
 /// Decode a statically selected Latin-1 buffer.
 ///
 /// # Safety

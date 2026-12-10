@@ -23,10 +23,11 @@ pub(super) fn prepare(
     module: ModuleId,
     f: &mut Cow<'_, ast::StmtFunctionDef>,
     classes: &Classes,
+    owner: Option<usize>,
 ) -> Defaults {
     Defaults {
         module,
-        forwarded: expand(graph, module, f, classes),
+        forwarded: expand(graph, module, f, classes, owner),
     }
 }
 
@@ -50,7 +51,10 @@ pub(super) fn prepare_method(
             Some(origin),
         )
     } else {
-        (prepare(graph, module, method, classes), None)
+        (
+            prepare(graph, module, method, classes, Some(context.class)),
+            None,
+        )
     }
 }
 
@@ -121,6 +125,7 @@ fn expand_initializer(
     let mut uses = Uses {
         names: HashSet::new(),
         bound: HashSet::new(),
+        stored: HashSet::new(),
         keyword: keywords.name.as_str(),
         reads: 0,
         safe: true,
@@ -180,6 +185,8 @@ fn expand_initializer(
 struct Uses<'a> {
     names: HashSet<&'a str>,
     bound: HashSet<&'a str>,
+    /// Names the body itself assigns, which excludes the parameters.
+    stored: HashSet<&'a str>,
     keyword: &'a str,
     reads: usize,
     safe: bool,
@@ -192,6 +199,7 @@ impl<'a> Visitor<'a> for Uses<'a> {
             self.names.insert(name);
             if n.ctx != ast::ExprContext::Load {
                 self.bound.insert(name);
+                self.stored.insert(name);
             }
             self.reads += usize::from(name == self.keyword);
             self.safe &= !matches!(name, "locals" | "vars" | "exec" | "eval");
@@ -209,24 +217,178 @@ impl<'a> Visitor<'a> for Uses<'a> {
     }
 }
 
-/// The source of each forwarded default and the single pack use it replaces.
-struct Forwarding<'a> {
-    statement: usize,
-    range: ruff_text_size::TextRange,
-    origin: ModuleId,
-    options: Vec<&'a ast::ParameterWithDefault>,
+/// Calls in the function's own scope that unpack the keyword pack last.
+struct Sites<'a> {
+    keyword: &'a str,
+    calls: Vec<&'a ast::ExprCall>,
 }
 
-fn forwarding<'a>(
-    graph: &'a SourceGraph,
+impl<'a> Visitor<'a> for Sites<'a> {
+    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+        if !matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+            ruff_python_ast::visitor::walk_stmt(self, stmt);
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+        if let ast::Expr::Call(call) = expr
+            && let Some(last) = call.arguments.keywords.last()
+            && last.arg.is_none()
+            && matches!(&last.value, ast::Expr::Name(n) if n.id.as_str() == self.keyword)
+        {
+            self.calls.push(call);
+        }
+        if !expr.is_lambda_expr() {
+            walk_expr(self, expr);
+        }
+    }
+}
+
+/// Replaces the pack at the one forwarding call with its named options.
+struct Rewrite {
+    call: ruff_text_size::TextRange,
+    expanded: std::cell::RefCell<Option<Vec<ast::Keyword>>>,
+}
+
+impl ruff_python_ast::visitor::transformer::Transformer for Rewrite {
+    fn visit_expr(&self, expr: &mut ast::Expr) {
+        if let ast::Expr::Call(call) = expr
+            && call.range() == self.call
+            && let Some(expanded) = self.expanded.take()
+        {
+            call.arguments.keywords.pop();
+            call.arguments.keywords.extend(expanded);
+            return;
+        }
+        ruff_python_ast::visitor::transformer::walk_expr(self, expr);
+    }
+}
+
+/// The source of each forwarded default and the single pack use it replaces.
+struct Forwarding {
+    /// The forwarding call, wherever it is nested in the function's own scope.
+    call: ruff_text_size::TextRange,
+    range: ruff_text_size::TextRange,
+    origin: ModuleId,
+    options: Vec<ast::ParameterWithDefault>,
+    /// Leading `pack.setdefault("name", literal)` statements, folded into defaults.
+    folded: Vec<ruff_text_size::TextRange>,
+}
+
+/// `**kwargs: Unpack[SomeTypedDict]` names the same options as the forwarded callee.
+fn unpacked(annotation: &ast::Expr) -> bool {
+    let ast::Expr::Subscript(subscript) = annotation else {
+        return false;
+    };
+    match &*subscript.value {
+        ast::Expr::Name(name) => name.id.as_str() == "Unpack",
+        ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "Unpack",
+        _ => false,
+    }
+}
+
+/// An unconditional `pack.setdefault("name", True | False | None)` statement.
+fn folded_default<'a>(stmt: &'a ast::Stmt, pack: &str) -> Option<(&'a str, &'a ast::Expr)> {
+    let ast::Stmt::Expr(stmt) = stmt else {
+        return None;
+    };
+    let call = stmt.value.as_call_expr()?;
+    let method = call.func.as_attribute_expr()?;
+    if method.attr.as_str() != "setdefault"
+        || method.value.as_name_expr()?.id.as_str() != pack
+        || !call.arguments.keywords.is_empty()
+    {
+        return None;
+    }
+    let [ast::Expr::StringLiteral(name), value] = &*call.arguments.args else {
+        return None;
+    };
+    matches!(value, ast::Expr::BooleanLiteral(_) | ast::Expr::NoneLiteral(_))
+        .then(|| (name.value.to_str(), value))
+}
+
+/// The class a local receiver is constructed from, when it is bound exactly once
+/// by `name = Class(...)` or `with Class(...) as name`.
+fn constructed_class(
+    graph: &SourceGraph,
     module: ModuleId,
     function: &ast::StmtFunctionDef,
-    classes: &'a Classes,
-    constructor_only: bool,
-) -> Option<Forwarding<'a>> {
+    receiver: &str,
+    classes: &Classes,
+) -> Option<usize> {
+    struct Bindings<'a> {
+        receiver: &'a str,
+        stores: usize,
+        constructor: Option<&'a ast::ExprCall>,
+    }
+    impl<'a> Bindings<'a> {
+        fn bind(&mut self, target: &'a ast::Expr, value: &'a ast::Expr) {
+            if matches!(target, ast::Expr::Name(name) if name.id.as_str() == self.receiver) {
+                self.constructor = value.as_call_expr();
+            }
+        }
+    }
+    impl<'a> Visitor<'a> for Bindings<'a> {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            match stmt {
+                ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => return,
+                ast::Stmt::Assign(assign) => {
+                    if let [target] = assign.targets.as_slice() {
+                        self.bind(target, &assign.value);
+                    }
+                }
+                ast::Stmt::With(with) => {
+                    for item in &with.items {
+                        if let Some(target) = &item.optional_vars {
+                            self.bind(target, &item.context_expr);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            ruff_python_ast::visitor::walk_stmt(self, stmt);
+        }
+
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            if let ast::Expr::Name(name) = expr
+                && name.id.as_str() == self.receiver
+                && name.ctx != ast::ExprContext::Load
+            {
+                self.stores += 1;
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut bindings = Bindings {
+        receiver,
+        stores: 0,
+        constructor: None,
+    };
+    bindings.visit_body(&function.body);
+    if bindings.stores != 1 {
+        return None;
+    }
+    let Some(Binding::Definition(def)) = graph.resolve(module, &bindings.constructor?.func) else {
+        return None;
+    };
+    classes.ids.get(&def).copied()
+}
+
+fn forwarding(
+    graph: &SourceGraph,
+    module: ModuleId,
+    function: &ast::StmtFunctionDef,
+    classes: &Classes,
+    owner: Option<usize>,
+    depth: usize,
+) -> Option<Forwarding> {
     let parameters = &function.parameters;
     let keyword = parameters.kwarg.as_ref()?;
-    if function.is_async || parameters.vararg.is_some() || keyword.annotation.is_some() {
+    if function.is_async
+        || parameters.vararg.is_some()
+        || keyword.annotation.as_deref().is_some_and(|a| !unpacked(a))
+        || depth > 8
+    {
         return None;
     }
     let bound: HashSet<_> = parameters
@@ -236,53 +398,111 @@ fn forwarding<'a>(
     let mut uses = Uses {
         names: bound.clone(),
         bound,
+        stored: HashSet::new(),
         keyword: keyword.name.as_str(),
         reads: 0,
         safe: true,
     };
-    let mut site = None;
-    for (index, stmt) in function.body.iter().enumerate() {
-        let expr = match stmt {
-            ast::Stmt::Assign(s) if matches!(s.targets.as_slice(), [ast::Expr::Name(_)]) => {
-                Some(&*s.value)
-            }
-            ast::Stmt::Expr(s) => Some(&*s.value),
-            ast::Stmt::Return(s) => s.value.as_deref(),
-            ast::Stmt::Pass(_) => None,
-            _ => return None,
-        };
+    for stmt in &function.body {
         uses.visit_stmt(stmt);
-        if let Some(ast::Expr::Call(call)) = expr
-            && let Some((kw, written)) = call.arguments.keywords.split_last()
-            && written.iter().all(|kw| kw.arg.is_some())
-            && kw.arg.is_none()
-            && matches!(&kw.value, ast::Expr::Name(n) if n.id.as_str() == keyword.name.as_str())
-            && !calls::starred(call)
-            && let ast::Expr::Name(name) = &*call.func
-            && let Some(Binding::Definition(def)) = graph.resolve(module, &call.func)
-        {
-            site = Some((index, def, name.id.as_str(), call, written, kw.range));
-        }
     }
-    let (index, def, name, call, written, range) = site?;
-    if uses.reads != 1 || !uses.safe || uses.bound.contains(name) {
+    // The pack's only use is one call that unpacks it last, anywhere in this scope.
+    let mut sites = Sites {
+        keyword: keyword.name.as_str(),
+        calls: Vec::new(),
+    };
+    sites.visit_body(&function.body);
+    let [call] = sites.calls.as_slice() else {
+        return None;
+    };
+    let (kw, written) = call.arguments.keywords.split_last()?;
+    if !written.iter().all(|kw| kw.arg.is_some()) || calls::starred(call) {
         return None;
     }
-    let (target, receiver, origin) = match &graph.modules[def.module].parsed.syntax().body
-        [def.statement]
-    {
-        ast::Stmt::FunctionDef(f) if !constructor_only && written.is_empty() => (f, 0, def.module),
-        ast::Stmt::ClassDef(_) if graph.modules[module].bundled && module == def.module => {
-            let class = &classes.definitions[*classes.ids.get(&def)?];
-            // Only an ordinary class call uses the initializer's keyword contract.
-            if class.abc
-                || class.enum_members.is_some()
-                || class.methods.iter().any(|m| m.name.as_str() == "__new__")
+    // Before that call, the pack may only gain constant defaults for absent names.
+    let after_doc = usize::from(docstring_literal(&function.body).is_some());
+    let overrides: Vec<_> = function.body[after_doc..]
+        .iter()
+        .map_while(|stmt| Some((folded_default(stmt, uses.keyword)?, stmt.range())))
+        .collect();
+    if uses.reads != 1 + overrides.len() || !uses.safe {
+        return None;
+    }
+    let range = kw.range;
+    let (target, receiver, origin, target_owner) = match &*call.func {
+        ast::Expr::Name(name) => {
+            if uses.bound.contains(name.id.as_str()) {
+                return None;
+            }
+            let Some(Binding::Definition(def)) = graph.resolve(module, &call.func) else {
+                return None;
+            };
+            match &graph.modules[def.module].parsed.syntax().body[def.statement] {
+                ast::Stmt::FunctionDef(f) => (f, 0, def.module, None),
+                ast::Stmt::ClassDef(_)
+                    if graph.modules[module].bundled && module == def.module =>
+                {
+                    let class = &classes.definitions[*classes.ids.get(&def)?];
+                    // Only an ordinary class call uses the initializer's keyword contract.
+                    if class.abc
+                        || class.enum_members.is_some()
+                        || class.methods.iter().any(|m| m.name.as_str() == "__new__")
+                    {
+                        return None;
+                    }
+                    let init = class.initializer?;
+                    (
+                        &*class.methods[init],
+                        1,
+                        class.method_origins[init].module,
+                        classes.ids.get(&class.method_origins[init]).copied(),
+                    )
+                }
+                _ => return None,
+            }
+        }
+        // A method of the receiver's own class, or of a class constructed in this scope.
+        ast::Expr::Attribute(attribute) => {
+            let receiver = attribute.value.as_name_expr()?.id.as_str();
+            let own = parameters
+                .iter_non_variadic_params()
+                .next()
+                .is_some_and(|first| first.name().as_str() == receiver);
+            let class_id = match owner {
+                Some(class) if own && !uses.stored.contains(receiver) => class,
+                _ => constructed_class(graph, module, function, receiver, classes)?,
+            };
+            let class = &classes.definitions[class_id];
+            let name = attribute.attr.as_str();
+            let mut matches = class
+                .methods
+                .iter()
+                .enumerate()
+                .filter(|(_, method)| method.name.as_str() == name);
+            let (index, method) = matches.next()?;
+            if matches.next().is_some()
+                || class.method_kinds[index] != crate::classes::MethodKind::Instance
+                || class.fields.iter().any(|field| field.name == name)
             {
                 return None;
             }
-            let init = class.initializer?;
-            (&*class.methods[init], 1, class.method_origins[init].module)
+            // The copied defaults belong to this implementation; an override may differ.
+            let declared = class.method_origins[index];
+            if classes.definitions.iter().enumerate().any(|(other, class)| {
+                other != class_id
+                    && class.bases.contains(&class_id)
+                    && class.methods.iter().enumerate().any(|(i, method)| {
+                        method.name.as_str() == name && class.method_origins[i] != declared
+                    })
+            }) {
+                return None;
+            }
+            (
+                &**method,
+                1,
+                declared.module,
+                classes.ids.get(&declared).copied(),
+            )
         }
         _ => return None,
     };
@@ -292,37 +512,40 @@ fn forwarding<'a>(
         || target.is_async
         || target.type_params.is_some()
         || callee.vararg.is_some()
-        || (receiver == 0 && supplied != callee.posonlyargs.len() + callee.args.len())
     {
         return None;
     }
+    let unwritten = |p: &&ast::ParameterWithDefault| {
+        !written
+            .iter()
+            .any(|kw| kw.arg.as_deref() == Some(p.name().as_str()))
+    };
     let remaining = callee
         .args
-        .get(supplied.checked_sub(callee.posonlyargs.len())?..)?;
-    let (options, origin) = if callee.kwarg.is_some() {
-        // Another wrapper can forward to the same closed constructor, even
-        // when the caller's module is checked before the implementation.
-        if receiver != 0 || !graph.modules[def.module].bundled || !callee.kwonlyargs.is_empty() {
+        .get(supplied.checked_sub(callee.posonlyargs.len())?..)?
+        .iter()
+        .chain(&callee.kwonlyargs)
+        .filter(unwritten);
+    let (mut options, origin): (Vec<_>, _) = if callee.kwarg.is_some() {
+        // The callee forwards its own pack in turn; its named parameters must
+        // all be bound here, so every option comes from one final signature.
+        if remaining.count() != 0 {
             return None;
         }
-        let next = forwarding(graph, def.module, target, classes, true)?;
-        (next.options, next.origin)
+        let next = forwarding(graph, origin, target, classes, target_owner, depth + 1)?;
+        let options = next.options.into_iter().filter(|p| unwritten(&p)).collect();
+        (options, next.origin)
     } else {
-        let remaining = remaining.iter().chain(&callee.kwonlyargs);
-        let options = remaining
-            .filter(|p| {
-                !written
-                    .iter()
-                    .any(|kw| kw.arg.as_deref() == Some(p.name().as_str()))
-            })
-            .collect();
-        (options, origin)
+        (remaining.cloned().collect(), origin)
     };
+    for ((name, value), _) in &overrides {
+        let option = options.iter_mut().find(|p| p.name().as_str() == *name)?;
+        option.default = Some(Box::new((*value).clone()));
+    }
     for option in &options {
         let name = option.name().as_str();
         if name == uses.keyword
             || uses.names.contains(name)
-            || option.annotation().is_some_and(|a| !scalar_annotation(a))
             || !option
                 .default
                 .as_deref()
@@ -332,10 +555,11 @@ fn forwarding<'a>(
         }
     }
     Some(Forwarding {
-        statement: index,
+        call: call.range(),
         range,
         origin,
         options,
+        folded: overrides.into_iter().map(|(_, range)| range).collect(),
     })
 }
 
@@ -344,13 +568,15 @@ fn expand(
     module: ModuleId,
     function: &mut Cow<'_, ast::StmtFunctionDef>,
     classes: &Classes,
+    owner: Option<usize>,
 ) -> Option<(usize, ModuleId)> {
     let Forwarding {
-        statement: index,
+        call,
         range,
         origin,
         options,
-    } = forwarding(graph, module, function, classes, false)?;
+        folded,
+    } = forwarding(graph, module, function, classes, owner, 0)?;
     let expanded: Vec<_> = options
         .iter()
         .map(|p| {
@@ -371,21 +597,17 @@ fn expand(
     let first = function.parameters.iter_non_variadic_params().count();
     let function = function.to_mut();
     function.parameters.kwarg = None;
-    function
-        .parameters
-        .kwonlyargs
-        .extend(options.into_iter().cloned());
-    let value = match &mut function.body[index] {
-        ast::Stmt::Assign(s) => &mut *s.value,
-        ast::Stmt::Expr(s) => &mut *s.value,
-        ast::Stmt::Return(s) => s.value.as_deref_mut().unwrap(),
-        _ => unreachable!(),
+    function.parameters.kwonlyargs.extend(options);
+    function.body.retain(|stmt| !folded.contains(&stmt.range()));
+    use ruff_python_ast::visitor::transformer::Transformer as _;
+    let rewrite = Rewrite {
+        call,
+        expanded: std::cell::RefCell::new(Some(expanded)),
     };
-    let ast::Expr::Call(call) = value else {
-        unreachable!()
-    };
-    call.arguments.keywords.pop();
-    call.arguments.keywords.extend(expanded);
+    for stmt in &mut function.body {
+        rewrite.visit_stmt(stmt);
+    }
+    debug_assert!(rewrite.expanded.borrow().is_none());
     Some((first, origin))
 }
 

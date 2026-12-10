@@ -659,6 +659,10 @@ impl<'db> Calls<'db, '_> {
         if self.excluded(value) {
             return;
         }
+        // A special method declines its operand; the operator site selects what runs next.
+        if matches!(value, Expr::Name(name) if name.id.as_str() == "NotImplemented") {
+            return;
+        }
         let before = self.errors.len();
         self.visit_expr(value);
         if self.failed(value, before)

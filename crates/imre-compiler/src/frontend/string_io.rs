@@ -65,7 +65,7 @@ impl Checker<'_> {
             Type::List(_) | Type::ListInt => "list",
             Type::Tuple(_) => "tuple",
             Type::Dict(_) => "dict",
-            Type::Set(_) => "set",
+            Type::FrozenStrings | Type::Set(_) => self.types.set_name(text.ty),
             Type::Class(id) => &self.classes.declarations.definitions[id].name,
             _ => return Err(error(self.source, node, "unsupported StringIO write value")),
         };

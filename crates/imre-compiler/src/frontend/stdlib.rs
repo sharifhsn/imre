@@ -336,7 +336,7 @@ impl Checker<'_> {
         let pulled = self.locals[input.value];
 
         let (callback, reverse) = self.sort_options(call, key, pulled, &mut body, &mut clear)?;
-        if callback.is_none() {
+        if callback.is_none() && !self.special_ordered(pulled) {
             // The surrounding check can continue after a refused sort.
             self.sortable_key(pulled, call)
                 .inspect_err(|_| self.forget_pull_writes(&input))?;
@@ -344,7 +344,9 @@ impl Checker<'_> {
         let object_key = callback.is_some_and(|SortCallback { slot, .. }| {
             self.types
                 .signature(self.locals[slot])
-                .is_some_and(|(parameters, _)| parameters.as_slice() == [Type::ObjectValue])
+                .is_some_and(|(parameters, _)| {
+                    matches!(parameters.as_slice(), [Type::ObjectValue | Type::Dyn])
+                })
         });
         let (storage, keys) = if element == Some(Type::ObjectValue)
             && pulled == Type::Str
@@ -437,7 +439,7 @@ impl Checker<'_> {
                     Type::Bool | Type::Int | Type::Float | Type::Str | Type::Bytes => {
                         self.type_name(value.ty)
                     }
-                    Type::Set(_) => "set".to_owned(),
+                    Type::FrozenStrings | Type::Set(_) => self.types.set_name(value.ty).to_owned(),
                     Type::Tuple(_) if self.types.namedtuple_definition(value.ty).is_none() => {
                         "tuple".to_owned()
                     }
@@ -552,7 +554,9 @@ impl Checker<'_> {
                 })],
             });
         } else {
-            self.sortable_key(element, call)?;
+            if !self.special_ordered(element) {
+                self.sortable_key(element, call)?;
+            }
             self.sort_values(
                 call,
                 target,
@@ -643,6 +647,18 @@ impl Checker<'_> {
         clear: &mut Vec<usize>,
     ) -> Result<(), String> {
         let element = self.types.element(self.locals[result]).unwrap();
+        if callback.is_none()
+            && let Some(comparator) = self.special_comparator(element, call)?
+        {
+            body.push(Statement::Expr(Expr {
+                ty: Type::None,
+                kind: ExprKind::Builtin(
+                    Builtin::SortByComparator,
+                    vec![self.local(result), comparator, reverse],
+                ),
+            }));
+            return Ok(());
+        }
         if let Some(SortCallback { slot, .. }) = callback
             && let Type::CmpKey(frame, _) = self.locals[slot]
         {
@@ -755,7 +771,9 @@ impl Checker<'_> {
     }
 
     fn sortable_key(&self, ty: Type, node: &impl Ranged) -> Result<(), String> {
-        if self.types.ordered_key(ty) {
+        // Floats order by `<`. Only NaN keys, which CPython leaves wherever its
+        // merges put them, can end up elsewhere.
+        if self.types.ordered_key(ty) || ty == Type::Float {
             Ok(())
         } else if ty == Type::PythonObject || ty.is_path() {
             Err(self.scoped_builtin_error("comparing Python sort keys", node))
@@ -763,7 +781,7 @@ impl Checker<'_> {
             Err(error(
                 self.source,
                 node,
-                "sorted keys require int, bool, str, bytes, or fixed tuples of ordered scalar fields",
+                "sorted keys require int, bool, float, str, bytes, or fixed tuples of ordered scalar fields",
             ))
         }
     }
@@ -951,7 +969,14 @@ impl Checker<'_> {
             };
             receiver = unpacking::string(&template);
             for arg in &call.arguments.args {
-                let value = self.expr(arg)?;
+                let mut value = self.expr(arg)?;
+                if value.ty == Type::BuiltinClass {
+                    // A class formats as its repr.
+                    value = Expr {
+                        ty: Type::Str,
+                        kind: ExprKind::Builtin(Builtin::Repr, vec![value]),
+                    };
+                }
                 if !matches!(value.ty, Type::Int | Type::Str | Type::StrLiteral(_)) {
                     return Err(error(
                         self.source,
@@ -1047,6 +1072,9 @@ impl Checker<'_> {
             return Err(error(self.source, call, "abs requires one int or float"));
         };
         let mut value = self.expr(value)?;
+        if self.special_slot(value.ty, "__abs__").is_some() {
+            return self.record_primitive(value, "__abs__", &[], call);
+        }
         if value.ty == Type::Bool {
             value = Expr {
                 ty: Type::Int,
@@ -1059,6 +1087,40 @@ impl Checker<'_> {
         Ok(Expr {
             ty: value.ty,
             kind: ExprKind::Builtin(Builtin::Abs, vec![value]),
+        })
+    }
+
+    /// `round(number)` and `round(number, ndigits)` of an int, a bool or a float.
+    /// One argument, or a `None` count, gives an integer; a count gives the type
+    /// of the number.
+    pub(super) fn rounded(&self, args: &[Expr]) -> Option<Expr> {
+        let integer = |value: &Expr| match value.ty {
+            Type::Bool => Some(Expr {
+                ty: Type::Int,
+                kind: ExprKind::Builtin(Builtin::Int(None), vec![value.clone()]),
+            }),
+            Type::Int => Some(value.clone()),
+            _ => None,
+        };
+        let (number, digits) = match args {
+            [number] => (number, None),
+            [number, digits] if digits.ty == Type::None => (number, None),
+            [number, digits] => (number, Some(integer(digits)?)),
+            _ => return None,
+        };
+        let (ty, op, operands) = match (number.ty, digits) {
+            (Type::Float, None) => (Type::Int, Builtin::FloatRound, vec![number.clone()]),
+            (Type::Float, Some(digits)) => (
+                Type::Float,
+                Builtin::FloatRoundDigits,
+                vec![number.clone(), digits],
+            ),
+            (_, None) => return integer(number),
+            (_, Some(digits)) => (Type::Int, Builtin::IntRound, vec![integer(number)?, digits]),
+        };
+        Some(Expr {
+            ty,
+            kind: ExprKind::Builtin(op, operands),
         })
     }
 
@@ -1211,6 +1273,7 @@ impl Checker<'_> {
         if matches!(
             ty,
             Type::Class(_)
+                | Type::RecordUnion(_)
                 | Type::Hash
                 | Type::SysImplementation
                 | Type::CompletedProcess(..)
@@ -1262,7 +1325,13 @@ impl Checker<'_> {
         } else if let Some(numeric) = NumericField::parse(&specification) {
             Some(numeric)
         } else {
-            return operand(self);
+            let value = self.expr(&field.expression)?;
+            if conversion == ast::ConversionFlag::None
+                && let Some(text) = self.special_formatted(&value, &specification, field)?
+            {
+                return Ok(Formatted(text));
+            }
+            return Ok(Operand(value));
         };
         if format.is_none()
             && let Some(text) = self.unittest_failure_repr(&field.expression)?
@@ -1270,6 +1339,11 @@ impl Checker<'_> {
             return Ok(Formatted(text));
         }
         let value = self.expr(&field.expression)?;
+        if conversion == ast::ConversionFlag::None
+            && let Some(text) = self.special_formatted(&value, &specification, field)?
+        {
+            return Ok(Formatted(text));
+        }
         if field.format_spec.is_none()
             && ((value.ty == Type::Str || value.ty.is_path())
                 && conversion == ast::ConversionFlag::None
@@ -1408,11 +1482,16 @@ impl Checker<'_> {
             return Ok(calendar::format_builtin(name, vec![value]));
         }
         if conversion != ast::ConversionFlag::Repr
-            && matches!(value.ty, Type::Class(_) | Type::CompletedProcess(..))
+            && matches!(
+                value.ty,
+                Type::Class(_) | Type::RecordUnion(_) | Type::CompletedProcess(..)
+            )
         {
             return self.record_text(value, field);
         }
-        if conversion == ast::ConversionFlag::Repr && matches!(value.ty, Type::Class(_)) {
+        if conversion == ast::ConversionFlag::Repr
+            && matches!(value.ty, Type::Class(_) | Type::RecordUnion(_))
+        {
             return self.record_repr(value, field);
         }
         if conversion == ast::ConversionFlag::Repr && value.ty == Type::ObjectValue {
@@ -1447,7 +1526,9 @@ impl Checker<'_> {
                 vec![value],
             ));
         }
-        if self.types.payload(value.ty) == Some(Type::Str) {
+        if let Some(payload) = self.types.payload(value.ty)
+            && matches!(payload, Type::Str | Type::Int | Type::Float | Type::Bool)
+        {
             let slot = self.hidden(value.ty);
             let local = self.local(slot);
             let absent = Expr {
@@ -1455,8 +1536,17 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::IsNone, vec![local.clone()]),
             };
             let present = Expr {
-                ty: Type::Str,
+                ty: payload,
                 kind: ExprKind::Unwrap(Box::new(local)),
+            };
+            // A number or a bool that is present formats as it does on its own.
+            let present = if payload == Type::Str {
+                present
+            } else {
+                Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Builtin(Builtin::Str, vec![present]),
+                }
             };
             let none = Expr {
                 ty: Type::Str,
@@ -1476,6 +1566,27 @@ impl Checker<'_> {
                     }),
                     clear: vec![slot],
                 },
+            });
+        }
+        // An IntEnum formats as its integer.
+        if matches!(value.ty, Type::IntEnum(_)) {
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(Builtin::StrEnumValue, vec![value]),
+            });
+        }
+        // A class formats as its repr, `<class 'module.Name'>`.
+        if value.ty == Type::BuiltinClass {
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(Builtin::Repr, vec![value]),
+            });
+        }
+        // A bytearray formats as its representation.
+        if value.ty == Type::ByteArray {
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(Builtin::Repr, vec![value]),
             });
         }
         if !matches!(

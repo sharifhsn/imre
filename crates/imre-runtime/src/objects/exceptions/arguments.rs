@@ -76,6 +76,7 @@ const TUPLE: RecordSemantics = RecordSemantics {
 fn layout<const N: usize>() -> &'static RecordDescriptor {
     const {
         &RecordDescriptor {
+            class_id: 0,
             length: N as Word,
             kinds: [5; N].as_ptr(),
             semantics: &TUPLE,

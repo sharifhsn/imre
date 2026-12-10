@@ -23,12 +23,16 @@ mod exceptions;
 mod inheritance;
 mod init_hooks;
 mod init_mappings;
+mod multiple_bases;
 mod record_hash;
 pub(crate) use constants::ClassValue;
 pub(crate) use dataclasses::{ContainerFactory, DataclassOptions, FieldDefault};
 pub(crate) use exception_forwarders::{ForwardingInitializer, mangle_fields, private_field};
 pub(crate) use exceptions::explicit_message_initializer;
 pub(crate) use inheritance::{direct_base_init, super_init, super_method};
+pub(crate) use multiple_bases::{
+    BaseMethod, base_initializer, is_base_initializer, runs_as_base, super_copy, super_target,
+};
 
 pub(crate) const EXCEPTION_ARGS_SLOT: &str = "<exception arguments>";
 
@@ -143,6 +147,9 @@ pub(crate) struct Class<'syntax> {
     pub(crate) storage_base: Option<usize>,
     /// Ancestors in Python method lookup order.
     pub(crate) bases: Vec<usize>,
+    /// This class or one it extends lists several bases beyond a storage base and
+    /// one mixin, so `super()` follows `bases` from the calling method's class.
+    pub(crate) combined: bool,
     pub(crate) abstract_methods: HashSet<String>,
     pub(crate) abc: bool,
     /// This layout inherits the collections.abc.Mapping primitives and mixins.
@@ -153,6 +160,9 @@ pub(crate) struct Class<'syntax> {
     pub(crate) exception_aliases: HashMap<String, ExceptionAlias>,
     pub(crate) forwarder: Option<ForwardingInitializer>,
     pub(crate) static_bindings: HashMap<String, ClassValue>,
+    /// This class and every class it extends declare `__slots__`: an instance has
+    /// no `__dict__`, so it takes no attribute beyond the slots.
+    pub(crate) slotted: bool,
     pub(crate) generated_initializer: bool,
     /// Index into `methods`, including the initializer itself.
     pub(crate) initializer: Option<usize>,
@@ -195,6 +205,69 @@ pub(crate) struct Field {
     pub(crate) compare: bool,
 }
 
+const PRESENCE: &str = "<bound ";
+
+/// The hidden field that records whether `name` has been assigned. A class has
+/// one for each field its `__init__` is not proved to set before the instance
+/// can be seen; allocation leaves it zero and every store to the field sets it.
+pub(crate) fn presence_field(name: &str) -> String {
+    format!("{PRESENCE}{name}>")
+}
+
+pub(crate) fn is_presence_field(name: &str) -> bool {
+    name.starts_with(PRESENCE)
+}
+
+fn private_name(name: &str) -> bool {
+    name.starts_with("__") && !name.ends_with("__")
+}
+
+/// A private name this class body uses that a base already holds as a field,
+/// method or class value. Python mangles each by its own class; layouts do not.
+fn shared_private_name(
+    node: &ast::StmtClassDef,
+    parents: [Option<(usize, &Class)>; 2],
+) -> Option<String> {
+    let inherited = parents
+        .iter()
+        .flatten()
+        .flat_map(|(_, parent)| {
+            parent
+                .fields
+                .iter()
+                .map(|field| field.name.as_str())
+                .chain(parent.methods.iter().map(|method| method.name.as_str()))
+                .chain(parent.static_bindings.keys().map(String::as_str))
+        })
+        .filter(|name| private_name(name))
+        .collect::<HashSet<_>>();
+    if inherited.is_empty() {
+        return None;
+    }
+    let own = node.body.iter().find_map(|statement| {
+        let name = match statement {
+            ast::Stmt::FunctionDef(function) => function.name.as_str(),
+            ast::Stmt::Assign(assign) => assign.targets.first()?.as_name_expr()?.id.as_str(),
+            ast::Stmt::AnnAssign(assign) => assign.target.as_name_expr()?.id.as_str(),
+            _ => return None,
+        };
+        inherited.get(name).copied()
+    });
+    if let Some(name) = own {
+        return Some(name.to_owned());
+    }
+    let mut used = None;
+    ruff_python_ast::helpers::any_over_body(&node.body, |expression| {
+        if let Some(attribute) = expression.as_attribute_expr()
+            && inherited.contains(attribute.attr.as_str())
+        {
+            used = Some(attribute.attr.to_string());
+        }
+        used.is_some()
+    });
+    used
+}
+
 fn context_method(name: &str) -> bool {
     matches!(name, "__enter__" | "__exit__")
 }
@@ -215,23 +288,21 @@ fn literal_fixed_slots(value: &ClassValue) -> Option<&[String]> {
     else {
         return None;
     };
-    if values.is_empty() {
-        return None;
-    }
+    slot_names(values).then_some(values)
+}
+
+fn slot_names(values: &[String]) -> bool {
     let mut seen = HashSet::new();
-    for name in values.iter() {
-        let mut bytes = name.bytes();
-        if name.starts_with("__")
-            || !bytes
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-            || !bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            || !seen.insert(name.as_str())
-        {
-            return None;
-        }
-    }
-    Some(values)
+    !values.is_empty()
+        && values.iter().all(|name| {
+            let mut bytes = name.bytes();
+            !name.starts_with("__")
+                && bytes
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+                && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                && seen.insert(name.as_str())
+        })
 }
 
 impl<'syntax> Classes<'syntax> {
@@ -265,7 +336,7 @@ impl<'syntax> Classes<'syntax> {
 
     pub(crate) fn instance(&self, id: usize) -> Type {
         if let Some(members) = &self.definitions[id].enum_members {
-            if members.http == Some(enums::HttpEnum::Status) {
+            if members.integer || members.http == Some(enums::HttpEnum::Status) {
                 Type::IntEnum(id)
             } else if members.plain {
                 Type::Enum(id)
@@ -282,11 +353,25 @@ impl<'syntax> Classes<'syntax> {
         Self::collect_layouts(graph, None)
     }
 
+    /// Every layout that can be built, skipping refused classes. For the facts
+    /// comparison only; the result is not a program that can be lowered.
+    pub(crate) fn survey(graph: &'syntax SourceGraph) -> Result<Self, Diagnostic> {
+        Self::assemble(graph, None, true)
+    }
+
     /// Assigns nominal identities in module and source order. A registered binder may
     /// retain completed declarations when a fixed layout reports its first error.
     pub(crate) fn collect_layouts(
         graph: &'syntax SourceGraph,
         first_layout: Option<&mut Option<Diagnostic>>,
+    ) -> Result<Self, Diagnostic> {
+        Self::assemble(graph, first_layout, false)
+    }
+
+    fn assemble(
+        graph: &'syntax SourceGraph,
+        first_layout: Option<&mut Option<Diagnostic>>,
+        survey: bool,
     ) -> Result<Self, Diagnostic> {
         let mut resolved = exceptions::collect(graph)?;
         let mut registered_classes = std::mem::take(&mut resolved.registered);
@@ -382,9 +467,10 @@ impl<'syntax> Classes<'syntax> {
             &resolved,
             registered_classes,
             first_layout,
+            survey,
         )?;
         // An inner class uses the object runtime, but every fixed class must validate first.
-        if let Some(error) = graph.class_layout_error.borrow().as_ref() {
+        if !survey && let Some(error) = graph.class_layout_error.borrow().as_ref() {
             return Err(error.clone());
         }
         let data_names: HashSet<_> = definitions
@@ -600,15 +686,12 @@ fn collect_class<'syntax>(
     let exception_layout = declarations.layouts.contains(&definition);
     let exceptions = &declarations.ids;
     let base = parents[0];
-    if parents.iter().flatten().any(|(_, parent)| {
-        parent
-            .static_bindings
-            .get("__slots__")
-            .is_some_and(|value| literal_fixed_slots(value).is_some())
-    }) {
+    if let Some(name) = shared_private_name(node, parents) {
         return Err(module.diagnostic(
             node,
-            "subclasses of a fixed slotted class require Python class construction",
+            &format!(
+                "private name {name:?} is also used by a base class; Python keeps them separate, which needs name mangling"
+            ),
         ));
     }
     if defines_pickle_reducer(node) {
@@ -620,7 +703,7 @@ fn collect_class<'syntax>(
     }
     let http = enums::HttpEnum::bundled(module, node);
     let is_enum = http.is_some() || node.arguments.as_ref().is_some_and(|arguments| {
-        matches!(arguments.args.as_ref(), [base] if matches!(graph.resolve(definition.module, base), Some(Binding::Intrinsic(Intrinsic::StrEnum | Intrinsic::StandardEnum))))
+        matches!(arguments.args.as_ref(), [base] if matches!(graph.resolve(definition.module, base), Some(Binding::Intrinsic(Intrinsic::StrEnum | Intrinsic::StandardEnum | Intrinsic::IntEnum))))
             && arguments.keywords.is_empty()
     });
     let direct_mapping = node.arguments.as_ref().is_some_and(|args| {
@@ -669,6 +752,11 @@ fn collect_class<'syntax>(
     let mut enum_members = is_enum.then(enums::Members::default);
     if let Some(members) = &mut enum_members {
         members.http = http;
+        members.integer = http.is_none()
+            && node.arguments.as_ref().is_some_and(|args| {
+                graph.resolve(definition.module, &args.args[0])
+                    == Some(Binding::Intrinsic(Intrinsic::IntEnum))
+            });
         members.plain = node.arguments.as_ref().is_some_and(|args| {
             graph.resolve(definition.module, &args.args[0])
                 == Some(Binding::Intrinsic(Intrinsic::StandardEnum))
@@ -682,8 +770,20 @@ fn collect_class<'syntax>(
         };
         skip_decorators.push(skip);
     }
+    // functools.total_ordering returns the class; its orderings are derived at each comparison.
+    let total_ordering = matches!(node.decorator_list.as_slice(), [decorator]
+        if graph.session.is_stdlib_function(
+            definition.module,
+            &decorator.expression,
+            "functools",
+            "total_ordering",
+        ));
     let dataclass =
-        if http.is_some() || !skip_decorators.is_empty() || node.decorator_list.is_empty() {
+        if http.is_some()
+            || !skip_decorators.is_empty()
+            || node.decorator_list.is_empty()
+            || total_ordering
+        {
             None
         } else if let Some(options) = dataclasses::options(graph, definition.module, node)? {
             Some(options)
@@ -757,14 +857,30 @@ fn collect_class<'syntax>(
     let mut needs_object_layout = false;
     let mut builds_python_namespace = false;
     let mut initializer = None;
-    let slot_root = !is_enum && dataclass.is_none() && !exception_layout && !abc && !mapping
-        && parents.iter().all(Option::is_none)
+    // An ordinary class can list its own slots, as a root or beneath fixed classes:
+    // each slot is a field of the layout, and one `__init__` leaves unset is unbound.
+    let slot_layout = !is_enum && dataclass.is_none() && !exception_layout && !abc && !mapping
         && node.arguments.as_ref().is_none_or(|args| {
             args.keywords.is_empty() && (args.args.is_empty()
+                || parents.iter().any(Option::is_some)
                 || matches!(args.args.as_ref(), [ast::Expr::Name(name)]
                     if name.id == "object" && graph.resolve(definition.module, &args.args[0]).is_none()))
         });
+    if !slot_layout
+        && parents.iter().flatten().any(|(_, parent)| {
+            parent
+                .static_bindings
+                .get("__slots__")
+                .is_some_and(|value| literal_fixed_slots(value).is_some())
+        })
+    {
+        return Err(module.diagnostic(
+            node,
+            "subclasses of a fixed slotted class require Python class construction",
+        ));
+    }
     let mut fixed_slots = None;
+    let mut declares_slots = false;
     for (ordinal, statement) in node.body.iter().enumerate() {
         let statement = graph.runtime_class_item(definition.module, statement);
         // A call through an upcast uses its declared layout. Do not erase an
@@ -785,10 +901,14 @@ fn collect_class<'syntax>(
         {
             match (binding, statement) {
                 (_, ast::Stmt::Assign(a)) if empty_slots(name, &a.value) => {}
+                // The class's own slots replace the tuple it would inherit.
+                (_, ast::Stmt::Assign(_)) if name == "__slots__" && slot_layout => {}
                 (_, ast::Stmt::FunctionDef(_)) if context_method(name) => {
                     static_bindings.remove(name);
                 }
                 (ClassValue::Runtime { .. }, ast::Stmt::Assign(_)) => {}
+                (ClassValue::Runtime { .. }, ast::Stmt::AnnAssign(assign))
+                    if assign.value.is_some() && dataclass.is_none() => {}
                 (ClassValue::String(_), ast::Stmt::Assign(assign))
                     if matches!(&*assign.value, ast::Expr::StringLiteral(_)) => {}
                 (
@@ -832,6 +952,52 @@ fn collect_class<'syntax>(
                 abstract_methods.remove(name.id.as_str());
                 class_bindings.insert(name.id.to_string());
                 exception_aliases.insert(name.id.to_string(), target);
+            }
+            ast::Stmt::AnnAssign(_)
+                if !is_enum
+                    && dataclass.is_none()
+                    && !exception_layout
+                    && let Some((name, value)) =
+                        constant_declaration(graph, definition.module, statement) =>
+            {
+                let member = name.id.as_str();
+                if !names.insert(member.to_owned())
+                    || member.starts_with("__")
+                    || base.is_some_and(|(_, b)| {
+                        b.fields.iter().any(|f| f.name == member)
+                            || b.methods.iter().any(|m| m.name.as_str() == member)
+                            || b.exception_aliases.contains_key(member)
+                    })
+                {
+                    return Err(
+                        module.diagnostic(name, "duplicate or reserved static class binding")
+                    );
+                }
+                let runtime = ClassValue::Runtime {
+                    owner: definition,
+                    ordinal,
+                };
+                let binding = if constants::rebound_string(
+                    graph,
+                    definition,
+                    member,
+                    value,
+                    &declarations.stored_attributes,
+                ) {
+                    runtime
+                } else {
+                    constants::value(
+                        graph,
+                        definition,
+                        ordinal,
+                        value,
+                        &class_bindings,
+                        &static_bindings,
+                    )?
+                    .unwrap_or(runtime)
+                };
+                class_bindings.insert(member.to_owned());
+                static_bindings.insert(member.to_owned(), binding);
             }
             ast::Stmt::AnnAssign(field)
                 if !is_enum && (field.value.is_none() || dataclass.is_some()) =>
@@ -899,6 +1065,69 @@ fn collect_class<'syntax>(
                     class_bindings.insert(name.to_owned());
                 }
             }
+            // `NAME: T = value` in an ordinary class binds the same class attribute as
+            // `NAME = value`. The annotation declares its type and is not evaluated here.
+            ast::Stmt::AnnAssign(field)
+                if !is_enum
+                    && dataclass.is_none()
+                    && !exception_layout
+                    && field.simple
+                    && let (Some(name), Some(value)) =
+                        (field.target.as_name_expr(), field.value.as_deref())
+                    && !name.id.starts_with("__")
+                    && let Some(binding) = if constants::rebound_string(
+                        graph,
+                        definition,
+                        name.id.as_str(),
+                        value,
+                        &declarations.stored_attributes,
+                    ) {
+                        Some(ClassValue::Runtime {
+                            owner: definition,
+                            ordinal,
+                        })
+                    } else {
+                        constants::value(
+                        graph,
+                        definition,
+                        ordinal,
+                        value,
+                        &class_bindings,
+                        &static_bindings,
+                    )?
+                    .filter(|value| match value {
+                        ClassValue::Binding(Binding::Definition(id)) => {
+                            !exceptions.contains_key(id)
+                        }
+                        _ => true,
+                    })
+                    .or_else(|| {
+                        (constants::runtime_expression(value)
+                            && exceptions::alias(graph, definition.module, value, exceptions)
+                                .is_none())
+                        .then_some(ClassValue::Runtime {
+                            owner: definition,
+                            ordinal,
+                        })
+                    })
+                    } =>
+            {
+                let member = name.id.as_str();
+                if !names.insert(member.to_owned())
+                    || base.is_some_and(|(_, b)| {
+                        b.fields.iter().any(|f| f.name == member)
+                            || b.methods.iter().any(|m| m.name.as_str() == member)
+                            || b.exception_aliases.contains_key(member)
+                    })
+                {
+                    return Err(
+                        module.diagnostic(name, "duplicate or reserved static class binding")
+                    );
+                }
+                abstract_methods.remove(member);
+                class_bindings.insert(member.to_owned());
+                static_bindings.insert(member.to_owned(), binding);
+            }
             // The immutable CPython constructors initialize the member table, including
             // HTTPMethod's custom repr. Category properties keep their original bodies.
             ast::Stmt::FunctionDef(method)
@@ -906,8 +1135,14 @@ fn collect_class<'syntax>(
                     || http == Some(enums::HttpEnum::Method)
                         && method.name.as_str() == "__repr__" => {}
             ast::Stmt::FunctionDef(method) => {
-                let abstract_method = matches!(method.decorator_list.as_slice(), [decorator]
-                    if graph.resolve(definition.module, &decorator.expression) == Some(Binding::Intrinsic(Intrinsic::AbstractMethod)));
+                let abstract_kind =
+                    abstract_binding(graph, definition.module, method, &class_bindings);
+                // An abstract method with a real body is also compiled, for `super()`.
+                let abstract_method = abstract_kind.is_some();
+                let declaration_only = method.body.iter().all(|stmt| {
+                    matches!(stmt, ast::Stmt::Pass(_))
+                        || matches!(stmt, ast::Stmt::Expr(value) if matches!(&*value.value, ast::Expr::StringLiteral(_) | ast::Expr::EllipsisLiteral(_)))
+                });
                 if !abstract_method && !graph.includes_method(definition.module, method) {
                     abstract_methods.remove(method.name.as_str());
                     continue;
@@ -943,7 +1178,7 @@ fn collect_class<'syntax>(
                     return Err(module
                         .diagnostic(method, "a method cannot replace an inherited fixed field"));
                 }
-                if abstract_method {
+                if abstract_method && declaration_only {
                     if name.starts_with("__") && !name.ends_with("__") {
                         return Err(module.diagnostic(
                             method,
@@ -956,9 +1191,11 @@ fn collect_class<'syntax>(
                             "an abstract method default requires executable initialization",
                         ));
                     }
-                    if !abc || !method.body.iter().all(|stmt| matches!(stmt, ast::Stmt::Pass(_))
-                        || matches!(stmt, ast::Stmt::Expr(value) if matches!(&*value.value, ast::Expr::StringLiteral(_) | ast::Expr::EllipsisLiteral(_)))) {
-                        return Err(module.diagnostic(method, "an abstract record method must be a declaration on an ABC"));
+                    if !abc {
+                        return Err(module.diagnostic(
+                            method,
+                            "an abstract record method must be a declaration on an ABC",
+                        ));
                     }
                     abstract_methods.insert(name.to_owned());
                     if !names.insert(name.to_owned()) {
@@ -966,10 +1203,18 @@ fn collect_class<'syntax>(
                     }
                     class_bindings.insert(name.to_owned());
                     continue;
+                } else if abstract_method {
+                    if !abc || name.starts_with("__") {
+                        return Err(module.diagnostic(
+                            method,
+                            "an abstract record method with a body must be a public method on an ABC",
+                        ));
+                    }
+                    abstract_methods.insert(name.to_owned());
                 } else {
                     abstract_methods.remove(name);
                 }
-                if name == "__hash__" {
+                if name == "__hash__" && dataclass.is_some_and(|d| d.frozen && d.eq) {
                     if hash.is_some() || !dataclass.is_some_and(|d| d.frozen && d.eq) {
                         return Err(module.diagnostic(
                             method,
@@ -1018,8 +1263,14 @@ fn collect_class<'syntax>(
                 let unary_protocol = async_iterator
                     || matches!(
                         name,
-                        "__str__" | "__repr__" | "__bool__" | "__index__" | "__iter__" | "__copy__"
+                        "__str__"
+                            | "__repr__"
+                            | "__bool__"
+                            | "__index__"
+                            | "__iter__"
+                            | "__copy__"
                     )
+                    || crate::frontend::special_methods::unary(name)
                     || (mapping && name == "__len__");
                 if name.starts_with("__")
                     && !matches!(
@@ -1031,12 +1282,22 @@ fn collect_class<'syntax>(
                     && !context_method(name)
                     && !(mapping && name == "__contains__")
                     && !(name == "__post_init__" && dataclass.is_some())
+                    && !crate::frontend::special_methods::admitted(name)
+                    // A property of this name is what `instance.__dict__` reads; nothing
+                    // else in a fixed layout consults the attribute.
+                    && !(name == "__dict__"
+                        && matches!(
+                            method_kind(graph, definition.module, method, &class_bindings),
+                            Ok(MethodKind::Property)
+                        ))
                 {
-                    return Err(module
-                        .diagnostic(method, "unsupported special method on a fixed-layout class"));
+                    return Err(module.diagnostic(
+                        method,
+                        &format!("unsupported special method \"{name}\" on a fixed-layout class"),
+                    ));
                 }
-                let kind = if abstract_method {
-                    MethodKind::Instance
+                let kind = if let Some(kind) = abstract_kind {
+                    kind
                 } else if let [decorator] = method.decorator_list.as_slice()
                     && unittest_skip_decorator(
                         graph,
@@ -1194,7 +1455,7 @@ fn collect_class<'syntax>(
                     ClassMethod {
                         name: method.name.clone(),
                         function: MethodSource::Parsed(
-                            module.parsed.clone(),
+                            (*module.parsed).clone(),
                             AstNodeRef::new(&module.parsed, method),
                         ),
                     }
@@ -1266,9 +1527,53 @@ fn collect_class<'syntax>(
                 }
                 class_bindings.insert(name.id.to_string());
             }
+            // `__radd__ = __add__` gives one operator method a second protocol name, and
+            // `__str__ = __repr__` makes the representation the text as well. The reverse
+            // stays refused: a representation is found by its `def`.
             ast::Stmt::Assign(assign)
                 if let [ast::Expr::Name(name)] = assign.targets.as_slice()
-                    && let Some(binding) = constants::value(
+                    && let ast::Expr::Name(source) = &*assign.value
+                    && ((crate::frontend::special_methods::template(name.id.as_str())
+                        && crate::frontend::special_methods::template(source.id.as_str()))
+                        || (name.id.as_str() == "__str__" && source.id.as_str() == "__repr__"))
+                    && let Some(index) = methods
+                        .iter()
+                        .position(|method| method.name.as_str() == source.id.as_str())
+                    && method_kinds[index] == MethodKind::Instance =>
+            {
+                if !names.insert(name.id.to_string()) {
+                    return Err(module.diagnostic(name, "duplicate class binding"));
+                }
+                methods.push(ClassMethod {
+                    name: ast::Identifier::new(name.id.as_str(), name.range),
+                    function: methods[index].function.clone(),
+                });
+                method_kinds.push(MethodKind::Instance);
+                class_bindings.insert(name.id.to_string());
+            }
+            // `__hash__ = None` only removes hashing, which a fixed class never inherits.
+            ast::Stmt::Assign(assign)
+                if matches!(assign.targets.as_slice(), [ast::Expr::Name(name)]
+                    if name.id.as_str() == "__hash__")
+                    && assign.value.is_none_literal_expr()
+                    && dataclass.is_none() => {}
+            ast::Stmt::Assign(assign)
+                if let [ast::Expr::Name(name)] = assign.targets.as_slice()
+                    && let Some(binding) = if dataclass.is_none()
+                        && !exception_layout
+                        && constants::rebound_string(
+                        graph,
+                        definition,
+                        name.id.as_str(),
+                        &assign.value,
+                        &declarations.stored_attributes,
+                    ) {
+                        Some(ClassValue::Runtime {
+                            owner: definition,
+                            ordinal,
+                        })
+                    } else {
+                        constants::value(
                         graph,
                         definition,
                         ordinal,
@@ -1299,18 +1604,40 @@ fn collect_class<'syntax>(
                             owner: definition,
                             ordinal,
                         })
-                    }) =>
+                    })
+                    } =>
             {
                 let member = name.id.as_str();
                 let protocol = context_method(member);
-                let literal_slots = (member == "__slots__"
-                    && slot_root
-                    && matches!(&*assign.value, ast::Expr::Tuple(_)))
-                .then(|| literal_fixed_slots(&binding))
-                .flatten();
+                let literal_slots = (member == "__slots__" && slot_layout)
+                    .then(|| match &*assign.value {
+                        ast::Expr::Tuple(_) => literal_fixed_slots(&binding).map(<[_]>::to_vec),
+                        // A list is ordinary mutable class data, so read its spelling.
+                        ast::Expr::List(list) => list
+                            .elts
+                            .iter()
+                            .map(|name| {
+                                let name = name.as_string_literal_expr()?;
+                                Some(name.value.to_str().to_owned())
+                            })
+                            .collect::<Option<Vec<_>>>()
+                            .filter(|names| slot_names(names)),
+                        _ => None,
+                    })
+                    .flatten();
                 let slots = empty_slots(member, &assign.value) || literal_slots.is_some();
+                // Positional class patterns are refused, so this is only data.
+                // A dataclass would otherwise generate its own.
+                let match_args = member == "__match_args__"
+                    && dataclass.is_none()
+                    && matches!(&*assign.value, ast::Expr::Tuple(tuple)
+                        if tuple.elts.iter().all(ast::Expr::is_string_literal_expr));
                 if !names.insert(member.to_owned())
-                    || (member.starts_with("__") && member != "__doc__" && !protocol && !slots)
+                    || (member.starts_with("__")
+                        && member != "__doc__"
+                        && !protocol
+                        && !slots
+                        && !match_args)
                     || base.is_some_and(|(_, b)| {
                         b.fields.iter().any(|f| f.name == member)
                             || (!protocol && b.methods.iter().any(|m| m.name.as_str() == member))
@@ -1322,8 +1649,9 @@ fn collect_class<'syntax>(
                     );
                 }
                 if let Some(values) = literal_slots {
-                    fixed_slots = Some(values.to_vec());
+                    fixed_slots = Some(values);
                 }
+                declares_slots |= slots;
                 class_bindings.insert(member.to_owned());
                 static_bindings.insert(name.id.to_string(), binding);
             }
@@ -1365,6 +1693,13 @@ fn collect_class<'syntax>(
                     });
             }
             ast::Stmt::Pass(_) => {}
+            // TYPE_CHECKING is False at runtime, so this suite binds nothing.
+            ast::Stmt::If(branch)
+                if branch.elif_else_clauses.is_empty()
+                    && !guard_root(&branch.test)
+                        .is_some_and(|name| class_bindings.contains(name))
+                    && graph.resolve(definition.module, &branch.test)
+                        == Some(Binding::Intrinsic(Intrinsic::TypeChecking)) => {}
             ast::Stmt::If(branch)
                 if branch
                     .body
@@ -1456,6 +1791,23 @@ fn collect_class<'syntax>(
             }
         }
     }
+    // A store to a property calls its setter, so it declares no field.
+    let accessor = |(method, kind): (&ClassMethod, &MethodKind)| {
+        matches!(kind, MethodKind::Property | MethodKind::PropertySetter)
+            .then(|| method.name.to_string())
+    };
+    let properties = methods
+        .iter()
+        .zip(&method_kinds)
+        .filter_map(accessor)
+        .chain(
+            parents
+                .iter()
+                .flatten()
+                .flat_map(|(_, parent)| parent.methods.iter().zip(&parent.method_kinds))
+                .filter_map(accessor),
+        )
+        .collect::<HashSet<_>>();
     let mut open_parameter_field = false;
     let constructor_fields = !is_enum && dataclass.is_none();
     if constructor_fields && let Some(init) = initializer {
@@ -1463,24 +1815,70 @@ fn collect_class<'syntax>(
         inheritance::annotated_fields(graph, definition.module, &methods[init], &mut fields);
         if infer {
             init_mappings::infer(graph, definition.module, init, &mut methods, &mut fields);
-            open_parameter_field =
-                inheritance::infer_fields(graph, definition.module, &methods[init], &mut fields);
-            // A write to inherited or local class data creates an instance shadow.
-            fields.retain(|f| {
-                !matches!(
+        }
+        // A class-level annotation declares one field. It does not close the layout:
+        // the initializer may still assign others.
+        let declared = if infer { 0 } else { fields.len() };
+        let (open, universal) = inheritance::infer_fields(
+            graph,
+            definition.module,
+            &methods[init],
+            &mut fields,
+            !graph.strict(),
+        );
+        open_parameter_field = infer && open;
+        // A write to inherited or local class data creates an instance shadow.
+        let mut index = 0;
+        fields.retain(|f| {
+            index += 1;
+            index <= declared
+                || !matches!(
                     static_bindings.get(&f.name),
                     Some(ClassValue::Runtime { .. })
                 )
-            });
+        });
+        // A property assigned in __init__ runs its setter; it is a field only when inherited as one.
+        let mut index = 0;
+        fields.retain(|f| {
+            index += 1;
+            index <= declared
+                || !properties.contains(&f.name)
+                || inherited_fields.iter().any(|i| i.name == f.name)
+        });
+        if open_parameter_field
+            && base.is_none()
+            && !exception_layout
+            && fields.iter().all(|field| universal.contains(&field.name))
+        {
+            // A class whose only state is untyped constructor arguments keeps the
+            // object representation it had before the universal word.
+            fields.clear();
         }
     }
-    if let Some(slots) = &fixed_slots
-        && (slots.len() != fields.len()
-            || slots
-                .iter()
-                .any(|name| !fields.iter().any(|field| &field.name == name))
-            || slots.iter().any(|name| class_bindings.contains(name)))
-    {
+    // A subclass without slots of its own, an exception and a class beneath one
+    // without slots all keep a `__dict__`.
+    let slotted = !exception_layout
+        && (declares_slots || dataclass.is_some_and(|options| options.slots))
+        && parents.iter().flatten().all(|(_, parent)| parent.slotted);
+    // A slot needs the type of a field: one the class annotates or `__init__` assigns,
+    // or one a base stores, which a repeated slot name shares. Without a `__dict__`
+    // the class stores nothing else.
+    let own_slots = fixed_slots.as_deref().unwrap_or_default();
+    let stores_more = slotted
+        && fields[inherited_fields.len().min(fields.len())..]
+            .iter()
+            .any(|field| !own_slots.contains(&field.name));
+    if match &fixed_slots {
+        Some(slots) => {
+            stores_more
+                || slots
+                    .iter()
+                    .any(|name| !fields.iter().any(|field| &field.name == name))
+                || slots.iter().any(|name| class_bindings.contains(name))
+        }
+        // Empty slots beneath slotted classes leave no room for a field of the class.
+        None => stores_more && declares_slots && parents.iter().any(Option::is_some),
+    } {
         return Err(module.diagnostic(node, "fixed slots must exactly match the class's initialized fields and cannot conflict with class members"));
     }
     if fields
@@ -1615,6 +2013,7 @@ fn collect_class<'syntax>(
     }
     let base_exposes_self = base.is_some_and(|(_, parent)| parent.init_exposes_self);
     let mut init_exposes_self = base_exposes_self;
+    let mut unbound = Vec::new();
     if let Some(initializer) = initializer
         && method_origins[initializer] == definition
         // An object-backed class can create new instance fields in its initializer.
@@ -1625,12 +2024,13 @@ fn collect_class<'syntax>(
         if open_parameter_field && fields.is_empty() && base.is_none() && !exception_layout {
             return Ok(None);
         }
-        init_exposes_self |= check_initializer(
+        let (exposes, presence) = check_initializer(
             module,
             &methods[initializer],
             InitializerFields {
                 constructor_fields,
                 declared: &fields,
+                properties: &properties,
                 bindings: &static_bindings,
                 inherited: if generated_initializer {
                     &[]
@@ -1638,6 +2038,11 @@ fn collect_class<'syntax>(
                     inherited_fields
                 },
                 exposes_self: base_exposes_self,
+                // Generated value behavior (dataclass comparison, repr, enum members)
+                // reads every field without a presence test, so those classes keep
+                // the straight-line rules.
+                ordinary: !graph.strict() && !exception_layout && dataclass.is_none() && !is_enum,
+                progress: InitializerProgress::default(),
             },
             exception_layout,
             &mut init_hooks,
@@ -1654,6 +2059,30 @@ fn collect_class<'syntax>(
             },
             |name| hook_writes(name, None),
         )?;
+        init_exposes_self |= exposes;
+        unbound = presence;
+    }
+    // A field the initializer is not proved to set is followed by its presence word.
+    for name in unbound {
+        let name = presence_field(&name);
+        if fields.iter().any(|field| field.name == name) {
+            continue;
+        }
+        fields.push(Field {
+            module: definition.module,
+            name,
+            annotation: ast::Expr::Name(ast::ExprName {
+                node_index: ast::AtomicNodeIndex::NONE,
+                range: ruff_text_size::TextRange::default(),
+                id: ast::name::Name::new_static("bool"),
+                ctx: ast::ExprContext::Load,
+            }),
+            weak_proxy: false,
+            default: None,
+            kw_only: false,
+            repr: false,
+            compare: false,
+        });
     }
     // Finish validating the declaration before constructing its Python namespace.
     if builds_python_namespace {
@@ -1674,6 +2103,7 @@ fn collect_class<'syntax>(
         method_origins,
         storage_base: base.map(|(id, _)| id),
         bases,
+        combined: parents.iter().flatten().any(|(_, parent)| parent.combined),
         abstract_methods,
         abc,
         mapping,
@@ -1681,6 +2111,7 @@ fn collect_class<'syntax>(
         enum_members,
         exception_aliases,
         static_bindings,
+        slotted,
         generated_initializer,
         initializer,
     }))
@@ -1779,6 +2210,33 @@ fn class_static_binding(
     }
 }
 
+/// How an `@abstractmethod` binds, alone or inside one builtin descriptor.
+fn abstract_binding(
+    graph: &SourceGraph,
+    module: usize,
+    method: &ast::StmtFunctionDef,
+    class_names: &HashSet<String>,
+) -> Option<MethodKind> {
+    let marker = |decorator: &ast::Decorator| {
+        graph.resolve(module, &decorator.expression)
+            == Some(Binding::Intrinsic(Intrinsic::AbstractMethod))
+    };
+    match method.decorator_list.as_slice() {
+        [decorator] => marker(decorator).then_some(MethodKind::Instance),
+        [outer, inner] if marker(inner) && graph.resolve(module, &outer.expression).is_none() => {
+            let name = outer.expression.as_name_expr()?.id.as_str();
+            let kind = match name {
+                "property" => MethodKind::Property,
+                "classmethod" => MethodKind::Class,
+                "staticmethod" => MethodKind::Static,
+                _ => return None,
+            };
+            (!class_names.contains(name)).then_some(kind)
+        }
+        _ => None,
+    }
+}
+
 /// Only these sealed descriptors affect binding; arbitrary decorators still cannot run.
 pub(crate) fn method_kind(
     graph: &SourceGraph,
@@ -1857,29 +2315,402 @@ pub(crate) fn initializer_assignment<'s>(
 
 struct InitializerFields<'a> {
     constructor_fields: bool,
+    properties: &'a HashSet<String>,
     declared: &'a [Field],
     exposes_self: bool,
     inherited: &'a [Field],
     bindings: &'a HashMap<String, ClassValue>,
+    /// Accept an initializer the straight-line rules do not cover, with presence
+    /// words for the fields it is not proved to set.
+    ordinary: bool,
+    progress: InitializerProgress,
+}
+
+/// The name, value and annotation of a class-body statement that binds class data:
+/// `NAME = value`, or `NAME: T = value`, which binds the same attribute.
+pub(crate) fn data_assignment(
+    statement: &ast::Stmt,
+) -> Option<(&ast::ExprName, &ast::Expr, Option<&ast::Expr>)> {
+    match statement {
+        ast::Stmt::Assign(assign) => match assign.targets.as_slice() {
+            [ast::Expr::Name(name)] => Some((name, &assign.value, None)),
+            _ => None,
+        },
+        ast::Stmt::AnnAssign(assign) => Some((
+            assign.target.as_name_expr()?,
+            assign.value.as_deref()?,
+            Some(&assign.annotation),
+        )),
+        _ => None,
+    }
+}
+
+/// The type an annotation declares for class data, with `ClassVar[...]` and `Final[...]`
+/// taken off. A bare `ClassVar` or `Final` declares none: the value decides.
+pub(crate) fn declared_data_type<'a>(
+    graph: &SourceGraph,
+    module: crate::modules::ModuleId,
+    annotation: &'a ast::Expr,
+) -> Option<&'a ast::Expr> {
+    let (marker, inner) = match annotation {
+        ast::Expr::Subscript(subscript) => (&*subscript.value, Some(&*subscript.slice)),
+        marker => (marker, None),
+    };
+    let resolved = graph.resolve_type(module, marker);
+    let postponed = resolved.is_none()
+        && imre_ast::future_annotations(&graph.modules[module].parsed.syntax().body);
+    let written = |expected: &str| {
+        postponed
+            && match marker {
+                ast::Expr::Name(name) => name.id == expected,
+                ast::Expr::Attribute(attribute) => attribute.attr.as_str() == expected,
+                _ => false,
+            }
+    };
+    let wrapper = matches!(
+        resolved,
+        Some(Binding::Intrinsic(Intrinsic::ClassVar | Intrinsic::Final))
+    ) || written("ClassVar")
+        || written("Final");
+    if wrapper { inner } else { Some(annotation) }
+}
+
+/// `NAME: Final = 0`, `NAME: Final[int] = 0` and `NAME: ClassVar[int] = 0` declare class
+/// data. A scalar literal has exactly its declared type, so no other context is needed.
+pub(crate) fn constant_declaration<'a>(
+    graph: &SourceGraph,
+    module: crate::modules::ModuleId,
+    statement: &'a ast::Stmt,
+) -> Option<(&'a ast::ExprName, &'a ast::Expr)> {
+    let ast::Stmt::AnnAssign(declaration) = statement else {
+        return None;
+    };
+    let name = declaration.target.as_name_expr()?;
+    let value = declaration.value.as_deref()?;
+    let kind = match value {
+        ast::Expr::NumberLiteral(number) => match number.value {
+            ast::Number::Int(_) => "int",
+            ast::Number::Float(_) => "float",
+            ast::Number::Complex { .. } => return None,
+        },
+        ast::Expr::BooleanLiteral(_) => "bool",
+        ast::Expr::StringLiteral(_) => "str",
+        ast::Expr::BytesLiteral(_) => "bytes",
+        _ => return None,
+    };
+    let (marker, inner) = match &*declaration.annotation {
+        ast::Expr::Subscript(subscript) => (&*subscript.value, Some(&*subscript.slice)),
+        marker => (marker, None),
+    };
+    let resolved = graph.resolve_type(module, marker);
+    // A postponed annotation never runs, so its marker may be imported for type checkers only.
+    let postponed = resolved.is_none()
+        && imre_ast::future_annotations(&graph.modules[module].parsed.syntax().body);
+    let written = |expected: &str| {
+        postponed
+            && marker
+                .as_name_expr()
+                .is_some_and(|name| name.id == expected)
+    };
+    let class_variable =
+        resolved == Some(Binding::Intrinsic(Intrinsic::ClassVar)) || written("ClassVar");
+    let constant = resolved == Some(Binding::Intrinsic(Intrinsic::Final)) || written("Final");
+    if !class_variable && !constant {
+        return None;
+    }
+    match inner {
+        Some(inner) => inner.as_name_expr()?.id.as_str() == kind,
+        None => !class_variable,
+    }
+    .then_some((name, value))
+}
+
+/// The name a `NAME` or `module.NAME` guard reads first.
+fn guard_root(test: &ast::Expr) -> Option<&str> {
+    match test {
+        ast::Expr::Name(name) => Some(name.id.as_str()),
+        ast::Expr::Attribute(attribute) => guard_root(&attribute.value),
+        _ => None,
+    }
+}
+
+/// A constructor branch which only rebinds locals or raises leaves field initialization
+/// unchanged. Methods it calls on the receiver are returned for the caller to check.
+fn local_branch<'a>(
+    statement: &'a ast::Stmt,
+    receiver: &str,
+    initialized: &HashSet<&str>,
+    hook_calls: &mut Vec<&'a str>,
+) -> bool {
+    let hidden = |expression: &ast::Expr| {
+        let mut self_use = SelfUse(receiver, None, initialized);
+        self_use.visit_expr(expression);
+        self_use.1.is_none()
+    };
+    match statement {
+        ast::Stmt::If(branch) => {
+            hidden(&branch.test)
+                && branch
+                    .elif_else_clauses
+                    .iter()
+                    .all(|clause| clause.test.as_ref().is_none_or(&hidden))
+                && branch
+                    .body
+                    .iter()
+                    .chain(branch.elif_else_clauses.iter().flat_map(|c| &c.body))
+                    .all(|inner| local_branch(inner, receiver, initialized, hook_calls))
+        }
+        ast::Stmt::Assign(assign) => {
+            if !assign.targets.iter().all(
+                |target| matches!(target, ast::Expr::Name(name) if name.id.as_str() != receiver),
+            ) {
+                return false;
+            }
+            if hidden(&assign.value) {
+                return true;
+            }
+            let called = init_hooks::receiver_call(&assign.value, receiver, true);
+            hook_calls.extend(called);
+            called.is_some()
+        }
+        ast::Stmt::Raise(raise) => {
+            raise.exc.as_deref().is_none_or(&hidden) && raise.cause.as_deref().is_none_or(&hidden)
+        }
+        ast::Stmt::Expr(value) => value.value.is_string_literal_expr(),
+        ast::Stmt::Pass(_) => true,
+        _ => false,
+    }
+}
+
+/// The fields a block assigns on every path that falls off its end, or `None`
+/// inside when every path raises or returns. A bare return needs the whole
+/// layout assigned. The outer `None` means the block needs more than definite
+/// assignment: another statement, an early use of `self`, or a field that only
+/// some paths assign.
+fn assigned_fields<'a>(
+    body: &'a [ast::Stmt],
+    receiver: &'a str,
+    declared: &HashSet<&str>,
+    properties: &HashSet<String>,
+    exposes: &mut bool,
+    initialized: &HashSet<&'a str>,
+) -> Option<Option<HashSet<&'a str>>> {
+    let mut available = initialized.clone();
+    let hidden = |expression: &'a ast::Expr, available: &HashSet<&'a str>| {
+        let mut self_use = SelfUse(receiver, None, available);
+        self_use.visit_expr(expression);
+        self_use.1.is_none()
+    };
+    for statement in body {
+        match statement {
+            ast::Stmt::Assign(_) | ast::Stmt::AnnAssign(_) => {
+                let (targets, value) = match statement {
+                    ast::Stmt::Assign(assign) => (assign.targets.iter().collect(), &*assign.value),
+                    ast::Stmt::AnnAssign(assign) => {
+                        (vec![&*assign.target], assign.value.as_deref()?)
+                    }
+                    _ => unreachable!(),
+                };
+                if !hidden(value, &available) {
+                    return None;
+                }
+                for target in targets {
+                    match target {
+                        ast::Expr::Name(name) if name.id.as_str() != receiver => {}
+                        // A setter is user code: it needs the whole layout.
+                        ast::Expr::Attribute(field)
+                            if matches!(&*field.value, ast::Expr::Name(name) if name.id == receiver)
+                                && properties.contains(field.attr.as_str())
+                                && declared.is_subset(&available) =>
+                        {
+                            *exposes = true;
+                        }
+                        ast::Expr::Attribute(field)
+                            if matches!(&*field.value, ast::Expr::Name(name) if name.id == receiver)
+                                && declared.contains(field.attr.as_str())
+                                && available.insert(field.attr.as_str()) => {}
+                        _ => return None,
+                    }
+                }
+            }
+            ast::Stmt::If(branch) => {
+                let exhaustive = branch
+                    .elif_else_clauses
+                    .last()
+                    .is_some_and(|clause| clause.test.is_none());
+                let tests = std::iter::once(&*branch.test).chain(
+                    branch
+                        .elif_else_clauses
+                        .iter()
+                        .filter_map(|clause| clause.test.as_ref()),
+                );
+                for test in tests {
+                    if !hidden(test, &available) {
+                        return None;
+                    }
+                }
+                let mut paths = Vec::new();
+                for block in std::iter::once(&branch.body)
+                    .chain(branch.elif_else_clauses.iter().map(|clause| &clause.body))
+                {
+                    paths.extend(assigned_fields(
+                        block, receiver, declared, properties, exposes, &available,
+                    )?);
+                }
+                if !exhaustive {
+                    paths.push(HashSet::new());
+                }
+                let Some(first) = paths.first() else {
+                    return Some(None);
+                };
+                if paths.iter().any(|path| path != first) {
+                    return None;
+                }
+                available.extend(first.iter().copied());
+            }
+            ast::Stmt::Return(value) => {
+                return (value
+                    .value
+                    .as_deref()
+                    .is_none_or(ast::Expr::is_none_literal_expr)
+                    && declared.is_subset(&available))
+                .then_some(None);
+            }
+            ast::Stmt::Raise(raise) => {
+                let silent = raise
+                    .exc
+                    .as_deref()
+                    .into_iter()
+                    .chain(raise.cause.as_deref())
+                    .all(|expression| hidden(expression, &available));
+                return silent.then_some(None);
+            }
+            ast::Stmt::Expr(value) if value.value.is_string_literal_expr() => {}
+            ast::Stmt::Pass(_) => {}
+            _ => return None,
+        }
+    }
+    Some(Some(available.difference(initialized).copied().collect()))
+}
+
+/// What the statement-by-statement rules of [`scan_initializer`] had established
+/// when they stopped.
+#[derive(Default)]
+struct InitializerProgress {
+    /// The fields assigned by the statements checked so far.
+    proven: HashSet<String>,
+    /// Whether those statements include the base initializer call.
+    called_super: bool,
+    /// Own fields still unset at a call of a base initializer that exposes self.
+    late: Vec<String>,
+}
+
+impl InitializerProgress {
+    fn record(&mut self, initialized: &HashSet<&str>, called_super: bool) {
+        self.proven = initialized.iter().map(|name| (*name).to_owned()).collect();
+        self.called_super = called_super;
+    }
 }
 
 /// Checks that a constructor initializes the layout before user code can see it,
-/// and reports whether the initialized instance escapes to a callback.
+/// and reports whether the initialized instance escapes to a callback, together
+/// with the fields that need a presence word.
+///
+/// Under `layout.ordinary` an initializer that the straight-line rules do not cover
+/// is still accepted: its statements from the first uncovered one on run as an
+/// ordinary method body. An inherited field keeps what its own class established:
+/// the base initializer has run by then, or the field carries a presence word.
+/// Each of the class's own fields that the covered statements do not set gets a
+/// presence word, and every read of it tests that word.
 fn check_initializer(
     module: &SourceModule,
     initializer: &ast::StmtFunctionDef,
-    layout: InitializerFields<'_>,
+    mut layout: InitializerFields<'_>,
+    exception_layout: bool,
+    hooks: &mut init_hooks::Hooks,
+    direct_base: impl Fn(&ast::ExprCall) -> bool,
+    lookup: impl Fn(&str) -> Option<Result<Vec<String>, String>>,
+) -> Result<(bool, Vec<String>), String> {
+    let result = scan_initializer(
+        module,
+        initializer,
+        &mut layout,
+        exception_layout,
+        hooks,
+        direct_base,
+        lookup,
+    );
+    let InitializerFields {
+        declared: fields,
+        inherited,
+        ordinary,
+        progress,
+        ..
+    } = layout;
+    let failure = match result {
+        // A base initializer that exposes self ran before the late fields were set.
+        Ok(exposes) => return Ok((exposes || !progress.late.is_empty(), progress.late)),
+        Err(failure) if !ordinary => return Err(failure),
+        Err(failure) => failure,
+    };
+    let guarded = |name: &str| {
+        is_presence_field(name)
+            || inherited
+                .iter()
+                .any(|field| field.name == presence_field(name))
+    };
+    // Python raises TypeError when `__init__` returns a value, a generator or a
+    // coroutine; an ordinary method body would return it silently.
+    if initializer.is_async
+        || crate::analysis::explicit_returns(initializer)
+            .iter()
+            .any(|exit| {
+                exit.value
+                    .as_deref()
+                    .is_some_and(|value| !value.is_none_literal_expr())
+            })
+        || ruff_python_ast::helpers::any_over_body(&initializer.body, |expr| {
+            matches!(expr, ast::Expr::Yield(_) | ast::Expr::YieldFrom(_))
+        })
+    {
+        return Err(failure);
+    }
+    // Nothing would establish an inherited field that has no presence word.
+    if !progress.called_super && inherited.iter().any(|field| !guarded(&field.name)) {
+        return Err(failure);
+    }
+    let mut unbound = fields
+        .iter()
+        .skip(inherited.len())
+        .filter(|field| {
+            !progress.proven.contains(&field.name) && !progress.late.contains(&field.name)
+        })
+        .map(|field| field.name.clone())
+        .collect::<Vec<_>>();
+    unbound.extend(progress.late);
+    Ok((true, unbound))
+}
+
+/// The straight-line rules of [`check_initializer`]. `layout.progress` records what
+/// the statements before the first failure establish.
+fn scan_initializer(
+    module: &SourceModule,
+    initializer: &ast::StmtFunctionDef,
+    layout: &mut InitializerFields<'_>,
     exception_layout: bool,
     hooks: &mut init_hooks::Hooks,
     direct_base: impl Fn(&ast::ExprCall) -> bool,
     lookup: impl Fn(&str) -> Option<Result<Vec<String>, String>>,
 ) -> Result<bool, String> {
-    let InitializerFields {
+    let &mut InitializerFields {
         constructor_fields,
+        properties,
         declared: fields,
         exposes_self: base_exposes_self,
         inherited,
         bindings,
+        ordinary,
+        ref mut progress,
     } = layout;
     let receiver = initializer
         .parameters
@@ -1900,7 +2731,9 @@ fn check_initializer(
         .collect();
     let mut called_super = false;
     let mut called_exception_base = false;
+    let mut setter_called = false;
     for (index, statement) in initializer.body.iter().enumerate() {
+        progress.record(&initialized, called_super);
         // A fully initialized receiver can run ordinary methods and conditional calls.
         // Keep receiver writes and explicit initialization under the layout checks below.
         if !exception_layout
@@ -1991,6 +2824,33 @@ fn check_initializer(
             );
             continue;
         }
+        let mut hook_calls = Vec::new();
+        if !exception_layout
+            && statement.is_if_stmt()
+            && local_branch(statement, receiver, &initialized, &mut hook_calls)
+            && hook_calls
+                .iter()
+                .all(|name| matches!(lookup(name), Some(Ok(writes)) if writes.is_empty()))
+        {
+            for name in hook_calls {
+                hooks.entry(name.to_owned()).or_default();
+            }
+            continue;
+        }
+        if !exception_layout
+            && statement.is_if_stmt()
+            && let Some(Some(written)) = assigned_fields(
+                std::slice::from_ref(statement),
+                receiver,
+                &declared,
+                properties,
+                &mut setter_called,
+                &initialized,
+            )
+        {
+            initialized.extend(written);
+            continue;
+        }
         let (written_targets, value) = match statement {
             _ if (constructor_fields || statement.is_assign_stmt())
                 && let Some(parts) = initializer_assignment(initializer, statement) =>
@@ -2022,7 +2882,18 @@ fn check_initializer(
                         .skip(inherited.len())
                         .any(|f| !initialized.contains(f.name.as_str()))
                 {
-                    return Err(module.error(call, "initialize subclass fields before calling a base initializer that exposes self"));
+                    if !ordinary {
+                        return Err(module.error(call, "initialize subclass fields before calling a base initializer that exposes self"));
+                    }
+                    // The base initializer can show the instance to other code
+                    // before these fields are set: each gets a presence word.
+                    progress.late.extend(
+                        fields
+                            .iter()
+                            .skip(inherited.len())
+                            .filter(|f| !initialized.contains(f.name.as_str()))
+                            .map(|f| f.name.clone()),
+                    );
                 }
                 for argument in call
                     .arguments
@@ -2113,6 +2984,16 @@ fn check_initializer(
                 return Err(module.error(target, "__init__ must assign a declared self.field"));
             }
             let name = attribute.attr.as_str();
+            if properties.contains(name) && !declared.contains(name) {
+                if !declared.is_subset(&initialized) {
+                    return Err(module.error(
+                        target,
+                        "initialize all instance fields before calling a property setter",
+                    ));
+                }
+                setter_called = true;
+                continue;
+            }
             if matches!(bindings.get(name), Some(ClassValue::Runtime { .. })) {
                 continue;
             }
@@ -2134,6 +3015,7 @@ fn check_initializer(
             }
         }
     }
+    progress.record(&initialized, called_super);
     if !inherited.is_empty() && !called_super && !called_exception_base {
         return Err(module.error(initializer, "an explicit subclass initializer must call super().__init__ to initialize inherited fields"));
     }
@@ -2151,7 +3033,7 @@ fn check_initializer(
             ),
         ));
     }
-    Ok(false)
+    Ok(setter_called)
 }
 
 /// Chained and nested assignments must still initialize only declared fields.
@@ -2194,6 +3076,14 @@ impl<'a> Visitor<'a> for SelfUse<'a, '_> {
             })
         {
             // Defaults are rejected, and this self belongs only to the lambda.
+            return;
+        }
+        // Zero-argument `super()` passes the receiver without naming it.
+        if let ast::Expr::Call(call) = expression
+            && call.arguments.is_empty()
+            && matches!(&*call.func, ast::Expr::Name(name) if name.id == "super")
+        {
+            self.1 = Some(expression);
             return;
         }
         // A comprehension target named self is distinct from the incomplete
@@ -2254,10 +3144,144 @@ print(Coordinate(1.0, 2.0).x)
             "class C:\n    __slots__ = ('x',)\n    x = 1\n",
             "class C:\n    __slots__ = ('__weakref__',)\n",
             "class C:\n    __slots__ = ('x', 'x')\n",
-            "class C:\n    __slots__ = ('x',)\n    x: int\n    def __init__(self, x: int): self.x = x\nclass D(C): pass\n",
+            // Neither class has a `__dict__`, so `D` cannot store `y`.
+            "class C:\n    __slots__ = ('x',)\n    def __init__(self, x: int): self.x = x\nclass D(C):\n    __slots__ = ()\n    def __init__(self, x: int):\n        super().__init__(x)\n        self.y = x\n",
+            "class C:\n    __slots__ = ()\nclass D(C):\n    __slots__ = ('x',)\n    def __init__(self, x: int):\n        self.x = x\n        self.y = x\n",
+            // A slot that nothing assigns or annotates has no type.
+            "class C:\n    __slots__ = ()\nclass D(C):\n    __slots__ = ('x', 'y')\n    def __init__(self, x: int): self.x = x\n",
         ] {
             let graph = SourceGraph::single(source).unwrap();
             assert!(Classes::collect(&graph).is_err(), "{source}");
+        }
+        for source in [
+            // A subclass without slots has a `__dict__` and may add fields.
+            "class C:\n    __slots__ = ('x',)\n    x: int\n    def __init__(self, x: int): self.x = x\nclass D(C): pass\n",
+            "class C:\n    __slots__ = ('x',)\n    def __init__(self, x: int): self.x = x\nclass D(C):\n    def __init__(self, x: int):\n        super().__init__(x)\n        self.y = x\n",
+            // A subclass adds its own slots to the layout of its base.
+            "class C:\n    __slots__ = ()\nclass D(C):\n    __slots__ = ('x',)\n    def __init__(self, x: int): self.x = x\n",
+            "class C:\n    __slots__ = ('x',)\n    def __init__(self, x: int): self.x = x\nclass D(C):\n    __slots__ = ('y',)\n    def __init__(self, x: int):\n        super().__init__(x)\n        self.y = x\n",
+            // Beneath a class with a `__dict__` the slots do not close the layout.
+            "class C:\n    def __init__(self, x: int): self.x = x\nclass D(C):\n    __slots__ = ('y',)\n    def __init__(self, x: int):\n        super().__init__(x)\n        self.y = x\n        self.z = x\n",
+        ] {
+            let graph = SourceGraph::single(source).unwrap();
+            assert!(Classes::collect(&graph).is_ok(), "{source}");
+        }
+    }
+}
+
+/// Programs from the review of `__init__` rules. Each runs under CPython; the
+/// refused ones would otherwise hand a half-built object to user code.
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    fn collects(source: &str) -> bool {
+        Classes::collect(&SourceGraph::single(source).unwrap()).is_ok()
+    }
+
+    /// Under `--strict`, which keeps the straight-line `__init__` rules.
+    fn collects_strictly(source: &str) -> bool {
+        let mut graph = SourceGraph::single(source).unwrap();
+        graph.strict = true;
+        Classes::collect(&graph).is_ok()
+    }
+
+    macro_rules! fixture {
+        ($name:literal) => {
+            include_str!(concat!("../../../tests/fixtures/class_review/", $name))
+        };
+    }
+
+    #[test]
+    fn property_setters_wait_for_the_whole_layout() {
+        for source in [
+            fixture!("u01_setter_before_fields_literal.py"),
+            fixture!("u02_setter_before_fields_params.py"),
+            fixture!("u03_setter_reads_unassigned_int.py"),
+            fixture!("u04_setter_in_branch.py"),
+            fixture!("u05_base_setter_before_super.py"),
+            fixture!("u06_getter_before_fields.py"),
+        ] {
+            assert!(!collects_strictly(source), "{source}");
+        }
+        // Otherwise the fields the setter or getter reads carry a presence word and
+        // the read raises AttributeError, as it does in Python.
+        for source in [
+            fixture!("u01_setter_before_fields_literal.py"),
+            fixture!("u02_setter_before_fields_params.py"),
+            fixture!("u03_setter_reads_unassigned_int.py"),
+            fixture!("u04_setter_in_branch.py"),
+            fixture!("u06_getter_before_fields.py"),
+        ] {
+            let graph = SourceGraph::single(source).unwrap();
+            let classes = Classes::collect(&graph).unwrap();
+            assert!(
+                classes.definitions[0]
+                    .fields
+                    .iter()
+                    .any(|field| is_presence_field(&field.name)),
+                "{source}"
+            );
+        }
+        // A base without presence words must have run its initializer first.
+        assert!(!collects(fixture!("u05_base_setter_before_super.py")));
+        for source in [
+            fixture!("a08_property_setter_in_branch.py"),
+            fixture!("a09_inherited_property_setter_in_init.py"),
+            fixture!("f06_property_becomes_field.py"),
+        ] {
+            assert!(collects(source), "{source}");
+        }
+    }
+
+    #[test]
+    fn abstract_members_may_wrap_descriptors_and_keep_bodies() {
+        assert!(collects(include_str!(
+            "../../../tests/fixtures/class_typing/abstract_bases.py"
+        )));
+    }
+
+    /// A parameter that shadows a module function keeps its own result type.
+    #[test]
+    fn shadowed_callee_does_not_type_a_field() {
+        assert!(collects(fixture!("r09_shadowed_callee.py")));
+    }
+
+    #[test]
+    fn zero_argument_super_exposes_the_receiver() {
+        let source = "class Base:\n    def compute(self) -> int:\n        return 1\nclass Child(Base):\n    def __init__(self) -> None:\n        self.first = super().compute()\n        self.second = 2\n";
+        // The straight-line rules refuse it.
+        assert!(!collects_strictly(source));
+        // An ordinary initializer runs from the call on as a method body, so
+        // neither field is proved set while a base method holds the receiver.
+        let graph = SourceGraph::single(source).unwrap();
+        let classes = Classes::collect(&graph).unwrap();
+        let child = classes
+            .definitions
+            .iter()
+            .find(|class| class.name == "Child")
+            .unwrap();
+        for field in ["first", "second"] {
+            assert!(
+                child
+                    .fields
+                    .iter()
+                    .any(|candidate| candidate.name == presence_field(field)),
+                "{field}"
+            );
+        }
+    }
+
+    /// Layouts do not mangle names, so a private name that a base also holds is
+    /// refused instead of sharing its slot.
+    #[test]
+    fn private_names_do_not_share_a_base_slot() {
+        for source in [
+            fixture!("u07_private_name_shared_slot.py"),
+            fixture!("u08_private_name_subclass_read.py"),
+            fixture!("u09_private_name_shared_slot_params.py"),
+        ] {
+            assert!(!collects(source), "{source}");
         }
     }
 }

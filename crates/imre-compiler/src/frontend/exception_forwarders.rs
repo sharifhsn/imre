@@ -43,6 +43,14 @@ fn parameter_name<'a>(class: &str, name: &'a str) -> Cow<'a, str> {
 }
 
 /// Python spells the missing names in declaration order.
+/// A literal, or a conditional expression that selects one.
+fn written_literal(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::If(choice) => written_literal(&choice.body) && written_literal(&choice.orelse),
+        _ => expr.is_literal_expr(),
+    }
+}
+
 fn missing(names: &[Cow<'_, str>]) -> String {
     let quoted: Vec<_> = names.iter().map(|name| format!("'{name}'")).collect();
     match quoted.as_slice() {
@@ -332,12 +340,25 @@ impl Checker<'_> {
     ) -> Result<Expr, String> {
         let mut scope = calls::ArgumentScope::default();
         let mut args = Vec::new();
+        // A literal argument, or a choice between literals, is checked against a
+        // declared parameter as written: only its syntax can satisfy a Literal type.
+        let mut literals = HashMap::new();
+        let mut hold =
+            |checker: &mut Self, scope: &mut calls::ArgumentScope, arg: &'_ ast::Expr, value| {
+                let held = scope.hold(checker, value);
+                if let ExprKind::Local(slot) = held.kind
+                    && written_literal(arg)
+                {
+                    literals.insert(slot, arg.clone());
+                }
+                held
+            };
         for arg in &call.arguments.args {
             if let ast::Expr::Starred(star) = arg {
                 args.extend(scope.spread(self, star)?);
             } else {
                 let value = Self::string_value(self.expr(arg)?);
-                args.push(scope.hold(self, value));
+                args.push(hold(self, &mut scope, arg, value));
             }
         }
         let mut kwargs = Vec::new();
@@ -350,7 +371,7 @@ impl Checker<'_> {
                 ));
             };
             let value = Self::string_value(self.expr(&kw.value)?);
-            kwargs.push((name.to_string(), scope.hold(self, value)));
+            kwargs.push((name.to_string(), hold(self, &mut scope, &kw.value, value)));
         }
         let mut current = class;
         let mut source_module = self.module;
@@ -374,6 +395,8 @@ impl Checker<'_> {
             let lexical = self.classes.declarations.ids[&plan.owner];
             let decl = &self.classes.declarations.definitions[lexical];
             self.checked_forwarding_call(source_module, plan, source_call, args.len());
+            let given = args.len();
+            let named: Vec<_> = kwargs.iter().map(|(name, _)| name.clone()).collect();
             let bound = match self.bind_forwarder(plan.into(), &decl.name, args, kwargs) {
                 Ok(bound) => bound,
                 Err(failure) => {
@@ -392,6 +415,45 @@ impl Checker<'_> {
                     }));
                 }
             };
+            // An annotated parameter is a contract on the argument or default bound to it.
+            for (index, (name, _)) in plan.parameters.iter().enumerate() {
+                let Some(declared) = &plan.annotations[index] else {
+                    continue;
+                };
+                let ty = annotation(
+                    declared,
+                    self.graph,
+                    plan.owner.module,
+                    self.classes.declarations,
+                    self.types,
+                )?;
+                let value = &bound.names[name];
+                let supplied = index < given.min(plan.positional)
+                    || named.iter().any(|key| *key == parameter_name(&decl.name, name));
+                let written = match (&value.kind, supplied) {
+                    (ExprKind::Local(slot), true) => literals.get(slot),
+                    (_, true) => None,
+                    (_, false) => plan.defaults[index].as_ref(),
+                };
+                match written {
+                    Some(literal) if supplied => {
+                        self.expr_expected(literal, ty)?;
+                    }
+                    // The default belongs to the class, which may be in another module.
+                    Some(default) => {
+                        self.expr_expected(default, ty).map_err(|_| {
+                            error(
+                                self.source,
+                                call,
+                                "a default of this exception constructor does not have its declared type",
+                            )
+                        })?;
+                    }
+                    None => {
+                        self.coerce(value.clone(), ty, call)?;
+                    }
+                }
+            }
             for (field, source) in &plan.stores[..plan.before_super] {
                 stored.insert(field.clone(), bound.names[source].clone());
             }
@@ -468,6 +530,18 @@ impl Checker<'_> {
                     "forwarding exception did not initialize a declared field",
                 )
             })?;
+            // The record keeps every field as an object value. A declared field
+            // type is still a contract on the value the constructor stores.
+            if field.annotation.as_name_expr().is_none_or(|name| name.id != "object") {
+                let ty = annotation(
+                    &field.annotation,
+                    self.graph,
+                    field.module,
+                    self.classes.declarations,
+                    self.types,
+                )?;
+                self.coerce(value.clone(), ty, call)?;
+            }
             fields.push(value.into_object_value());
         }
         let record = scope.finish(Expr {

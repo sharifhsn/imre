@@ -209,7 +209,7 @@ fn wildcard_slot(hir: &Hir, greedy: bool) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::objects::regexes::Pattern;
+    use crate::objects::regexes::{Engine, Pattern};
     use regex_automata::Anchored;
 
     #[test]
@@ -229,6 +229,8 @@ mod tests {
             (r"a(.*)", false),
         ] {
             let mut p = Pattern::new(source);
+            // The plans are checked against the plain automata search.
+            assert!(matches!(p.engine, Engine::Automata { .. }), "{source}");
             assert_eq!(
                 p.anchored.as_ref().unwrap().delimited.is_some(),
                 delimited,
@@ -259,10 +261,7 @@ mod tests {
                         Anchored::No
                     });
                     let mut slots = vec![None; p.slots.len()];
-                    let want = p
-                        .regex
-                        .search_slots_with(&mut p.cache, &input, &mut slots)
-                        .is_some();
+                    let want = p.engine.search_slots(&input, &mut slots);
                     let got = if anchored {
                         p.match_start(text.as_bytes())
                     } else {

@@ -30,7 +30,7 @@ impl WordKind {
     const STRUCT_ROWS: Self = Self(u16::MAX - 1);
 
     pub(super) fn new(kind: u32) -> Self {
-        if kind & !NULLABLE > 14 {
+        if kind & !NULLABLE > 15 {
             fail("SystemError", "invalid concrete word representation");
         }
         Self(kind as u16)
@@ -46,7 +46,7 @@ impl WordKind {
     }
 
     pub(super) fn can_queue_release(self) -> bool {
-        matches!(self.base(), 5 | 6 | 9 | 14)
+        matches!(self.base(), 5 | 6 | 9 | 14 | 15)
     }
 
     pub(super) fn base(self) -> u32 {
@@ -88,6 +88,8 @@ impl WordKind {
             1 => word <= if nullable { 2 } else { 1 },
             2..=6 | 8..=14 => word != 0 || nullable,
             7 => true,
+            // A universal word is never zero: None is an immediate of its own.
+            15 => word != 0,
             _ => unreachable!(),
         };
         if !valid {
@@ -128,6 +130,7 @@ impl WordKind {
                 7 => {}
                 8 => crate::retain_bytes(word as *const Bytes),
                 9 => unions::imre_union_retain(word),
+                15 => super::dyn_word::imre_dyn_retain(word),
                 _ => unreachable!(),
             }
         }
@@ -155,6 +158,7 @@ impl WordKind {
                 7 => {}
                 8 => crate::release_bytes(word as *const Bytes),
                 9 => unions::imre_union_release(word),
+                15 => super::dyn_word::imre_dyn_release(word),
                 _ => unreachable!(),
             }
         }

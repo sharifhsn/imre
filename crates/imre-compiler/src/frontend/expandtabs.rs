@@ -149,7 +149,7 @@ impl Checker<'_> {
             Type::Dict(_) if self.types.is_counter(value.ty) => "Counter",
             Type::Dict(_) if self.types.is_default_list_dict(value.ty) => "collections.defaultdict",
             Type::Dict(_) => "dict",
-            Type::Set(_) => "set",
+            Type::FrozenStrings | Type::Set(_) => self.types.set_name(value.ty),
             Type::Tuple(_) if !self.types.is_partial_frame(value.ty) => {
                 record.as_ref().map_or("tuple", |r| r.name.as_str())
             }

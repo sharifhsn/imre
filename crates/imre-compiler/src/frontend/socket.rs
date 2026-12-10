@@ -77,90 +77,6 @@ impl Checker<'_> {
         Ok(self.ordered_builtin(Builtin::Socket(SocketOp::GetHostByName), Type::Str, args))
     }
 
-    /// IPv4 rows only: each address is a typed (str, int) tuple.
-    pub(super) fn socket_getaddrinfo(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let zero = || Some(Expr::integer(0));
-        let params = [
-            ("host", Type::Str, None),
-            ("port", Type::Int, None),
-            ("family", Type::Int, zero()),
-            ("type", Type::Int, zero()),
-            ("proto", Type::Int, zero()),
-            ("flags", Type::Int, zero()),
-        ]
-        .map(|(name, ty, default)| ParameterKind::PositionalOrKeyword.parameter(name, ty, default));
-        let args = self.arguments(call, &params, None)?;
-        let address = self.types.tuple(vec![Type::Str, Type::Int]);
-        let row = self
-            .types
-            .tuple(vec![Type::Int, Type::Int, Type::Int, Type::Str, address]);
-        let rows = self.types.list(row);
-        Ok(self.ordered_builtin(Builtin::Socket(SocketOp::GetAddrInfo), rows, args))
-    }
-
-    /// IPv4 TCP connection; `timeout` is a number of seconds or None.
-    pub(super) fn socket_create_connection(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let supplied = |index: usize, name: &str| {
-            call.arguments.args.get(index).or_else(|| {
-                call.arguments
-                    .keywords
-                    .iter()
-                    .find(|kw| kw.arg.as_deref() == Some(name))
-                    .map(|kw| &kw.value)
-            })
-        };
-        if call.arguments.args.len() > 2
-            || call.arguments.args.iter().any(ast::Expr::is_starred_expr)
-            || call.arguments.keywords.iter().any(|kw| {
-                !matches!(kw.arg.as_deref(), Some("address" | "timeout"))
-            })
-        {
-            return Err(error(
-                self.source,
-                call,
-                "socket.create_connection supports address and timeout only",
-            ));
-        }
-        let timed = supplied(1, "timeout").is_some_and(|t| !t.is_none_literal_expr());
-        let address = self.types.tuple(vec![Type::Str, Type::Int]);
-        let params = [
-            ParameterKind::PositionalOrKeyword.parameter("address", address, None),
-            ParameterKind::PositionalOrKeyword.parameter(
-                "timeout",
-                Type::Float,
-                Some(Expr {
-                    ty: Type::Float,
-                    kind: ExprKind::Float(0.0),
-                }),
-            ),
-        ];
-        let args = self.arguments_with(call, &params, None, |checker, index, arg| {
-            if index == 1 && arg.is_none_literal_expr() {
-                return Ok(Expr {
-                    ty: Type::Float,
-                    kind: ExprKind::Float(0.0),
-                });
-            }
-            if index == 1 {
-                let value = checker.expr(arg)?;
-                if !matches!(value.ty, Type::Int | Type::Float | Type::Bool) {
-                    return Err(error(
-                        checker.source,
-                        arg,
-                        "socket.create_connection timeout must be a number or None",
-                    ));
-                }
-                return checker.coerce(value, Type::Float, arg);
-            }
-            checker.direct_argument(arg, params[index].ty, params[index].sign_only)
-        })?;
-        Ok(self.ordered_builtin(
-            Builtin::Socket(SocketOp::CreateConnection { timed }),
-            Type::Socket,
-            args,
-        ))
-    }
-
     pub(super) fn socket_method(
         &mut self,
         receiver: Expr,
@@ -246,6 +162,15 @@ impl Checker<'_> {
                     ("value", int, None),
                 ],
             ),
+            "settimeout" => return self.socket_settimeout(receiver, call),
+            "gettimeout" => return self.socket_gettimeout(receiver, call),
+            "makefile" => return self.socket_makefile(receiver, call),
+            name if matches!(name, "selected_alpn_protocol" | "version")
+                || crate::netstd::native_method(crate::netstd::Receiver::Socket, name)
+                    .is_some() =>
+            {
+                return self.native_method(crate::netstd::Receiver::Socket, receiver, attr, call);
+            }
             "connect_ex" => return Err(self.scoped_builtin_error("socket.connect_ex", call)),
             "sendfile" => {
                 let mut args = vec![receiver];

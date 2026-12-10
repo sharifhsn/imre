@@ -210,6 +210,24 @@ pub(super) fn encode(
         .map_err(|err| err.into_encode(text, original))
 }
 
+/// str.encode("punycode").
+pub(crate) fn punycode_encode(text: &str) -> Vec<u8> {
+    punycode::encode(text)
+}
+
+/// bytes.decode("punycode"). A surrogate cannot be held in native text.
+pub(crate) fn punycode_decode(data: &[u8]) -> Result<String> {
+    let points = punycode::decode(data).map_err(|err| err.into_decode("punycode", data))?;
+    points
+        .into_iter()
+        .map(|point| {
+            char::from_u32(point)
+                .ok_or_else(|| LabelError::new(0, data.len(), "surrogate in punycode input"))
+        })
+        .collect::<LabelResult<String>>()
+        .map_err(|err| err.into_decode("punycode", data))
+}
+
 pub(crate) fn to_unicode(label: &[u8]) -> LabelResult<String> {
     if label.len() > 1024 {
         return Err(LabelError::new(0, label.len(), "label way too long"));

@@ -1,5 +1,7 @@
-//! Enter and resume single-yield generator context managers through the same
-//! finally lowering as sealed file and temporary-directory scopes.
+//! Enter and resume generator context managers through the same finally
+//! lowering as sealed file and temporary-directory scopes. An exception from
+//! the protected suite is injected at the suspended yield, where the manager's
+//! own handlers and cleanup suites observe it and may replace or suppress it.
 
 use super::*;
 use crate::ir::ProcessOperation as Op;
@@ -9,70 +11,75 @@ pub(super) fn decorated(method: &ast::StmtFunctionDef, graph: &SourceGraph, modu
         if graph.resolve(module, &decorator.expression) == Some(Binding::Intrinsic(Intrinsic::ContextManager)))
 }
 
-/// Early no-cleanup branches must yield and return together. The final yield
-/// can have a finally suite, which runs both on normal exit and on injection.
-pub(super) fn single_yield(method: &ast::StmtFunctionDef) -> bool {
-    use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
-    struct HasYield(bool);
-    impl<'a> Visitor<'a> for HasYield {
-        fn visit_expr(&mut self, expr: &'a ast::Expr) {
-            if matches!(expr, ast::Expr::Yield(_) | ast::Expr::YieldFrom(_)) {
-                self.0 = true;
-            } else {
-                walk_expr(self, expr);
-            }
-        }
-    }
-    fn bare(stmt: &ast::Stmt) -> bool {
-        matches!(stmt, ast::Stmt::Expr(stmt) if matches!(&*stmt.value, ast::Expr::Yield(y) if y.value.is_none()))
-    }
-    fn none(body: &[ast::Stmt]) -> bool {
-        let mut has = HasYield(false);
-        has.visit_body(body);
-        !has.0
-    }
-    fn prelude(body: &[ast::Stmt]) -> bool {
-        match body {
-            [rest @ .., y, ast::Stmt::Return(ret)] if bare(y) && ret.value.is_none() => {
-                prelude(rest)
-            }
-            _ => body.iter().all(|stmt| {
-                if let ast::Stmt::If(branch) = stmt {
-                    prelude(&branch.body)
-                        && branch
-                            .elif_else_clauses
-                            .iter()
-                            .all(|clause| prelude(&clause.body))
-                } else {
-                    none(std::slice::from_ref(stmt))
-                }
-            }),
-        }
-    }
-    // A return in finally can suppress a thrown body error. That would require
-    // making an otherwise terminating with statement fall through.
-    struct NonlocalExit(bool);
-    impl<'a> Visitor<'a> for NonlocalExit {
+/// Whether the generator can finish normally after an exception is injected at
+/// its yield, which makes the statement after its `with` reachable. Conservative:
+/// a handler that does not end in `raise`, a jump out of a cleanup suite, or a
+/// nested manager around the yield may each suppress the exception.
+pub(super) fn may_suppress(body: &[ast::Stmt]) -> bool {
+    use ruff_python_ast::visitor::{Visitor, walk_stmt};
+    struct Jumps(bool);
+    impl<'a> Visitor<'a> for Jumps {
         fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-            if matches!(stmt, ast::Stmt::Return(_)) {
-                self.0 = true;
-            } else if !matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
-                walk_stmt(self, stmt);
+            match stmt {
+                ast::Stmt::Return(_) | ast::Stmt::Break(_) | ast::Stmt::Continue(_) => {
+                    self.0 = true;
+                }
+                ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {}
+                _ => walk_stmt(self, stmt),
             }
         }
     }
-    fn cleanup(body: &[ast::Stmt]) -> bool {
-        let mut exit = NonlocalExit(false);
-        exit.visit_body(body);
-        !exit.0 && none(body)
+    fn jumps(body: &[ast::Stmt]) -> bool {
+        let mut jumps = Jumps(false);
+        jumps.visit_body(body);
+        jumps.0
     }
-    let Some((last, setup)) = method.body.split_last() else {
-        return false;
-    };
-    prelude(setup)
-        && (bare(last)
-            || matches!(last, ast::Stmt::Try(t) if !t.is_star && t.handlers.is_empty()
-        && t.orelse.is_empty() && t.body.len() == 1 && bare(&t.body[0]) && cleanup(&t.finalbody)))
+    let yields = imre_ast::code_flags::is_generator;
+    body.iter().any(|stmt| match stmt {
+        ast::Stmt::Try(protected) => {
+            let handlers = || {
+                protected.handlers.iter().map(|handler| {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    &handler.body
+                })
+            };
+            // A handler completes by falling off its end or by jumping out early.
+            let caught = yields(&protected.body)
+                && handlers()
+                    .any(|body| !matches!(body.last(), Some(ast::Stmt::Raise(_))) || jumps(body));
+            let discarded = jumps(&protected.finalbody)
+                && (yields(&protected.body)
+                    || yields(&protected.orelse)
+                    || handlers().any(|body| yields(body)));
+            caught
+                || discarded
+                || may_suppress(&protected.body)
+                || handlers().any(|body| may_suppress(body))
+                || may_suppress(&protected.orelse)
+                || may_suppress(&protected.finalbody)
+        }
+        ast::Stmt::With(with) => yields(&with.body),
+        ast::Stmt::If(branch) => {
+            may_suppress(&branch.body)
+                || branch
+                    .elif_else_clauses
+                    .iter()
+                    .any(|clause| may_suppress(&clause.body))
+        }
+        ast::Stmt::For(loop_) => may_suppress(&loop_.body) || may_suppress(&loop_.orelse),
+        ast::Stmt::While(loop_) => may_suppress(&loop_.body) || may_suppress(&loop_.orelse),
+        ast::Stmt::Match(matched) => matched.cases.iter().any(|case| may_suppress(&case.body)),
+        _ => false,
+    })
+}
+
+/// The function whose frame this manager expression creates, if it is a direct call.
+pub(super) fn frame_function(manager: &Expr) -> Option<usize> {
+    match &manager.kind {
+        ExprKind::Builtin(Builtin::Process(Op::ContextNew { function }, _), _) => Some(*function),
+        ExprKind::Scope { value, .. } => frame_function(value),
+        _ => None,
+    }
 }
 
 pub(super) fn op(op: Op, ty: Type, args: Vec<Expr>) -> Expr {
@@ -228,10 +235,21 @@ impl Checker<'_> {
         item: &ast::WithItem,
         manager: Expr,
     ) -> Result<&'s mut Vec<Statement>, String> {
+        let function = frame_function(&manager);
+        let entered = function.and_then(|id| self.classes.context_items.get(&id).copied());
+        // An unknown manager may suppress, as may one whose handlers can complete.
+        let suppresses = function.is_none_or(|id| self.classes.suppressing_contexts.contains(&id));
         let slot = self.hidden(manager.ty);
         let mut protected = Vec::new();
         if let Some(target) = &item.optional_vars {
-            self.assign(target, Expr::none(), Some(&mut protected))?;
+            let value = match entered {
+                Some(element) => op(Op::GeneratorTake, element, vec![self.local(slot)]),
+                None => Expr::none(),
+            };
+            self.assign(target, value, Some(&mut protected))?;
+        }
+        if suppresses {
+            self.suppressed_exits.push(self.local_state());
         }
         let exception = self.hidden(Type::Exception);
         let handled = op(
@@ -255,4 +273,100 @@ impl Checker<'_> {
             vec![slot],
         ))
     }
+
+    /// The `*args` storage of a fixed-layout manager whose `__exit__` returns
+    /// None without reading its exception arguments, here and in each concrete
+    /// subclass. Such an exit cannot suppress, so it runs like a finally suite.
+    pub(super) fn closing_record(&self, class: usize) -> Option<Type> {
+        let subclasses = self.types.concrete_subclasses(class).to_vec();
+        let mut pack = None;
+        for ty in std::iter::once(Type::Class(class)).chain(subclasses) {
+            let Type::Class(class) = ty else {
+                return None;
+            };
+            let methods = &self.classes.methods[class];
+            let (enter, exit) = (methods.get("__enter__")?, methods.get("__exit__")?);
+            let source = exit.method?;
+            let declaration =
+                &self.classes.declarations.definitions[source.class].methods[source.index];
+            let rest = declaration.parameters.vararg.as_deref()?;
+            let [_, storage] = exit.params.as_slice() else {
+                return None;
+            };
+            if enter.params.len() != 1
+                || enter.asynchronous
+                || exit.asynchronous
+                || exit.returns != Type::None
+                || storage.kind != ParameterKind::Variadic
+                || pack.is_some_and(|pack| pack != storage.ty)
+                || reads_name(&declaration.body, rest.name.as_str())
+            {
+                return None;
+            }
+            pack = Some(storage.ty);
+        }
+        pack.filter(|pack| *pack != Type::None)
+    }
+
+    /// Enter before the protected region, bind the entered value inside it, and
+    /// call the argument-blind `__exit__` on every way out.
+    pub(super) fn enter_record_context<'s>(
+        &mut self,
+        out: &'s mut Vec<Statement>,
+        item: &ast::WithItem,
+        pack: Type,
+        manager: Expr,
+    ) -> Result<&'s mut Vec<Statement>, String> {
+        let at = &item.context_expr;
+        let slot = self.hidden(manager.ty);
+        let enter = self.record_primitive(self.local(slot), "__enter__", &[], at)?;
+        let mut statements = vec![Statement::Assign(slot, manager)];
+        let mut protected = Vec::new();
+        let mut clear = vec![slot];
+        if let Some(target) = &item.optional_vars {
+            if !matches!(&**target, ast::Expr::Name(_)) {
+                return Err(error(
+                    self.source,
+                    target.as_ref(),
+                    "with targets must be local names",
+                ));
+            }
+            let entered = self.hidden(enter.ty);
+            statements.push(Statement::Assign(entered, enter));
+            self.assign(target, self.local(entered), Some(&mut protected))?;
+            clear.push(entered);
+        } else {
+            statements.push(Statement::Expr(enter));
+        }
+        let rest = Expr {
+            ty: pack,
+            kind: ExprKind::List(Vec::new()),
+        };
+        let exit = self.record_primitive(self.local(slot), "__exit__", &[rest], at)?;
+        Ok(enter_native(
+            out,
+            statements,
+            protected,
+            Vec::new(),
+            Statement::Expr(exit),
+            clear,
+        ))
+    }
+}
+
+/// Whether a suite mentions this name anywhere, nested scopes included.
+fn reads_name(body: &[ast::Stmt], name: &str) -> bool {
+    use ruff_python_ast::visitor::{Visitor, walk_expr};
+    struct Mentions<'a>(&'a str, bool);
+    impl<'a> Visitor<'a> for Mentions<'_> {
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            if matches!(expr, ast::Expr::Name(n) if n.id.as_str() == self.0) {
+                self.1 = true;
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut mentions = Mentions(name, false);
+    mentions.visit_body(body);
+    mentions.1
 }

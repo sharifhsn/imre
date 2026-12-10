@@ -72,6 +72,8 @@ REJECT = {
     ),
 }
 
+STRICT_INITIALIZERS = {"class_data_is_not_an_instance_field", "unsafe_initializer"}
+
 
 TIMED_LISTENER = """from socketserver import TCPServer, BaseRequestHandler
 with TCPServer(("127.0.0.1", 0), BaseRequestHandler) as server:
@@ -135,7 +137,9 @@ def main():
         for name, (source, message) in REJECT.items():
             path = root / (name + ".py")
             path.write_text(source)
-            p = subprocess.run([compiler, "check", path], capture_output=True, text=True, timeout=60)
+            # Without --strict an initializer may leave a field unbound: a read of it raises.
+            strict = ["--strict"] if name in STRICT_INITIALIZERS else []
+            p = subprocess.run([compiler, "check", *strict, path], capture_output=True, text=True, timeout=60)
             assert p.returncode == 1 and message in p.stderr, (name, p)
         timed = root / "timed_listener.py"
         timed.write_text(TIMED_LISTENER)

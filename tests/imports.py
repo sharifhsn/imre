@@ -328,7 +328,7 @@ REJECTED = {
             "class Right:\n    def __init__(self, y: int): self.right = y\n"
             "class Both(Left, Right): pass\n"
         ),
-    }, "multiple independent base classes"),
+    }, "several storage bases needs an __init__"),
     "math_lcm_preserves_typed_call": ({
         "main.py": (
             "from math import lcm\n"
@@ -387,7 +387,9 @@ REJECTED = {
             "except (ImportError, AttributeError):\n    result = 0\n"
             "import os\n"
         ),
-    }, "imports must precede executable module statements"),
+        # The late `import os` now starts where it runs; the walrus binding inside the
+        # protected suite is still not a static module binding.
+    }, 'module "probe" has no static binding "other"'),
     "optional_probe_checks_typed_calls": ({
         "main.py": "from probe import users\nprint(users)\n",
         "probe.py": (
@@ -864,14 +866,7 @@ REJECTED = {
         "pkg/child.py": "import pkg\n" + HELPER + "observed = pkg.child.f(1)\nfrom . import other\n",
     }, "import before its binding is available"),
     "imports_after_execution": ({"main.py": "print(1)\nimport helper\n", "helper.py": HELPER}, "imports must precede"),
-    "guard_reads_later_import": ({"main.py": "import helper\n", "helper.py": 'if __name__ == "helper":\n    raise ValueError(message)\nfrom child import message\n', "child.py": 'message = "late"\n'}, "imports must precede"),
-    "module_computed_before_import": ({
-        "main.py": "import helper\n", "helper.py": "labels = str(7)\nimport os\n",
-    }, "imports must precede"),
-    "module_rebound_before_import": ({
-        "main.py": "import helper\n", "helper.py": "labels = [1]\nlabels = [2]\nimport os\n",
-    }, "imports must precede"),
-    "library_computed_before_import": ({"main.py": "import package\n", "package/__init__.py": "metadata = str(7)\nfrom .child import f\n", "package/child.py": HELPER}, "imports must precede"),
+    "guard_reads_later_import": ({"main.py": "import helper\n", "helper.py": 'if __name__ == "helper":\n    raise ValueError(message)\nfrom child import message\n', "child.py": 'message = "late"\n'}, "Name `message` used when not defined"),
     "module_attribute_guard_keeps_argument_checks": ({
         "feature.py": "available = True\n",
         "main.py": (
@@ -953,6 +948,19 @@ RUNTIME_ERRORS = {
 }
 
 ACCEPTED = {
+    # An imported module's import after executable statements starts the module where
+    # it runs, as in CPython (which prints "7", "[2]" and "7 2" for these three). The
+    # entry module keeps the refusal (imports_after_execution).
+    "module_computed_before_import": {
+        "main.py": "import helper\nprint(helper.labels)\n", "helper.py": "labels = str(7)\nimport os\n",
+    },
+    "module_rebound_before_import": {
+        "main.py": "import helper\nprint(helper.labels)\n", "helper.py": "labels = [1]\nlabels = [2]\nimport os\n",
+    },
+    "library_computed_before_import": {
+        "main.py": "import package\nprint(package.metadata, package.f(1))\n",
+        "package/__init__.py": "metadata = str(7)\nfrom .child import f\n", "package/child.py": HELPER,
+    },
     "unread_from_import_initializes_once": {
         "peripheral.py": "value = bytearray(b'initialized')\nprint(value)\n",
         "main.py": "from peripheral import value as left, value as right\nprint('main')\n",

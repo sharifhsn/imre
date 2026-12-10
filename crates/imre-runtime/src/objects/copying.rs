@@ -277,6 +277,7 @@ mod tests {
     fn tuple_cycle_reuses_the_new_tuple_for_the_back_edge() {
         let kinds = [5];
         let descriptor = RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),
@@ -307,11 +308,13 @@ mod tests {
     fn deeply_nested_immutable_tuples_keep_the_original_identity() {
         let kinds = [6, 6];
         let parent = RecordDescriptor {
+            class_id: 0,
             length: 2,
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),
         };
         let empty = RecordDescriptor {
+            class_id: 0,
             length: 0,
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),

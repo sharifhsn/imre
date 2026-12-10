@@ -245,6 +245,7 @@ fn explicit_shipped_class_import_uses_its_verified_alias() {
         &CompileOptions::default(),
         None,
         Default::default(),
+        None,
     )
     .unwrap();
 }

@@ -374,6 +374,105 @@ pub extern "C" fn imre_float_int(value: f64) -> usize {
     finish(float_to_integer(value).map(|n| Int::new(n).into_raw()), 1)
 }
 
+/// `round(x)`: the nearest integer, with a tie going to the even one.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_float_round(value: f64) -> usize {
+    finish(
+        float_to_integer(value.round_ties_even()).map(|n| Int::new(n).into_raw()),
+        1,
+    )
+}
+
+/// `round(x, ndigits)`: the float nearest to `x` rounded to `ndigits` decimal
+/// places. CPython rounds the exact binary value to a decimal string, a tie
+/// going to the even digit, and parses that string; so does this.
+///
+/// # Safety
+/// `ndigits` is a live integer word.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_float_round_digits(value: f64, ndigits: usize) -> f64 {
+    // SAFETY: the caller roots the integer through this borrow.
+    let ndigits = unsafe { Int::borrow(ndigits) };
+    if !value.is_finite() || value == 0.0 {
+        return value;
+    }
+    // CPython's limits: past them every digit is kept, or none is.
+    let places = match ndigits.as_small() {
+        Some(places) if (-308..=323).contains(&places) => places,
+        Some(places) if places > 0 => return value,
+        Some(_) => return 0.0 * value,
+        None if ndigits.big().is_negative() => return 0.0 * value,
+        None => return value,
+    };
+    let bits = value.abs().to_bits();
+    let (mantissa, exponent) = match (bits >> 52) as i64 {
+        0 => (bits, -1074),
+        biased => ((bits & ((1 << 52) - 1)) | (1 << 52), biased - 1075),
+    };
+    let ten = |power: i64| num_bigint::BigUint::from(10_u32).pow(power as u32);
+    let mut numerator = num_bigint::BigUint::from(mantissa);
+    let mut denominator = num_bigint::BigUint::from(1_u32);
+    if exponent >= 0 {
+        numerator <<= exponent as usize;
+    } else {
+        denominator <<= (-exponent) as usize;
+    }
+    if places >= 0 {
+        numerator *= ten(places);
+    } else {
+        denominator *= ten(-places);
+    }
+    let mut quotient = &numerator / &denominator;
+    let twice = (numerator - &quotient * &denominator) << 1_usize;
+    let odd = quotient.to_bytes_le()[0] & 1 == 1;
+    if twice > denominator || (twice == denominator && odd) {
+        quotient += 1_u32;
+    }
+    let sign = if value.is_sign_negative() { "-" } else { "" };
+    let rounded: f64 = format!("{sign}{quotient}e{}", -places)
+        .parse()
+        .expect("a decimal integer with an exponent");
+    if rounded.is_infinite() {
+        return Error::new(
+            Kind::OverflowError,
+            "rounded value too large to represent",
+        )
+        .returning(0.0);
+    }
+    rounded
+}
+
+/// `round(n, ndigits)` of an integer: `n` itself for a count of zero or more,
+/// otherwise the nearest multiple of that power of ten, a tie going to the even one.
+///
+/// # Safety
+/// Both arguments are live integer words. The caller owns the result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_int_round(value: usize, ndigits: usize) -> usize {
+    // SAFETY: the caller roots both integers through these borrows.
+    let (value, ndigits) = unsafe { (Int::borrow(value), Int::borrow(ndigits)) };
+    let negative = ndigits
+        .as_small()
+        .map_or_else(|| ndigits.big().is_negative(), |places| places < 0);
+    if !negative {
+        return (*value).clone().into_raw();
+    }
+    let number = value.big();
+    // Each decimal digit takes more than three bits: a larger power rounds to zero.
+    let power = match ndigits.as_small() {
+        Some(places) if places.unsigned_abs() <= number.bits() / 3 + 2 => places.unsigned_abs(),
+        _ => return Int::from(0).into_raw(),
+    };
+    let unit = BigInt::from(10).pow(power as u32);
+    let (mut quotient, remainder) = num_integer::Integer::div_mod_floor(&*number, &unit);
+    let twice: BigInt = remainder << 1_usize;
+    let odd = num_integer::Integer::is_odd(&quotient);
+    if twice > unit || (twice == unit && odd) {
+        quotient += 1;
+    }
+    Int::new(quotient * unit).into_raw()
+}
+
 /// Truncate a finite float and preserve Python's distinct NaN and infinity errors.
 pub(super) fn float_to_integer(value: f64) -> Result<BigInt> {
     if value.is_nan() {

@@ -12,6 +12,11 @@ use num_traits::ToPrimitive;
 /// The word is rooted and has the native representation given by its tag.
 pub(super) unsafe fn concrete(kind: WordKind, word: usize) -> (WordKind, usize) {
     if kind.raw() & crate::objects::words::NULLABLE == 0 {
+        if kind.raw() == 15 {
+            // A universal word names its own concrete kind in its tag.
+            // SAFETY: the caller roots the word.
+            return unsafe { super::dyn_word::decode(word) };
+        }
         if kind.raw() == 9 {
             let (mut word, member) = super::unions::member(word);
             if member.raw() == 2 {
@@ -84,6 +89,13 @@ pub(super) fn word_text(kind: WordKind, word: usize, repr: bool) -> Rendered {
                     if descriptor.has_uncompiled_str() {
                         return rendered(word_repr(kind, word)?.into());
                     }
+                }
+                // An erased value shows the str of the value it holds; the owner
+                // stays rooted by the caller throughout.
+                5 if let Some((inner, held)) =
+                    object(word as *const Object).0.with(super::exceptions::projected_word) =>
+                {
+                    return word_text(inner, held, false);
                 }
                 5 if object(word as *const Object)
                     .0
@@ -405,6 +417,19 @@ pub(super) unsafe fn try_equal(
                 return Ok(false);
             };
             if a != b {
+                return Ok(false);
+            }
+        } else if matches!((ka.raw(), kb.raw()), (5, 8) | (8, 5)) {
+            // A bytearray equals the bytes with its content.
+            let (buffer, bytes) = if ka.raw() == 5 { (wa, wb) } else { (wb, wa) };
+            // SAFETY: both operands stay rooted for the comparison.
+            let same = unsafe {
+                let bytes: &[u8] = &*(bytes as *const Bytes);
+                object(buffer as *const Object).0.with(
+                    |storage| matches!(storage, Storage::ByteArray(held) if held.as_slice() == bytes),
+                )
+            };
+            if !same {
                 return Ok(false);
             }
         } else if ka != kb {

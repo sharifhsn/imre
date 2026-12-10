@@ -766,7 +766,15 @@ impl Checker<'_> {
         output: Option<&mut Vec<Statement>>,
     ) -> Result<(), String> {
         if target.is_name_expr() {
-            self.assign(target, value, output)
+            match self.store_unpacked_global(target, value) {
+                Ok(store) => {
+                    if let Some(output) = output {
+                        output.push(store);
+                    }
+                    Ok(())
+                }
+                Err(value) => self.assign(target, value, output),
+            }
         } else {
             self.store_place(target, value, value_site, output)
         }
@@ -881,6 +889,15 @@ impl Checker<'_> {
                     ));
                 }
                 let receiver = self.json_mutation_receiver(receiver, subscript)?;
+                if let Some((symbol, element)) = array_store(receiver.ty) {
+                    let index = self.integer_index(&subscript.slice)?;
+                    let value = self.coerce(value, element, value_site.unwrap_or(target))?;
+                    break 'place Statement::Expr(builtin(
+                        Type::None,
+                        Builtin::Native(symbol),
+                        vec![receiver, index, value],
+                    ));
+                }
                 if matches!(receiver.ty, Type::ListInt | Type::List(_))
                     && let ast::Expr::Slice(slice) = &*subscript.slice
                 {
@@ -1025,6 +1042,9 @@ impl Checker<'_> {
                     break 'place self.store_class_data(class, attribute, value)?;
                 }
                 let receiver = Self::weak_target(self.expr(&attribute.value)?);
+                if let Type::Native(class) = receiver.ty {
+                    break 'place self.native_store(class, receiver, attribute, value)?;
+                }
                 if self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::PythonObject {
                     break 'place registered::attribute_statement(
                         ir::AttributeAction::Store,
@@ -1205,64 +1225,35 @@ impl Checker<'_> {
                         kind: ExprKind::Builtin(Builtin::ChainMapSetMaps, vec![maps, receiver]),
                     });
                 }
-                if let Some(property) = self.writable_property(receiver.ty, attribute) {
-                    break 'place self.set_property(property, attribute, receiver, value)?;
-                }
-                if let Some(field) = self.setup_field(receiver.ty, attribute.attr.as_str()) {
-                    break 'place self.store_setup_field(receiver, value, attribute, field)?;
-                }
-                if let Type::Class(id) = receiver.ty
-                    && let class = &self.classes.declarations.definitions[id]
-                    && self.classes.declarations.has_empty_slots(id)
-                    && !self.classes.has_concrete_subclasses(id)
-                    && !class
-                        .fields
-                        .iter()
-                        .any(|f| f.name == attribute.attr.as_str())
-                    && !class.static_bindings.contains_key(attribute.attr.as_str())
-                    && !self.classes.methods[id].contains_key(attribute.attr.as_str())
-                {
-                    let message = format!(
-                        "'{}' object has no attribute '{}' and no __dict__ for setting new attributes",
-                        class.name, attribute.attr
-                    );
+                if self.types.is_record_union(receiver.ty) {
+                    // The value is evaluated once, before the receiver; the member
+                    // selected by the class id then stores it as its own field.
+                    let held = self.hidden(value.ty);
+                    let store = self.dispatch_union(receiver, attribute, |checker, member| {
+                        let stored = checker.local(held);
+                        let statement =
+                            checker.store_record_field(attribute, target, member, stored)?;
+                        Ok(Expr::scope(vec![statement], Expr::none(), Vec::new()))
+                    })?;
                     break 'place Statement::Scope {
-                        body: vec![
-                            Statement::Expr(value),
-                            Statement::Expr(receiver),
-                            Statement::raise(Expr {
-                                ty: Type::Exception,
-                                kind: ExprKind::Exception {
-                                    kind: exception_kind("AttributeError").unwrap(),
-                                    message: Some(Box::new(string(message))),
-                                },
-                            }),
-                        ],
-                        clear: vec![],
+                        body: vec![Statement::Assign(held, value), Statement::Expr(store)],
+                        clear: vec![held],
                     };
                 }
-                let mock_effect = self.native_mock_instance(receiver.ty)
-                    && attribute.attr.as_str() == "side_effect";
-                let (receiver, field, mut ty) = self.writable_field_value(attribute, receiver)?;
-                if let Some(inference) = self.inference
-                    && let Type::Class(class) = receiver.ty
-                    && ty == Type::JsonObject
-                    && matches!(value.ty, documents::ANY | documents::MAP)
+                if let Some(word) = self.dyn_word(&receiver)
+                    && !self.dyn_field_classes(attribute.attr.as_str()).is_empty()
+                    && self.dynamic_fallback(attribute, super::selectors::FIXED_CLASS_FIELD)
                 {
-                    inference.document_field(class, field);
-                    ty = documents::MAP;
+                    // The class of the receiver selects the field when the program runs.
+                    break 'place self.dyn_store(
+                        word,
+                        attribute.attr.as_str(),
+                        value,
+                        true,
+                        target,
+                    )?;
                 }
-                let value = self.coerce(value, ty, target).map_err(|error| {
-                    if mock_effect {
-                        self.object_runtime_export(
-                            "unittest.mock side effect assignment",
-                            attribute,
-                        )
-                    } else {
-                        error
-                    }
-                })?;
-                Statement::set_field(receiver, field, value)
+                self.store_record_field(attribute, target, receiver, value)?
             } else {
                 return Err(error(self.source, target, "unsupported assignment target"));
             }
@@ -1271,6 +1262,71 @@ impl Checker<'_> {
             output.push(statement);
         }
         Ok(())
+    }
+
+    /// Stores into a property, setup field or declared field of one fixed class.
+    fn store_record_field(
+        &mut self,
+        attribute: &ast::ExprAttribute,
+        target: &ast::Expr,
+        receiver: Expr,
+        value: Expr,
+    ) -> Result<Statement, String> {
+        if let Some(property) = self.writable_property(receiver.ty, attribute) {
+            return self.set_property(property, attribute, receiver, value);
+        }
+        if let Some(field) = self.setup_field(receiver.ty, attribute.attr.as_str()) {
+            return self.store_setup_field(receiver, value, attribute, field);
+        }
+        if let Type::Class(id) = receiver.ty
+            && let class = &self.classes.declarations.definitions[id]
+            && self.classes.declarations.has_empty_slots(id)
+            && !self.classes.has_concrete_subclasses(id)
+            && !class
+                .fields
+                .iter()
+                .any(|f| f.name == attribute.attr.as_str())
+            && !class.static_bindings.contains_key(attribute.attr.as_str())
+            && !self.classes.methods[id].contains_key(attribute.attr.as_str())
+        {
+            let message = format!(
+                "'{}' object has no attribute '{}' and no __dict__ for setting new attributes",
+                class.name, attribute.attr
+            );
+            return Ok(Statement::Scope {
+                body: vec![
+                    Statement::Expr(value),
+                    Statement::Expr(receiver),
+                    Statement::raise(Expr {
+                        ty: Type::Exception,
+                        kind: ExprKind::Exception {
+                            kind: exception_kind("AttributeError").unwrap(),
+                            message: Some(Box::new(string(message))),
+                        },
+                    }),
+                ],
+                clear: vec![],
+            });
+        }
+        let mock_effect =
+            self.native_mock_instance(receiver.ty) && attribute.attr.as_str() == "side_effect";
+        let (receiver, field, mut ty) = self.writable_field_value(attribute, receiver)?;
+        if let Some(inference) = self.inference
+            && let Type::Class(class) = receiver.ty
+            && ty == Type::JsonObject
+            && matches!(value.ty, documents::ANY | documents::MAP)
+        {
+            inference.document_field(class, field);
+            ty = documents::MAP;
+        }
+        let value = self.coerce(value, ty, target).map_err(|error| {
+            if mock_effect {
+                self.object_runtime_export("unittest.mock side effect assignment", attribute)
+            } else {
+                error
+            }
+        })?;
+        Ok(Statement::set_field(receiver, field, value))
     }
 
     /// Literal context is discovered before any target binding is published.
@@ -1890,5 +1946,18 @@ print(render([1.5, 2.5]))
 "#;
         let error = crate::compile(source, &CompileOptions::default()).unwrap_err();
         assert!(error.contains("expected float, got str"), "{error}");
+    }
+}
+
+/// The runtime store and element type of a native array.
+fn array_store(ty: Type) -> Option<(&'static str, Type)> {
+    match ty {
+        Type::Native(crate::netstd::NativeClass::IntArray) => {
+            Some(("imre_net_array_setitem", Type::Int))
+        }
+        Type::Native(crate::netstd::NativeClass::FloatArray) => {
+            Some(("imre_net_array_setitem_float", Type::Float))
+        }
+        _ => None,
     }
 }

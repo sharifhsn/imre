@@ -149,6 +149,7 @@ pub(super) fn repr_supported(ty: Type, types: &Types) -> bool {
         | Type::CodecInfo
         | Type::Poll
         | Type::Socket
+        | Type::Native(_)
         | Type::CodecWriterClass
         | Type::CodecWriter
         | Type::TextOutput
@@ -296,6 +297,7 @@ fn contains_opaque(ty: Type, types: &Types) -> bool {
             | Type::CodecInfo
             | Type::Poll
             | Type::Socket
+            | Type::Native(_)
             | Type::CodecWriterClass
             | Type::CodecWriter
             | Type::TextOutput
@@ -365,7 +367,8 @@ pub(super) fn metadata(classes: &ClassInfo, graph: &SourceGraph) -> Vec<ir::Clas
                 .map(|method| method.id),
             value_struct: class.dataclass.is_some_and(|options| options.value_struct),
             field_equality: class.is_uuid(graph)
-                || class.dataclass.as_ref().is_some_and(|options| options.eq),
+                || class.dataclass.as_ref().is_some_and(|options| options.eq)
+                || classes.types.projection_key(id),
             dataclass_repr: class.dataclass.as_ref().is_some_and(|options| options.repr),
             toml_hash: class.toml_hash,
             initializer_fields: (class.generated_initializer

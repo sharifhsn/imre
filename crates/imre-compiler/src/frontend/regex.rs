@@ -2,8 +2,8 @@
 
 use super::*;
 use imre_regex::flags::{
-    ASCII as ASCII_FLAG, MULTILINE as MULTILINE_FLAG, UNICODE as UNICODE_FLAG,
-    VERBOSE as VERBOSE_FLAG,
+    ASCII as ASCII_FLAG, IGNORECASE as IGNORECASE_FLAG, MULTILINE as MULTILINE_FLAG,
+    UNICODE as UNICODE_FLAG, VERBOSE as VERBOSE_FLAG,
 };
 use ruff_python_ast::UnaryOp;
 
@@ -25,6 +25,54 @@ fn boxed_lookahead(spelling: &str, verbose: bool, ascii: bool) -> bool {
             && seen.insert(name)
     });
     valid_names && fancy_regex::Regex::new(&source).is_ok_and(|re| re.captures_len() == names.len())
+}
+
+/// The backtracking engine accepts the source, keeps every Python group, and the names are
+/// distinct identifiers. A group on every path to a match is marked required.
+fn backtracking_valid(layout: &mut imre_regex::FixedPattern) -> bool {
+    use fancy_regex::{Expr, LookAround};
+    let mut seen = HashSet::new();
+    let names = layout.groups.iter().filter_map(|group| group.name.as_ref());
+    if !names.into_iter().all(|name| {
+        (ruff_python_stdlib::identifiers::is_identifier(name)
+            || ruff_python_stdlib::keyword::is_keyword(name))
+            && seen.insert(name)
+    }) {
+        return false;
+    }
+    let Ok(regex) = fancy_regex::Regex::new(&layout.source) else {
+        return false;
+    };
+    if regex.captures_len() != layout.groups.len() {
+        return false;
+    }
+    fn mark(expr: &Expr, always: bool, count: &mut usize, required: &mut Vec<bool>) {
+        let always = always
+            && match expr {
+                Expr::Alt(_) | Expr::Conditional { .. } => false,
+                Expr::Repeat { lo, .. } => *lo > 0,
+                Expr::LookAround(_, LookAround::LookAheadNeg | LookAround::LookBehindNeg) => false,
+                _ => true,
+            };
+        if matches!(expr, Expr::Group(_)) {
+            *count += 1;
+            required.push(always);
+        }
+        for child in expr.children_iter() {
+            mark(child, always, count, required);
+        }
+    }
+    if let Ok(tree) = Expr::parse_tree(&layout.source) {
+        let mut count = 0;
+        let mut required = vec![true];
+        mark(&tree.expr, true, &mut count, &mut required);
+        if !tree.contains_subroutines && count + 1 == layout.groups.len() {
+            for (group, required) in layout.groups.iter_mut().zip(required) {
+                group.required = required;
+            }
+        }
+    }
+    true
 }
 
 #[derive(Clone)]
@@ -89,7 +137,7 @@ impl Checker<'_> {
 
     /// Carries fixed capture names and participation through a successful search
     /// and through dominated, single-assignment local bindings.
-    fn capture_layout(&self, value: &Expr) -> Option<CaptureLayout> {
+    pub(super) fn capture_layout(&self, value: &Expr) -> Option<CaptureLayout> {
         match &value.kind {
             ExprKind::Unwrap(inner) | ExprKind::Present(inner) => self.capture_layout(inner),
             ExprKind::Builtin(
@@ -273,7 +321,7 @@ impl Checker<'_> {
             {
                 return self.scoped_builtin_error("re.compile", flags);
             }
-            error(self.source, flags, "fixed regex flags must be literal integers or re.ASCII, re.MULTILINE, re.VERBOSE or re.UNICODE, optionally combined with |")
+            error(self.source, flags, "fixed regex flags must be literal integers or re.ASCII, re.IGNORECASE, re.MULTILINE, re.VERBOSE or re.UNICODE, optionally combined with |")
         })?;
         if bits & ASCII_FLAG != 0 && bits & UNICODE_FLAG != 0 {
             return Err(error(
@@ -305,6 +353,7 @@ impl Checker<'_> {
             Some(Binding::Intrinsic(Intrinsic::RegexUnicode)) => return Some(UNICODE_FLAG),
             Some(Binding::Intrinsic(Intrinsic::RegexMultiline)) => return Some(MULTILINE_FLAG),
             Some(Binding::Intrinsic(Intrinsic::RegexAscii)) => return Some(ASCII_FLAG),
+            Some(Binding::Intrinsic(Intrinsic::RegexIgnoreCase)) => return Some(IGNORECASE_FLAG),
             _ => {}
         }
         match expression {
@@ -323,8 +372,9 @@ impl Checker<'_> {
                     return None;
                 };
                 let bits = value.as_i64()?;
-                (bits & !(ASCII_FLAG | MULTILINE_FLAG | UNICODE_FLAG | VERBOSE_FLAG) == 0)
-                    .then_some(bits)
+                let supported =
+                    ASCII_FLAG | IGNORECASE_FLAG | MULTILINE_FLAG | UNICODE_FLAG | VERBOSE_FLAG;
+                (bits & !supported == 0).then_some(bits)
             }
             _ => None,
         }
@@ -352,16 +402,18 @@ impl Checker<'_> {
         let ascii = flags & ASCII_FLAG != 0;
         let verbose = flags & VERBOSE_FLAG != 0;
         let multiline = flags & MULTILINE_FLAG != 0;
+        let ignore_case = flags & IGNORECASE_FLAG != 0;
         let (spelling, literal, alphabet, ty) = match pattern {
             ast::Expr::StringLiteral(literal) => {
                 check_string(literal, self.source)?;
                 (
                     std::borrow::Cow::Borrowed(literal.value.to_str()),
                     unpacking::string(literal.value.to_str()),
-                    if ascii {
-                        imre_regex::Alphabet::Ascii
-                    } else {
-                        imre_regex::Alphabet::Unicode
+                    match (ascii, ignore_case) {
+                        (false, false) => imre_regex::Alphabet::Unicode,
+                        (false, true) => imre_regex::Alphabet::UnicodeIgnoreCase,
+                        (true, false) => imre_regex::Alphabet::Ascii,
+                        (true, true) => imre_regex::Alphabet::AsciiIgnoreCase,
                     },
                     Type::RegexPattern,
                 )
@@ -373,6 +425,9 @@ impl Checker<'_> {
                         pattern,
                         "cannot use UNICODE flag with a bytes pattern",
                     ));
+                }
+                if ignore_case {
+                    return Err(self.scoped_builtin_error("re.compile", pattern));
                 }
                 let bytes = literal.value.bytes().collect::<Vec<_>>();
                 (
@@ -394,15 +449,20 @@ impl Checker<'_> {
             }
         };
         let bytes_pattern = ty == Type::RegexBytesPattern;
-        let parsed = imre_regex::translate_pattern_with_line_mode(
-            &spelling,
-            verbose,
-            alphabet,
-            false,
-            !bytes_pattern,
-            multiline,
-        )
-        .map_err(|message| {
+        let translated = imre_regex::translate_literal(&spelling, verbose, alphabet, multiline);
+        let translated = match translated {
+            Err(_)
+                if !bytes_pattern
+                    && let Ok(mut layout) = imre_regex::backtracking_literal(
+                        &spelling, verbose, alphabet, multiline,
+                    )
+                    && backtracking_valid(&mut layout) =>
+            {
+                Ok(layout)
+            }
+            other => other,
+        };
+        let parsed = translated.map_err(|message| {
             if message == crate::fixed_regex::NEEDS_CLASS_WARNING {
                 return self.object_builtin_error("regex class warning", pattern);
             }
@@ -667,7 +727,7 @@ impl Checker<'_> {
                         "a runtime MULTILINE search requires a compiled pattern",
                     ));
                 }
-                if flags & ASCII_FLAG != 0 {
+                if flags & (ASCII_FLAG | IGNORECASE_FLAG) != 0 {
                     return Err(self.scoped_builtin_error(
                         if anchored { "re.match" } else { "re.search" },
                         call,
@@ -753,16 +813,17 @@ impl Checker<'_> {
         if matches!(receiver.ty, Type::RegexPattern | Type::RegexBytesPattern) {
             return match (method, args) {
                 ("finditer", [text]) if receiver.ty == Type::RegexPattern => {
-                    if !self
+                    let layout = self
                         .capture_layout(&receiver)
-                        .is_some_and(|layout| !layout.0.may_match_empty)
-                    {
+                        .filter(|layout| !layout.0.may_match_empty);
+                    let Some(layout) = layout else {
                         return Err(error(
                             self.source,
                             call,
                             "finditer requires a known fixed pattern that cannot match an empty string",
                         ));
-                    }
+                    };
+                    self.finditer_layouts.insert(call.range(), layout);
                     Ok(Expr {
                         ty: self.types.cursor(Type::RegexMatch),
                         kind: ExprKind::Builtin(

@@ -33,7 +33,7 @@ const PYTHON_HEADER: &str = include_str!("../../imre-runtime/include/Python.h");
 #[cfg(feature = "managed-dotnet")]
 mod dotnet_target;
 
-const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--extension-path DIRECTORY] [--site-packages DIRECTORY] [--include-module MODULE] [--reachable-only] [--entry-profile FILE] [--watch | -w]
+const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--extension-path DIRECTORY] [--site-packages DIRECTORY] [--include-module MODULE] [--reachable-only] [--strict] [--entry-profile FILE] [--watch | -w] [--all-blockers] [--blockers-json FILE]
        imre [--include-module MODULE] [-I] [-E] [-P] [-s] [-S] [-B] [-O] [-u] [-W OPTION] [-X frozen_modules[=on|off]] [-X faulthandler] [-X tracemalloc[=NFRAME]] [-X utf8[=0|1]] [-X warn_default_encoding] [-X context_aware_warnings=0|1] (-c CODE | -m MODULE | SCRIPT) [PROGRAM_ARGUMENTS...]
        On Linux, -X cpu_count=N|default sets the number of logical CPUs.
        imre extension-header
@@ -47,6 +47,7 @@ const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--ex
 Build options:
   --module-root DIRECTORY  --runtime LIBRARY.a  --emit-llvm FILE.ll
   --reachable-only         Compile definitions reachable from program entry and module initialization
+  --strict                 Refuse values and calls that need the dynamic fallback instead of compiling them
   --extension-path PATH       Search a directory or ZIP for Python modules, or a directory for Imre extensions (repeatable)
   --site-packages DIRECTORY   Search an installed site and its declarative .pth paths; reject executable .pth code (repeatable)
   --include-module MODULE    Link a source module for runtime import (repeatable)
@@ -60,6 +61,7 @@ Build options:
 
 Build writes the executable to the current directory using the source filename without its extension.
 Check --watch reports each revision to stderr until interrupted.
+Check --all-blockers lists every construct the import closure cannot compile, not only the first; --blockers-json FILE (or -) writes the list and a per-module summary as JSON.
 Build and run share cached module objects and executables on supported native Linux toolchains.
 Use --whole-program to optimize all modules together.
 Use --entry-profile FILE to compile selected branches and reject excluded modes at runtime.
@@ -69,6 +71,52 @@ Build does not accept program arguments; pass them when running the saved image.
 ThinLTO (--lto-linker) requires explicit --runtime and --target.
 Build and run read IMREFLAGS (whitespace-separated) before command-line options.
 IMRE_ENCODED_FLAGS (ASCII 0x1f-separated) takes precedence over IMREFLAGS.";
+
+/// Print one line per blocker, or the JSON report, and fail when there is any.
+fn report_blockers(
+    report: &imre_compiler::BlockerReport,
+    json: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let to_stdout = json.is_some_and(|path| path == Path::new("-"));
+    if to_stdout {
+        let mut out = std::io::stdout().lock();
+        serde_json::to_writer_pretty(&mut out, report)
+            .map_err(|e| e.to_string())
+            .and_then(|()| writeln!(out).map_err(|e| e.to_string()))?;
+    } else {
+        if let Some(path) = json {
+            let mut text = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
+            text.push('\n');
+            std::fs::write(path, text)
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        }
+        let mut out = std::io::stdout().lock();
+        for blocker in &report.blockers {
+            writeln!(out, "{blocker}").map_err(|e| e.to_string())?;
+        }
+    }
+    let counted = |count: usize, noun: &str| {
+        let plural = if count == 1 { "" } else { "s" };
+        format!("{count} {noun}{plural}")
+    };
+    let compiled = report.modules.iter().filter(|m| m.compiled).count();
+    eprintln!(
+        "imre: {}, {}; no blocker in {compiled} of {}",
+        counted(report.count(), "blocker"),
+        counted(report.blockers.len() - report.count(), "cascade"),
+        counted(report.modules.len(), "module"),
+    );
+    if !report.complete {
+        eprintln!(
+            "imre: the search stopped at a diagnostic it could not take out; later blockers are not listed"
+        );
+    }
+    Ok(if report.blockers.is_empty() && report.complete {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -227,6 +275,8 @@ fn run() -> Result<ExitCode, String> {
         source_path,
         help,
         watch,
+        all_blockers,
+        blockers_json,
         no_cache,
         whole_program,
         verbosity,
@@ -282,6 +332,15 @@ fn run() -> Result<ExitCode, String> {
     let target_os = target_os(target.as_deref());
     options.target_os = Some(target_os);
     if command == "check" {
+        if all_blockers {
+            if watch {
+                return Err("--all-blockers cannot be combined with --watch".to_owned());
+            }
+            return report_blockers(
+                &imre_compiler::all_blockers(&source_path, module_root.as_deref(), &options),
+                blockers_json.as_deref(),
+            );
+        }
         if watch {
             imre_compiler::IncrementalCompiler::default().watch_file_with_options(
                 &source_path,
@@ -293,7 +352,17 @@ fn run() -> Result<ExitCode, String> {
                 },
             )?;
         } else {
-            imre_compiler::check_file_with_options(&source_path, module_root.as_deref(), &options)?;
+            let mut notes = Vec::new();
+            let checked = imre_compiler::check_file_with_notes(
+                &source_path,
+                module_root.as_deref(),
+                &options,
+                &mut notes,
+            );
+            for note in &notes {
+                eprintln!("{note}");
+            }
+            checked?;
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -610,6 +679,18 @@ fn run() -> Result<ExitCode, String> {
     if let Some(lld) = native_lld {
         let mut argument = OsString::from("--ld-path=");
         argument.push(lld);
+        linker.arg(argument);
+    } else if target_os == "linux"
+        && target.is_none()
+        && lto_linker.is_none()
+        && !link.args.iter().any(|arg| {
+            let arg = arg.as_encoded_bytes();
+            arg.starts_with(b"-fuse-ld=") || arg.starts_with(b"--ld-path=")
+        })
+        && let Some(fast) = fast_linker()
+    {
+        let mut argument = OsString::from("--ld-path=");
+        argument.push(fast);
         linker.arg(argument);
     }
     linker
@@ -1052,4 +1133,22 @@ mod tests {
             );
         }
     }
+}
+
+/// Without a bundled lld, the C compiler's default linker (GNU ld.bfd on Debian) dominates native build
+/// time. Prefer a fast ELF linker found on PATH: wild, then mold, then ld.lld. `IMRE_LINKER=PATH`
+/// selects one explicitly; `IMRE_LINKER=system` keeps the compiler's default.
+fn fast_linker() -> Option<std::path::PathBuf> {
+    match std::env::var_os("IMRE_LINKER") {
+        Some(value) if value == "system" => return None,
+        Some(value) if !value.is_empty() => return Some(value.into()),
+        _ => {}
+    }
+    let path = std::env::var_os("PATH")?;
+    ["wild", "mold", "ld.lld"].iter().find_map(|name| {
+        std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+    })
 }

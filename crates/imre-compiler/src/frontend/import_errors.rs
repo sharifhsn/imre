@@ -143,6 +143,25 @@ impl Checker<'_> {
         })
     }
 
+    /// `raise ModuleNotFoundError("No module named 'x'", name="x")` for an import
+    /// of a module that no search root provides, as CPython raises it.
+    pub(super) fn absent_import_raise(
+        &mut self,
+        statement: &ast::Stmt,
+        absent: &crate::modules::AbsentImport,
+    ) -> phase::Result<Statement, String> {
+        let text = |value: String| Self::string_value(unpacking::string(value));
+        let value = self.import_error_value(
+            42,
+            vec![text(format!("No module named '{}'", absent.name))],
+            vec![text(absent.name.clone())],
+            [Some(1), None, None],
+        );
+        let raised = self.coerce(value, Type::Exception, statement)?;
+        let origin = self.fixed_origin(statement.range(), None);
+        Ok(Statement::raise_at(raised, None, Some(origin)))
+    }
+
     /// Convert a value when the native argument tuple or a keyword field retains it.
     fn import_argument(&mut self, node: &ast::Expr) -> phase::Result<Expr, String> {
         let value = self.expr(node)?;

@@ -1662,7 +1662,12 @@ impl Storage {
             }
             Payload::Process(process) => rendered(process.message()?),
             Payload::Timeout(timeout) => rendered(timeout.message()?),
-            Payload::Key(key) => super::boxed_values::word_text(key.kind, key.word, true),
+            // `str(error)` of one argument is `str(argument)`; only KeyError quotes it.
+            Payload::Key(key) => super::boxed_values::word_text(
+                key.kind,
+                key.word,
+                self.exception().quotes_single_key(),
+            ),
             Payload::Tree(errors) => errors.message(),
             Payload::Group(members) => {
                 let count = members.len();
@@ -2411,6 +2416,56 @@ pub unsafe extern "C" fn imre_exception_name(value: *const Object) -> *const Str
             .with(|s| Str::new(s.exception().diagnostic_name()))
     };
     finish(crate::checked_owned_str(name), std::ptr::null())
+}
+
+/// The `__name__` of the exception's class: its name without the module or the
+/// enclosing scopes.
+///
+/// # Safety
+/// `value` must be a rooted native exception.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_exception_class_name(value: *const Object) -> *const Str {
+    // SAFETY: the borrowed exception is live while its name is copied.
+    let name = unsafe {
+        object(value).0.with(|s| {
+            let name = s.exception().diagnostic_name();
+            Str::new(name.rsplit('.').next().unwrap_or(name))
+        })
+    };
+    finish(crate::checked_owned_str(name), std::ptr::null())
+}
+
+/// One argument of a Unicode encode or decode error: 0 the codec, 2 and 3 the
+/// interval, 4 the reason. Any other exception has no such attribute.
+///
+/// # Safety
+/// The caller roots an exception and supplies the field selector emitted by the
+/// compiler. On success the field transfers an independent owner.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_unicode_error_field(value: *const Object, field: u32) -> usize {
+    // SAFETY: the exception stays live until the field has been acquired.
+    let result = unsafe {
+        object(value).0.with(|storage| {
+            let exception = storage.exception();
+            if matches!(
+                exception.kind,
+                Kind::UnicodeDecodeError | Kind::UnicodeEncodeError
+            ) && let Payload::Arguments(arguments) = &exception.payload
+                && let [encoding, object, start, end, reason] = arguments.args.as_slice()
+                && [encoding, start, end, reason].map(|arg| arg.kind.raw()) == [3, 2, 2, 3]
+                && matches!(object.kind.raw(), 3 | 8)
+            {
+                let argument = [encoding, object, start, end, reason][field as usize];
+                return Ok(argument.kind.acquire(argument.word).into_word());
+            }
+            let name = ["encoding", "object", "start", "end", "reason"][field as usize];
+            Err(Error::new(
+                Kind::AttributeError,
+                format!("'{}' object has no attribute '{name}'", exception.name()),
+            ))
+        })
+    };
+    finish(result, 0)
 }
 
 /// Record a Python raise site without changing the exception's message or identity.

@@ -86,6 +86,9 @@ pub(crate) enum Type {
     Optional(usize),
     /// A closed str/bytes union with one owned tagged-pointer word.
     Union(usize),
+    /// A closed union of fixed-layout classes. The word is the record pointer
+    /// itself: the class id in the record's descriptor selects the member.
+    RecordUnion(usize),
     /// An owned tagged reference to a string list or a fixed tuple of strings.
     StringIterable,
     /// Immutable start, stop and step. Each iteration gets its own cursor.
@@ -100,6 +103,9 @@ pub(crate) enum Type {
     NamedException(usize),
     /// An owned view of a concrete Python scalar, tuple, or native module attribute.
     ObjectValue,
+    /// The universal value word: any value whose class is only known when the program
+    /// runs. Small integers, records and exact strings are held without a box.
+    Dyn,
     /// A live Python value rooted by the registered activation and identified in its heap.
     PythonObject,
     ReadOnlyObjectMapping,
@@ -173,6 +179,8 @@ pub(crate) enum Type {
     CodecInfo,
     /// A POSIX IPv4 stream socket with shared descriptor ownership.
     Socket,
+    /// An opaque runtime object of one networking standard-library class.
+    Native(crate::netstd::NativeClass),
     CodecWriterClass,
     CodecWriter,
     TextOutput,
@@ -404,6 +412,7 @@ impl std::fmt::Display for Type {
             Self::Iterator => "iterator",
             Self::Exception | Self::NamedException(_) => "Exception",
             Self::ObjectValue => "object value",
+            Self::Dyn => "dynamic value",
             Self::PythonObject => "Python object",
             Self::WeakProxy(_) => "weakref.proxy",
             Self::ReadOnlyObjectMapping => "Mapping[str, object]",
@@ -467,6 +476,7 @@ impl std::fmt::Display for Type {
             Self::CodecInfo => "codecs.CodecInfo",
             Self::Poll => "select.poll",
             Self::Socket => "socket.socket",
+            Self::Native(class) => class.name(),
             Self::CodecWriterClass => "type[codecs.StreamWriter]",
             Self::CodecWriter => "codecs.StreamWriter",
             Self::TextOutput => "writable text stream",
@@ -500,7 +510,8 @@ impl std::fmt::Display for Type {
             | Self::VarTuple(_)
             | Self::Callable(_)
             | Self::Optional(_)
-            | Self::Union(_) => {
+            | Self::Union(_)
+            | Self::RecordUnion(_) => {
                 unreachable!()
             }
         })
@@ -556,10 +567,11 @@ pub(crate) struct Module {
     pub entry: Function,
 }
 
-/// Fields initialized by the sealed enum constructors in the bundled http module.
+/// The integer of an IntEnum member, with the fields the sealed constructors of
+/// the bundled http module add.
 #[derive(Clone)]
 pub(crate) struct HttpMember {
-    pub code: Option<u16>,
+    pub code: Option<i64>,
     pub phrase: String,
     pub description: String,
 }
@@ -2105,6 +2117,9 @@ pub(crate) enum Builtin {
     Document(DocumentOp),
     /// Runs the static archive's module initializer in ordinary import order.
     ExtensionImport(String),
+    /// Runs a source module's initializer unless it has started. The frontend
+    /// replaces this with a call once every initializer has its function.
+    StartModule(usize),
     /// Calls a checked declaration in a rebuilt extension's method table.
     ExtensionCall {
         module: String,
@@ -2255,7 +2270,8 @@ pub(crate) enum Builtin {
     ObjectCall(ObjectCall, usize, ruff_text_size::TextRange),
     InputSelectStdout,
     InputFinish,
-    Chr,
+    /// The source module and call site locate a refusal of a possible surrogate.
+    Chr(usize, ruff_text_size::TextRange),
     UnicodePropertyOfOrdinal(UnicodeProperty),
     Ord,
     IntegerPower,
@@ -2276,6 +2292,12 @@ pub(crate) enum Builtin {
     FloatIsInteger,
     FloatDegrees,
     FloatFmod,
+    /// `round(x)` of a float: the nearest integer, a tie going to the even one.
+    FloatRound,
+    /// `round(x, ndigits)` of a float.
+    FloatRoundDigits,
+    /// `round(n, ndigits)` of an integer.
+    IntRound,
     FloatRadians,
     FloatUnary(&'static str),
     Sumprod,
@@ -2304,6 +2326,35 @@ pub(crate) enum Builtin {
     ImportErrorReset,
     ImportErrorRejectReset,
     BoxValue,
+    /// Moves a value of any native representation into the universal word. Only a
+    /// value with no inline form (a float, bytes, a wide integer) allocates.
+    IntoDyn,
+    /// Moves a universal word into the result type after checking what it holds,
+    /// raising `TypeError` naming `expected` otherwise. A record result accepts the
+    /// listed classes. The view as an `object value` accepts everything. A cast
+    /// with `declared` unwraps a word declared by a union annotation, which
+    /// `expected` then spells: the word must hold exactly the result type.
+    DynCast {
+        classes: Vec<usize>,
+        expected: String,
+        declared: bool,
+    },
+    /// Raises `AttributeError: 'T' object has no attribute <name>` for the class of
+    /// the universal word. The arm of a dynamic dispatch no class answers. This and
+    /// the two builtins below take a second operand when the program computed the
+    /// name: that string then replaces the constant.
+    DynAttributeError(String),
+    /// Continues when the universal word certainly has no attribute of this name and
+    /// raises `TypeError` when the lookup cannot decide. No class of the program
+    /// answered for the word.
+    DynAbsent(String),
+    /// Raises for a write to an attribute no class of the program stores for the
+    /// universal word: `AttributeError` for a builtin value, which takes no new
+    /// attribute, and `TypeError` for a value this write cannot decide.
+    DynStoreError(String),
+    /// Raises `TypeError` for an attribute the universal word has but a lookup by
+    /// name cannot produce, such as a method value.
+    DynUndecided(String),
     ObjectRecordProject(usize),
     ObjectStreamProject,
     ObjectTextProject,
@@ -2468,6 +2519,8 @@ pub(crate) enum Builtin {
     TryDigitSums([[u8; 10]; 2]),
     Bytes,
     BytesGet,
+    /// One byte of a bytearray as it is now.
+    ByteArrayGet,
     Encode,
     Decode,
     DecodeAscii,
@@ -2478,6 +2531,8 @@ pub(crate) enum Builtin {
     Base64Translate,
     BinasciiAsciiInput,
     Adler32,
+    /// A direct call to the named `imre_net_*` runtime function with fixed scalar operands.
+    Native(&'static str),
     BinasciiDecode,
     BinasciiEncode,
     BinasciiUnhexlify,
@@ -2490,6 +2545,8 @@ pub(crate) enum Builtin {
     CodecLookup,
     CodecName,
     StrEncodeOptions,
+    /// `bytes.decode(encoding, errors)` with both names read at run time.
+    BytesDecodeOptions,
     CodecEncode,
     CodecDecode,
     Socket(SocketOp),
@@ -2554,6 +2611,12 @@ pub(crate) enum Builtin {
     Append,
     Pop,
     ListClear,
+    /// `del values[index]`, or `del values[lower:upper:step]` with three optional bounds.
+    ListDelete,
+    /// `values.insert(index, item)`.
+    ListInsert,
+    /// `values.remove(item)`.
+    ListRemove,
     ListReverse,
     IsNone,
     /// Promotes an exact str/bytes owner without allocating or changing identity.
@@ -2738,6 +2801,9 @@ pub(crate) enum Builtin {
     CacheProbe(i64),
     CacheInsert(i64),
     CacheStat(u32),
+    /// Stores the capacity a decorator computed in its cache state: an integer
+    /// operand, or none for `maxsize=None`.
+    CacheConfigure,
     CacheClear,
     /// Read the public maxsize (false) or typed (true) of a constructed cache.
     CacheParameter(bool),
@@ -2746,6 +2812,8 @@ pub(crate) enum Builtin {
     EmptyPartial,
     HashStr,
     HashBytes,
+    /// `hash(frozenset[str])`, by CPython's frozenset algorithm.
+    HashFrozenStrings,
     HashRecord,
     FractionHash(usize, usize),
     /// A dictionary with a read-only JSON receiver and a literal string key.
@@ -2932,9 +3000,22 @@ pub(crate) enum Builtin {
     SetDiscard,
     SetIter,
     FreezeStrings,
+    /// `frozenset(s)` of a set. The flag marks an operand built for this call, which
+    /// is frozen in place when nothing else holds it.
+    FreezeSet(bool),
+    /// CPython's `hash` of a frozen set of integers, strings or bytes.
+    HashFrozenSet,
+    /// Fold `hash(member)` into the running state of a frozen set's hash.
+    FrozenSetHashStep,
+    /// Finish the folded state with the length of the frozen set.
+    FrozenSetHashFinish,
     ExceptionMessage,
     ExceptionName,
+    /// The `__name__` of the class of an exception value.
+    ExceptionClassName,
     JsonErrorField(u32),
+    /// One of the five arguments of a Unicode encode or decode error.
+    UnicodeErrorField(u32),
     /// Record the source location of a raised Python exception.
     ExceptionOrigin(FixedOrigin),
     ExceptionCause,
@@ -3218,6 +3299,7 @@ pub(crate) enum UnicodeProperty {
     Bidirectional,
     Category,
     EastAsianWidth,
+    Name,
 }
 
 impl UnicodeProperty {
@@ -3226,6 +3308,7 @@ impl UnicodeProperty {
             Self::Bidirectional => "bidirectional",
             Self::Category => "category",
             Self::EastAsianWidth => "east_asian_width",
+            Self::Name => "name",
         }
     }
 }
@@ -3240,6 +3323,7 @@ pub(crate) enum TextOperation {
         copy: bool,
     },
     UnicodeProperty(UnicodeProperty),
+    UnicodeCombining,
     Normalize,
     Lower,
     Upper,
@@ -3683,6 +3767,7 @@ pub(crate) enum ProcessOperation {
     ContextEnter,
     ContextYield,
     GeneratorNext,
+    GeneratorClose,
     GeneratorTake,
     GeneratorYield,
     ContextExit,
@@ -3786,6 +3871,92 @@ impl IoBase {
     }
 }
 
+/// The built-in exact types a universal word was declared to hold: the members of
+/// a union annotation that has no exact layout. One bit per member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct WordMembers(u8);
+
+impl WordMembers {
+    /// In dispatch order: `bool` comes before `int`, whose test also passes a bool.
+    const ALL: [(Type, &'static str); 7] = [
+        (Type::None, "None"),
+        (Type::Bool, "bool"),
+        (Type::Int, "int"),
+        (Type::Float, "float"),
+        (Type::Str, "str"),
+        (Type::Bytes, "bytes"),
+        (Type::ByteArray, "bytearray"),
+    ];
+    pub(crate) const EMPTY: Self = Self(0);
+
+    /// The set of one exact type, when a word can be declared to hold it.
+    pub(crate) fn of(ty: Type) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .position(|(member, _)| *member == ty)
+            .map(|bit| Self(1 << bit))
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(crate) fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    pub(crate) fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    pub(crate) fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub(crate) fn len(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = Type> {
+        Self::ALL
+            .into_iter()
+            .enumerate()
+            .filter(move |(bit, _)| self.0 & (1 << bit) != 0)
+            .map(|(_, (member, _))| member)
+    }
+
+    /// The only member, when one is left.
+    pub(crate) fn single(self) -> Option<Type> {
+        (self.len() == 1).then(|| self.iter().next().unwrap())
+    }
+
+    /// The members that pass `isinstance` for one tested class.
+    pub(crate) fn passing(class: InstanceType) -> Self {
+        let one = |ty| Self::of(ty).unwrap_or(Self::EMPTY);
+        match class {
+            InstanceType::Exact(Type::Int) => one(Type::Int).union(one(Type::Bool)),
+            InstanceType::ExactText => one(Type::Str),
+            InstanceType::Exact(ty) => one(ty),
+            _ => Self::EMPTY,
+        }
+    }
+
+    /// The set as an annotation spells it, such as `bytes | bytearray`.
+    pub(crate) fn describe(self) -> String {
+        Self::ALL
+            .iter()
+            .enumerate()
+            .filter(|(bit, _)| self.0 & (1 << bit) != 0)
+            .map(|(_, (_, name))| *name)
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+}
+
 /// Sealed Python runtime categories; parameterized container annotations are
 /// never runtime classes, and exception categories use their existing hierarchy.
 #[derive(Clone, Copy)]
@@ -3829,6 +4000,9 @@ impl InstanceType {
             }
             Self::Exact(expected) => {
                 expected == ty
+                    // `frozenset` names every frozen set, whatever its member type.
+                    || (expected == Type::FrozenStrings
+                        && types.frozen_set_element(ty).is_some())
                     || (types.time_attributes(expected).is_some()
                         && types.time_attributes(ty).is_some())
             }
@@ -3838,7 +4012,7 @@ impl InstanceType {
             Self::List => matches!(ty, Type::ListInt | Type::List(_)),
             Self::Deque => matches!(ty, Type::Deque(_)),
             Self::Dict => matches!(ty, Type::Dict(_)),
-            Self::Set => matches!(ty, Type::Set(_)),
+            Self::Set => matches!(ty, Type::Set(_)) && types.frozen_set_element(ty).is_none(),
             Self::Tuple => matches!(ty, Type::Tuple(_) | Type::VarTuple(_) | Type::CodecInfo),
             Self::SimpleNamespace => matches!(ty, Type::SimpleNamespace(_)),
             Self::ModuleSpec => matches!(ty, Type::ModuleSpec(_)),
@@ -4278,6 +4452,13 @@ impl Statement {
 
     pub(crate) fn assign_item(receiver: Expr, key: Expr, value: Expr) -> Self {
         Self::SetItem(ItemOrder::Assignment, receiver, key, value)
+    }
+
+    pub(crate) fn start_module(module: usize) -> Self {
+        Self::Expr(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(Builtin::StartModule(module), vec![]),
+        })
     }
 
     pub(crate) fn store_global(slot: usize, value: Expr) -> Self {

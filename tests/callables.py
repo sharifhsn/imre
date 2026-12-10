@@ -9,6 +9,10 @@ from assignments import main
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "callables"
 IMPORT = "from typing import Callable\n"
 FUNCTION = "def identity(value: int) -> int:\n    return value\n"
+WRAP = (
+    IMPORT + "def wrap(fn: Callable[[int], int]) -> Callable[[int], int]:\n"
+    + "    def inner(value: int) -> int:\n        return fn(value) + 100\n    return inner\n"
+)
 
 REJECTED = {
     "redefined_first_return": (
@@ -27,7 +31,6 @@ REJECTED = {
         "class Reader:\n    def read(self) -> int: return 2\n"
         "register(source)\nregister(Reader().read)\n"
     ),
-    "local_callback_captured_map": "def outer(x: int) -> int:\n    def add(y: int) -> int:\n        return x + y\n    return sum(map(add, [1]))\n",
     "local_recursive": "def outer(x: int) -> int:\n    def inner(y: int) -> int:\n        return inner(y)\n    return inner(x)\n",
     "local_forward": "def outer() -> int:\n    value = inner()\n    def inner() -> int:\n        return 1\n    return value\n",
     "local_conditional": "def outer(flag: bool) -> int:\n    if flag:\n        def inner() -> int:\n            return 1\n    return inner()\n",
@@ -55,16 +58,12 @@ REJECTED = {
     "capturing_map": "def run(offset: int) -> int:\n    return sum(map(lambda value: value + offset, [1]))\nprint(run(2))\n",
     "lambda_arity": IMPORT + "def run() -> None:\n    fn: Callable[[int], int] = lambda left, right: left + right\nrun()\n",
     "lambda_result": IMPORT + 'def run() -> None:\n    fn: Callable[[int], int] = lambda value: "wrong"\nrun()\n',
-    "callable_field": IMPORT + FUNCTION + "class Holder:\n    fn: Callable[[int], int]\n    def __init__(self) -> None:\n        self.fn = identity\n",
     "incomplete_bound_receiver": IMPORT + "def apply(fn: Callable[[int], int], value: int) -> int:\n    return fn(value)\nclass Item:\n    value: int\n    def __init__(self) -> None:\n        self.value = apply(self.read, 1)\n    def read(self, value: int) -> int:\n        return value\n",
-    "callable_list": IMPORT + "def use(values: list[Callable[[int], int]]) -> None:\n    pass\n",
-    "callable_tuple": IMPORT + "def use(values: tuple[Callable[[int], int], int]) -> None:\n    pass\n",
     "unselected_callable_storage": (
         IMPORT + FUNCTION
         + "def cold(values: dict[str, Callable[[int], int]]) -> None: pass\n"
         + "handlers = {'id': identity}\nprint(handlers['id'](value=21))\n"
     ),
-    "callable_dictionary": IMPORT + "def use(values: dict[str, Callable[[int], int]]) -> None:\n    pass\n",
     "optional_without_guard": IMPORT + "def use(fn: Callable[[int], int] | None) -> int:\n    return fn(1)\n",
     "lambda_default": IMPORT + "def run() -> None:\n    fn: Callable[[int], int] = lambda value=1: value\nrun()\n",
     "map_wrong_input": FUNCTION + 'print(sum(map(identity, ["1"])))\n',
@@ -75,6 +74,36 @@ REJECTED = {
     "filter_extra_source": FUNCTION + "print(len(list(filter(identity, [1], [2]))))\n",
     "filter_keyword": FUNCTION + "print(len(list(filter(identity, iterable=[1]))))\n",
     "filter_escaping": "def run() -> None:\n    values = filter(None, [1])\nrun()\n",
+    # A handler dictionary holds plain callable records; a cache adapter is not one.
+    "cached_handler_storage": (
+        "from functools import cache\n" + IMPORT
+        + "@cache\ndef slow(value: int) -> int:\n    return value\n"
+        + "def run() -> None:\n    handlers: dict[str, Callable[[int], int]] = {}\n"
+        + '    handlers["slow"] = slow\n    print(handlers["slow"](1))\nrun()\n'
+    ),
+    # A closure value owns copies of its captures, so each must be final at the definition.
+    "closure_capture_rebound": (
+        IMPORT + "def make() -> Callable[[], int]:\n    count = 1\n"
+        + "    def read() -> int:\n        return count\n    count = 2\n    return read\nprint(make()())\n"
+    ),
+    "closure_capture_unbound": (
+        IMPORT + "def make() -> Callable[[], int]:\n"
+        + "    def read() -> int:\n        return count\n    count = 2\n    return read\nprint(make()())\n"
+    ),
+    "closure_in_loop": (
+        IMPORT + "def make() -> list[Callable[[], int]]:\n    readers: list[Callable[[], int]] = []\n"
+        + "    for index in range(3):\n        def read() -> int:\n            return index\n"
+        + "        readers.append(read)\n    return readers\nprint([reader() for reader in make()])\n"
+    ),
+    # A function body that runs between the two bindings of its name would see the first.
+    "rebound_function_observed": (
+        WRAP + FUNCTION
+        + "def use() -> int:\n    return identity(1)\nearly = use()\nidentity = wrap(identity)\n"
+        + "def later() -> int:\n    return use()\nprint(early, later())\n"
+    ),
+    "rebound_function_other_type": (
+        FUNCTION + "identity = 5\ndef later() -> int:\n    return identity(1)\nprint(later())\n"
+    ),
 }
 
 IMPORTED_REJECTIONS = {
@@ -108,6 +137,28 @@ ERRORS = {
         "def convert(value: str) -> int:\n    print(value)\n    return int(value)\n"
         + 'print(sum(map(convert, ["1", "bad", "must not run"])))\n',
         "ValueError",
+    ),
+    # Python evaluates the arguments before it finds that None is not callable.
+    "absent_callable_field": (
+        IMPORT
+        + FUNCTION
+        + "class Holder:\n    def __init__(self) -> None:\n"
+        + "        self.on_error: Callable[[int], int] | None = identity\n"
+        + "    def clear(self) -> None:\n        self.on_error = None\n"
+        + 'def argument() -> int:\n    print("argument")\n    return 1\n'
+        + "def run(holder: Holder) -> None:\n    if holder.on_error is not None:\n"
+        + '        holder.clear()\n        print("call")\n        print(holder.on_error(argument()))\n'
+        + "run(Holder())\n",
+        "TypeError",
+    ),
+    "closure_failure": (
+        IMPORT
+        + "def guard(limit: int) -> Callable[[int], int]:\n"
+        + "    def check(value: int) -> int:\n        print(value)\n"
+        + '        if value > limit:\n            raise OverflowError("over the limit")\n        return value\n'
+        + "    return check\n"
+        + "checks = [guard(2), guard(0)]\nprint([check(1) for check in checks])\n",
+        "OverflowError",
     ),
 }
 

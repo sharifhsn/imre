@@ -9,9 +9,25 @@ impl Classes<'_> {
             .iter()
             .enumerate()
             .filter(move |(id, class)| {
-                (*id == base || class.bases.contains(&base)) && class.abstract_methods.is_empty()
+                self.views_as(*id, base) && class.abstract_methods.is_empty()
             })
             .map(|(id, _)| id)
+    }
+
+    /// Whether an instance of `child` can be read through the layout of `parent`:
+    /// `parent` is the class itself, lies on its storage lineage, or is an ancestor
+    /// without fields. A further base that brings fields is an ancestor only.
+    pub(super) fn views_as(&self, child: usize, parent: usize) -> bool {
+        if child == parent {
+            return true;
+        }
+        let class = &self.definitions[child];
+        class.bases.contains(&parent)
+            && (self.definitions[parent].fields.is_empty()
+                || std::iter::successors(class.storage_base, |&id| {
+                    self.definitions[id].storage_base
+                })
+                .any(|id| id == parent))
     }
 }
 
@@ -277,6 +293,126 @@ impl Checker<'_> {
             value,
             vec![slot],
         ))
+    }
+
+    /// Every class whose instances satisfy `isinstance(value, class)`.
+    pub(super) fn record_instances(&self, class: usize) -> Vec<ir::InstanceType> {
+        let records = &self.classes.declarations;
+        (0..records.definitions.len())
+            .filter(|&id| records.subclass(id, class))
+            .map(|id| ir::InstanceType::Exact(Type::Class(id)))
+            .collect()
+    }
+
+    /// The classes whose instances are stored as a value of type `class`.
+    fn record_layout_instances(&self, class: usize) -> Vec<ir::InstanceType> {
+        let records = &self.classes.declarations;
+        (0..records.definitions.len())
+            .filter(|&id| records.views_as(id, class))
+            .map(|id| ir::InstanceType::Exact(Type::Class(id)))
+            .collect()
+    }
+
+    /// Evaluates a receiver typed as a union of classes once, selects the member
+    /// from the class id in its header and lowers the operation for that member.
+    /// A member with subclasses then dispatches among them as any base view does.
+    /// Only the selected branch evaluates the operation's own operands.
+    pub(super) fn dispatch_union(
+        &mut self,
+        receiver: Expr,
+        at: &impl Ranged,
+        mut invoke: impl FnMut(&mut Self, Expr) -> Result<Expr, String>,
+    ) -> Result<Expr, String> {
+        let classes = self
+            .types
+            .record_union_classes(receiver.ty)
+            .expect("union dispatch requires a union of classes");
+        let slot = self.hidden(receiver.ty);
+        let mut alternatives = Vec::with_capacity(classes.len());
+        for &class in &classes {
+            let view = Expr {
+                ty: Type::Class(class),
+                kind: ExprKind::Builtin(Builtin::RecordView, vec![self.local(slot)]),
+            };
+            alternatives.push((class, invoke(self, view)?));
+        }
+        let mut result = alternatives[0].1.ty;
+        for (_, value) in &alternatives[1..] {
+            // Results that are classes join into a union of classes. Members whose
+            // results share no native slot need Python object operations, as an
+            // unannotated mix of classes did before unions of classes existed.
+            result = self.types.join(result, value.ty).ok_or_else(|| {
+                self.scoped_builtin_error("a result that differs between union members", at)
+            })?;
+        }
+        let (_, last) = alternatives.pop().expect("a union has members");
+        let mut value = self.coerce(last, result, at)?;
+        while let Some((class, next)) = alternatives.pop() {
+            let next = self.coerce(next, result, at)?;
+            let test = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(
+                    Builtin::IsInstance(self.record_layout_instances(class)),
+                    vec![self.local(slot)],
+                ),
+            };
+            // A store has no result to merge.
+            value = if result == Type::None {
+                Expr::scope(
+                    vec![Statement::If(
+                        test,
+                        vec![Statement::Expr(next)],
+                        vec![Statement::Expr(value)],
+                    )],
+                    Expr::none(),
+                    Vec::new(),
+                )
+            } else {
+                Expr {
+                    ty: result,
+                    kind: ExprKind::Conditional(Box::new(test), Box::new(next), Box::new(value)),
+                }
+            };
+        }
+        Ok(Expr::scope(
+            vec![Statement::Assign(slot, receiver)],
+            value,
+            vec![slot],
+        ))
+    }
+
+    /// Reads a field, property or bound class value from one member of a union.
+    pub(super) fn union_member_attribute(
+        &mut self,
+        attribute: &ast::ExprAttribute,
+        receiver: Expr,
+    ) -> Result<Expr, String> {
+        let Type::Class(class) = receiver.ty else {
+            unreachable!("union members are fixed-layout classes")
+        };
+        let name = attribute.attr.as_str();
+        if let Some(field) = self.setup_field(receiver.ty, name) {
+            return self.read_setup_field(receiver, attribute, field);
+        }
+        if self.classes.methods[class].contains_key(name)
+            || matches!(
+                self.classes.declarations.definitions[class]
+                    .static_bindings
+                    .get(name),
+                Some(
+                    crate::classes::ClassValue::Runtime { .. }
+                        | crate::classes::ClassValue::String(_)
+                        | crate::classes::ClassValue::Strings { .. }
+                )
+            )
+        {
+            return self.class_attribute(attribute, class, Some(receiver), None);
+        }
+        let (receiver, field, ty) = self.field_value(attribute, receiver)?;
+        Ok(Expr {
+            ty,
+            kind: ExprKind::Field(Box::new(receiver), field),
+        })
     }
 
     /// Invoke the concrete slot, including overrides on a fixed-layout subclass.

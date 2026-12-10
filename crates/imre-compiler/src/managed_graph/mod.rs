@@ -105,6 +105,16 @@ fn emit(
     name: &str,
 ) -> Result<(Vec<u8>, ManagedRuntimeFeatures)> {
     let (module, owners) = &fixed.ir;
+    // The managed emitter reads record fields directly. A class whose initializer
+    // may leave a field unbound needs the presence test of the native emitter.
+    for (class, fields) in module.class_fields.iter().enumerate() {
+        if (0..fields.len()).any(|field| module.types.field_presence(class, field).is_some()) {
+            return Err(format!(
+                "class `{}` may leave fields unbound in `__init__`; the .NET backend requires a straight-line `__init__` (see --strict)",
+                module.class_metadata[class].name
+            ));
+        }
+    }
     let mut asm = Assembly::default();
     let owner = asm.main_module();
     let support = asm.alloc_string("Imre.Managed");

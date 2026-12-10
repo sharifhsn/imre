@@ -127,6 +127,7 @@ mod tests {
     fn projected_args_keep_the_same_tuple_and_original_list() {
         let kinds = [5];
         let layout = records::RecordDescriptor {
+            class_id: 0,
             length: 1,
             kinds: kinds.as_ptr(),
             semantics: std::ptr::null(),

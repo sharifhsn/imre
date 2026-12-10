@@ -145,6 +145,74 @@ pub unsafe extern "C" fn imre_bytearray_len(output: *const Object) -> usize {
     Int::from_usize(length).into_raw()
 }
 
+/// Reads one byte of a bytearray as it is now, as a canonical tagged integer.
+/// Zero signals IndexError.
+///
+/// # Safety
+/// Root the bytearray and the exact integer index; pending error state is clear.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytearray_get(value: *const Object, at: usize) -> usize {
+    // SAFETY: the exact integer remains rooted until the byte has been copied.
+    let at = unsafe { Int::borrow(at) };
+    let result = (|| {
+        let at = native_size(&at).map_err(|_| {
+            Error::new(
+                Kind::IndexError,
+                "cannot fit 'int' into an index-sized integer",
+            )
+        })?;
+        // SAFETY: this read cannot reenter Python or return a storage borrow.
+        let byte = unsafe {
+            super::object(value).0.with(|s| {
+                let bytes = s.bytearray();
+                let at = if at < 0 {
+                    at + bytes.len() as isize
+                } else {
+                    at
+                };
+                usize::try_from(at).ok().and_then(|at| bytes.get(at)).copied()
+            })
+        };
+        let byte =
+            byte.ok_or_else(|| Error::new(Kind::IndexError, "bytearray index out of range"))?;
+        Ok(Int::from_usize(usize::from(byte)).into_raw())
+    })();
+    finish(result, 0)
+}
+
+/// Copies a slice of a bytearray into a new bytearray.
+///
+/// # Safety
+/// Root the bytearray and nonzero integer bounds; zero means None/omitted.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytearray_slice(
+    value: *const Object,
+    start: usize,
+    stop: usize,
+    step: usize,
+) -> *const Object {
+    // SAFETY: normalization and copying cannot reenter Python or leak a storage borrow.
+    let result = unsafe {
+        super::object(value).0.with(|s| {
+            let bytes = s.bytearray();
+            SliceIndices::new(bytes.len(), start, stop, step).and_then(|slice| {
+                let mut copy = Vec::new();
+                bytearray_reserve(&mut copy, slice.len())?;
+                copy.extend(slice.map(|at| bytes[at]));
+                Ok(copy)
+            })
+        })
+    };
+    finish(
+        result.map(|copy| {
+            crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
+                Storage::ByteArray(copy),
+            ))))
+        }),
+        std::ptr::null(),
+    )
+}
+
 /// Copies the bytearray so that later mutations cannot change an existing bytes value.
 ///
 /// # Safety
@@ -469,6 +537,39 @@ pub(super) fn write_quoted_repr(
     output.write_char(quote)?;
     escaped.write_body(output)?;
     output.write_char(quote)
+}
+
+/// Write the representation of a bytearray. Unlike that of bytes, it escapes a
+/// single quote inside double quotes too.
+pub(super) fn write_bytearray_repr(
+    output: &mut impl super::values::ReprTarget,
+    value: &[u8],
+) -> std::fmt::Result {
+    use std::fmt::Write as _;
+    let quote = if value.contains(&b'\'') && !value.contains(&b'"') {
+        '"'
+    } else {
+        '\''
+    };
+    let size = value.len().checked_add(15).ok_or(std::fmt::Error)?;
+    let output = output.quoted_buffer(size)?;
+    output.write_str("bytearray(b")?;
+    output.write_char(quote)?;
+    for &byte in value {
+        match byte {
+            b'\'' | b'\\' => {
+                output.write_char('\\')?;
+                output.write_char(char::from(byte))?;
+            }
+            b'\t' => output.write_str("\\t")?,
+            b'\n' => output.write_str("\\n")?,
+            b'\r' => output.write_str("\\r")?,
+            0x20..=0x7e => output.write_char(char::from(byte))?,
+            _ => write!(output, "\\x{byte:02x}")?,
+        }
+    }
+    output.write_char(quote)?;
+    output.write_char(')')
 }
 
 /// CPython gives the empty bytes literal and every possible one-byte slice a

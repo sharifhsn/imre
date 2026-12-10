@@ -256,6 +256,15 @@ unsafe fn key_order(keys: *const (), kind: u32, reverse: bool) -> Option<SmallVe
                 let (left, right) = (values.values[left], values.values[right]);
                 match kind {
                     1 => left.cmp(&right),
+                    7 => {
+                        // `<` orders floats and equal keys keep their encounter order,
+                        // as in CPython. NaN keys compare false both ways there; here
+                        // they sort after every number so that the order is total.
+                        let (left, right) =
+                            (f64::from_bits(left as u64), f64::from_bits(right as u64));
+                        left.partial_cmp(&right)
+                            .unwrap_or_else(|| left.is_nan().cmp(&right.is_nan()))
+                    }
                     10 => super::string_enums::compare(left, right),
                     3 => (&*(left as *const Str)).cmp(&*(right as *const Str)),
                     8 => (&*(left as *const Bytes)).cmp(&*(right as *const Bytes)),

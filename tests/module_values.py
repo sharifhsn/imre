@@ -28,6 +28,15 @@ REJECTED = {
         "main.py": "def relay(label: str) -> None:\n    print(label)\nrelay('before')\ndef print(label: str) -> None:\n    pass\nrelay('after')\n",
     },
     "entry_call_before_definition": {"main.py": "VALUE = make()\ndef make() -> int:\n    return 1\n"},
+    # The function reads a module the later import binds; CPython raises NameError.
+    "early_read_of_later_import": {
+        "library.py": "def first() -> int:\n    return later.VALUE\nLIMIT = first()\nimport later\n",
+        "later.py": "VALUE = 1\n",
+    },
+    "method_reads_later_import": {
+        "library.py": "class Box:\n    def __init__(self) -> None:\n        self.value = later.VALUE\nBOX = Box()\nimport later\n",
+        "later.py": "VALUE = 1\n",
+    },
     "entry_early_read": {"main.py": "def read() -> int:\n    return SECOND\nFIRST = read()\nSECOND = 2\ndef last() -> None:\n    pass\n"},
     "early_class_entry_enum": {
         "main.py": 'from enum import StrEnum\ndef read() -> str:\n    return Later.ITEM.value\nVALUE = read()\nclass Later(StrEnum):\n    ITEM = "item"\nprint(VALUE)\n',
@@ -80,6 +89,18 @@ REJECTED = {
     "conditional_export": {
         "main.py": "from library import VALUE\n",
         "library.py": "if True:\n    VALUE = 1\n",
+    },
+    # A function name rebound to a callable has two versions. A body that runs
+    # between them reads the first in CPython, so it cannot use the final value.
+    "rebound_function_observed": {
+        "library.py": (
+            "from typing import Callable\n"
+            "def wrap(fn: Callable[[int], int]) -> Callable[[int], int]:\n"
+            "    def inner(value: int) -> int:\n        return fn(value) + 100\n    return inner\n"
+            "def legacy(value: int) -> int:\n    return value + 1\n"
+            "def use(value: int) -> int:\n    return legacy(value)\n"
+            "between = use(1)\nlegacy = wrap(legacy)\nafter = use(1)\n"
+        ),
     },
 }
 
@@ -282,6 +303,8 @@ def main() -> None:
                 assert "references a class before it is available" in actual.stderr, actual.stderr
             if name == "early_builtin_shadow_in_callback":
                 assert "calls a definition before it is available" in actual.stderr, actual.stderr
+            if name == "rebound_function_observed":
+                assert "may read a value before it is initialized" in actual.stderr, actual.stderr
             if name == "uninitialized_rebinding":
                 assert "module value is not initialized on this path" in actual.stderr, actual.stderr
             checks += 1

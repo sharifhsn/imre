@@ -97,6 +97,18 @@ pub(crate) enum Failure<M = String> {
 }
 
 impl Diagnostic {
+    /// The refusal of an annotation that is valid Python but has no exact native
+    /// type, as its static text, for a slot that may hold the universal word instead.
+    pub(crate) fn inexact_annotation(&self) -> Option<&'static str> {
+        [
+            "unsupported exact type annotation",
+            "unsupported type annotation",
+            "finite unions support str | bytes and nullable exact types",
+        ]
+        .into_iter()
+        .find(|text| self.message == *text)
+    }
+
     pub(crate) fn exact_type(
         source: &str,
         operand: &impl Ranged,
@@ -200,6 +212,11 @@ impl<M> Diagnostic<M> {
             return None;
         };
         Some((*module, *range))
+    }
+
+    /// The source range of a located diagnostic.
+    pub(crate) fn range(&self) -> Option<TextRange> {
+        self.position.as_ref().map(|position| position.range)
     }
 
     pub(crate) fn reports(&self) -> impl Iterator<Item = &Self> {

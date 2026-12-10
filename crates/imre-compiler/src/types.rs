@@ -24,12 +24,16 @@ pub(crate) const STAT_SEQUENCE_FIELDS: [&str; 10] = [
 enum Shape {
     StringLiterals(Vec<String>),
     Cursor(Type),
+    /// A suspended source generator. Each pull resumes user code, unlike a runtime cursor.
+    Generator(Type),
     List(Type),
     Dict(Type, Type),
     OrderedDict(Type, Type),
     DefaultListDict(Type, Type),
     Counter(Type),
     Set(Type),
+    /// An immutable set. It shares the set's storage, with the runtime's frozen flag set.
+    FrozenSet(Type),
     Deque(Type),
     Tuple(Vec<Type>),
     ModuleSpec(Vec<Type>),
@@ -82,8 +86,18 @@ pub(crate) struct CachedFunction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct CachePolicy {
     /// Negative represents an unbounded cache; negative Python sizes normalize to zero.
+    /// `RUNTIME` stands for a size the decorator computes where the function is defined.
     pub capacity: i64,
     pub typed: bool,
+}
+
+impl CachePolicy {
+    /// The capacity lives in the cache state, not in the generated code.
+    pub(crate) const RUNTIME: i64 = i64::MIN;
+
+    pub(crate) fn runtime(self) -> bool {
+        self.capacity == Self::RUNTIME
+    }
 }
 
 /// A dispatcher owns its original function and a private mutable registry.
@@ -115,6 +129,17 @@ pub(crate) const SPLIT_RESULT: TupleOrigin =
     TupleOrigin::LibraryNamedTuple("SplitResult", URL_FIELDS);
 pub(crate) const SPLIT_RESULT_BYTES: TupleOrigin =
     TupleOrigin::LibraryNamedTuple("SplitResultBytes", URL_FIELDS);
+
+const URL_PARSE_FIELDS: &[&str] = &["scheme", "netloc", "path", "params", "query", "fragment"];
+pub(crate) const PARSE_RESULT: TupleOrigin =
+    TupleOrigin::LibraryNamedTuple("ParseResult", URL_PARSE_FIELDS);
+pub(crate) const PARSE_RESULT_BYTES: TupleOrigin =
+    TupleOrigin::LibraryNamedTuple("ParseResultBytes", URL_PARSE_FIELDS);
+const URL_DEFRAG_FIELDS: &[&str] = &["url", "fragment"];
+pub(crate) const DEFRAG_RESULT: TupleOrigin =
+    TupleOrigin::LibraryNamedTuple("DefragResult", URL_DEFRAG_FIELDS);
+pub(crate) const DEFRAG_RESULT_BYTES: TupleOrigin =
+    TupleOrigin::LibraryNamedTuple("DefragResultBytes", URL_DEFRAG_FIELDS);
 
 pub(crate) const CACHE_INFO: TupleOrigin =
     TupleOrigin::LibraryNamedTuple("CacheInfo", &["hits", "misses", "maxsize", "currsize"]);
@@ -152,6 +177,8 @@ struct Storage {
     module_list_appends: HashMap<DefinitionId, ModuleListAppends>,
     document_list_sites: HashSet<(usize, u32, Option<usize>)>,
     function_sites: HashMap<usize, Rc<FunctionSite>>,
+    /// Lifted local generator functions and the element each one yields.
+    local_producers: HashMap<usize, Type>,
     coroutine_targets: HashMap<usize, CoroutineTarget>,
     plain_callbacks: HashSet<Type>,
     directly_reflected: HashSet<usize>,
@@ -160,11 +187,24 @@ struct Storage {
     exceptions: Vec<NamedException>,
     ids: HashMap<Shape, usize>,
     hashable_records: HashSet<usize>,
+    /// Plain classes keyed by the fields their own `__eq__` and `__hash__` read.
+    projection_keys: HashSet<usize>,
     value_structs: HashSet<usize>,
     custom_truth: HashSet<usize>,
+    /// Synthetic layouts with their own join rule; they never enter a union of classes.
+    sealed_records: HashSet<usize>,
     pathlike_records: HashSet<usize>,
     fallible_keys: HashSet<usize>,
     concrete_subclasses: HashMap<usize, Vec<Type>>,
+    /// Dense runtime identity per class, indexed like `class_fields`.
+    class_ids: Vec<u32>,
+    /// Every ancestor of each class in method lookup order, including mixins.
+    class_ancestors: Vec<Vec<usize>>,
+    /// For each class, the ancestors whose layout is a prefix of its own.
+    class_views: Vec<Vec<usize>>,
+    /// For each class and field: the presence field of a field that may be
+    /// unbound, and the name of the field for the `AttributeError` a read then raises.
+    field_presence: Vec<Vec<Option<(usize, String)>>>,
 }
 
 /// Only an unannotated allocation with exclusively string appends needs a
@@ -273,7 +313,10 @@ impl Types {
             Type::SimpleNamespace(id) => {
                 matches!(storage.shapes.get(id), Some(Shape::Dict(Type::Str, _)))
             }
-            Type::Cursor(id) => matches!(storage.shapes.get(id), Some(Shape::Cursor(_))),
+            Type::Cursor(id) => matches!(
+                storage.shapes.get(id),
+                Some(Shape::Cursor(_) | Shape::Generator(_))
+            ),
             Type::List(id) => matches!(storage.shapes.get(id), Some(Shape::List(_))),
             Type::CacheState(id) => matches!(storage.shapes.get(id), Some(Shape::Dict(..))),
             Type::Dict(id) => matches!(
@@ -286,7 +329,10 @@ impl Types {
                         | Shape::DispatchRegistry(_)
                 )
             ),
-            Type::Set(id) => matches!(storage.shapes.get(id), Some(Shape::Set(_))),
+            Type::Set(id) => matches!(
+                storage.shapes.get(id),
+                Some(Shape::Set(_) | Shape::FrozenSet(_))
+            ),
             Type::ChainMap(id) => matches!(storage.shapes.get(id), Some(Shape::Dict(..))),
             Type::Deque(id) => matches!(storage.shapes.get(id), Some(Shape::Deque(_))),
             Type::Tuple(id) => matches!(
@@ -330,6 +376,10 @@ impl Types {
             ),
             Type::Optional(id) => matches!(storage.shapes.get(id), Some(Shape::Optional(_))),
             Type::Union(id) => matches!(storage.shapes.get(id), Some(Shape::Union(_))),
+            Type::RecordUnion(id) => {
+                matches!(storage.shapes.get(id), Some(Shape::Union(members))
+                    if members.len() > 1 && members.iter().all(|member| matches!(member, Type::Class(_))))
+            }
             Type::Class(id)
             | Type::WeakProxy(id)
             | Type::NamedException(id)
@@ -365,6 +415,7 @@ impl Types {
             | Type::TupleBuffer
             | Type::Exception
             | Type::ObjectValue
+            | Type::Dyn
             | Type::ReadOnlyObjectMapping
             | Type::ImportException
             | Type::TimeoutExpired
@@ -406,6 +457,7 @@ impl Types {
             | Type::CodecInfo
             | Type::Poll
             | Type::Socket
+            | Type::Native(_)
             | Type::CodecWriterClass
             | Type::CodecWriter
             | Type::TextOutput
@@ -444,9 +496,11 @@ impl Types {
                 Shape::DisplayTuple(parts) => parts.iter().map(|&(ty, _)| ty).collect(),
                 Shape::VarTuple(ty)
                 | Shape::Cursor(ty)
+                | Shape::Generator(ty)
                 | Shape::List(ty)
                 | Shape::Deque(ty)
                 | Shape::Set(ty)
+                | Shape::FrozenSet(ty)
                 | Shape::Counter(ty)
                 | Shape::DispatchRegistry(ty)
                 | Shape::Awaitable(ty)
@@ -502,6 +556,7 @@ impl Types {
                 | Type::ContextVar(child_id)
                 | Type::ContextToken(child_id)
                 | Type::Popen(_, _, child_id)
+                | Type::RecordUnion(child_id)
                 | Type::Union(child_id) = child
                     && child_id >= id
                 {
@@ -546,6 +601,14 @@ impl Types {
     pub(crate) fn function_site(&self, id: usize) -> Option<Rc<FunctionSite>> {
         self.0.borrow().function_sites.get(&id).cloned()
     }
+    pub(crate) fn set_local_producer(&self, id: usize, element: Type) {
+        self.0.borrow_mut().local_producers.insert(id, element);
+    }
+
+    pub(crate) fn local_producer(&self, id: usize) -> Option<Type> {
+        self.0.borrow().local_producers.get(&id).copied()
+    }
+
     pub(crate) fn set_coroutine_target(&self, id: usize, target: CoroutineTarget) {
         self.0.borrow_mut().coroutine_targets.insert(id, target);
     }
@@ -599,6 +662,12 @@ impl Types {
         self.0.borrow_mut().custom_truth = records;
     }
 
+    /// Parser namespaces widen to their parent namespace, which is not a base
+    /// class. Joining two of them must fail here so that rule still applies.
+    pub(crate) fn set_sealed_records(&self, records: HashSet<usize>) {
+        self.0.borrow_mut().sealed_records = records;
+    }
+
     pub(crate) fn concrete_subclasses(&self, class: usize) -> Ref<'_, [Type]> {
         Ref::map(self.0.borrow(), |storage| {
             storage
@@ -606,6 +675,134 @@ impl Types {
                 .get(&class)
                 .map_or(&[][..], Vec::as_slice)
         })
+    }
+
+    pub(crate) fn set_field_presence(&self, presence: Vec<Vec<Option<(usize, String)>>>) {
+        self.0.borrow_mut().field_presence = presence;
+    }
+
+    /// The presence field to test before reading `field` of `class`, when
+    /// the class's `__init__` is not proved to assign that field.
+    pub(crate) fn field_presence(&self, class: usize, field: usize) -> Option<(usize, String)> {
+        self.0
+            .borrow()
+            .field_presence
+            .get(class)?
+            .get(field)?
+            .clone()
+    }
+
+    /// Numbers every class in preorder over the storage hierarchy, children in
+    /// declaration order. A class and the classes that extend its field layout
+    /// then occupy one contiguous range. Zero is reserved for records without a class.
+    pub(crate) fn set_class_hierarchy(
+        &self,
+        storage_bases: &[Option<usize>],
+        ancestors: Vec<Vec<usize>>,
+        views: Vec<Vec<usize>>,
+    ) {
+        debug_assert_eq!(storage_bases.len(), ancestors.len());
+        let count = storage_bases.len();
+        let mut children = vec![Vec::new(); count];
+        let mut roots = Vec::new();
+        for (class, base) in storage_bases.iter().enumerate() {
+            match *base {
+                Some(base) => children[base].push(class),
+                None => roots.push(class),
+            }
+        }
+        let mut ids = vec![0; count];
+        let mut next = 1;
+        // Reversed pushes pop in declaration order without recursing over a deep lineage.
+        let mut pending: Vec<usize> = roots.into_iter().rev().collect();
+        while let Some(class) = pending.pop() {
+            ids[class] = next;
+            next += 1;
+            pending.extend(children[class].iter().rev());
+        }
+        debug_assert!(ids.iter().all(|&id| id != 0));
+        let mut storage = self.0.borrow_mut();
+        storage.class_ids = ids;
+        storage.class_ancestors = ancestors;
+        storage.class_views = views;
+    }
+
+    /// The identity stored in the class descriptor and compared by type tests.
+    /// A module assembled without a hierarchy numbers its classes in table order.
+    pub(crate) fn class_id(&self, class: usize) -> u32 {
+        self.0
+            .borrow()
+            .class_ids
+            .get(class)
+            .copied()
+            .unwrap_or_else(|| u32::try_from(class + 1).expect("class table fits the id space"))
+    }
+
+    /// Half-open id ranges covering exactly the given classes, in ascending order.
+    /// A class together with its storage subclasses always collapses to one range.
+    pub(crate) fn class_id_ranges(
+        &self,
+        classes: impl IntoIterator<Item = usize>,
+    ) -> Vec<(u32, u32)> {
+        let mut ids: Vec<u32> = classes
+            .into_iter()
+            .map(|class| self.class_id(class))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        for id in ids {
+            match ranges.last_mut() {
+                Some((_, end)) if *end == id => *end = id + 1,
+                _ => ranges.push((id, id + 1)),
+            }
+        }
+        ranges
+    }
+
+    /// Whether `child` is `parent` or inherits from it, through storage or a mixin.
+    pub(crate) fn is_subclass(&self, child: usize, parent: usize) -> bool {
+        child == parent
+            || self
+                .0
+                .borrow()
+                .class_ancestors
+                .get(child)
+                .is_some_and(|ancestors| ancestors.contains(&parent))
+    }
+
+    /// Whether an instance of `child` is stored as a value of type `parent`. A
+    /// further base that brings its own fields is an ancestor, but not a view.
+    pub(crate) fn views_as(&self, child: usize, parent: usize) -> bool {
+        child == parent
+            || self
+                .0
+                .borrow()
+                .class_views
+                .get(child)
+                .is_some_and(|views| views.contains(&parent))
+    }
+
+    /// The type of a value annotated with `class`. A class that inherits it as a
+    /// further storage base keeps its own layout, so it is a separate member of
+    /// a union of classes rather than a view of `class`.
+    pub(crate) fn declared_class(&self, class: usize) -> Type {
+        let mut members = vec![class];
+        {
+            let storage = self.0.borrow();
+            members.extend((0..storage.class_ancestors.len()).filter(|&heir| {
+                storage.class_ancestors[heir].contains(&class)
+                    && !storage
+                        .class_views
+                        .get(heir)
+                        .is_some_and(|views| views.contains(&class))
+            }));
+        }
+        if members.len() == 1 {
+            Type::Class(class)
+        } else {
+            self.record_union(&members)
+        }
     }
 
     pub(crate) fn add_concrete_subclass(&self, class: usize, bases: &[usize]) {
@@ -617,6 +814,14 @@ impl Types {
                 .or_default()
                 .push(Type::Class(class));
         }
+    }
+
+    pub(crate) fn set_projection_keys(&self, records: HashSet<usize>) {
+        self.0.borrow_mut().projection_keys = records;
+    }
+
+    pub(crate) fn projection_key(&self, class: usize) -> bool {
+        self.0.borrow().projection_keys.contains(&class)
     }
 
     pub(crate) fn mark_fallible_key(&self, class: usize) -> bool {
@@ -666,6 +871,9 @@ impl Types {
                 | Type::Path
                 | Type::PurePath(_)
         ) || matches!(ty, Type::Tuple(_) | Type::Class(_)) && self.immutable_key_field(ty)
+            || self
+                .frozen_set_element(ty)
+                .is_some_and(|member| self.hashable_key(member))
     }
 
     pub(crate) fn immutable_key_field(&self, ty: Type) -> bool {
@@ -690,6 +898,7 @@ impl Types {
             | Type::LogManager
             | Type::None => true,
             Type::Union(_) => self.is_bool_or_int(ty),
+            Type::FrozenStrings | Type::Set(_) => self.hashable_key(ty),
             Type::Class(id) => self.0.borrow().hashable_records.contains(&id),
             Type::Tuple(_) if self.is_callback_storage(ty) => false,
             Type::Tuple(_) => self
@@ -711,6 +920,7 @@ impl Types {
             | Type::Str
             | Type::StrLiteral(_)
             | Type::StrEnum(_)
+            | Type::IntEnum(_)
             | Type::Bytes => true,
             Type::Tuple(_) => self
                 .fields(ty)
@@ -732,6 +942,10 @@ impl Types {
 
     /// Joins values only when one existing concrete or nullable layout can hold both.
     pub(crate) fn join(&self, left: Type, right: Type) -> Option<Type> {
+        if left == Type::Dyn || right == Type::Dyn {
+            // The universal word holds either operand, including None.
+            return Some(Type::Dyn);
+        }
         if let (Some(left), Some(right)) = (self.directory_value(left), self.directory_value(right))
         {
             return self
@@ -845,6 +1059,12 @@ impl Types {
             {
                 Type::Union(self.intern(Shape::Union(vec![Type::Str, *other])))
             }
+            // One bytes value or a list of them, the binary form of `str | list[str]`.
+            [Type::Bytes, list @ Type::List(_)] | [list @ Type::List(_), Type::Bytes]
+                if self.element(*list) == Some(Type::Bytes) =>
+            {
+                Type::Union(self.intern(Shape::Union(vec![Type::Bytes, *list])))
+            }
             [Type::Str, record @ Type::Class(id)] | [record @ Type::Class(id), Type::Str]
                 if self.0.borrow().pathlike_records.contains(id)
                     && !self.0.borrow().custom_truth.contains(id) =>
@@ -867,6 +1087,22 @@ impl Types {
                     .filter(|ty| choices.contains(ty))
                     .collect();
                 Type::Union(self.intern(Shape::Union(ordered)))
+            }
+            // Every record carries its class in its header, so any set of
+            // fixed-layout classes shares one untagged pointer representation.
+            choices @ [_, _, ..]
+                if choices.iter().all(|ty| {
+                    matches!(ty, Type::Class(id) if !self.0.borrow().sealed_records.contains(id))
+                }) =>
+            {
+                let classes: Vec<usize> = choices
+                    .iter()
+                    .map(|ty| match ty {
+                        Type::Class(class) => *class,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                self.record_union(&classes)
             }
             _ => return None,
         };
@@ -915,8 +1151,67 @@ impl Types {
         (self.element(list) == Some(item)).then_some(item)
     }
 
+    /// Whether this is a closed union of fixed-layout classes, stored as a record pointer.
+    pub(crate) fn is_record_union(&self, ty: Type) -> bool {
+        matches!(ty, Type::RecordUnion(_))
+    }
+
+    /// The classes of a record union, in class table order.
+    pub(crate) fn record_union_classes(&self, ty: Type) -> Option<Vec<usize>> {
+        let Type::RecordUnion(_) = ty else {
+            return None;
+        };
+        Some(
+            self.members(ty)?
+                .into_iter()
+                .map(|member| match member {
+                    Type::Class(class) => class,
+                    _ => unreachable!("record unions contain only classes"),
+                })
+                .collect(),
+        )
+    }
+
+    /// Canonicalizes a union of classes: a class absorbs its subclasses, members
+    /// follow class table order, and a single remaining class needs no union.
+    fn record_union(&self, classes: &[usize]) -> Type {
+        let mut members: Vec<usize> = classes
+            .iter()
+            .copied()
+            .filter(|&class| {
+                !classes
+                    .iter()
+                    .any(|&other| other != class && self.views_as(class, other))
+            })
+            .collect();
+        members.sort_unstable();
+        members.dedup();
+        match members.as_slice() {
+            [class] => Type::Class(*class),
+            _ => Type::RecordUnion(
+                self.intern(Shape::Union(members.into_iter().map(Type::Class).collect())),
+            ),
+        }
+    }
+
+    /// Whether a value of `source` is always one of the records `target` admits.
+    pub(crate) fn record_subtype(&self, source: Type, target: Type) -> bool {
+        let classes = |ty| match ty {
+            Type::Class(class) => Some(vec![class]),
+            _ => self.record_union_classes(ty),
+        };
+        let (Some(source), Some(target)) = (classes(source), classes(target)) else {
+            return false;
+        };
+        source
+            .iter()
+            .all(|&class| target.iter().any(|&parent| self.views_as(class, parent)))
+    }
+
     pub(crate) fn members(&self, ty: Type) -> Option<Vec<Type>> {
-        let Type::Union(id) = ty else { return None };
+        let (Type::Union(id) | Type::RecordUnion(id)) = ty else {
+            return None;
+        };
         match &self.0.borrow().shapes[id] {
             Shape::Union(members) => Some(members.clone()),
             _ => unreachable!("union type identity has a union shape"),
@@ -947,6 +1242,14 @@ impl Types {
             Type::Calendar(crate::ir::CalendarType::Delta) => None,
             Type::Tuple(_) => Some(!self.fields(ty).unwrap().is_empty()),
             Type::Class(id) if self.0.borrow().custom_truth.contains(&id) => None,
+            Type::RecordUnion(_) => {
+                let custom = self
+                    .record_union_classes(ty)
+                    .unwrap()
+                    .iter()
+                    .any(|class| self.0.borrow().custom_truth.contains(class));
+                (!custom).then_some(true)
+            }
             Type::SimpleNamespace(_) | Type::ModuleSpec(_) => Some(true),
             Type::Class(_)
             | Type::Callable(_)
@@ -996,6 +1299,7 @@ impl Types {
             | Type::CodecInfo
             | Type::Poll
             | Type::Socket
+            | Type::Native(_)
             | Type::CodecWriterClass
             | Type::CodecWriter
             | Type::TextOutput
@@ -1111,12 +1415,27 @@ impl Types {
         Type::Cursor(self.intern(Shape::Cursor(element)))
     }
 
+    /// Runtime cursors only: a generator is pulled through its own resumable frame.
     pub(crate) fn cursor_element(&self, ty: Type) -> Option<Type> {
         let Type::Cursor(id) = ty else { return None };
-        let Shape::Cursor(element) = self.0.borrow().shapes[id] else {
-            unreachable!()
-        };
-        Some(element)
+        match self.0.borrow().shapes[id] {
+            Shape::Cursor(element) => Some(element),
+            Shape::Generator(_) => None,
+            _ => unreachable!(),
+        }
+    }
+
+    /// The first-class iterator returned by calling a source generator function.
+    pub(crate) fn generator(&self, element: Type) -> Type {
+        Type::Cursor(self.intern(Shape::Generator(element)))
+    }
+
+    pub(crate) fn generator_element(&self, ty: Type) -> Option<Type> {
+        let Type::Cursor(id) = ty else { return None };
+        match self.0.borrow().shapes[id] {
+            Shape::Generator(element) => Some(element),
+            _ => None,
+        }
     }
 
     pub(crate) fn list(&self, element: Type) -> Type {
@@ -1313,6 +1632,26 @@ impl Types {
             (SPLIT_RESULT, Type::Str)
         };
         self.namedtuple_layout(origin, vec![field; URL_FIELDS.len()])
+    }
+
+    /// The six-field result of urllib.parse.urlparse.
+    pub(crate) fn url_parse_result(&self, bytes: bool) -> Type {
+        let (origin, field) = if bytes {
+            (PARSE_RESULT_BYTES, Type::Bytes)
+        } else {
+            (PARSE_RESULT, Type::Str)
+        };
+        self.namedtuple_layout(origin, vec![field; URL_PARSE_FIELDS.len()])
+    }
+
+    /// The (url, fragment) result of urllib.parse.urldefrag.
+    pub(crate) fn url_defrag_result(&self, bytes: bool) -> Type {
+        let (origin, field) = if bytes {
+            (DEFRAG_RESULT_BYTES, Type::Bytes)
+        } else {
+            (DEFRAG_RESULT, Type::Str)
+        };
+        self.namedtuple_layout(origin, vec![field; URL_DEFRAG_FIELDS.len()])
     }
 
     pub(crate) fn is_url_split_result(&self, ty: Type) -> bool {
@@ -1810,10 +2149,40 @@ impl Types {
         }
         let non_none = *fields.iter().find(|&&ty| ty != Type::None)?;
         let payload = self.payload(non_none).unwrap_or(non_none);
-        fields
+        if fields
             .iter()
             .all(|&ty| ty == Type::None || self.payload(ty).unwrap_or(ty) == payload)
-            .then(|| self.optional(payload))
+        {
+            return Some(self.optional(payload));
+        }
+        // Instances of different classes share the record pointer of their union.
+        let mut nullable = false;
+        let mut records = Vec::with_capacity(fields.len());
+        for &ty in fields {
+            let record = match self.payload(ty) {
+                Some(payload) => {
+                    nullable = true;
+                    payload
+                }
+                None if ty == Type::None => {
+                    nullable = true;
+                    continue;
+                }
+                None => ty,
+            };
+            if !matches!(record, Type::Class(_) | Type::RecordUnion(_)) {
+                return None;
+            }
+            records.push(record);
+        }
+        let joined = self.union(&records)?;
+        matches!(joined, Type::Class(_) | Type::RecordUnion(_)).then(|| {
+            if nullable {
+                self.optional(joined)
+            } else {
+                joined
+            }
+        })
     }
 
     /// The element contract for an ordinary container or mapping view.
@@ -1850,8 +2219,45 @@ impl Types {
         };
         match self.0.borrow().shapes[id] {
             Shape::Set(element) => Some(element),
+            Shape::FrozenSet(_) => None,
             _ => unreachable!("set type identity has a set shape"),
         }
+    }
+
+    /// `frozenset[T]`. Strings keep their dedicated immutable set.
+    pub(crate) fn frozen_set(&self, element: Type) -> Type {
+        if element == Type::Str {
+            Type::FrozenStrings
+        } else {
+            Type::Set(self.intern(Shape::FrozenSet(element)))
+        }
+    }
+
+    /// The member type of any `frozenset[T]`.
+    pub(crate) fn frozen_set_element(&self, ty: Type) -> Option<Type> {
+        match ty {
+            Type::FrozenStrings => Some(Type::Str),
+            Type::Set(id) => match self.0.borrow().shapes[id] {
+                Shape::FrozenSet(element) => Some(element),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// CPython's class name for a set value of either kind.
+    pub(crate) fn set_name(&self, ty: Type) -> &'static str {
+        if self.frozen_set_element(ty).is_some() {
+            "frozenset"
+        } else {
+            "set"
+        }
+    }
+
+    /// The member type of a `set[T]` or a `frozenset[T]`: what set algebra reads.
+    pub(crate) fn any_set_element(&self, ty: Type) -> Option<Type> {
+        self.set_element(ty)
+            .or_else(|| self.frozen_set_element(ty))
     }
 
     /// Two set handles need Python's element protocol when either key layout is opaque.
@@ -1865,13 +2271,14 @@ impl Types {
     /// Element type for membership and iteration, including immutable set views.
     pub(crate) fn readable_set_element(&self, ty: Type) -> Option<Type> {
         match ty {
-            Type::StringKeys | Type::FrozenStrings => Some(Type::Str),
-            _ => self.set_element(ty),
+            Type::StringKeys => Some(Type::Str),
+            _ => self.any_set_element(ty),
         }
     }
 
     pub(crate) fn optional(&self, element: Type) -> Type {
-        if matches!(element, Type::None | Type::Optional(_)) {
+        if matches!(element, Type::None | Type::Optional(_) | Type::Dyn) {
+            // None is already a value of the universal word.
             element
         } else {
             Type::Optional(self.intern(Shape::Optional(element)))
@@ -2015,6 +2422,7 @@ impl Types {
                 | Type::CsvReader
                 | Type::ZipFile
                 | Type::Socket
+                | Type::Native(_)
                 | Type::Popen(..)
                 | Type::ActivePopen
                 | Type::AsyncProcess(_)
@@ -2073,8 +2481,13 @@ impl Types {
             .element(ty)
             .or_else(|| self.payload(ty))
             .or_else(|| self.set_element(ty))
+            .or_else(|| match ty {
+                Type::Set(_) => self.frozen_set_element(ty),
+                _ => None,
+            })
             .or_else(|| self.deque_element(ty))
             .or_else(|| self.cursor_element(ty))
+            .or_else(|| self.generator_element(ty))
             .or_else(|| self.context_value(ty))
             .or_else(|| self.var_tuple_element(ty))
         {
@@ -2150,6 +2563,7 @@ impl TypeDescription<'_> {
             | Type::Deque(id)
             | Type::Set(id)
             | Type::Optional(id)
+            | Type::RecordUnion(id)
             | Type::Union(id) => id,
             Type::Class(id)
             | Type::NamedException(id)
@@ -2227,7 +2641,7 @@ impl TypeDescription<'_> {
                     }
                 }
             }
-            Shape::Cursor(element) => {
+            Shape::Cursor(element) | Shape::Generator(element) => {
                 self.write_str("Iterator[")?;
                 self.write_type(*element)?;
             }
@@ -2237,6 +2651,10 @@ impl TypeDescription<'_> {
                 } else {
                     "set["
                 })?;
+                self.write_type(*element)?;
+            }
+            Shape::FrozenSet(element) => {
+                self.write_str("frozenset[")?;
                 self.write_type(*element)?;
             }
             Shape::Tuple(fields)
@@ -2299,6 +2717,96 @@ mod tests {
             assert!(types.may_own_file(types.tuple(vec![resource]), &[], false));
         }
         assert!(!types.may_own_file(types.tuple(vec![Type::Path]), &[], false));
+    }
+
+    #[test]
+    fn class_ids_number_storage_subtrees_contiguously() {
+        let types = Types::default();
+        // An unnumbered table falls back to table order, leaving zero for non-classes.
+        assert_eq!((types.class_id(0), types.class_id(3)), (1, 4));
+        // 0: Shape; 1: Square(Shape); 2: Round(Shape); 3: Circle(Round);
+        // 4: Named, a method-only mixin; 5: Badge(Round, Named); 6: Other.
+        let storage = [None, Some(0), Some(0), Some(2), None, Some(2), None];
+        let ancestors = vec![
+            vec![],
+            vec![0],
+            vec![0],
+            vec![2, 0],
+            vec![],
+            vec![2, 0, 4],
+            vec![],
+        ];
+        types.set_class_hierarchy(&storage, ancestors.clone(), ancestors);
+        let ids: Vec<u32> = (0..7).map(|class| types.class_id(class)).collect();
+        // Preorder with children in declaration order: Shape, Square, Round, Circle, Badge.
+        assert_eq!(ids, [1, 2, 3, 4, 6, 5, 7]);
+        let types = &types;
+        let subclasses =
+            |parent: usize| (0..7).filter(move |&child| types.is_subclass(child, parent));
+        assert_eq!(types.class_id_ranges(subclasses(0)), [(1, 6)]);
+        assert_eq!(types.class_id_ranges(subclasses(2)), [(3, 6)]);
+        assert_eq!(types.class_id_ranges(subclasses(3)), [(4, 5)]);
+        // The mixin's instances are its own range and the storage subtree of its heir.
+        assert_eq!(types.class_id_ranges(subclasses(4)), [(5, 7)]);
+        assert_eq!(types.class_id_ranges([1, 3, 6]), [(2, 3), (4, 5), (7, 8)]);
+        assert!(types.class_id_ranges([]).is_empty());
+        assert!(types.is_subclass(5, 4) && !types.is_subclass(3, 4) && !types.is_subclass(0, 2));
+    }
+
+    #[test]
+    fn unions_of_classes_are_canonical_record_pointers() {
+        let types = Types::default();
+        // 0: Shape; 1: Square(Shape); 2: Tag; 3: Label;
+        // 4: Tagged(Shape, Tag), which appends Tag's fields to Shape's layout.
+        types.set_class_hierarchy(
+            &[None, Some(0), None, None, Some(0)],
+            vec![vec![], vec![0], vec![], vec![], vec![0, 2]],
+            vec![vec![], vec![0], vec![], vec![], vec![0]],
+        );
+        let class = Type::Class;
+        let pair = types.union(&[class(2), class(0)]).unwrap();
+        assert!(types.is_record_union(pair));
+        assert_eq!(types.record_union_classes(pair), Some(vec![0, 2]));
+        // Member order and repetition do not change the type.
+        assert_eq!(types.union(&[class(0), class(2), class(0)]), Some(pair));
+        // A base class absorbs its subclasses.
+        assert_eq!(types.union(&[class(1), class(0)]), Some(class(0)));
+        assert_eq!(types.union(&[class(1), class(2), class(0)]), Some(pair));
+        // None selects the nullable form of the same union, and unions flatten.
+        let nullable = types.union(&[class(0), Type::None, class(2)]).unwrap();
+        assert_eq!(types.payload(nullable), Some(pair));
+        let triple = types.union(&[pair, class(3)]).unwrap();
+        assert_eq!(types.record_union_classes(triple), Some(vec![0, 2, 3]));
+        assert_eq!(
+            types.union(&[nullable, class(3)]),
+            Some(types.optional(triple))
+        );
+        assert!(types.record_subtype(class(1), pair));
+        assert!(types.record_subtype(pair, triple));
+        assert!(!types.record_subtype(triple, pair));
+        assert!(!types.record_subtype(class(3), pair));
+        assert_eq!(
+            types.join(class(2), class(3)),
+            types.union(&[class(3), class(2)])
+        );
+        assert_eq!(types.truthiness(pair), Some(true));
+        // A class is absorbed only by a base whose layout it extends.
+        assert_eq!(types.union(&[class(4), class(0)]), Some(class(0)));
+        let separate = types.union(&[class(4), class(2)]).unwrap();
+        assert_eq!(types.record_union_classes(separate), Some(vec![2, 4]));
+        assert!(types.is_subclass(4, 2) && !types.views_as(4, 2) && types.views_as(4, 0));
+        assert!(!types.record_subtype(class(4), class(2)));
+        assert!(types.record_subtype(class(4), pair));
+        // An annotation naming Tag admits Tagged as a member of its own.
+        assert_eq!(types.declared_class(2), separate);
+        assert_eq!(types.declared_class(0), class(0));
+        // Other member kinds keep their tagged or rejected forms.
+        assert_eq!(types.union(&[class(0), Type::Int]), None);
+        assert_eq!(types.union(&[pair, Type::Str]), None);
+        assert!(matches!(
+            types.union(&[class(0), Type::Exception]),
+            Some(Type::Union(_))
+        ));
     }
 
     #[test]

@@ -1,0 +1,17 @@
+True b'xn--a-' b'XN--A-'
+False True True
+b'a.b' b'ab' 4
+False b'\xffmixed' b'\xffMIXED'
+False False True
+b'' b'' 0
+True b'' b''
+False False True
+b'only' b'only' 4
+b'bcher-kva' True
+b'abc-' True
+b'' True
+b'tda' True
+b'Mnchen-Ost-9db' True
+b'r8jz45g' True
+bücher
+refused b'abc-!'

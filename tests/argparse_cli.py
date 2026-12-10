@@ -156,6 +156,7 @@ CASES = {
                      ["-v=f", "--help"], ["--help", "--off=x"], ["-f", "extra"]],
     "method_args": [[]],
     "supplied_namespace": [[]],
+    "namespace_join": [[]],
     "known_args": [
         [], ["--help"], ["--foo", "F", "--bar", "--baz"], ["--foo"],
         ["one", "two", "--unknown", "-v", "three"], ["-vvv", "π", "one", "两"],

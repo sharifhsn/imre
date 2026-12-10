@@ -152,6 +152,7 @@ impl Builtin {
                 PreservesOwners,
             ),
             Self::Adler32 => Contract::new(false, PreservesLists),
+            Self::Native(_) => Contract::new(true, Unknown),
             Self::HmacCompareDigest { text } => Contract::new(*text, PreservesLists),
             Self::ImportErrorReset => Contract::new(false, Unknown),
             Self::ImportErrorRejectReset => Contract::new(true, Unknown),
@@ -159,13 +160,20 @@ impl Builtin {
             | Self::ImportErrorField(_)
             | Self::ExceptionArgs
             | Self::ExceptionName
+            | Self::ExceptionClassName
             | Self::ExceptionFieldLen
             | Self::ExceptionFieldIndex
             | Self::ExceptionFormatterResult(_) => Contract::new(true, PreservesLists),
             Self::MappingObjectGet | Self::ObjectTextProject | Self::RecordFromFields => {
                 Contract::new(true, PreservesOwners)
             }
+            Self::DynCast { .. }
+            | Self::DynAttributeError(_)
+            | Self::DynAbsent(_)
+            | Self::DynStoreError(_)
+            | Self::DynUndecided(_) => Contract::new(true, PreservesLists),
             Self::BoxValue
+            | Self::IntoDyn
             | Self::ObjectRecordProject(_)
             | Self::IsExactTuple
             | Self::ObjectStreamProject
@@ -186,6 +194,8 @@ impl Builtin {
             | Self::ExceptionArgument(_)
             | Self::NamedException { .. } => Contract::new(false, PreservesLists),
             // Even a zero-argument call may mutate a retained native list or reenter Python.
+            // A module initializer runs arbitrary compiled code.
+            Self::StartModule(_) => Contract::new(true, Unknown),
             Self::ExtensionImport(_) | Self::ExtensionCall { .. } => Contract::new(true, Unknown),
             Self::SequenceTakeInBounds => Contract::new(false, Unknown),
             Self::Text(operation) => Contract::new(
@@ -194,6 +204,7 @@ impl Builtin {
                     | TextOperation::ExpandTabs
                     | TextOperation::ZFill { .. }
                     | TextOperation::UnicodeProperty(_)
+                    | TextOperation::UnicodeCombining
                     | TextOperation::Normalize
                     | TextOperation::Lower
                     | TextOperation::Upper
@@ -368,6 +379,7 @@ impl Builtin {
                 | ProcessOperation::RunLoop
                 | ProcessOperation::JoinGroup
                 | ProcessOperation::GeneratorNext
+                | ProcessOperation::GeneratorClose
                 | ProcessOperation::GeneratorYield
                 | ProcessOperation::Acquire
                 | ProcessOperation::PopenSetPoll { .. }
@@ -467,8 +479,9 @@ impl Builtin {
                 PreservesLists,
             ),
             Self::BytesGet
+            | Self::ByteArrayGet
             | Self::WrapperAttributes(_)
-            | Self::Chr
+            | Self::Chr(..)
             | Self::UnicodePropertyOfOrdinal(_)
             | Self::Ord
             | Self::Random(_)
@@ -491,6 +504,7 @@ impl Builtin {
             | Self::BinasciiUnhexlify
             | Self::CodecLookup
             | Self::StrEncodeOptions
+            | Self::BytesDecodeOptions
             | Self::CodecEncode
             | Self::CodecDecode
             | Self::BytesIoValue
@@ -510,6 +524,7 @@ impl Builtin {
             | Self::DecodeSplitLines
             | Self::SplitLines
             | Self::FreezeStrings
+            | Self::FreezeSet(_)
             | Self::SetAdd
             | Self::SetDiscard
             | Self::CounterUpdate
@@ -542,6 +557,7 @@ impl Builtin {
             | Self::JsonDecoderDecode
             | Self::JsonEncoderEncode(_)
             | Self::JsonErrorField(_)
+            | Self::UnicodeErrorField(_)
             | Self::HashRecord
             | Self::FractionHash(_, _)
             | Self::JsonGet { .. }
@@ -587,6 +603,9 @@ impl Builtin {
             | Self::EnumLookup(_)
             | Self::TomlDecode(_)
             | Self::FloatFmod
+            | Self::FloatRound
+            | Self::FloatRoundDigits
+            | Self::IntRound
             | Self::IntLog10
             | Self::FloatFormat { .. } => Contract::new(true, PreservesLists),
             Self::Abs
@@ -645,12 +664,17 @@ impl Builtin {
             | Self::CacheNew
             | Self::CacheTable
             | Self::CacheStat(_)
+            | Self::CacheConfigure
             | Self::CacheParameter(_)
             | Self::CacheClear
             | Self::CallableContext
             | Self::ModuleCache(_)
             | Self::HashStr
             | Self::HashBytes
+            | Self::HashFrozenStrings
+            | Self::HashFrozenSet
+            | Self::FrozenSetHashStep
+            | Self::FrozenSetHashFinish
             | Self::SequenceGetInBounds
             | Self::ListGetBoundedInBounds { .. }
             | Self::ListSum
@@ -809,6 +833,9 @@ impl Builtin {
             | Self::DequeRotate
             | Self::DequeSet
             | Self::DequeDelete { .. }
+            | Self::ListDelete
+            | Self::ListInsert
+            | Self::ListRemove
             | Self::Pop
             | Self::Print
             | Self::SortRestore
@@ -955,7 +982,9 @@ impl Builtin {
                 result == Type::None
                     && matches!(args, [values, keys, reverse]
                         if types.element(values.ty).is_some()
-                            && types.element(keys.ty).is_some_and(|ty| types.ordered_key(ty))
+                            && types
+                                .element(keys.ty)
+                                .is_some_and(|ty| types.ordered_key(ty) || ty == Type::Float)
                             && reverse.ty == Type::Bool)
             }
             Self::RecordCopy => matches!(result, Type::Class(_)) && signature(&[result], result),
@@ -1067,6 +1096,9 @@ impl Builtin {
                 signature(&[Type::Int], Type::Int)
             }
             Self::FloatIsInteger => signature(&[Type::Float], Type::Bool),
+            Self::FloatRound => signature(&[Type::Float], Type::Int),
+            Self::FloatRoundDigits => signature(&[Type::Float, Type::Int], Type::Float),
+            Self::IntRound => signature(&[Type::Int, Type::Int], Type::Int),
             Self::FloatFmod => {
                 result == Type::Float
                     && args.len() == 2
@@ -1198,17 +1230,21 @@ impl Builtin {
             }
             Self::CacheTable => matches!(args, [state] if state.ty.cache_table() == Some(result)),
             Self::CacheProbe(capacity) => {
-                *capacity >= -1
+                (*capacity >= -1 || *capacity == crate::types::CachePolicy::RUNTIME)
                     && matches!(args, [state, key] if state.ty.cache_table().and_then(|t| types.mapping(t)).is_some_and(|(k, _)| k == key.ty))
                     && result == Type::Bool
             }
             Self::CacheInsert(capacity) => {
-                *capacity > 0
+                (*capacity > 0 || *capacity == crate::types::CachePolicy::RUNTIME)
                     && matches!(args, [state, key, value] if state.ty.cache_table().and_then(|t| types.mapping(t)) == Some((key.ty, value.ty)))
                     && result == Type::None
             }
+            Self::CacheConfigure => {
+                matches!(args, [state] | [state, Expr { ty: Type::Int, .. }] if state.ty.cache_table().is_some())
+                    && result == Type::None
+            }
             Self::CacheStat(field) => {
-                matches!(field, 0 | 1 | 3)
+                matches!(field, 0..=5)
                     && matches!(args, [state] if state.ty.cache_table().is_some())
                     && result == Type::Int
             }
@@ -1377,6 +1413,7 @@ pub(crate) const LIST_COPY_INDEX: RuntimeCall<StatusOrError, 3> = RuntimeCall {
 pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
     (name.starts_with("imre_socket_")
         && !matches!(name, "imre_socket_fileno" | "imre_socket_getblocking"))
+        || name.starts_with("imre_net_")
         || name.starts_with("fn_")
         || matches!(
             name,
@@ -1421,6 +1458,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_exception_args"
                 | "imre_exception_message"
                 | "imre_exception_name"
+                | "imre_exception_class_name"
                 | "imre_import_error_reject_reset"
                 | "imre_exception_repr"
                 | "imre_json_iter"
@@ -1519,6 +1557,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_bytes_contains_int"
                 | "imre_hmac_compare_digest_str"
                 | "imre_bytearray_snapshot"
+                | "imre_bytearray_slice"
                 | "imre_byte_output_finish"
                 | "imre_bytes_get"
                 | "imre_bytes_get_index"
@@ -1565,6 +1604,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_binascii_unhexlify"
                 | "imre_codec_lookup"
                 | "imre_str_encode_options"
+                | "imre_bytes_decode_options"
                 | "imre_codec_encode"
                 | "imre_codec_decode"
                 | "imre_bytes_io_value"
@@ -1700,6 +1740,8 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_float_lgamma"
                 | "imre_int_log10"
                 | "imre_float_int"
+                | "imre_float_round"
+                | "imre_float_round_digits"
                 | "imre_float_parse"
                 | "imre_bytes_float"
                 | "imre_int_true_divide"
@@ -1734,6 +1776,10 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_seq_repeat"
                 | "imre_str_repeat"
                 | "imre_seq_slice"
+                | "imre_seq_delete"
+                | "imre_seq_delete_slice"
+                | "imre_list_delete"
+                | "imre_list_delete_slice"
                 | "imre_str_list_copy"
                 | "imre_record_shallow_copy"
                 | "imre_dict_copy"

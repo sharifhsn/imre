@@ -41,6 +41,9 @@ pub(super) struct Helpers {
     /// Lifted functions normally leave scope after checking their enclosing body.
     pub(super) local_annotations:
         RefCell<HashMap<usize, (ModuleId, std::rc::Rc<ast::StmtFunctionDef>)>>,
+    /// Binary special methods checked for (class, method, operand type). An entry
+    /// without a result is still being checked.
+    pub(super) special: RefCell<HashMap<(usize, usize, Type), Option<special_methods::Instance>>>,
 }
 
 impl Helpers {
@@ -50,6 +53,7 @@ impl Helpers {
             reserved: Cell::new(0),
             functions: RefCell::new(Vec::new()),
             local_annotations: RefCell::default(),
+            special: RefCell::default(),
         }
     }
 
@@ -987,18 +991,14 @@ async def invalid(values: list[int]) -> int:
     #[test]
     fn unrelated_guard_keeps_context_for_bound_method_inference() {
         let source = "from typing import Callable\nclass Row:\n    tag: str | None\n    def __init__(self) -> None:\n        self.tag = None\n    def apply(self, value):\n        return value\ndef choose(rows: list[Row]) -> list[Callable[[int], int]]:\n    return [r.apply for r in rows if r.tag is not None]\n";
-        // Both forms must infer the method before the existing aggregate
-        // storage restriction rejects the program.
+        // Both forms must infer the method; the list then stores bound methods.
         for program in [
             source.to_owned(),
             source.replace(" if r.tag is not None", ""),
         ] {
             let (result, lowered) =
                 super::super::caller_cache::observe_lowerings(|| check(&program));
-            assert_eq!(
-                result.unwrap_err(),
-                "callable values cannot be stored in containers or tuples"
-            );
+            result.unwrap();
             assert!(
                 !lowered.iter().any(|name| name == "__init__"),
                 "{lowered:?}"
@@ -1187,7 +1187,12 @@ class Values:
             "[self for self in self.values]",
         ] {
             let source = accepted.replace("[self for self in range(3)]", value);
-            let diagnostic = check(&source).unwrap_err();
+            // Without `--strict` the read of the unassigned field raises when it runs.
+            let strict = CompileOptions {
+                strict: true,
+                ..Default::default()
+            };
+            let diagnostic = compile(&source, &strict).unwrap_err();
             assert!(
                 diagnostic.contains("self before construction"),
                 "{diagnostic}"

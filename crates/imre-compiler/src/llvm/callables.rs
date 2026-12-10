@@ -92,9 +92,9 @@ pub(super) fn adapters(emitter: &mut Emitter<'_, '_>) {
                 output.entry,
                 &format!("layout_{name}"),
                 "constant",
-                "{ i64, ptr, ptr }"
+                RECORD_LAYOUT
             ),
-            "{{ i64 {length}, ptr @kinds_{name}, ptr {semantics} }}"
+            "{{ i64 {length}, ptr @kinds_{name}, ptr {semantics}, i32 0 }}"
         )
         .unwrap();
     }
@@ -347,10 +347,21 @@ impl Emitter<'_, '_> {
                 receiver = Some(original);
                 operand
             };
+            let capacity = if policy.runtime() {
+                // The definition that computed the size has stored it in the cache state.
+                self.output.local_helper(
+                    "imre_module_cache_capacity",
+                    "declare i64 @imre_module_cache_capacity(i64)\n",
+                );
+                self.instruction(format!(
+                    "call i64 @imre_module_cache_capacity(i64 {function})"
+                ))
+            } else {
+                policy.capacity.to_string()
+            };
             self.line(format!(
-                "call void @imre_callable_init_cache(ptr {}, ptr {source}, i64 {}, i32 {})",
+                "call void @imre_callable_init_cache(ptr {}, ptr {source}, i64 {capacity}, i32 {})",
                 result.operand,
-                policy.capacity,
                 u32::from(policy.typed)
             ));
         }

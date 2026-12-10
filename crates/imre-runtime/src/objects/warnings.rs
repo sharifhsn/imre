@@ -430,6 +430,38 @@ pub(super) fn internal_warning(
     }
 }
 
+/// warnings.warn(message, category) issued from compiled source at a known line.
+/// The category is an index into the builtin warning classes; `name` is the
+/// spelling displayed for it, which may be a subclass defined by the program.
+pub(super) fn source_warning(
+    category: u32,
+    name: &str,
+    module: &str,
+    filename: &str,
+    line: isize,
+    message: &str,
+    source: &str,
+) -> crate::Result<()> {
+    let kind = *imre_ast::exceptions::WARNING_CATEGORIES
+        .get(category as usize)
+        .expect("expected a warning category");
+    match filtered(category, module, line, || message.into())
+        .map_err(|()| Error::new(Kind::OverflowError, LINE_OVERFLOW))?
+    {
+        Some((Action::Error, message)) => Err(Error::new(kind, message)),
+        Some((_, message)) => {
+            let mut text = format!("{filename}:{line}: {name}: {message}");
+            if !source.is_empty() {
+                text.push_str("\n  ");
+                text.push_str(source);
+            }
+            let _ = crate::sys::write_stderr(&text, true);
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Pattern;

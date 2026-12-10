@@ -909,7 +909,7 @@ impl Checker<'_> {
                                 Type::Bytes => "bytes",
                                 Type::List(_) | Type::ListInt => "list",
                                 Type::Dict(_) => "dict",
-                                Type::Set(_) => "set",
+                                Type::FrozenStrings | Type::Set(_) => self.types.set_name(ty),
                                 Type::Tuple(_) => "tuple",
                                 _ => {
                                     return Err(error(
@@ -1022,7 +1022,7 @@ impl Checker<'_> {
         let (protected, _) = self.with_items(remaining, suite, true)?;
         self.restore_state(incoming);
         if !remaining.is_empty() {
-            self.narrowed = assignments::Narrowed::new();
+            self.narrowed = self.narrowed.without_facts();
         }
         for name in narrowing::assigned_names(suite) {
             if let Some(slot) = self.names.get(&name) {

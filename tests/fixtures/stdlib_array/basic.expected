@@ -1,0 +1,10 @@
+0 2 3 2 3 4
+5 0 4000000000 I 4 3
+11 7 6 1.5 2.5 -128
+9.0 4.25 2 1 d
+case0 OverflowError signed char is greater than maximum
+case1 OverflowError signed char is less than minimum
+case2 OverflowError can't convert negative value to unsigned int
+case3 IndexError array index out of range
+case4 IndexError array assignment index out of range
+case5 OverflowError Python int too large to convert to C unsigned long

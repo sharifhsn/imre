@@ -2149,10 +2149,40 @@ impl Types {
         }
         let non_none = *fields.iter().find(|&&ty| ty != Type::None)?;
         let payload = self.payload(non_none).unwrap_or(non_none);
-        fields
+        if fields
             .iter()
             .all(|&ty| ty == Type::None || self.payload(ty).unwrap_or(ty) == payload)
-            .then(|| self.optional(payload))
+        {
+            return Some(self.optional(payload));
+        }
+        // Instances of different classes share the record pointer of their union.
+        let mut nullable = false;
+        let mut records = Vec::with_capacity(fields.len());
+        for &ty in fields {
+            let record = match self.payload(ty) {
+                Some(payload) => {
+                    nullable = true;
+                    payload
+                }
+                None if ty == Type::None => {
+                    nullable = true;
+                    continue;
+                }
+                None => ty,
+            };
+            if !matches!(record, Type::Class(_) | Type::RecordUnion(_)) {
+                return None;
+            }
+            records.push(record);
+        }
+        let joined = self.union(&records)?;
+        matches!(joined, Type::Class(_) | Type::RecordUnion(_)).then(|| {
+            if nullable {
+                self.optional(joined)
+            } else {
+                joined
+            }
+        })
     }
 
     /// The element contract for an ordinary container or mapping view.

@@ -973,18 +973,29 @@ fn collect_class<'syntax>(
                         module.diagnostic(name, "duplicate or reserved static class binding")
                     );
                 }
-                let binding = constants::value(
-                    graph,
-                    definition,
-                    ordinal,
-                    value,
-                    &class_bindings,
-                    &static_bindings,
-                )?
-                .unwrap_or(ClassValue::Runtime {
+                let runtime = ClassValue::Runtime {
                     owner: definition,
                     ordinal,
-                });
+                };
+                let binding = if constants::rebound_string(
+                    graph,
+                    definition,
+                    member,
+                    value,
+                    &declarations.stored_attributes,
+                ) {
+                    runtime
+                } else {
+                    constants::value(
+                        graph,
+                        definition,
+                        ordinal,
+                        value,
+                        &class_bindings,
+                        &static_bindings,
+                    )?
+                    .unwrap_or(runtime)
+                };
                 class_bindings.insert(member.to_owned());
                 static_bindings.insert(member.to_owned(), binding);
             }
@@ -1064,7 +1075,19 @@ fn collect_class<'syntax>(
                     && let (Some(name), Some(value)) =
                         (field.target.as_name_expr(), field.value.as_deref())
                     && !name.id.starts_with("__")
-                    && let Some(binding) = constants::value(
+                    && let Some(binding) = if constants::rebound_string(
+                        graph,
+                        definition,
+                        name.id.as_str(),
+                        value,
+                        &declarations.stored_attributes,
+                    ) {
+                        Some(ClassValue::Runtime {
+                            owner: definition,
+                            ordinal,
+                        })
+                    } else {
+                        constants::value(
                         graph,
                         definition,
                         ordinal,
@@ -1086,7 +1109,8 @@ fn collect_class<'syntax>(
                             owner: definition,
                             ordinal,
                         })
-                    }) =>
+                    })
+                    } =>
             {
                 let member = name.id.as_str();
                 if !names.insert(member.to_owned())
@@ -1535,7 +1559,21 @@ fn collect_class<'syntax>(
                     && dataclass.is_none() => {}
             ast::Stmt::Assign(assign)
                 if let [ast::Expr::Name(name)] = assign.targets.as_slice()
-                    && let Some(binding) = constants::value(
+                    && let Some(binding) = if dataclass.is_none()
+                        && !exception_layout
+                        && constants::rebound_string(
+                        graph,
+                        definition,
+                        name.id.as_str(),
+                        &assign.value,
+                        &declarations.stored_attributes,
+                    ) {
+                        Some(ClassValue::Runtime {
+                            owner: definition,
+                            ordinal,
+                        })
+                    } else {
+                        constants::value(
                         graph,
                         definition,
                         ordinal,
@@ -1566,7 +1604,8 @@ fn collect_class<'syntax>(
                             owner: definition,
                             ordinal,
                         })
-                    }) =>
+                    })
+                    } =>
             {
                 let member = name.id.as_str();
                 let protocol = context_method(member);

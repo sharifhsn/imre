@@ -538,6 +538,139 @@ pub unsafe extern "C" fn imre_seq_delete_slice(
     finish(removed.map(drop), ());
 }
 
+/// The position `list.insert` stores at: an index past either end goes to that end.
+fn insertion_index(at: &Int, length: usize) -> Result<usize> {
+    let at = at.as_small().ok_or_else(|| {
+        Error::new(
+            Kind::OverflowError,
+            "Python int too large to convert to C ssize_t",
+        )
+    })?;
+    Ok(if at < 0 {
+        length.saturating_sub(at.unsigned_abs() as usize)
+    } else {
+        length.min(at as usize)
+    })
+}
+
+#[cold]
+fn not_in_list() -> Error {
+    Error::new(Kind::ValueError, "list.remove(x): x not in list")
+}
+
+/// `values.insert(at, item)` for a list of integers. Returns zero with a pending error.
+///
+/// # Safety
+/// Root the list and both integers. A failure leaves the list unchanged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_insert(value: *const List, at: usize, item: usize) -> i32 {
+    // SAFETY: the caller roots both integers through these borrows.
+    let (at, item) = unsafe { (Int::borrow(at), Int::borrow(item)) };
+    // SAFETY: cloning an integer cannot reenter or touch this list.
+    let inserted = unsafe {
+        (&*value).0.with_mut(|values| {
+            let at = insertion_index(&at, values.len())?;
+            values.try_reserve(1).map_err(|_| Error::allocation())?;
+            values.insert(at, (*item).clone());
+            Ok(())
+        })
+    };
+    finish(inserted.map(|()| 1), 0)
+}
+
+/// `values.remove(item)` for a list of integers: the first equal member goes.
+///
+/// # Safety
+/// Root the list and the integer. A failure leaves the list unchanged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_remove(value: *const List, item: usize) -> i32 {
+    // SAFETY: integer equality cannot reenter, and the removed integer leaves
+    // the storage borrow before it drops.
+    let removed = unsafe {
+        (&*value).0.with_mut(|values| {
+            let at = values
+                .iter()
+                .position(|member| {
+                    member.0 == item
+                        || ((member.0 | item) & 1 == 0 && crate::imre_int_compare(member.0, item) == 0)
+                })
+                .ok_or_else(not_in_list)?;
+            Ok(values.remove(at))
+        })
+    };
+    finish(removed.map(|_| 1), 0)
+}
+
+/// `values.insert(at, item)` for a list of words. Returns zero with a pending error.
+///
+/// # Safety
+/// Root the list, the canonical Int index and a word of the list's element
+/// kind that preserves acyclicity. A failure leaves the list unchanged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_seq_insert(
+    value: *const Object,
+    at: usize,
+    word: usize,
+    kind: u32,
+) -> i32 {
+    // SAFETY: the caller roots the integer through this borrow.
+    let at = unsafe { Int::borrow(at) };
+    // SAFETY: the storage read ends before the borrowed word is acquired.
+    let acquired: Result<WordKind> = unsafe {
+        object(value).0.with(|storage| {
+            let values = storage.sequence()?;
+            values.check_kind(kind);
+            Ok(values.kind)
+        })
+    };
+    let mut new = match acquired {
+        // SAFETY: the compiler supplies a borrowed word of the exact element type.
+        Ok(actual) => Some(unsafe { actual.acquire(word) }),
+        Err(error) => return error.returning(0),
+    };
+    // SAFETY: nothing is displaced, so no destructor runs under the borrow.
+    let inserted = unsafe {
+        object(value).0.with_mut(|storage| {
+            let values = storage.sequence_mut()?;
+            let at = insertion_index(&at, values.values.len())?;
+            values
+                .values
+                .try_reserve(1)
+                .map_err(|_| Error::allocation())?;
+            values.values.insert(at, new.take().unwrap().into_word());
+            values.update_header();
+            Ok(())
+        })
+    };
+    finish(inserted.map(|()| 1), 0)
+}
+
+/// `values.remove(item)` for a list of words whose equality runs no user code.
+///
+/// # Safety
+/// Root the list and a word of its element kind. A failure leaves the list unchanged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_seq_remove(value: *const Object, word: usize, kind: u32) -> i32 {
+    // SAFETY: the compiler admits only members compared without callbacks, and
+    // the removed owner leaves mutable storage before it drops.
+    let removed = unsafe {
+        object(value).0.with_mut(|storage| {
+            let values = storage.sequence_mut()?;
+            values.check_kind(kind);
+            let kind = values.kind;
+            let at = values
+                .values
+                .iter()
+                .position(|&member| super::values::equal(member, word, kind))
+                .ok_or_else(not_in_list)?;
+            let word = values.values.remove(at);
+            values.update_header();
+            Ok(OwnedWord::from_owned(word, kind))
+        })
+    };
+    finish(removed.map(|_| 1), 0)
+}
+
 /// `del values[at]` for a list of integers.
 ///
 /// # Safety

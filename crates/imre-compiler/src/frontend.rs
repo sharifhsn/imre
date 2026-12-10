@@ -52,6 +52,7 @@ mod class_data;
 mod closed_calls;
 mod cmp_keys;
 mod codecs;
+pub(crate) use codecs::missing_codecs_note;
 mod comprehensions;
 mod consuming_lists;
 mod contexts;
@@ -73,6 +74,7 @@ mod errno;
 mod exception_forwarders;
 mod expandtabs;
 mod expansions;
+mod field_facts;
 mod fixed_body_source;
 pub(crate) use fixed_body_source::{FixedAttribute, FixedBodySource};
 mod fixed_tuples;
@@ -4798,6 +4800,12 @@ struct Checker<'a> {
     checked_callback_effects: bool,
     /// First non-parameter slot of a solved-signature registered body, when being tried.
     registered_local_start: Option<usize>,
+    /// `sum` calls placed where CPython's integer 0 for an empty float container
+    /// cannot be told from 0.0, and the ones that relied on that.
+    float_sum_sites: HashSet<TextRange>,
+    float_sums_taken: HashSet<TextRange>,
+    /// A comparison is being lowered again with its float sums admitted.
+    float_sum_comparison: bool,
     /// An operation on a live parameter can require the Python binder during lowering.
     frame_arguments: FrameArguments,
     /// The first operation whose execution requires a different representation. All
@@ -4866,6 +4874,8 @@ struct Checker<'a> {
     consuming_lists: consuming_lists::Plan,
     /// Stored fields known to be present at the current read, by receiver slot and field index.
     present_fields: Vec<(usize, usize)>,
+    /// Field reads that a walk of the enclosing test proved present (`field_facts`).
+    present_reads: Vec<TextRange>,
     caught_exceptions: Vec<CaughtException>,
     returns: Type,
     caller_frame_returns: Option<Box<assignments::Assigned>>,
@@ -4980,6 +4990,9 @@ impl<'a> Checker<'a> {
             bound_function_imports: false,
             checked_callback_effects: false,
             registered_local_start: None,
+            float_sum_sites: HashSet::new(),
+            float_sums_taken: HashSet::new(),
+            float_sum_comparison: false,
             frame_arguments: FrameArguments::Checked,
             unrepresented: Default::default(),
             record_entry_refusal: None,
@@ -5027,6 +5040,7 @@ impl<'a> Checker<'a> {
             joined_lines: joined_lines::Plan::default(),
             consuming_lists: consuming_lists::Plan::default(),
             present_fields: Vec::new(),
+            present_reads: Vec::new(),
             caught_exceptions: Vec::new(),
             returns: Type::None,
             caller_frame_returns: None,
@@ -7358,6 +7372,18 @@ impl<'a> Checker<'a> {
         &mut self,
         value: &ast::ExprIf,
         reversed: bool,
+        check: impl FnMut(&mut Self, &ast::Expr) -> Result<Expr, String>,
+    ) -> Result<Expr, String> {
+        let proved = self.prove_conditional_field_reads(value);
+        let result = self.conditional_arms(value, reversed, check);
+        self.present_reads.truncate(proved);
+        result
+    }
+
+    fn conditional_arms(
+        &mut self,
+        value: &ast::ExprIf,
+        reversed: bool,
         mut check: impl FnMut(&mut Self, &ast::Expr) -> Result<Expr, String>,
     ) -> Result<Expr, String> {
         let test = self.condition(&value.test)?;
@@ -8643,8 +8669,12 @@ impl<'a> Checker<'a> {
         function: Option<&ast::StmtFunctionDef>,
     ) -> Result<bool, String> {
         let graph = self.graph;
+        // Field reads proved present in this suite end with it.
+        let proved = self.present_reads.len();
         if function.is_none() || !graph.modules[self.module].initializer_only {
-            return self.lower_placed_block(statements, output, place, function);
+            let result = self.lower_placed_block(statements, output, place, function);
+            self.present_reads.truncate(proved);
+            return result;
         }
         let (result, deferred, _) = graph.isolate_object_requests(|| {
             self.lower_placed_block(statements, output, place, function)
@@ -8657,6 +8687,7 @@ impl<'a> Checker<'a> {
                 .borrow_mut()
                 .get_or_insert(error);
         }
+        self.present_reads.truncate(proved);
         result
     }
 
@@ -8732,6 +8763,9 @@ impl<'a> Checker<'a> {
         let mut discarded = Vec::new();
         for (index, statement) in statements.iter().enumerate() {
             self.assigned.enter_frame_statement(statement);
+            if statement.is_if_stmt() {
+                self.prove_suite_field_reads(&statements[index..]);
+            }
             let mut fresh = None;
             if let ast::Stmt::Assign(assignment) = statement
                 && let [ast::Expr::Name(name)] = assignment.targets.as_slice()
@@ -9557,6 +9591,32 @@ impl<'a> Checker<'a> {
                             true,
                         ));
                     }
+                    if let Some(class) =
+                        self.mutable_instance_data(receiver.ty, target.attr.as_str())
+                    {
+                        // Read through the instance (its own value or the class's), then
+                        // bind the result on the instance, as `a.x = a.x + rhs` does.
+                        let slot = self.hidden(receiver.ty);
+                        let old = self.class_attribute(target, class, Some(self.local(slot)), None)?;
+                        let rhs = self.expr(&assign.value)?;
+                        let combined = self.binary_expr(assign.op, old, rhs, statement)?;
+                        if self.types.element(combined.ty).is_some() {
+                            return Err(error(
+                                self.source,
+                                target,
+                                "in-place list operations are unsupported",
+                            ));
+                        }
+                        let put =
+                            self.store_instance_data(class, target, self.local(slot), combined)?;
+                        return Ok((
+                            vec![Statement::Scope {
+                                body: vec![Statement::Assign(slot, receiver), put],
+                                clear: vec![slot],
+                            }],
+                            true,
+                        ));
+                    }
                     if self.types.is_record_union(receiver.ty) {
                         // The member selected by the class id updates its own field.
                         let update = self.dispatch_union(receiver, target, |checker, member| {
@@ -9609,7 +9669,10 @@ impl<'a> Checker<'a> {
                     }
                     if matches!(
                         assign.op,
-                        ast::Operator::BitOr | ast::Operator::BitAnd | ast::Operator::Sub
+                        ast::Operator::BitOr
+                            | ast::Operator::BitAnd
+                            | ast::Operator::Sub
+                            | ast::Operator::BitXor
                     ) && let Some(member) = self.types.frozen_set_element(left.ty)
                     {
                         // A frozen set has no in-place form: the name is rebound to
@@ -10312,7 +10375,10 @@ impl<'a> Checker<'a> {
         };
         if arg.as_ref().is_some_and(|v| v.ty != Type::Str) {
             let v = arg.unwrap();
-            if !matches!(
+            // A value declared `object` already is a runtime object; the error keeps it
+            // as its argument and formats it with its own str and repr when observed.
+            if v.ty != Type::ObjectValue
+                && (!matches!(
                 v.ty,
                 Type::Bool
                     | Type::Int
@@ -10324,7 +10390,7 @@ impl<'a> Checker<'a> {
                     | Type::Tuple(_)
                     | Type::Dict(_)
                     | Type::Set(_)
-            ) || !dataclass_values::can_format(v.ty, self.types, self.classes)
+            ) || !dataclass_values::can_format(v.ty, self.types, self.classes))
             {
                 return Err(error(
                     self.source,
@@ -11283,18 +11349,39 @@ impl<'a> Checker<'a> {
 
     /// `left | right`, `left & right` or `left - right` of two sets with one member
     /// type. The result has the left operand's class.
-    fn set_algebra(&self, op: ast::Operator, left: Expr, right: Expr, member: Type) -> Expr {
+    fn set_algebra(&mut self, op: ast::Operator, left: Expr, right: Expr, member: Type) -> Expr {
         let frozen = self.types.frozen_set_element(left.ty).map(|_| left.ty);
-        let result = Expr {
-            ty: self.types.set(member),
-            kind: ExprKind::Builtin(
-                match op {
-                    ast::Operator::Sub => Builtin::KeyDifference,
-                    ast::Operator::BitAnd => Builtin::KeyIntersection,
-                    _ => Builtin::KeyUnion,
-                },
-                vec![left, right],
-            ),
+        let set = self.types.set(member);
+        let combined = |builtin, left, right| Expr {
+            ty: set,
+            kind: ExprKind::Builtin(builtin, vec![left, right]),
+        };
+        let result = match op {
+            ast::Operator::Sub => combined(Builtin::KeyDifference, left, right),
+            ast::Operator::BitAnd => combined(Builtin::KeyIntersection, left, right),
+            ast::Operator::BitXor => {
+                // The members of exactly one operand: the left's own, then the right's own.
+                let (first, second) = (self.hidden(left.ty), self.hidden(right.ty));
+                let own = |of, other| {
+                    combined(Builtin::KeyDifference, self.local(of), self.local(other))
+                };
+                Expr {
+                    ty: set,
+                    kind: ExprKind::Scope {
+                        body: vec![
+                            Statement::Assign(first, left),
+                            Statement::Assign(second, right),
+                        ],
+                        value: Box::new(combined(
+                            Builtin::KeyUnion,
+                            own(first, second),
+                            own(second, first),
+                        )),
+                        clear: vec![second, first],
+                    },
+                }
+            }
+            _ => combined(Builtin::KeyUnion, left, right),
         };
         match frozen {
             Some(ty) => Self::frozen(result, ty),
@@ -11302,10 +11389,40 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The operands of `values.insert(index, value)`, kept out of the frame of the method lowering.
+    fn list_insert_operands(
+        &mut self,
+        call: &ast::ExprCall,
+        receiver: &Expr,
+        element: Type,
+        args: &mut Vec<Expr>,
+    ) -> Result<(), String> {
+        self.keep_module_list_layout(receiver);
+        args.push(self.integer_index(&call.arguments.args[0])?);
+        let arg = &call.arguments.args[1];
+        args.push(
+            if let Some(owner) = self.inferred_storage(receiver)
+                && !self.checked_call_contracts
+            {
+                self.inserted_operand(&owner, false, arg, element)?
+            } else {
+                self.expr_expected(arg, element)?
+            },
+        );
+        Ok(())
+    }
+
     fn binary_operation(&mut self, binary: &ast::ExprBinOp) -> Result<Expr, String> {
+        let arithmetic = matches!(
+            binary.op,
+            ast::Operator::Div | ast::Operator::Add | ast::Operator::Sub | ast::Operator::Mult
+        );
+        if arithmetic {
+            self.admit_float_sums([&*binary.left, &*binary.right]);
+        }
         let (left, right) = if matches!(
             binary.op,
-            ast::Operator::BitOr | ast::Operator::BitAnd | ast::Operator::Sub
+            ast::Operator::BitOr | ast::Operator::BitAnd | ast::Operator::Sub | ast::Operator::BitXor
         ) {
             let (left, left_key) = self.union_operand(&binary.left)?;
             let (right, right_key) = self.union_operand(&binary.right)?;
@@ -11328,6 +11445,9 @@ impl<'a> Checker<'a> {
         } else {
             (self.expr(&binary.left)?, self.expr(&binary.right)?)
         };
+        if arithmetic && binary.op != ast::Operator::Div {
+            self.float_sum_operands(&binary.left, &left, &binary.right, &right)?;
+        }
         // Scalar arithmetic keeps both operands in the checked operation. The
         // registered emitter guards their actual handles, including subclasses.
         // Power has a distinct fixed operation selected from the exponent.
@@ -13038,6 +13158,9 @@ impl<'a> Checker<'a> {
     ) -> Result<Expr, String> {
         if let Some((left, op, right)) = self.identity_test(expression) {
             return self.identity_comparison(left, right, op, expression);
+        }
+        if !self.float_sum_comparison && Self::compares_a_sum(compare) {
+            return self.float_sum_comparison(expression, compare);
         }
         if compare.ops.len() == 1 && matches!(compare.ops[0], ast::CmpOp::In | ast::CmpOp::NotIn) {
             let key = self.expr(&compare.operands[0])?;
@@ -14937,8 +15060,11 @@ impl<'a> Checker<'a> {
         }
         let (receiver, field, ty) = self.field_value(attribute, receiver)?;
         if let Some(name) = attribute.value.as_name_expr()
-            && let Some(&slot) = self.names.get(name.id.as_str())
-            && self.present_fields.contains(&(slot, field))
+            && (self.present_reads.contains(&attribute.range())
+                || self
+                    .names
+                    .get(name.id.as_str())
+                    .is_some_and(|&slot| self.present_fields.contains(&(slot, field))))
             && let Some(payload) = self.types.payload(ty)
         {
             return Ok(Expr {
@@ -18349,6 +18475,26 @@ impl<'a> Checker<'a> {
                     (append, Type::None)
                 }
                 "pop" if call.arguments.args.is_empty() => (Builtin::Pop, element),
+                "insert"
+                    if call.arguments.args.len() == 2
+                        && call.arguments.keywords.is_empty()
+                        && matches!(receiver.ty, Type::ListInt | Type::List(_))
+                        && !self.types.is_value_struct(element) =>
+                {
+                    self.list_insert_operands(call, &receiver, element, &mut args)?;
+                    (Builtin::ListInsert, Type::None)
+                }
+                // The runtime compares these members without running user code.
+                "remove"
+                    if call.arguments.args.len() == 1
+                        && call.arguments.keywords.is_empty()
+                        && matches!(receiver.ty, Type::ListInt | Type::List(_))
+                        && matches!(element, Type::Int | Type::Str | Type::Bytes) =>
+                {
+                    self.keep_module_list_layout(&receiver);
+                    args.push(self.expr_expected(&call.arguments.args[0], element)?);
+                    (Builtin::ListRemove, Type::None)
+                }
                 "clear" if call.arguments.args.is_empty() => (Builtin::ListClear, Type::None),
                 "index" => {
                     return self.registered_method_call(call, attribute, receiver, Type::Int);
@@ -18358,7 +18504,7 @@ impl<'a> Checker<'a> {
                         call,
                         attribute,
                         receiver,
-                        "supported list methods are append(value), extend(iterable), pop(), and clear()",
+                        "supported list methods are append(value), extend(iterable), insert(index, value), remove(value), pop(), and clear()",
                     );
                 }
             };
@@ -18638,6 +18784,11 @@ impl<'a> Checker<'a> {
         }
         let mut field_names = None;
         let mut args = Vec::with_capacity(call.arguments.args.len());
+        if name == "float"
+            && let [arg] = call.arguments.args.as_ref()
+        {
+            self.admit_float_sums([arg]);
+        }
         for arg in &call.arguments.args {
             let value = match self.expr(arg) {
                 Ok(value) => value,
@@ -19227,6 +19378,14 @@ impl<'a> Checker<'a> {
             && let Some(length) = self.short_set_len(source, set)
         {
             return Ok(length);
+        }
+        if name == "print"
+            && args.len() > 1
+            && call.arguments.keywords.is_empty()
+            && self.registered.is_none()
+            && let Some(printed) = self.print_mixed_operands(&mut args, call)?
+        {
+            return Ok(printed);
         }
         let (builtin, ty) = match name {
             "bytearray" if self.unshadowed_builtin(&call.func, "bytearray") => {

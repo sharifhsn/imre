@@ -207,6 +207,93 @@ impl Checker<'_> {
     }
 
     /// Evaluate a nullable text operand once and use the present class's normal str method.
+    /// `print(a, b, ...)` where an operand is `T | None` or an instance. Every
+    /// operand is evaluated first, as in CPython, and then each one the writer
+    /// cannot take is turned into its text: `None`, the payload's text, or the
+    /// instance's `__str__`.
+    pub(super) fn print_mixed_operands(
+        &mut self,
+        args: &mut Vec<Expr>,
+        call: &ast::ExprCall,
+    ) -> Result<Option<Expr>, String> {
+        #[derive(PartialEq)]
+        enum Operand {
+            Plain,
+            Instance,
+            Nullable(Type),
+            Other,
+        }
+        let instance = |ty| matches!(ty, Type::Class(_) | Type::RecordUnion(_));
+        let kinds: Vec<Operand> = args
+            .iter()
+            .map(|arg| match self.types.payload(arg.ty) {
+                Some(payload)
+                    if instance(payload)
+                        || matches!(payload, Type::Str | Type::Int | Type::Float | Type::Bool) =>
+                {
+                    Operand::Nullable(payload)
+                }
+                Some(_) => Operand::Other,
+                None if instance(arg.ty) => Operand::Instance,
+                None if matches!(
+                    arg.ty,
+                    Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes | Type::None
+                ) =>
+                {
+                    Operand::Plain
+                }
+                None => Operand::Other,
+            })
+            .collect();
+        if kinds.contains(&Operand::Other) || kinds.iter().all(|kind| *kind == Operand::Plain) {
+            return Ok(None);
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let mut operands = Vec::with_capacity(args.len());
+        for value in std::mem::take(args) {
+            operands.push(scope.hold(self, value));
+        }
+        for (value, kind) in operands.iter_mut().zip(kinds) {
+            let held = value.clone();
+            *value = match kind {
+                Operand::Instance => self.record_text(held, call)?,
+                Operand::Nullable(payload) => {
+                    let absent = Expr {
+                        ty: Type::Bool,
+                        kind: ExprKind::Builtin(Builtin::IsNone, vec![held.clone()]),
+                    };
+                    let present = Expr {
+                        ty: payload,
+                        kind: ExprKind::Unwrap(Box::new(held)),
+                    };
+                    let present = if payload == Type::Str {
+                        present
+                    } else if instance(payload) {
+                        self.record_text(present, call)?
+                    } else {
+                        Expr {
+                            ty: Type::Str,
+                            kind: ExprKind::Builtin(Builtin::Str, vec![present]),
+                        }
+                    };
+                    Expr {
+                        ty: Type::Str,
+                        kind: ExprKind::Conditional(
+                            Box::new(absent),
+                            Box::new(unpacking::string("None")),
+                            Box::new(present),
+                        ),
+                    }
+                }
+                _ => held,
+            };
+        }
+        Ok(Some(scope.finish(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(Builtin::Print, operands),
+        })))
+    }
+
     pub(super) fn optional_text(
         &mut self,
         value: Expr,

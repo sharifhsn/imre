@@ -55,6 +55,45 @@ pub(super) fn attribute_writes(
     writes.0
 }
 
+/// Every attribute name that a statement anywhere in the program stores or deletes.
+pub(super) fn stored_attributes(graph: &SourceGraph) -> HashSet<String> {
+    struct Stores(HashSet<String>);
+    impl<'a> Visitor<'a> for Stores {
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            if let ast::Expr::Attribute(attr) = expr
+                && attr.ctx != ast::ExprContext::Load
+            {
+                self.0.insert(attr.attr.to_string());
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut stores = Stores(HashSet::new());
+    for module in &graph.modules {
+        for stmt in &module.parsed.syntax().body {
+            stores.visit_stmt(stmt);
+        }
+    }
+    stores.0
+}
+
+/// A string literal bound in a program class body under a name that some
+/// statement stores (`obj.NAME = ...`) is ordinary class data: it gets a
+/// rebindable cell and a per-instance shadow, like a number would, instead of
+/// a fixed string constant.
+pub(super) fn rebound_string(
+    graph: &SourceGraph,
+    owner: DefinitionId,
+    member: &str,
+    expr: &ast::Expr,
+    stored: &HashSet<String>,
+) -> bool {
+    matches!(expr, ast::Expr::StringLiteral(_))
+        && !member.starts_with("__")
+        && stored.contains(member)
+        && graph.modules[owner.module].is_program_source()
+}
+
 #[derive(Clone)]
 pub(crate) enum ClassValue {
     Binding(Binding),

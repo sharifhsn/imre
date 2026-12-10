@@ -43,6 +43,7 @@ ACCEPTED = {
     "literal_empty_dynamic_spec": "print(f\"{1:{''}}\")\n",
     "nested_empty_dynamic_spec": "print(f\"{1:{f''}}\")\n",
     "excessive_precision_spec": 'print(f"{1:.1001f}")\n',
+    "optional_integer_field": 'def render(value: int | None) -> str:\n    return f"{value}"\nprint(render(1))\nprint(render(None))\n',
 }
 
 REJECTED = {
@@ -52,7 +53,6 @@ REJECTED = {
     "numeric_string_field": "print(f\"{'text':.2f}\")\n",
     "dict_field": 'values = {1: 2}\nprint(f"{values}")\n',
     "tuple_field": 'print(f"{(1, 2)}")\n',
-    "optional_integer_field": 'def render(value: int | None) -> str:\n    return f"{value}"\nprint(render(1))\n',
     "builtin_rebinding": 'def render() -> None:\n    str = 101\n    print(f"{str!s}")\nrender()\n',
     "surrogate_literal_span": 'print(f"\\uD800{1}")\n',
     "surrogate_long_escape": 'print(f"{1}\\U0000DFFF")\n',

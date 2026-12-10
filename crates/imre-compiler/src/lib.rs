@@ -459,7 +459,18 @@ fn check_with(
                 *notes = graph.absent_import_notes();
             }
             graph.session.explicit_check = true;
-            checked_lower_with(graph, cache, call_error)
+            let checked = checked_lower_with(graph, cache, call_error);
+            // What an accepted program does differently from CPython, after the import notes.
+            if checked.is_ok()
+                && let Some(notes) = notes.as_deref_mut()
+            {
+                let located = graph.notes.borrow();
+                notes.extend(located.iter().map(|(_, _, note)| note.clone()));
+                if !located.is_empty() {
+                    notes.push(frontend::missing_codecs_note());
+                }
+            }
+            checked
         },
     )
     .map(drop)
@@ -1484,6 +1495,22 @@ impl DiskSource {
 mod tests {
     use super::{CompileOptions, compile};
 
+    /// `--strict` keeps the refusal of a read that an assignment may not have
+    /// reached; the default build gives such a local a bound flag and raises
+    /// UnboundLocalError there, as CPython does (frontend/unbound_locals.rs).
+    fn check_strict(source: &str) -> Result<(), String> {
+        super::check_with(
+            super::ProgramEntry::Source(source),
+            &CompileOptions {
+                strict: true,
+                ..Default::default()
+            },
+            None,
+            Default::default(),
+            None,
+        )
+    }
+
     #[test]
     fn preparation_errors_precede_earlier_emission_errors() {
         let mut output = super::ProgramOutput::new(super::CodegenLayout::Split);
@@ -2097,7 +2124,8 @@ print(is_number(3))
         );
         super::check(source).unwrap();
         let missing = source.replace("answer = value.decode()", "pass");
-        assert!(super::check(&missing).is_err());
+        super::check(&missing).unwrap();
+        assert!(check_strict(&missing).is_err());
     }
 
     #[test]
@@ -2128,8 +2156,9 @@ print(is_number(3))
                 .contains("expected str, got list[str]")
         );
         let unbound = source.replace("lines = ['value']", "pass");
+        super::check(&unbound).unwrap();
         assert!(
-            super::check(&unbound)
+            check_strict(&unbound)
                 .unwrap_err()
                 .contains("local may be uninitialized")
         );
@@ -2140,7 +2169,8 @@ print(is_number(3))
         let source = "def choose(value: int) -> str:\n    try:\n        if value == 0:\n            raise ValueError('zero')\n        raise IndexError('one')\n    except ValueError:\n        word = 'zero'\n    except IndexError:\n        return 'one'\n    return word\n";
         super::check(source).unwrap();
         let missing = source.replace("return 'one'", "pass");
-        assert!(super::check(&missing).is_err());
+        super::check(&missing).unwrap();
+        assert!(check_strict(&missing).is_err());
     }
 
     #[test]
@@ -2458,7 +2488,8 @@ def parse(policy: Policy, text: str) -> int:
             "{source}\nclass Continue(Policy):\n    def stop(self, value: str) -> None:\n        pass\n"
         );
         for unproven in [conditional, overridden] {
-            let error = super::check(&unproven).unwrap_err();
+            super::check(&unproven).unwrap();
+            let error = check_strict(&unproven).unwrap_err();
             assert!(
                 error.contains("local may be uninitialized on this path"),
                 "{error}"

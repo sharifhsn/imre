@@ -1203,7 +1203,17 @@ impl Checker<'_> {
                         "class value is read before its declaration",
                     )
                 })?;
-                return self.data_attribute(class, attribute, receiver, value);
+                // An `is not None` test of this attribute reaches this read (`field_facts`).
+                let present =
+                    receiver.is_some() && self.present_reads.contains(&attribute.range());
+                let value = self.data_attribute(class, attribute, receiver, value)?;
+                return Ok(match self.types.payload(value.ty) {
+                    Some(payload) if present => Expr {
+                        ty: payload,
+                        kind: ExprKind::Unwrap(Box::new(value)),
+                    },
+                    _ => value,
+                });
             }
             Some(ClassValue::String(text)) => unpacking::string(text.clone()),
             Some(ClassValue::Strings { owner, ordinal, .. }) => {

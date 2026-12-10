@@ -366,9 +366,18 @@ print(f"{abs(-0.125):.2%}")
 
     #[test]
     fn sorting_and_formatting_reject_unproved_dynamic_operations() {
+        // Float elements and float keys sort natively, ordered by `<` as in CPython
+        // (tests/fixtures/floats/float_sort_keys.py).
         for source in [
             "values = sorted([1.0, 2.0])\nprint(len(values))",
             "values = sorted([1, 2], key=lambda value: float(value))\nprint(len(values))",
+        ] {
+            assert!(
+                crate::compile(source, &crate::CompileOptions::default()).is_ok(),
+                "{source}"
+            );
+        }
+        for source in [
             "values = sorted([1, 2], reverse=1)\nprint(len(values))",
             "print(','.join([1, 2]))",
             "print('{x}'.format('positional'))",

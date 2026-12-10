@@ -90,6 +90,13 @@ pub(super) fn word_text(kind: WordKind, word: usize, repr: bool) -> Rendered {
                         return rendered(word_repr(kind, word)?.into());
                     }
                 }
+                // An erased value shows the str of the value it holds; the owner
+                // stays rooted by the caller throughout.
+                5 if let Some((inner, held)) =
+                    object(word as *const Object).0.with(super::exceptions::projected_word) =>
+                {
+                    return word_text(inner, held, false);
+                }
                 5 if object(word as *const Object)
                     .0
                     .with(|s| matches!(s, Storage::Exception(_))) =>

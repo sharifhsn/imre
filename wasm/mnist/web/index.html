@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MNIST</title>
+<style>
+  :root { color-scheme: light dark; --fg: #111; --bg: #fff; --muted: #666; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #eee; --bg: #111; --muted: #999; } }
+  body { margin: 0; padding: 24px 16px; font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  pre { margin: 0 0 16px; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, monospace; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; color: var(--muted); }
+  dd { margin: 0; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "@bytecodealliance/preview2-shim/cli": "./shim/cli.js",
+    "@bytecodealliance/preview2-shim/clocks": "./shim/clocks.js",
+    "@bytecodealliance/preview2-shim/filesystem": "./shim/filesystem.js",
+    "@bytecodealliance/preview2-shim/io": "./shim/io.js",
+    "@bytecodealliance/preview2-shim/random": "./shim/random.js",
+    "@bytecodealliance/preview2-shim/sockets": "./shim/sockets.js",
+    "@bytecodealliance/preview2-shim/http": "./shim/http.js"
+  }
+}
+</script>
+<script type="module" src="./main.js"></script>
+</head>
+<body>
+<main>
+<h1>MNIST</h1>
+<pre id="out">Loading</pre>
+<dl>
+  <dt>Result after</dt><dd id="first">–</dd>
+  <dt>Inference</dt><dd id="run">–</dd>
+  <dt>Downloaded</dt><dd id="bytes">–</dd>
+</dl>
+</main>
+</body>
+</html>

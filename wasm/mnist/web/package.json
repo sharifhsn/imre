@@ -1,0 +1,10 @@
+{
+  "name": "imre-mnist-web",
+  "private": true,
+  "description": "M1: Imre-compiled torch MNIST inference in the browser through jco",
+  "type": "module",
+  "devDependencies": {
+    "@bytecodealliance/jco": "1.42.0",
+    "@bytecodealliance/preview2-shim": "0.31.1"
+  }
+}

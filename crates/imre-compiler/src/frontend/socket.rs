@@ -117,31 +117,6 @@ impl Checker<'_> {
                 vec![("data", Type::Bytes, None), ("flags", int, zero())],
             ),
             "close" => (Close, Type::None, vec![]),
-            "settimeout" => {
-                let [value] = &call.arguments.args[..] else {
-                    return Err(error(self.source, call, "settimeout() takes exactly one argument"));
-                };
-                if !call.arguments.keywords.is_empty() {
-                    return Err(error(self.source, call, "settimeout() takes no keyword arguments"));
-                }
-                if value.is_none_literal_expr() {
-                    return Ok(self.ordered_builtin(
-                        Builtin::Socket(ClearTimeout),
-                        Type::None,
-                        ir::CallArgs::positional(vec![receiver]),
-                    ));
-                }
-                let seconds = self.expr(value)?;
-                if !matches!(seconds.ty, Type::Int | Type::Float | Type::Bool) {
-                    return Err(error(self.source, value, "settimeout() takes a number of seconds or None"));
-                }
-                let seconds = self.coerce(seconds, Type::Float, value)?;
-                return Ok(self.ordered_builtin(
-                    Builtin::Socket(SetTimeout),
-                    Type::None,
-                    ir::CallArgs::positional(vec![receiver, seconds]),
-                ));
-            }
             "fileno" => (Fileno, int, vec![]),
             "setblocking" => (SetBlocking, Type::None, vec![("flag", int, None)]),
             "getblocking" => (GetBlocking, Type::Bool, vec![]),

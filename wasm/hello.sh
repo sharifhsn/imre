@@ -44,7 +44,10 @@ runtime=$runtime_target_dir/$target/$profile/libimre_runtime.a
 # memory cannot grow past its declared maximum, which defaults to the initial
 # size: give it the full 4 GiB.
 link_extra=()
-[ "$target" = wasm32-wasip1-threads ] && link_extra=(-C link-arg=-Wl,--max-memory=4294967296
+# IMRE_EXTENSION_PATH: a directory of Python packages the program imports
+# (passed to imre build --extension-path).
+[ -n "${IMRE_EXTENSION_PATH:-}" ] && link_extra+=(--extension-path "$IMRE_EXTENSION_PATH")
+[ "$target" = wasm32-wasip1-threads ] && link_extra+=(-C link-arg=-Wl,--max-memory=4294967296
   -C link-arg=-Wl,--import-memory -C link-arg=-Wl,--export-memory)
 
 # The compiler emits target-independent IR; the wasi-sdk clang compiles it

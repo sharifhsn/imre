@@ -308,6 +308,7 @@ fn contains_opaque(ty: Type, types: &Types) -> bool {
             | Type::CodecWriter
             | Type::TextOutput
             | Type::Hash
+            | Type::Tensor
             | Type::JsonDecoder
             | Type::JsonEncoder
             | Type::RegexBytesPattern

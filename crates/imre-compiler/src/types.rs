@@ -413,6 +413,7 @@ impl Types {
             | Type::CodecWriter
             | Type::TextOutput
             | Type::Hash
+            | Type::Tensor
             | Type::JsonDecoder
             | Type::JsonEncoder
             | Type::ZipFile
@@ -1016,6 +1017,7 @@ impl Types {
             | Type::CodecWriter
             | Type::TextOutput
             | Type::Hash
+            | Type::Tensor
             | Type::JsonDecoder
             | Type::JsonEncoder
             | Type::ZipFile

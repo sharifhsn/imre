@@ -212,6 +212,7 @@ impl Type {
             | Self::CodecWriter
             | Self::TextOutput
             | Self::Hash
+            | Self::Tensor
             | Self::JsonDecoder
             | Self::JsonEncoder
             | Self::ZipFile
@@ -3952,6 +3953,7 @@ impl Emitter<'_, '_> {
                 | Type::CodecWriter
                 | Type::TextOutput
                 | Type::Hash
+                | Type::Tensor
                 | Type::JsonDecoder
                 | Type::JsonEncoder
                 | Type::ZipFile
@@ -6855,6 +6857,28 @@ impl Emitter<'_, '_> {
                 returns,
                 &[],
             ),
+            Builtin::Tensor(op) => {
+                use ir::TensorOp as T;
+                let operands: Vec<&Value> = args.iter().map(|arg| &arg.value).collect();
+                let (symbol, ty) = match op {
+                    T::Zeros => ("imre_tensor_zeros", Type::Tensor),
+                    T::FromBytes => ("imre_tensor_from_bytes", Type::Tensor),
+                    T::Get => ("imre_tensor_get", Type::Float),
+                    T::Set => ("imre_tensor_set", Type::None),
+                    T::Rows => ("imre_tensor_rows", Type::Int),
+                    T::Cols => ("imre_tensor_cols", Type::Int),
+                    T::Matmul => ("imre_tensor_matmul", Type::Tensor),
+                    T::Add => ("imre_tensor_add", Type::Tensor),
+                    T::Relu => ("imre_tensor_relu", Type::Tensor),
+                    T::ArgmaxRow => ("imre_tensor_argmax_row", Type::Int),
+                };
+                if ty == Type::None {
+                    self.void_call(symbol, &operands);
+                    none()
+                } else {
+                    self.call(symbol, ty, &operands)
+                }
+            }
             Builtin::Sha1New => self.call("imre_sha1_new", Type::Hash, &[&args[0].value]),
             Builtin::Sha256New => self.call("imre_sha256_new", Type::Hash, &[&args[0].value]),
             Builtin::HashName => self.call("imre_hash_name", Type::Str, &[&args[0].value]),
@@ -10724,6 +10748,16 @@ declare void @imre_socket_setsockopt(ptr, i64, i64, i64)
 declare void @imre_socket_setsockopt_bytes(ptr, i64, i64, ptr)
 declare i64 @imre_socket_getsockopt(ptr, i64, i64)
 declare ptr @imre_sha1_new(ptr)
+declare ptr @imre_tensor_zeros(i64, i64)
+declare ptr @imre_tensor_from_bytes(ptr, i64, i64)
+declare double @imre_tensor_get(ptr, i64, i64)
+declare void @imre_tensor_set(ptr, i64, i64, double)
+declare i64 @imre_tensor_rows(ptr)
+declare i64 @imre_tensor_cols(ptr)
+declare ptr @imre_tensor_matmul(ptr, ptr)
+declare ptr @imre_tensor_add(ptr, ptr)
+declare ptr @imre_tensor_relu(ptr)
+declare i64 @imre_tensor_argmax_row(ptr, i64)
 declare ptr @imre_sha256_new(ptr)
 declare ptr @imre_hash_name(ptr)
 declare ptr @imre_hash_type(ptr)

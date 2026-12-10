@@ -185,6 +185,8 @@ pub(crate) enum Type {
     CodecWriter,
     TextOutput,
     Hash,
+    /// A dense float32 matrix from the `_imre_tensor` provider.
+    Tensor,
     Poll,
     JsonDecoder,
     JsonEncoder,
@@ -490,6 +492,7 @@ impl std::fmt::Display for Type {
             Self::CodecWriter => "codecs.StreamWriter",
             Self::TextOutput => "writable text stream",
             Self::Hash => "hashlib hash",
+            Self::Tensor => "_imre_tensor.Tensor",
             Self::JsonDecoder => "json.decoder.JSONDecoder",
             Self::JsonEncoder => "json.encoder.JSONEncoder",
             Self::ZipFile => "zipfile.ZipFile",
@@ -2226,6 +2229,8 @@ pub(crate) enum Builtin {
     },
     DocCaptureStart,
     DocCaptureTake,
+    /// An `_imre_tensor` kernel call.
+    Tensor(TensorOp),
     AsciiEscape,
     MarkMockCallList,
     SystemExitNew {
@@ -3567,6 +3572,29 @@ pub(crate) enum LogOperation {
     SetLevel,
     Enabled,
     Emit,
+}
+
+/// Operations of the `_imre_tensor` provider: dense row-major float32
+/// matrices whose kernels live in the runtime (`objects/tensor.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TensorOp {
+    /// `zeros(rows, cols)`
+    Zeros,
+    /// `from_bytes(data, rows, cols)`: little-endian float32 values.
+    FromBytes,
+    /// `get(t, row, col)`
+    Get,
+    /// `set(t, row, col, value)`
+    Set,
+    /// `rows(t)` and `cols(t)`
+    Rows,
+    Cols,
+    /// `matmul(a, b)`, `add(a, b)` (b may be one row, broadcast) and `relu(a)`.
+    Matmul,
+    Add,
+    Relu,
+    /// `argmax_row(t, row)`
+    ArgmaxRow,
 }
 
 /// Kernel readiness for exact integer descriptors.

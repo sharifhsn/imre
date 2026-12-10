@@ -70,6 +70,7 @@ pub(crate) mod fnmatch;
 mod format_cursors;
 mod functools;
 mod hashlib;
+mod tensor;
 pub(crate) mod scalar_format;
 pub(crate) use hashlib::{
     State as HashState, hex_text as hash_hex, hex_with_separator, uppercase_hex_bytes,
@@ -265,6 +266,7 @@ enum Storage {
         filename: crate::StrOwner,
     },
     Hash(allocator_api2::boxed::Box<crate::dynamic::DigestState>),
+    Tensor(Box<tensor::Tensor>),
     Poll(Rc<std::cell::RefCell<readiness::Poll>>),
     NativeModule(errno::Module),
     ModuleNamespace(Rc<errno::Registry>),

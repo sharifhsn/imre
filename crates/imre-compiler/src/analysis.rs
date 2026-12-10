@@ -2267,6 +2267,10 @@ impl Session {
                 "from zipfile import ZipFile as _ZipFile\ndef open_index(path: str) -> _ZipFile: ...\n",
             ),
             (
+                project.join("_imre_tensor.pyi"),
+                include_str!("analysis/_imre_tensor.pyi"),
+            ),
+            (
                 project.join("_imre_mock.pyi"),
                 "def mark_call_list(values: list, /) -> bool: ...\n",
             ),

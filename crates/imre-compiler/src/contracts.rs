@@ -543,6 +543,7 @@ impl Builtin {
             | Self::HashType
             | Self::HashDigest { .. }
             | Self::HashCopy
+            | Self::Tensor(_)
             | Self::DecodeSplitLines
             | Self::SplitLines
             | Self::FreezeStrings
@@ -1612,6 +1613,13 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_hash_update"
                 | "imre_hash_update_file"
                 | "imre_sha1_new"
+                | "imre_tensor_zeros"
+                | "imre_tensor_from_bytes"
+                | "imre_tensor_get"
+                | "imre_tensor_set"
+                | "imre_tensor_matmul"
+                | "imre_tensor_add"
+                | "imre_tensor_argmax_row"
                 | "imre_sha256_new"
                 | "imre_sha1_hex"
                 | "imre_sha256_hex"

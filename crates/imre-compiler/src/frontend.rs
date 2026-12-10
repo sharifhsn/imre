@@ -62,6 +62,7 @@ mod defaultdict_factory;
 mod deque;
 mod dispatch;
 mod doctest;
+mod tensor;
 mod documents;
 mod enums;
 mod errno;
@@ -3802,6 +3803,7 @@ fn annotation_with_aliases(
         Some(Binding::Intrinsic(Intrinsic::ThreadPoolClass)) => return Ok(Type::ThreadPool),
         Some(Binding::Intrinsic(Intrinsic::ThreadLockClass { .. })) => return Ok(Type::ThreadLock),
         Some(Binding::Intrinsic(Intrinsic::ZipFile)) => return Ok(Type::ZipFile),
+        Some(Binding::Intrinsic(Intrinsic::TensorClass)) => return Ok(Type::Tensor),
         Some(Binding::Intrinsic(Intrinsic::ZipInfo)) => return Ok(Type::ZipInfo),
         Some(Binding::Intrinsic(Intrinsic::ContextVar)) => {
             return Ok(types.context_var(Type::ObjectValue));
@@ -13535,6 +13537,9 @@ impl<'a> Checker<'a> {
         }
         if let Some(suite) = self.doctest_suite(call, binding)? {
             return Ok(suite);
+        }
+        if let Some(value) = self.tensor_call(call, binding)? {
+            return Ok(value);
         }
         if let Some(value) = self.sys_call(call, binding)? {
             return Ok(value);

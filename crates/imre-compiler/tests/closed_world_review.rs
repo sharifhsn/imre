@@ -283,6 +283,27 @@ fn a_guard_reading_an_attribute_of_its_own_import_folds() {
 }
 
 #[test]
+fn a_guard_over_a_module_using_the_shipped_encodings_folds() {
+    // requests/__init__.py over charset_normalizer/constant.py: the shipped encodings
+    // package imports a member the compiler provides and the `_codecs` stub lacks.
+    let root = project(&[
+        (
+            "aliased.py",
+            "from encodings.aliases import aliases\n\nVERSION = \"1.0\"\nKNOWN = \"utf8\" in aliases\n",
+        ),
+        (
+            "main.py",
+            "try:\n    from aliased import KNOWN, VERSION\nexcept ImportError:\n    VERSION = None\n    KNOWN = False\nprint(VERSION, KNOWN)\n",
+        ),
+    ]);
+    // The import folds; whatever the shipped encodings package still refuses is
+    // reported where it is, not as a run-time protected import.
+    if let Err(error) = checks(root.path()) {
+        assert!(!error.contains("a protected import"), "{error}");
+    }
+}
+
+#[test]
 fn a_literal_flag_set_by_a_folded_guard_selects_its_branch() {
     // requests/compat.py: the flag the protected suite would set stays False.
     let root = project(&[

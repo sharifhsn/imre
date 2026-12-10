@@ -1627,6 +1627,14 @@ impl Loader<'_> {
         let facts = self.module_facts(importer, module, depth);
         if facts.binds.contains(name) {
             Some(true)
+        } else if facts.stdlib
+            && IntrinsicModule::named(module)
+                .and_then(|intrinsic| intrinsic.symbol(name))
+                .is_some_and(|binding| binding != Binding::ConditionalValue)
+        {
+            // The compiler provides this member, though the module's stub may not
+            // declare it (`_codecs._imre_bind_module_search` for the shipped encodings).
+            Some(true)
         } else if facts.stdlib {
             self.stdlib_binds(importer.owner, module, name)
         } else if facts.open || facts.imports != Some(true) {

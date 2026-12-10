@@ -819,8 +819,20 @@ fn none_identity(test: &ast::Expr, condition: &Expr) -> Option<bool> {
     settled(condition)
 }
 
-fn reserved(name: &str) -> bool {
+pub(crate) fn reserved(name: &str) -> bool {
     RESERVED.contains(&name) || exception_kind(name).is_some()
+}
+
+/// A module binding of a builtin exception name to one of the program's exception
+/// classes, defined, aliased or imported, shadows the builtin wherever that binding is
+/// read, as in Python; builtin raises elsewhere keep the builtin class.
+pub(crate) fn builtin_exception_shadow(
+    classes: &Classes,
+    name: &str,
+    binding: Binding,
+) -> bool {
+    exception_kind(name).is_some()
+        && matches!(binding, Binding::Definition(def) if classes.exceptions.contains_key(&def))
 }
 
 fn debug_operand(name: &ast::ExprName, python_optimization: i32) -> Option<ExprKind> {
@@ -1021,6 +1033,7 @@ fn lower_graph(
             if reserved(name)
                 && !module.registered_namespace
                 && graph.builtin_function_shadow(name, *binding).is_none()
+                && !builtin_exception_shadow(&classes.declarations, name, *binding)
                 && !matches!(
                     (name.as_str(), binding),
                     (
@@ -1049,7 +1062,11 @@ fn lower_graph(
                     );
                     found
                 };
-                let message = "a static binding uses a reserved builtin name";
+                let message = if exception_kind(name).is_some() {
+                    "a static binding of a builtin exception name must be an exception class"
+                } else {
+                    "a static binding uses a reserved builtin name"
+                };
                 return Err(
                     match module.parsed.syntax().body.iter().find(|s| binds(s)) {
                         Some(statement) => module.diagnostic(statement, message),
@@ -9032,6 +9049,15 @@ impl<'a> Checker<'a> {
         statement: &ast::Stmt,
         output: Option<&mut Vec<Statement>>,
     ) -> Result<bool, String> {
+        if self.module_scope
+            && let Some(name) = crate::modules::builtin_reexport(statement)
+            && self.graph.modules[self.module]
+                .builtin_reexports
+                .contains(name)
+        {
+            // Storing the builtin under its own name leaves every read the builtin.
+            return Ok(true);
+        }
         let checking = output.is_none();
         let mut discarded = Vec::new();
         let body = output.unwrap_or(&mut discarded);

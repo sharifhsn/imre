@@ -6,3 +6,7 @@ generator_annotation.py generator_annotation.py:6:59: Imre: unsupported exact ty
 local_generator_annotation.py local_generator_annotation.py:7:44: Imre: unsupported exact type annotation
 local_generator_send.py local_generator_send.py:6:17: Imre: a native generator yields only in statement position; send() is unsupported
 method_generator_annotation.py method_generator_annotation.py:10:51: Imre: unsupported exact type annotation
+reserved_len.py reserved_len.py:1:1: Imre: rebinding a builtin, definition, or imported module is unsupported
+reserved_timeout.py reserved_timeout.py:1:1: Imre: rebinding a builtin, definition, or imported module is unsupported
+reserved_value_len.py reserved_names_len.py:1:1: Imre: a static binding uses a reserved builtin name
+reserved_value_timeout.py reserved_names_timeout.py:1:1: Imre: a static binding of a builtin exception name must be an exception class

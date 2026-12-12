@@ -1,6 +1,6 @@
 //! Reuse a private UTF-8 cursor for scalar reads in a forward index loop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Builtin, Expr, ExprKind, Function, IterNextKind, Statement, Type, ir, one_character};
 
@@ -20,23 +20,27 @@ fn source(value: &Expr, target: usize) -> Option<usize> {
 
 /// Only ord and comparisons among exact one-character strings can consume a
 /// code point directly. Escaping strings keep their ordinary representation.
-fn scalar_source(value: &Expr, target: usize) -> Option<usize> {
-    match &value.kind {
-        ExprKind::Builtin(Builtin::Ord, args) => source(args.first()?, target),
-        ExprKind::Compare(values, ops) if !ir::Compare::has_identity_or_membership(ops) => {
-            let mut text = None;
-            for item in values {
-                if one_character(item).is_none() {
-                    let slot = source(item, target)?;
-                    if *text.get_or_insert(slot) != slot {
-                        return None;
-                    }
-                }
+fn scalar_operands(
+    value: &Expr,
+    target: usize,
+    eligible: impl Fn(usize) -> bool,
+) -> Option<&[Expr]> {
+    let operands = match &value.kind {
+        ExprKind::Builtin(Builtin::Ord, args) => args,
+        ExprKind::Compare(values, ops) if !ir::Compare::has_identity_or_membership(ops) => values,
+        _ => return None,
+    };
+    // Check the entire chain before changing any operand's representation.
+    let mut indexed = false;
+    for item in operands {
+        if one_character(item).is_none() {
+            if !eligible(source(item, target)?) {
+                return None;
             }
-            text
+            indexed = true;
         }
-        _ => None,
     }
+    indexed.then_some(operands)
 }
 
 fn length_of(bound: &Expr) -> Option<usize> {
@@ -104,23 +108,24 @@ fn specialize_loop(statement: &mut Statement, locals: &mut Vec<Type>, rooted: &[
         return;
     }
     let target = *target;
-    let mut sources = BTreeMap::new();
-    ir::walk_expressions(body, &mut |value| {
-        if let Some(text) = scalar_source(value, target)
-            && locals[text] == Type::Str
-            && (exact == Some(text) || rooted[text])
-        {
-            sources.insert(text, 0);
-        }
+    let mut written = BTreeSet::new();
+    ir::walk_writes(body, |slot, _| {
+        written.insert(slot);
     });
-    if sources.is_empty() {
+    if written.contains(&target) {
         return;
     }
-    ir::walk_writes(body, |slot, _| {
-        if slot == target {
-            sources.clear();
-        } else {
-            sources.remove(&slot);
+    let mut sources = BTreeMap::new();
+    ir::walk_expressions(body, &mut |value| {
+        let stable = |text: usize| {
+            locals[text] == Type::Str
+                && (exact == Some(text) || rooted[text])
+                && !written.contains(&text)
+        };
+        if let Some(items) = scalar_operands(value, target, stable) {
+            for text in items.iter().filter_map(|item| source(item, target)) {
+                sources.insert(text, 0);
+            }
         }
     });
 
@@ -153,15 +158,14 @@ fn specialize_loop(statement: &mut Statement, locals: &mut Vec<Type>, rooted: &[
         ));
     }
     ir::walk_expressions_mut(body, &mut |value| {
-        let Some(text) = scalar_source(value, target) else {
+        if scalar_operands(value, target, |text| sources.contains_key(&text)).is_none() {
             return;
-        };
-        let Some(&iterator) = sources.get(&text) else {
-            return;
-        };
-        let code = iterator + 1;
-        let ready = iterator + 2;
+        }
         let read = |get: Expr| {
+            let text = source(&get, target).expect("checked indexed operand");
+            let iterator = sources[&text];
+            let code = iterator + 1;
+            let ready = iterator + 2;
             let scalar = Expr::local(code, Type::Int);
             if exact == Some(text) {
                 return scalar;
@@ -223,6 +227,22 @@ mod tests {
             );
             assert!(!llvm.contains("call i64 @imre_ord("), "{source}");
         }
+    }
+
+    #[test]
+    fn direct_comparison_uses_distinct_string_cursors() {
+        let source = r#"
+def first_diff(a: str, b: str) -> int:
+    n = min(len(a), len(b))
+    for i in range(n):
+        if a[i] != b[i]:
+            return i
+    return n
+"#;
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        assert_eq!(llvm.matches("call ptr @imre_str_bounds(").count(), 2);
+        assert!(llvm.contains("call i64 @next_utf8_value("));
+        assert!(!llvm.contains("call i32 @imre_str_equal("));
     }
 
     #[test]

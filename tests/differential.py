@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent
 SPECIALIZATIONS = (
     "primitives/masked_arithmetic.py",
     "text/indexed_ordinals.py",
+    "text/indexed_comparisons.py",
     "iterator_pipelines/split_matches.py",
     "iterator_pipelines/ownership.py",
     "containers/dictionaries.py",

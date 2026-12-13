@@ -53,16 +53,40 @@ fn increment(count: &Cell<usize>, additional: usize) {
 
 type Spare = Box<MaybeUninit<Allocation<crate::Str>>>;
 
+struct Spares {
+    slots: [Cell<Option<Spare>>; 64],
+    len: Cell<usize>,
+}
+
 thread_local! {
-    // The last weak owner may leave one empty, layout-compatible slot for reuse.
-    // The TLS destructor returns the final unused slot to the global allocator.
-    static SPARE: Cell<Option<Spare>> = const { Cell::new(None) };
+    // Splits and row readers allocate and drop short strings in groups.
+    // Cache only empty slots. Drop all of them when the thread exits.
+    static SPARES: Spares = const { Spares {
+        slots: [const { Cell::new(None) }; 64],
+        len: Cell::new(0),
+    }};
+}
+
+impl Spares {
+    fn pop(&self) -> Option<Spare> {
+        let top = self.len.get().checked_sub(1)?;
+        self.len.set(top);
+        self.slots[top].take()
+    }
+
+    fn push(&self, slot: Spare) {
+        let top = self.len.get();
+        if let Some(vacant) = self.slots.get(top) {
+            vacant.set(Some(slot));
+            self.len.set(top + 1);
+        }
+    }
 }
 
 /// Reuses only storage with the same size and alignment as the original box.
 fn empty_slot<T>() -> Result<Box<MaybeUninit<Allocation<T>>>, AllocError> {
     if Layout::new::<Allocation<T>>() == Layout::new::<Allocation<crate::Str>>()
-        && let Ok(Some(slot)) = SPARE.try_with(Cell::take)
+        && let Ok(Some(slot)) = SPARES.try_with(Spares::pop)
     {
         let pointer = Box::into_raw(slot);
         // SAFETY: both uninitialized boxes have equal layout and the same allocator.
@@ -82,7 +106,7 @@ fn release_weak<T>(pointer: NonNull<Allocation<T>>) {
             // SAFETY: the value was dropped and every owner and observer is gone.
             // The uninitialized box has the original allocation's size and alignment.
             let slot: Spare = unsafe { Box::from_raw(pointer.cast().as_ptr()) };
-            let _ = SPARE.try_with(|spare| spare.set(Some(slot)));
+            let _ = SPARES.try_with(|slots| slots.push(slot));
             return;
         }
         // SAFETY: the last strong owner already dropped value. The final weak

@@ -348,6 +348,7 @@ impl Checker<'_> {
             return self.inherit_class_data(class_id, body);
         }
         let mut locals = Vec::new();
+        let first = body.as_deref().map_or(0, Vec::len);
         let initial_doc = (self.graph.python_optimization() < 2)
             .then(|| docstring(&class.node.body))
             .flatten()
@@ -433,6 +434,30 @@ impl Checker<'_> {
                 available,
                 self.class_reads.get_mut(),
             );
+        }
+        // A class attribute needs a local copy only if a later initializer
+        // reads it. Publishing a value directly also lets literal-pool
+        // emission discard validated regexes with no readers.
+        if let Some(body) = body.as_deref_mut() {
+            let bindings = &mut body[first..];
+            let mut reads = HashMap::<usize, usize>::new();
+            ir::walk_expressions(bindings, &mut |expr| {
+                if let ExprKind::Local(slot) = expr.kind {
+                    *reads.entry(slot).or_default() += 1;
+                }
+            });
+            for i in 1..bindings.len() {
+                if let [Statement::Assign(slot, value), Statement::Expr(store)] =
+                    &mut bindings[i - 1..=i]
+                    && let ExprKind::Builtin(Builtin::GlobalSet(_), args) = &mut store.kind
+                    && matches!(args[0].kind, ExprKind::Local(local) if local == *slot)
+                    && reads.get(slot) == Some(&1)
+                {
+                    std::mem::swap(value, &mut args[0]);
+                    // Keep checkpoint offsets intact.
+                    bindings[i - 1] = Statement::Expr(Expr::none());
+                }
+            }
         }
         for (name, slot, previous) in locals.into_iter().rev() {
             self.shadowing_locals.remove(&name);
@@ -600,6 +625,18 @@ impl Checker<'_> {
             && let ast::Stmt::Assign(assign) = statement
         {
             self.expr_expected(&assign.value, self.types.list(Type::Str))?
+        } else if let ast::Stmt::Assign(assign) = statement
+            && let [ast::Expr::Name(name)] = assign.targets.as_slice()
+            && let Some(call) = assign.value.as_call_expr()
+            && self.is_defaultdict_constructor(&call.func)
+            && self.default_list_factory(call)
+            && let Some(ty) = self.inserted_nested_list(
+                name.id.as_str(),
+                true,
+                &module.parsed.syntax().body[definition.statement + 1..],
+            )
+        {
+            self.expr_expected(&assign.value, ty)?
         } else {
             self.module_assignment(statement)?
         };
@@ -609,6 +646,17 @@ impl Checker<'_> {
         let saved = self
             .globals
             .saved_function(&value)
+            .or_else(|| {
+                // Track calls through a closed partial's helper for initialization checks.
+                self.types.partial_function(value.ty)?;
+                let ExprKind::Scope { value, .. } = &value.kind else {
+                    return None;
+                };
+                let ExprKind::Callable { function, .. } = value.kind else {
+                    return None;
+                };
+                Some(function)
+            })
             .filter(|_| rebound.is_none());
         if !exact_parser
             && !frozen_predicate
@@ -722,12 +770,16 @@ fn class_data_type(ty: Type, types: &Types) -> bool {
         | Type::Str
         | Type::Bytes
         | Type::IntEnum(_)
+        | Type::StrEnum(_)
+        | Type::RegexPattern
+        | Type::FrozenStrings
         | Type::ListInt => true,
+        Type::Class(_) => types.hashable_key(ty),
         Type::List(_) => types.element(ty).is_some_and(|t| class_data_type(t, types)),
         Type::Set(_) => types
             .set_element(ty)
             .is_some_and(|t| class_data_type(t, types)),
-        Type::Tuple(_) if types.tuple_origin(ty).is_none() => types
+        Type::Tuple(_) => types
             .fields(ty)
             .is_some_and(|fields| fields.into_iter().all(|t| class_data_type(t, types))),
         Type::Optional(_) => types.payload(ty).is_some_and(|t| class_data_type(t, types)),
@@ -828,7 +880,15 @@ impl Initialization {
                     });
                 }
             }
-            if module.type_guards.binary_search(&index).is_ok()
+            if checker.graph.reachable_only()
+                && checker.graph.imported_main_guard(checker.module, statement)
+            {
+                continue;
+            }
+            // Module-level PEP 695 alias bodies are lazy. Annotations use
+            // their resolved type, and reading an alias object stays unsupported.
+            if matches!(statement, ast::Stmt::TypeAlias(a) if a.type_params.is_none())
+                || module.type_guards.binary_search(&index).is_ok()
                 || local_functions::type_variable(checker.graph, checker.module, statement)
             {
                 continue;
@@ -996,10 +1056,7 @@ impl Initialization {
                 let falls_through = checker.statement(statement, Some(&mut body))?;
                 // An imported module's __main__ block must type-check, but it
                 // cannot read definitions that are still being initialized.
-                if checker.module != checker.graph.entry
-                    && !module.bindings.contains_key("__name__")
-                    && main_guard(statement)
-                {
+                if checker.graph.imported_main_guard(checker.module, statement) {
                     checker.class_reads.get_mut().clear();
                     body.truncate(start);
                     continue;
@@ -1068,7 +1125,13 @@ impl ModuleValues {
                         .iter()
                         .rev()
                         .copied()
-                        .find(|&id| checkpoint.definitions.contains(&callables[id]))
+                        // Generated partial helpers have no source declaration.
+                        // Their bodies are traversed below for ordinary reads/calls.
+                        .find(|&id| {
+                            callables.get(id).is_none_or(|definition| {
+                                checkpoint.definitions.contains(definition)
+                            })
+                        })
                 };
                 collect(
                     &functions[initializer].body[checkpoint.body.clone()],
@@ -1142,22 +1205,6 @@ impl ModuleValues {
         }
         Ok(())
     }
-}
-
-/// A direct comparison of the module name with the main namespace.
-pub(super) fn main_guard(stmt: &ast::Stmt) -> bool {
-    let ast::Stmt::If(branch) = stmt else {
-        return false;
-    };
-    let ast::Expr::Compare(test) = branch.test.as_ref() else {
-        return false;
-    };
-    branch.elif_else_clauses.is_empty()
-        && matches!(test.ops.as_ref(), [ast::CmpOp::Eq])
-        && matches!(test.operands.as_ref(),
-            [ast::Expr::Name(name), ast::Expr::StringLiteral(text)]
-            | [ast::Expr::StringLiteral(text), ast::Expr::Name(name)]
-            if name.id == "__name__" && text.value.to_str() == "__main__")
 }
 
 fn collect(

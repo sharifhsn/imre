@@ -194,23 +194,44 @@ pub(crate) fn extension_start(spelling: &[u8]) -> usize {
 }
 
 /// # Safety
+/// Root a live str or bytes path of the indicated tag.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_posix_isfile(path: *const (), bytes: u32) -> u32 {
+    // SAFETY: the caller roots the spelling throughout the metadata query.
+    let path = unsafe { Spelling::borrow(path, bytes) };
+    // Follow symlinks and return false on any stat failure, including embedded NUL.
+    u32::from(std::path::Path::new(std::ffi::OsStr::from_bytes(path.bytes())).is_file())
+}
+
+/// # Safety
 /// Root a str or bytes handle and a fresh zeroed two-field tuple of the corresponding type.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_posix_splitext(path: *const (), bytes: u32, out: *mut *const ()) {
+pub unsafe extern "C" fn imre_posix_split(
+    path: *const (),
+    bytes: u32,
+    extension: u32,
+    out: *mut *const (),
+) {
     // SAFETY: the caller roots the argument with its exact string or bytes tag.
     let path = unsafe { Spelling::borrow(path, bytes) };
     let spelling = path.bytes();
-    let cut = extension_start(spelling);
+    let (end, start) = if extension != 0 {
+        let cut = extension_start(spelling);
+        (cut, cut)
+    } else {
+        let (head, tail) = split(spelling);
+        (head.len(), spelling.len() - tail.len())
+    };
     // Keep both slices owned here until the complete tuple can be published.
-    let parts = path.slice(0..cut).and_then(|root| {
-        let ext = path.slice(cut..spelling.len())?;
-        Some((root, ext))
+    let parts = path.slice(0..end).and_then(|head| {
+        let tail = path.slice(start..spelling.len())?;
+        Some((head, tail))
     });
-    if let Some((root, ext)) = parts {
+    if let Some((head, tail)) = parts {
         // SAFETY: the fresh tuple has two pointer-width slots and takes both owners.
         unsafe {
-            out.write(root.into_raw());
-            out.add(1).write(ext.into_raw());
+            out.write(head.into_raw());
+            out.add(1).write(tail.into_raw());
         }
     } else {
         sequence_allocation_failed();
@@ -346,6 +367,10 @@ pub unsafe extern "C" fn imre_posix_normalize(
         super::exceptions::sequence_allocation_failed();
         return std::ptr::null();
     };
+    owned_path(output, bytes)
+}
+
+fn owned_path(output: Vec<u8>, bytes: u32) -> *const () {
     if bytes != 0 {
         crate::BytesOwner::into_raw(crate::BytesOwner::new(output)).cast()
     } else {
@@ -354,5 +379,75 @@ pub unsafe extern "C" fn imre_posix_normalize(
             Ok(text) => StrOwner::into_raw(StrOwner::new(text)).cast(),
             Err(error) => error.returning(std::ptr::null()),
         }
+    }
+}
+
+/// Compute a relative path lexically. Neither endpoint has to exist.
+fn relative_path(path: &[u8], start: &[u8]) -> super::exceptions::Result<Vec<u8>> {
+    let cwd = if path.starts_with(b"/") && start.starts_with(b"/") {
+        None
+    } else {
+        Some(std::env::current_dir().map_err(super::files::errno_error)?)
+    };
+    let absolute = |name: &[u8]| {
+        let prefix = cwd.as_ref().filter(|_| !name.starts_with(b"/"));
+        normalize(name, prefix.map(|p| p.as_os_str().as_bytes())).map_err(|_| Error::allocation())
+    };
+    let path = absolute(path)?;
+    let start = absolute(start)?;
+    let mut target = parts(&path).peekable();
+    let mut source = parts(&start).peekable();
+    while source.peek().is_some() && source.peek() == target.peek() {
+        source.next();
+        target.next();
+    }
+    let mut result = Vec::new();
+    for part in source.map(|_| b"..".as_slice()).chain(target) {
+        result
+            .try_reserve(part.len() + 1)
+            .map_err(|_| Error::allocation())?;
+        if !result.is_empty() {
+            result.push(b'/');
+        }
+        result.extend_from_slice(part);
+    }
+    if result.is_empty() {
+        result.push(b'.');
+    }
+    Ok(result)
+}
+
+/// # Safety
+/// Root both operands for the call. Each tag selects bytes or str. A null
+/// start denotes the current directory in the target's spelling domain.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_posix_relpath(
+    path: *const (),
+    bytes: u32,
+    start: *const (),
+    start_bytes: u32,
+) -> *const () {
+    // SAFETY: the caller supplies a rooted spelling matching the tag.
+    let path = unsafe { Spelling::borrow(path, bytes) };
+    if path.bytes().is_empty() {
+        return Error::new(Kind::ValueError, "no path specified").returning(std::ptr::null());
+    }
+    let spelling;
+    let start = if start.is_null() {
+        b".".as_slice()
+    } else if bytes != start_bytes {
+        return Error::new(
+            Kind::TypeError,
+            "Can't mix strings and bytes in path components",
+        )
+        .returning(std::ptr::null());
+    } else {
+        // SAFETY: the caller roots the non-null start with its declared tag.
+        spelling = unsafe { Spelling::borrow(start, start_bytes) };
+        spelling.bytes()
+    };
+    match relative_path(path.bytes(), start) {
+        Ok(output) => owned_path(output, bytes),
+        Err(error) => error.returning(std::ptr::null()),
     }
 }

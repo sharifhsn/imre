@@ -14,6 +14,7 @@ const SET: u32 = 13;
 const PATH: u32 = 14;
 const JSON_VIEW: u32 = 15;
 const DOCUMENT: u32 = 16;
+const ROW: u32 = 17;
 
 #[derive(Clone, Copy)]
 struct InvalidSeparator<'a> {
@@ -478,10 +479,9 @@ impl Encoder<'_> {
 
     /// # Safety
     /// The map roots every value word with the supplied element schema.
-    unsafe fn dictionary<K>(
+    unsafe fn dictionary<'a, K>(
         &mut self,
-        entries: impl Iterator<Item = (K, usize)>,
-        schema: &Schema,
+        entries: impl Iterator<Item = (K, usize, &'a Schema)>,
         depth: usize,
         cmp: impl Fn(&K, &K) -> Ordering,
         key: impl Fn(&mut Self, K) -> Result<(), Error>,
@@ -495,7 +495,7 @@ impl Encoder<'_> {
         let nonempty = self.ordered(
             entries,
             |a, b| cmp(&a.0, &b.0),
-            |this, index, (name, value)| {
+            |this, index, (name, value, schema)| {
                 this.separator(index, depth, true)?;
                 key(this, name)?;
                 this.key_separator()?;
@@ -687,34 +687,36 @@ impl Encoder<'_> {
                         format!("Object of type {name} is not JSON serializable"),
                     ));
                 }
-                RECORD => {
-                    self.begin('{', depth)?;
-                    for (index, field) in schema.fields().iter().enumerate() {
-                        self.separator(index, depth, true)?;
-                        self.string(field.name())?;
-                        self.key_separator()?;
+                RECORD | ROW => self.dictionary(
+                    schema.fields().iter().enumerate().map(|(i, field)| {
                         let child = field.schema();
-                        let word = child
+                        let value = child
                             .storage()
-                            .read_record_field((word as *const usize).add(index));
-                        self.value(word, child, depth + 1)?;
-                    }
-                    self.end('}', schema.field_count != 0, depth)?;
-                }
+                            .read_record_field((word as *const usize).add(i));
+                        (field.name(), value, child)
+                    }),
+                    depth,
+                    |a, b| a.cmp(b),
+                    |output, key| output.string(key),
+                )?,
                 DICTIONARY | INTEGER_DICTIONARY => {
                     object(word as *const Object).0.with(|storage| {
                         if schema.kind == DICTIONARY {
                             self.dictionary(
-                                storage.dictionary().string_entries(),
-                                schema.child(),
+                                storage
+                                    .dictionary()
+                                    .string_entries()
+                                    .map(|(k, v)| (k, v, schema.child())),
                                 depth,
                                 |a, b| a.cmp(b),
                                 |output, key| output.string(key),
                             )
                         } else {
                             self.dictionary(
-                                storage.dictionary().integer_entries(),
-                                schema.child(),
+                                storage
+                                    .dictionary()
+                                    .integer_entries()
+                                    .map(|(k, v)| (k, v, schema.child())),
                                 depth,
                                 |a, b| crate::imre_int_compare(a.0, b.0).cmp(&0),
                                 |output, key| {

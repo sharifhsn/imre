@@ -6,6 +6,72 @@ use toml_datetime::{Datetime, Offset};
 
 use super::{Error, Node, View, deep_values};
 
+/// Check each scalar once, after all Python key functions have completed.
+/// The permutation and equal-key stability are shared with typed list sorting.
+///
+/// # Safety
+/// Every word is a rooted JSON view. No callback or mutation overlaps this sort.
+pub(in crate::objects) unsafe fn key_order(
+    words: &[usize],
+    reverse: bool,
+) -> Result<smallvec::SmallVec<[usize; 4]>, Error> {
+    use crate::objects::stdlib::ordered_indices;
+    enum Key {
+        Text(crate::StrOwner),
+        Integer(crate::Int),
+        Float(f64),
+    }
+
+    if words.len() < 2 {
+        return Ok((0..words.len()).collect());
+    }
+    let mut keys = smallvec::SmallVec::<[Key; 4]>::new();
+    keys.try_reserve_exact(words.len())
+        .map_err(|_| Error::allocation())?;
+    for &word in words {
+        // SAFETY: the list roots this parsed value until its scalar owner is acquired.
+        let key = unsafe {
+            super::with_view(word as *const _, |view| match &view.nodes[view.index] {
+                Node::String(s) => Ok(Key::Text(s.clone())),
+                Node::Integer(i) => Ok(Key::Integer(i.clone())),
+                Node::Bool(b) => Ok(Key::Integer(crate::Int::from(i64::from(*b)))),
+                Node::Float(f) if !f.is_nan() => Ok(Key::Float(*f)),
+                Node::Float(_) | Node::ConstantNan => Err(Error::new(
+                    crate::Kind::TypeError,
+                    "NaN cannot be a JSON sort key",
+                )),
+                node => Err(Error::new(
+                    crate::Kind::TypeError,
+                    format!(
+                        "JSON sort keys must be strings or ordered numbers, got {}",
+                        node.kind()
+                    ),
+                )),
+            })
+        }?;
+        if keys
+            .first()
+            .is_some_and(|k| matches!(k, Key::Text(_)) != matches!(key, Key::Text(_)))
+        {
+            return Err(Error::new(
+                crate::Kind::TypeError,
+                "cannot sort mixed JSON strings and numbers",
+            ));
+        }
+        keys.push(key);
+    }
+
+    ordered_indices(keys.len(), reverse, |a, b| match (&keys[a], &keys[b]) {
+        (Key::Text(a), Key::Text(b)) => a.cmp(b),
+        (Key::Integer(a), Key::Integer(b)) => a.cmp(b),
+        (Key::Integer(i), Key::Float(f)) => crate::floats::compare(i, *f).cmp(&0),
+        (Key::Float(f), Key::Integer(i)) => 0.cmp(&crate::floats::compare(i, *f)),
+        (Key::Float(a), Key::Float(b)) => a.partial_cmp(b).expect("ordered floats"),
+        _ => unreachable!("checked JSON sort key domains"),
+    })
+    .ok_or_else(Error::allocation)
+}
+
 impl View {
     /// Containers use identity before comparing their elements. Direct equality
     /// of a floating point NaN is false even for the same operand.

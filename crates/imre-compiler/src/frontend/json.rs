@@ -3,6 +3,259 @@
 use super::*;
 use crate::ir::{JsonDefault, JsonField, JsonRecordSchema};
 use ruff_python_ast::UnaryOp;
+use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
+
+impl Checker<'_> {
+    /// A JSON encoder observes a StrEnum's string, but a Python reader can
+    /// observe its nominal identity. Only project fields of an unaliased
+    /// accumulator whose sole operation besides insertion is serialization.
+    pub(super) fn private_json_rows(&self, function: &ast::StmtFunctionDef) -> HashSet<TextRange> {
+        #[derive(Default)]
+        struct Table {
+            init: TextRange,
+            encoded: bool,
+            rows: Vec<TextRange>,
+        }
+        struct Uses<'a, 'b> {
+            checker: &'a Checker<'b>,
+            tables: HashMap<String, Table>,
+            nested: bool,
+        }
+        impl<'n> Visitor<'n> for Uses<'_, '_> {
+            fn visit_stmt(&mut self, stmt: &'n ast::Stmt) {
+                if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+                    let outer = std::mem::replace(&mut self.nested, true);
+                    walk_stmt(self, stmt);
+                    self.nested = outer;
+                    return;
+                }
+                if self.nested || matches!(stmt, ast::Stmt::Global(_) | ast::Stmt::Nonlocal(_)) {
+                    if !self.nested {
+                        self.tables.clear();
+                    }
+                    walk_stmt(self, stmt);
+                    return;
+                }
+                if let ast::Stmt::Assign(a) = stmt
+                    && let [ast::Expr::Name(name)] = a.targets.as_slice()
+                    && self
+                        .tables
+                        .get(name.id.as_str())
+                        .is_some_and(|t| t.init == a.value.range())
+                {
+                    return;
+                }
+                if let ast::Stmt::Assign(a) = stmt
+                    && let [ast::Expr::Subscript(at)] = a.targets.as_slice()
+                    && let Some(name) = at.value.as_name_expr()
+                    && let ast::Expr::Dict(row) = &*a.value
+                    && self.checker.json_record_display(row)
+                    && let Some(table) = self.tables.get_mut(name.id.as_str())
+                {
+                    table.rows.push(row.range());
+                    self.visit_expr(&at.slice);
+                    self.visit_expr(&a.value);
+                    return;
+                }
+                walk_stmt(self, stmt);
+            }
+
+            fn visit_expr(&mut self, expr: &'n ast::Expr) {
+                if matches!(
+                    expr,
+                    ast::Expr::Lambda(_)
+                        | ast::Expr::ListComp(_)
+                        | ast::Expr::DictComp(_)
+                        | ast::Expr::SetComp(_)
+                        | ast::Expr::Generator(_)
+                ) {
+                    let outer = std::mem::replace(&mut self.nested, true);
+                    walk_expr(self, expr);
+                    self.nested = outer;
+                    return;
+                }
+                if !self.nested
+                    && let ast::Expr::Call(call) = expr
+                    && let Some(Binding::Intrinsic(Intrinsic::JsonDumps | Intrinsic::JsonDump)) =
+                        self.checker.resolve(&call.func)
+                    && let Some(ast::Expr::Name(name)) = call.arguments.args.first()
+                    && let Some(table) = self.tables.get_mut(name.id.as_str())
+                {
+                    table.encoded = true;
+                    self.visit_expr(&call.func);
+                    for arg in &call.arguments.args[1..] {
+                        self.visit_expr(arg);
+                    }
+                    for kw in &call.arguments.keywords {
+                        self.visit_expr(&kw.value);
+                    }
+                    return;
+                }
+                if let ast::Expr::Name(name) = expr {
+                    if matches!(name.id.as_str(), "locals" | "vars" | "eval" | "exec") {
+                        self.tables.clear();
+                    }
+                    self.tables.remove(name.id.as_str());
+                }
+                walk_expr(self, expr);
+            }
+        }
+        let mut uses = Uses {
+            checker: self,
+            tables: HashMap::new(),
+            nested: false,
+        };
+        for stmt in &function.body {
+            if let ast::Stmt::Assign(a) = stmt
+                && let [ast::Expr::Name(name)] = a.targets.as_slice()
+                && matches!(&*a.value, ast::Expr::Dict(d) if d.items.is_empty())
+            {
+                uses.tables.insert(
+                    name.id.to_string(),
+                    Table {
+                        init: a.value.range(),
+                        ..Table::default()
+                    },
+                );
+            }
+        }
+        if !uses.tables.is_empty() {
+            uses.visit_body(&function.body);
+        }
+        uses.tables
+            .into_values()
+            .filter(|t| t.encoded && !t.rows.is_empty())
+            .flat_map(|t| t.rows.into_iter().chain([t.init]))
+            .collect()
+    }
+
+    fn json_record_display(&self, row: &ast::ExprDict) -> bool {
+        row.items
+            .iter()
+            .all(|entry| matches!(entry.key, Some(ast::Expr::StringLiteral(_))))
+            && row.items.iter().any(|entry| {
+                matches!(&entry.value, ast::Expr::Call(call)
+                if self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::AsDict)))
+            })
+    }
+
+    pub(super) fn json_row(&mut self, row: &ast::ExprDict) -> Result<Expr, String> {
+        if row.items.is_empty() {
+            let item = self.types.dict(Type::Str, documents::ANY);
+            return Ok(Expr {
+                ty: self.types.dict(Type::Str, item),
+                kind: ExprKind::Dict(vec![]),
+            });
+        }
+        let mut entries = Vec::new();
+        for item in &row.items {
+            let key = self.expr(item.key.as_ref().unwrap())?;
+            let value = self.expr(&item.value)?;
+            entries.push(ir::DictEntry {
+                key: Some(key),
+                value: self.json_field(value, &item.value)?,
+            });
+        }
+        Ok(Expr {
+            ty: self.types.dict(Type::Str, documents::ANY),
+            kind: ExprKind::Dict(entries),
+        })
+    }
+
+    pub(super) fn scalar_asdict(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let [arg] = call.arguments.args.as_ref() else {
+            return Err(error(
+                self.source,
+                call,
+                "asdict requires a dataclass instance",
+            ));
+        };
+        let value = self.expr(arg)?;
+        let Type::Class(class) = value.ty else {
+            return Err(error(
+                self.source,
+                call,
+                "asdict requires a dataclass instance",
+            ));
+        };
+        let decl = &self.classes.declarations.definitions[class];
+        if self.classes.has_concrete_subclasses(class) {
+            return Err(error(
+                self.source,
+                call,
+                "asdict requires an exact dataclass layout",
+            ));
+        }
+        if !call.arguments.keywords.is_empty()
+            || decl.dataclass.is_none()
+            || !self.classes.fields[class]
+                .iter()
+                .all(|&ty| self.types.asdict_scalar(ty))
+        {
+            return Err(error(
+                self.source,
+                call,
+                "asdict requires scalar dataclass fields and no custom factory",
+            ));
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let record = scope.hold(self, value);
+        let mut fields = Vec::new();
+        for (i, field) in decl.fields.iter().enumerate() {
+            let value = Expr {
+                ty: self.classes.fields[class][i],
+                kind: ExprKind::Field(Box::new(record.clone()), i),
+            };
+            fields.push(ir::DictEntry {
+                key: Some(unpacking::string(&field.name)),
+                value: self.json_field(value, arg)?,
+            });
+        }
+        Ok(scope.finish(Expr {
+            ty: self.types.dict(Type::Str, documents::ANY),
+            kind: ExprKind::Dict(fields),
+        }))
+    }
+
+    fn json_field(&mut self, value: Expr, at: &ast::Expr) -> Result<Expr, String> {
+        if let Some(ty) = self.types.payload(value.ty) {
+            let mut scope = calls::ArgumentScope::default();
+            let local = scope.hold(self, value);
+            let absent = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::IsNone, vec![local.clone()]),
+            };
+            let null = self.document_coerce(
+                Expr {
+                    ty: Type::None,
+                    kind: ExprKind::None,
+                },
+                documents::ANY,
+                at,
+            )?;
+            let present = self.json_field(
+                Expr {
+                    ty,
+                    kind: ExprKind::Unwrap(Box::new(local)),
+                },
+                at,
+            )?;
+            return Ok(scope.finish(Expr {
+                ty: documents::ANY,
+                kind: ExprKind::Conditional(Box::new(absent), Box::new(null), Box::new(present)),
+            }));
+        }
+        let field = if matches!(value.ty, Type::StrEnum(_)) {
+            Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(Builtin::StrEnumValue, vec![value]),
+            }
+        } else {
+            value
+        };
+        self.document_coerce(field, documents::ANY, at)
+    }
+}
 
 /// Folds successive literal subscripts into one traversal. The keys have no
 /// evaluation effects; the first failing lookup still determines the exception.
@@ -470,6 +723,9 @@ impl Checker<'_> {
         call: &ast::ExprCall,
     ) -> Result<Expr, String> {
         let source = match source_node {
+            ast::Expr::Dict(row) if standard && self.json_record_display(row) => {
+                self.json_row(row)?
+            }
             display if standard && documents::constant(display) && needs_document(display) => {
                 self.expr_expected(display, documents::ANY)?
             }

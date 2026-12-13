@@ -19,6 +19,18 @@ IMPORT = "from imre.json import decode\n"
 ITEM = "class Item:\n    value: int\n    def __init__(self, value: int) -> None:\n        self.value = value\n"
 
 REJECTED = {
+    "asdict_mutable": (
+        "from dataclasses import asdict, dataclass\n@dataclass\nclass Row:\n"
+        "    items: list[int]\nprint(asdict(Row([1])))\n"
+    ),
+    "escaping_json_row": (
+        "import json\nfrom enum import StrEnum\nfrom dataclasses import asdict, dataclass\n"
+        "class K(StrEnum):\n    X = 'x'\n@dataclass\nclass Item:\n    n: int\n"
+        "def run() -> None:\n    rows = {}\n    alias = rows\n"
+        "    rows['a'] = {'item': asdict(Item(1)), 'k': K.X}\n"
+        "    print(json.dumps(rows), alias['a']['k'].name)\nrun()\n"
+    ),
+    "json_tuple_ordering": 'import json\nsorted(json.loads("[]"), key=lambda row: (row["name"], 1))\n',
     "json_ordering": 'import json\nrows = json.loads("[]")\nprint(rows[0] < rows[1])\n',
     "dynamic_json_key": 'import json\nrow = json.loads("{}")\nkey = "absent"\nprint(row[key])\n',
     "unhashable_json_key": 'import json\nrow = json.loads("{}")\nprint(row[["field"]])\n',

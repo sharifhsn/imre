@@ -19,6 +19,7 @@ pub(super) fn symbol(owner: IntrinsicModule, name: &str) -> Option<Binding> {
         return Some(Binding::IntrinsicModule(M::Declaration(child)));
     }
     let symbol = match (owner, name) {
+        (M::CollectionsAbc, "Generator") => "collections.abc.Generator",
         (M::CollectionsAbc, "Collection") => "collections.abc.Collection",
         (M::ImportlibResources, "files") => "importlib.resources.files",
         (M::Declaration("configparser"), "ConfigParser") => "configparser.ConfigParser",

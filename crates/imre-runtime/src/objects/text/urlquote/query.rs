@@ -1,9 +1,10 @@
 //! URL-encoded forms keep the order and byte/string layout of each pair.
 use super::*;
 use crate::objects::{
-    Object, StorageCell, bytes,
+    Object, Storage, StorageCell, bytes,
     codecs::encoded_bytes,
     exceptions::string_repr,
+    mappings::{Mapping, TableOwner},
     records::{RecordDescriptor, allocate_record},
     words::{OwnedWord, WordKind, Words},
 };
@@ -38,11 +39,44 @@ fn component(input: &[u8], bytes: bool, encoding: &str, errors: &str) -> Result<
     Ok(unsafe { OwnedWord::from_owned(word, WordKind::new(kind)) })
 }
 
+/// Build parse_qs buckets as fields arrive, without allocating intermediate pairs.
+fn group(groups: &mut Mapping, key: OwnedWord, value: OwnedWord) -> Result<()> {
+    if let Some(bucket) = groups.subscript_value(&key)? {
+        // SAFETY: Only this parser populates the mapping, and each bucket is
+        // an owned native list with the same element representation as value.
+        unsafe {
+            let list = &*(bucket.word as *const Object);
+            list.0.with_mut(|storage| {
+                let words = storage.sequence_mut()?;
+                words
+                    .values
+                    .try_reserve(1)
+                    .map_err(|_| Error::allocation())?;
+                words.values.push(value.into_word());
+                words.update_header();
+                Ok(())
+            })
+        }
+    } else {
+        let mut words = Words::new(value.kind.raw());
+        words.values.push(value.into_word());
+        let list = ObjectOwner::try_new(Object(StorageCell::new(words.into_storage())))
+            .map_err(|_| Error::allocation())?;
+        // SAFETY: Transfer this fresh Object owner to the mapping.
+        let bucket = unsafe {
+            OwnedWord::from_owned(ObjectOwner::into_raw(list) as usize, WordKind::new(5))
+        };
+        groups.insert_unique(key, bucket)?;
+        Ok(())
+    }
+}
+
 /// # Safety
-/// The caller roots all non-null inputs and supplies a permanent descriptor for
-/// the two str or bytes fields. A zero max word denotes None.
+/// The caller roots all non-null inputs. A null pair descriptor selects a
+/// dictionary of lists. Otherwise it describes two str or bytes fields and
+/// must be permanent. A zero max word denotes None.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_parse_qsl(
+pub unsafe extern "C" fn imre_parse_query(
     query: *const c_void,
     is_bytes: i32,
     keep: i32,
@@ -57,6 +91,9 @@ pub unsafe extern "C" fn imre_parse_qsl(
     let bytes = is_bytes != 0;
     let result = (|| {
         let mut pairs = Words::new(6);
+        let mut groups = pair_layout
+            .is_null()
+            .then(|| Mapping::new(if bytes { 8 } else { 3 }, 5));
         let sep = if separator.is_null() {
             &[][..]
         } else {
@@ -127,12 +164,16 @@ pub unsafe extern "C" fn imre_parse_qsl(
                     if field.is_empty() || (value.is_empty() && keep == 0) {
                         continue;
                     }
+                    let key = component(name, bytes, encoding, errors)?;
+                    let value = component(value, bytes, encoding, errors)?;
+                    if let Some(groups) = &mut groups {
+                        group(groups, key, value)?;
+                        continue;
+                    }
                     pairs
                         .values
                         .try_reserve(1)
                         .map_err(|_| Error::allocation())?;
-                    let key = component(name, bytes, encoding, errors)?;
-                    let value = component(value, bytes, encoding, errors)?;
                     // SAFETY: The permanent tuple descriptor matches both initialized owners.
                     unsafe {
                         let pair = allocate_record(pair_layout);
@@ -146,7 +187,11 @@ pub unsafe extern "C" fn imre_parse_qsl(
                 }
             }
         }
-        ObjectOwner::try_new(Object(StorageCell::new(pairs.into_storage())))
+        let storage = match groups {
+            Some(groups) => Storage::Dictionary(TableOwner::try_new(groups)?),
+            None => pairs.into_storage(),
+        };
+        ObjectOwner::try_new(Object(StorageCell::new(storage)))
             .map(ObjectOwner::into_raw)
             .map_err(|_| Error::allocation())
     })();

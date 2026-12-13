@@ -13,6 +13,8 @@ use num_traits::{FromPrimitive, Signed, ToPrimitive, Zero};
 
 use super::{Bytes, Error, Int, Kind, Result, Str, finish, output_text};
 use crate::integer_text::decimal_digit;
+
+mod math;
 use crate::objects::exceptions::string_repr;
 
 /// Returns a nullable-word owner. Bare float storage never calls this helper.

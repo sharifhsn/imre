@@ -1,5 +1,16 @@
 """Scalar conversions are sealed and preserve existing optional narrowing."""
 
+from enum import StrEnum
+
+
+class Label(StrEnum):
+    EMPTY = ""
+    NAMED = "é"
+
+
+def optional_label(label: Label | None) -> None:
+    print(f"{label}|{label!s}")
+
 
 def narrowed(number: int | None, text: str | None) -> None:
     if number is not None:
@@ -38,6 +49,9 @@ def main() -> None:
         print(f"{number}:{-number}:{number!s:}")
     narrowed(None, None)
     narrowed(1000000000000000000000000000000, "present")
+    optional_label(None)
+    optional_label(Label.EMPTY)
+    optional_label(Label.NAMED)
 
 
 main()

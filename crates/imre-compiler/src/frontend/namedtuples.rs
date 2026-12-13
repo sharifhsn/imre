@@ -1,4 +1,4 @@
-//! Static collections.namedtuple declarations specialize ordinary immutable tuple layouts.
+//! Immutable tuple layouts from collections.namedtuple and typing.NamedTuple.
 
 use super::*;
 use crate::types::{CACHE_INFO, NamedTuple, TupleOrigin};
@@ -75,6 +75,100 @@ pub(super) fn collect(graph: &SourceGraph, types: &Types) -> std::result::Result
     Ok(())
 }
 
+/// Bind sealed method owners to ordinary immutable tuple layouts.
+pub(super) fn typed_layouts(
+    graph: &SourceGraph,
+    classes: &mut Classes,
+    types: &Types,
+) -> StdResult<(), Diagnostic> {
+    for (id, record) in classes.definitions.iter().enumerate() {
+        if record
+            .bases
+            .iter()
+            .any(|base| classes.tuples.contains_key(base))
+        {
+            return Err(graph.modules[record.definition.module].diagnostic(
+                record.node.as_ref(),
+                "NamedTuple subclasses are unsupported",
+            ));
+        }
+        if !classes.tuples.contains_key(&id) {
+            continue;
+        }
+        let def = record.definition;
+        let module = &graph.modules[def.module];
+        let class = module.parsed.syntax().body[def.statement]
+            .as_class_def_stmt()
+            .unwrap();
+        if !class.decorator_list.is_empty() {
+            return Err(module.diagnostic(class, "decorated NamedTuple layouts are unsupported"));
+        }
+        let mut fields = Vec::new();
+        let mut layout = Vec::new();
+        let mut seen = HashSet::new();
+        let mut defaults = Vec::new();
+        let mut checked = HashSet::new();
+        for stmt in &class.body {
+            let field = match stmt {
+                ast::Stmt::AnnAssign(field) => field,
+                ast::Stmt::FunctionDef(method)
+                    if (!method.name.starts_with('_') || method.name.as_str() == "__str__")
+                        && seen.insert(method.name.as_str()) =>
+                {
+                    continue;
+                }
+                ast::Stmt::Expr(e) if matches!(&*e.value, ast::Expr::StringLiteral(_)) => continue,
+                ast::Stmt::Pass(_) => continue,
+                _ => return Err(module.diagnostic(stmt, "unsupported NamedTuple member")),
+            };
+            let Some(name) = field.target.as_name_expr().filter(|_| field.simple) else {
+                return Err(module.diagnostic(stmt, "NamedTuple fields require a bare name"));
+            };
+            if name.id.starts_with('_') || !seen.insert(name.id.as_str()) {
+                return Err(module.diagnostic(stmt, "invalid or repeated NamedTuple field"));
+            }
+            let ty =
+                annotation_in_class(&field.annotation, graph, def.module, classes, types, None)?;
+            let mut pending = vec![ty];
+            while let Some(nested) = pending.pop() {
+                if matches!(nested, Type::Class(c) if classes.tuples.contains_key(&c)) {
+                    return Err(module
+                        .diagnostic(stmt, "NamedTuple fields require an already resolved layout"));
+                }
+                if checked.insert(nested) {
+                    pending.extend(types.children(nested));
+                }
+            }
+            let default = field
+                .value
+                .as_ref()
+                .map(|expr| calls::scalar_default(expr, ty, types, &module.source))
+                .transpose()?;
+            if default.is_none() && defaults.last().is_some_and(Option::is_some) {
+                return Err(module.diagnostic(stmt, "required NamedTuple field follows a default"));
+            }
+            fields.push(name.id.to_string());
+            layout.push(ty);
+            defaults.push(default);
+        }
+        types.declare_namedtuple(
+            def,
+            NamedTuple {
+                name: record.name.clone(),
+                fields,
+            },
+        );
+        classes.tuples.insert(
+            id,
+            crate::classes::TupleLayout {
+                ty: types.namedtuple_layout(TupleOrigin::Declaration(def), layout),
+                defaults,
+            },
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn annotation(
     graph: &SourceGraph,
     module: ModuleId,
@@ -84,10 +178,19 @@ pub(super) fn annotation(
     let Binding::Definition(definition) = graph.resolve_type(module, expression)? else {
         return None;
     };
+    // Only untyped collections.namedtuple declarations need call-site inference.
+    graph.modules[definition.module].parsed.syntax().body[definition.statement].as_assign_stmt()?;
     types.namedtuple(definition).map(|_| definition)
 }
 
 impl Checker<'_> {
+    pub(super) fn tuple_class(&self, ty: Type) -> Option<usize> {
+        let TupleOrigin::Declaration(def) = self.types.tuple_origin(ty)? else {
+            return None;
+        };
+        self.classes.declarations.ids.get(&def).copied()
+    }
+
     /// Resolve the same declaration for a namedtuple constructor and its class attributes.
     pub(super) fn namedtuple_factory(
         &self,
@@ -242,6 +345,18 @@ impl Checker<'_> {
             }
             let value = self.expr(&keyword.value)?;
             fields[index] = Some(scope.hold(self, value));
+        }
+        let classes = self.classes.declarations;
+        if let TupleOrigin::Declaration(def) = origin
+            && let Some(tuple) = classes.ids.get(&def).and_then(|id| classes.tuples.get(id))
+        {
+            let layout = self.types.fields(tuple.ty).unwrap();
+            for ((field, ty), default) in fields.iter_mut().zip(layout).zip(&tuple.defaults) {
+                *field = match field.take() {
+                    Some(value) => Some(self.coerce(value, ty, call)?),
+                    None => default.clone(),
+                };
+            }
         }
         let fields = fields
             .into_iter()

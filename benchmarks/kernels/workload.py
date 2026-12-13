@@ -66,6 +66,34 @@ def populate_comp(size: int) -> int:
     return sum(items.values())
 
 
+def populate_temp(size: int) -> int:
+    items: dict[int, int] = {}
+    for i in range(size):
+        key = i
+        items[key] = i
+    return sum(items.values())
+
+
+def key_for(i: int) -> int:
+    return i
+
+
+def populate_helper(size: int) -> int:
+    items: dict[int, int] = {}
+    for i in range(size):
+        items[key_for(i)] = i
+    return sum(items.values())
+
+
+def populate_while(size: int) -> int:
+    items: dict[int, int] = {}
+    i = 0
+    while i < size:
+        items[i] = i
+        i += 1
+    return sum(items.values())
+
+
 def window(size: int, rounds: int) -> int:
     items = {(i ^ 85) - 32768: i for i in range(size)}
     for i in range(rounds):
@@ -81,6 +109,26 @@ def churn(size: int, rounds: int) -> int:
         del items[i]
     for i in range(rounds):
         items[i + 4] = items.pop(i) + 1
+    return sum(items.values())
+
+
+def mixed_mutation(size: int, rounds: int) -> int:
+    items = {((i * 31) ^ 85) - 65536: i for i in range(size)}
+    for i in range(rounds):
+        slot = (i * 4325) & (size - 1)
+        key = ((slot * 31) ^ 85) - 65536
+        if i % 3 == 0:
+            items[key] += 1 + (i & 7)
+        else:
+            items[key] = items.pop(key) + 1
+    return sum(value * value for value in items.values())
+
+
+def sparse_edits(size: int, rounds: int) -> int:
+    items = {i: i for i in range(size)}
+    for i in range(rounds):
+        key = (i * 4325) & (size - 1)
+        items[-key - 1] = items.pop(key) + 1
     return sum(items.values())
 
 
@@ -152,6 +200,15 @@ def masked_xor(seed: int, rounds: int) -> int:
     return state
 
 
+def masked_xor_split(seed: int, rounds: int) -> int:
+    state = seed
+    for _ in range(rounds):
+        factor = 4 * state + 1
+        product = state * factor + 1
+        state = (product ^ 0x5A5A5A58) & 0xFFFFFFFFFFFF
+    return state
+
+
 name = sys.argv[1]
 size = int(sys.argv[2])
 rounds = int(sys.argv[3])
@@ -170,10 +227,20 @@ elif name == "populate":
     result = populate(size)
 elif name == "populate_comp":
     result = populate_comp(size)
+elif name == "populate_temp":
+    result = populate_temp(size)
+elif name == "populate_helper":
+    result = populate_helper(size)
+elif name == "populate_while":
+    result = populate_while(size)
 elif name == "window":
     result = window(size, rounds)
 elif name == "churn":
     result = churn(size, rounds)
+elif name == "mixed_mutation":
+    result = mixed_mutation(size, rounds)
+elif name == "sparse_edits":
+    result = sparse_edits(size, rounds)
 elif name == "indexed":
     result = indexed(size, rounds)
 elif name == "indexed_len":
@@ -190,6 +257,8 @@ elif name == "masked_commuted":
     result = masked_commuted(size, rounds)
 elif name == "masked_xor":
     result = masked_xor(size, rounds)
+elif name == "masked_xor_split":
+    result = masked_xor_split(size, rounds)
 elif name == "startup":
     result = 0
 else:
@@ -197,3 +266,9 @@ else:
 elapsed = time.time() - start
 print(result)
 print(int(elapsed * 1_000_000_000))
+if len(sys.argv) > 4:
+    with open("/proc/self/status", encoding="utf-8") as status:
+        for line in status:
+            if line.startswith("VmHWM:"):
+                print(line.strip())
+                break

@@ -1,0 +1,174 @@
+[argparse]
+option = '''
+p = argparse.ArgumentParser()
+p.add_argument('--n', type=int, default=1)
+print(p.parse_args(['--n', '3']).n)
+'''
+positional = '''
+p = argparse.ArgumentParser()
+p.add_argument('name')
+print(p.parse_args(['imre']).name)
+'''
+subcommands = '''
+p = argparse.ArgumentParser()
+s = p.add_subparsers(dest='command')
+s.add_parser('build')
+print(p.parse_args(['build']).command)
+'''
+
+[collections]
+Counter = '''print(collections.Counter('abaca').most_common(2))'''
+defaultdict = '''
+d = collections.defaultdict(list)
+d['k'].append(2)
+print(d['k'])
+'''
+deque = '''
+q = collections.deque([1, 2])
+q.appendleft(3)
+print(q.popleft())
+'''
+
+[csv]
+DictReader = '''
+for row in csv.DictReader(['a,b', '1,2']):
+    print(row['a'])
+'''
+reader = '''print(list(csv.reader(['a,b', '1,2'])))'''
+writer = '''
+import io
+out = io.StringIO()
+csv.writer(out).writerow(['a', 'b'])
+print(out.getvalue())
+'''
+
+[datetime]
+fromisoformat = '''print(datetime.datetime.fromisoformat('2024-01-02T03:04:05').hour)'''
+isoformat = 'print(datetime.date(2024, 1, 2).isoformat())'
+timedelta = 'print((datetime.date(2024, 1, 2) + datetime.timedelta(days=3)).day)'
+
+[functools]
+lru_cache = '''
+@functools.lru_cache(maxsize=32)
+def f(n: int) -> int:
+    return n * n
+print(f(3), f(3))
+'''
+partial = '''
+f = functools.partial(pow, 2)
+print(f(5))
+'''
+reduce = '''
+import operator
+print(functools.reduce(operator.add, [1, 2, 3]))
+'''
+
+[gzip]
+read = '''
+with gzip.open('text.gz', 'rt', encoding='utf-8') as f:
+    print(f.readline())
+'''
+roundtrip = '''print(gzip.decompress(gzip.compress(b'data')))'''
+write = '''
+with gzip.open('output.gz', 'wb') as f:
+    f.write(b'abc')
+with gzip.open('output.gz', 'rb') as f:
+    print(f.read())
+'''
+
+[hashlib]
+blake2b = '''
+h = hashlib.blake2b(digest_size=16)
+h.update(b'x')
+print(h.hexdigest())
+'''
+new = '''print(hashlib.new('sha1', b'abc').hexdigest())'''
+sha256 = '''print(hashlib.sha256(b'abc').hexdigest())'''
+
+[itertools]
+batched = 'print(list(itertools.batched(range(5), 2)))'
+chain = 'print(sum(itertools.chain([1], [2, 3])))'
+groupby = '''
+for key, group in itertools.groupby('aab'):
+    print(key, len(list(group)))
+'''
+
+[json]
+compare = '''print(json.loads('{"v":"ok"}')['v'] == 'ok')'''
+parse_int = '''print(json.loads('{"n":42}', parse_int=str)['n'])'''
+sorted = '''print(json.dumps({'n': 1}, sort_keys=True))'''
+
+[math]
+fsum = 'print(math.fsum([1.0, 1e-20, -1.0]))'
+gcd = 'print(math.gcd(48, 18))'
+sqrt = 'print(math.sqrt(16))'
+
+["os.path"]
+commonpath = '''print(os.path.commonpath(['/a/b/c', '/a/b/d']))'''
+join = '''print(os.path.join('repo', 'file.txt'))'''
+relpath = '''print(os.path.relpath('/tmp/a', '/tmp/b'))'''
+
+[pathlib]
+glob = '''print(sorted((p.name for p in pathlib.Path('.').glob('*.txt'))))'''
+read = '''print(pathlib.Path('data.txt').read_text(encoding='utf-8'))'''
+suffix = '''print((pathlib.Path('a') / 'b.txt').suffix)'''
+
+[re]
+findall = '''print(re.findall('\\d+', 'a11b22'))'''
+named = '''
+m = re.search('(?P<x>\\w+)', 'hello')
+print(m.group('x') if m else '')
+'''
+sub = '''print(re.sub('\\s+', '_', 'a  b'))'''
+
+[shutil]
+copyfile = '''
+shutil.copyfile('data.txt', 'copy')
+print(open('copy').read())
+'''
+disk_usage = '''print(shutil.disk_usage('.').total > 0)'''
+which = '''print(shutil.which('sh') is not None)'''
+
+[sqlite3]
+executemany = '''
+db = sqlite3.connect(':memory:')
+db.execute('create table t(n integer)')
+db.executemany('insert into t values (?)', [(1,), (2,)])
+print(db.execute('select sum(n) from t').fetchone())
+'''
+fetchall = '''
+db = sqlite3.connect(':memory:')
+print(db.execute('select ?', ('a',)).fetchall())
+'''
+fetchone = '''
+db = sqlite3.connect(':memory:')
+print(db.execute('select 1').fetchone())
+'''
+
+[statistics]
+mean = 'print(statistics.mean([1, 2, 3]))'
+median = 'print(statistics.median([2, 1, 3]))'
+stdev = 'print(statistics.stdev([1, 2, 3]))'
+
+[struct]
+pack = '''print(struct.pack('>I', 1).hex())'''
+size = '''print(struct.Struct('<I').size)'''
+unpack = '''print(struct.unpack('<HH', b'abcd'))'''
+
+[textwrap]
+dedent = '''print(textwrap.dedent('   a\n   b'))'''
+indent = '''print(textwrap.indent('a\nb', '>'))'''
+wrap = '''print(textwrap.wrap('one two three', 8))'''
+
+[tomllib]
+nested = '''print(tomllib.loads('[build]\nversion = 1')['build']['version'])'''
+scalar = '''print(tomllib.loads('value = "ok"')['value'] == 'ok')'''
+stream = '''
+import io
+print(tomllib.load(io.BytesIO(b'count = 4'))['count'])
+'''
+
+["urllib.parse"]
+hostname = '''print(urllib.parse.urlsplit('https://example.com/a').hostname)'''
+parse_qs = '''print(urllib.parse.parse_qs('a=1&a=2')['a'])'''
+quote = '''print(urllib.parse.quote('a b'))'''

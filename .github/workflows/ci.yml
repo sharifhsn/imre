@@ -144,6 +144,23 @@ jobs:
           name: native-kernels
           path: ${{ runner.temp }}/kernels.json
           if-no-files-found: error
+      - name: Compare upstream programs and streaming reductions with CPython and Rust
+        run: |
+          python3 benchmarks/applications/upstream.py --streams --compiler target/release/imre \
+            --runtime target/release/libimre_runtime_jemalloc.a --output "$RUNNER_TEMP/upstream.json" \
+            >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-applications
+          path: ${{ runner.temp }}/upstream.json
+          if-no-files-found: error
+      - name: Check and benchmark pinned upstream Python scripts
+        run: python3 benchmarks/oss/run.py --output "$RUNNER_TEMP/oss.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: upstream-python
+          path: ${{ runner.temp }}/oss.json
+          if-no-files-found: error
       - name: Check native ABI signatures and exports in both runtime archives
         run: |
           export LC_ALL=C
@@ -188,6 +205,15 @@ jobs:
             -- --compiler target/release/imre --runtime target/release/libimre_runtime.a --clang clang-18
       - name: Verify unused native imports preserve compiler decisions
         run: python3 tests/import_invariance.py --compiler target/release/imre
+      - name: Check standard library programs against CPython
+        id: stdlib
+        run: python3 benchmarks/stdlib/run.py --output "$RUNNER_TEMP/stdlib.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() && steps.stdlib.outcome != 'skipped' }}
+        with:
+          name: native-stdlib
+          path: ${{ runner.temp }}/stdlib.json
+          if-no-files-found: error
       - name: Exercise native I/O failures, allocation limits, Unicode and patch parsing
         run: |
           for suite in socket_eintr deferred_json_allocation unicode_lower validate_list_length; do

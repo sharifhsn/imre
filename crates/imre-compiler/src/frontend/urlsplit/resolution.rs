@@ -36,7 +36,12 @@ impl Checker<'_> {
         Ok(self.ordered_builtin(Builtin::Text(TextOperation::UrlJoin), result, args))
     }
 
-    pub(in crate::frontend) fn parse_qsl(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(in crate::frontend) fn parse_query(
+        &mut self,
+        call: &ast::ExprCall,
+        grouped: bool,
+    ) -> Result<Expr, String> {
+        let name = if grouped { "parse_qs" } else { "parse_qsl" };
         let none = Expr::none();
         let params = [
             slot("qs", None),
@@ -54,13 +59,13 @@ impl Checker<'_> {
                 0 if !text_or_bytes(ty) && ty != Type::None => Err(error(
                     checker.source,
                     node,
-                    "parse_qsl requires a string or bytes query",
+                    &format!("{name} requires a string or bytes query"),
                 )),
                 1 | 2 => Ok(checker.truth_value(value)),
                 3 | 4 if !matches!(ty, Type::Str | Type::StrLiteral(_) | Type::None) => Err(error(
                     checker.source,
                     node,
-                    "parse_qsl encoding and errors require strings",
+                    &format!("{name} encoding and errors require strings"),
                 )),
                 5 => checker.coerce(value, checker.types.optional(Type::Int), node),
                 _ => Ok(value),
@@ -72,7 +77,11 @@ impl Checker<'_> {
         } else {
             Type::Str
         };
-        let result = self.types.list(self.types.tuple(vec![field, field]));
-        Ok(self.ordered_builtin(Builtin::Text(TextOperation::ParseQsl), result, args))
+        let result = if grouped {
+            self.types.dict(field, self.types.list(field))
+        } else {
+            self.types.list(self.types.tuple(vec![field, field]))
+        };
+        Ok(self.ordered_builtin(Builtin::Text(TextOperation::ParseQuery), result, args))
     }
 }

@@ -224,7 +224,9 @@ fn inspect(
                 inspect_expression(a, candidates, producers);
                 inspect_expression(b, candidates, producers);
             }
-            Statement::Expr(value) | Statement::Return(value) => {
+            Statement::Expr(value)
+            | Statement::Return(value)
+            | Statement::UnpackSplitInts { input: value, .. } => {
                 inspect_expression(value, candidates, producers);
             }
             Statement::If(condition, yes, no) => {

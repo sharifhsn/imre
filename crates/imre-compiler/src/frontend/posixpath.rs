@@ -83,11 +83,33 @@ impl Checker<'_> {
         operation: PosixPathOperation,
     ) -> phase::Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
+        if operation == PosixPathOperation::Relpath {
+            let params = [
+                ParameterKind::PositionalOrKeyword.parameter("path", Type::Str, None),
+                ParameterKind::PositionalOrKeyword.parameter(
+                    "start",
+                    Type::Str,
+                    Some(Expr::none()),
+                ),
+            ];
+            let args = self.arguments_with(call, &params, None, |checker, index, node| {
+                let value = checker.expr(node)?;
+                if index == 1 && value.ty == Type::None {
+                    Ok(value)
+                } else {
+                    checker.fspath_value(value, node)
+                }
+            })?;
+            let ty = args.values[args.order[0]].ty;
+            return Ok(self.ordered_builtin(Builtin::PosixPath(operation), ty, args));
+        }
         let join = operation == PosixPathOperation::Join;
         let param = match operation {
             PosixPathOperation::Commonpath => "paths",
             PosixPathOperation::Join => "a",
-            PosixPathOperation::Normpath | PosixPathOperation::Abspath => "path",
+            PosixPathOperation::Normpath
+            | PosixPathOperation::Abspath
+            | PosixPathOperation::IsFile => "path",
             _ => "p",
         };
         let written = match (
@@ -146,6 +168,11 @@ impl Checker<'_> {
             {
                 self.path_text(value, expression)?
             } else {
+                let value = if !join && operation != PosixPathOperation::Normpath {
+                    self.require_text_path(value)
+                } else {
+                    value
+                };
                 self.fspath_value(value, expression)?
             };
             args.push(value);
@@ -159,10 +186,12 @@ impl Checker<'_> {
         } else {
             operation
         };
-        let ty = if operation == PosixPathOperation::Splitext {
-            self.types.tuple(vec![ty, ty])
-        } else {
-            ty
+        let ty = match operation {
+            PosixPathOperation::Split | PosixPathOperation::Splitext => {
+                self.types.tuple(vec![ty, ty])
+            }
+            PosixPathOperation::IsFile => Type::Bool,
+            _ => ty,
         };
         Ok(Expr {
             ty,

@@ -28,47 +28,106 @@ impl KeyMemo {
     }
 
     pub(super) fn fields(&self, entries: Vec<(Str, usize)>) -> Result<ObjectFields, AllocError> {
-        Ok(ObjectFields {
+        Ok(ObjectFields(Entries::Owned(
             entries,
-            owners: self.owners()?.clone(),
+            self.owners()?.clone(),
+        )))
+    }
+}
+
+type Fields = Vec<(Str, usize)>;
+
+struct Packed {
+    entries: OnceCell<Fields>,
+    owners: Owners,
+}
+
+#[derive(Clone)]
+enum Entries {
+    Owned(Fields, Owners),
+    Span(Shared<Packed>, std::ops::Range<usize>),
+}
+
+/// Open objects share one stack. Closing an object moves only its fields,
+/// in source order, into a contiguous span in the completed arena.
+pub(super) struct FieldArena {
+    pub pending: Fields,
+    entries: Fields,
+    packed: Shared<Packed>,
+}
+
+impl FieldArena {
+    pub fn new(keys: &KeyMemo, reserve: usize) -> Result<Self, AllocError> {
+        let mut entries = Vec::new();
+        let _ = entries.try_reserve(reserve);
+        Ok(Self {
+            pending: Vec::new(),
+            entries,
+            packed: Shared::try_new(Packed {
+                entries: OnceCell::new(),
+                owners: keys.owners()?.clone(),
+            })?,
         })
+    }
+
+    pub fn close(&mut self, start: usize) -> Result<ObjectFields, AllocError> {
+        let first = self.entries.len();
+        self.entries
+            .try_reserve(self.pending.len() - start)
+            .map_err(|_| AllocError)?;
+        self.entries.extend(self.pending.drain(start..));
+        Ok(ObjectFields(Entries::Span(
+            self.packed.clone(),
+            first..self.entries.len(),
+        )))
+    }
+
+    /// No view can read a span until the completed arena is installed.
+    pub fn finish(self) {
+        debug_assert!(self.pending.is_empty());
+        assert!(self.packed.entries.set(self.entries).is_ok());
     }
 }
 
 #[derive(Clone)]
-pub(in crate::objects::json) struct ObjectFields {
-    entries: Vec<(Str, usize)>,
-    owners: Owners,
-}
+pub(in crate::objects::json) struct ObjectFields(Entries);
 
 impl Deref for ObjectFields {
     type Target = [(Str, usize)];
 
     fn deref(&self) -> &Self::Target {
-        &self.entries
+        match &self.0 {
+            Entries::Owned(fields, _) => fields,
+            Entries::Span(packed, span) => {
+                &packed.entries.get().expect("completed JSON arena")[span.clone()]
+            }
+        }
     }
 }
 
 impl ObjectFields {
+    fn owners(&self) -> &Owners {
+        match &self.0 {
+            Entries::Owned(_, owners) => owners,
+            Entries::Span(packed, _) => &packed.owners,
+        }
+    }
+
     /// A later occurrence replaces this value in the decoded dictionary.
     pub(super) fn is_shadowed(&self, index: usize) -> bool {
-        let key = &self.entries[index].0;
-        self.entries[index + 1..]
-            .iter()
-            .any(|(name, _)| name == key)
+        let key = &self[index].0;
+        self[index + 1..].iter().any(|(name, _)| name == key)
     }
 
     pub(super) fn with_entries(&self, entries: Vec<(Str, usize)>) -> Self {
-        Self {
-            entries,
-            owners: self.owners.clone(),
-        }
+        // A snapshot retains key identities without pinning the old field arena.
+        Self(Entries::Owned(entries, self.owners().clone()))
     }
 
     /// Field lookups can borrow their spelling; materialize an owner when a
     /// key escapes through iteration or conversion to a Python dictionary.
     pub(super) fn owner(&self, key: &Str) -> Result<StrOwner, Error> {
-        let mut owners = self.owners.borrow_mut();
+        let mut owners = self.owners().borrow_mut();
         if let Some(owner) = owners.get(key) {
             return Ok(owner.clone());
         }
@@ -76,5 +135,31 @@ impl ObjectFields {
         let owner = crate::objects::text::try_owned_string(key.as_str())?;
         owners.insert(owner.clone());
         Ok(owner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_shares_key_identity_without_retaining_the_arena() {
+        let mut arena = FieldArena::new(&KeyMemo::default(), 3).unwrap();
+        let key = Str::new("repeated key");
+        arena.pending.extend([(key.clone(), 0), (key.clone(), 1)]);
+        let child = arena.close(1).unwrap();
+        arena.pending.push((key.clone(), 2));
+        let parent = arena.close(0).unwrap();
+        arena.finish();
+        let first = child.owner(&key).ok().unwrap();
+        let snapshot = parent.with_entries(parent.to_vec());
+        drop(parent);
+        drop(child);
+        assert!(matches!(snapshot.0, Entries::Owned(..)));
+        assert!(snapshot.is_shadowed(0));
+        assert!(!snapshot.is_shadowed(1));
+        let second = snapshot.owner(&key).ok().unwrap();
+        assert!(StrOwner::ptr_eq(&first, &second));
+        assert!(size_of::<ObjectFields>() <= size_of::<(Fields, Owners)>());
     }
 }

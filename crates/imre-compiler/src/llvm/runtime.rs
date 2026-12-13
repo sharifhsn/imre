@@ -90,7 +90,7 @@ impl RuntimeReturn for OwnedIntOrError {
         instruction: String,
         _: &[&dyn RuntimeOperand],
     ) -> OwnedIntWord {
-        OwnedIntWord(emitter.checked_int_list_word(instruction))
+        OwnedIntWord(emitter.checked_int_word(instruction))
     }
 }
 
@@ -107,7 +107,7 @@ impl RuntimeReturn for BorrowedIntOrError {
         instruction: String,
         _: &[&dyn RuntimeOperand],
     ) -> Operand {
-        let word = emitter.checked_int_list_word(instruction);
+        let word = emitter.checked_int_word(instruction);
         Operand {
             value: emitter.decode_word(word, Type::Int),
             ownership: Ownership::Borrowed,

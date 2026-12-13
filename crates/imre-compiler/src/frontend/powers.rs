@@ -16,6 +16,55 @@ pub(super) fn integer(value: Expr) -> Expr {
 }
 
 impl Checker<'_> {
+    /// A partial's exponent can vary at each invocation. Preserve the exact
+    /// integer result and only select floating point for a negative exponent.
+    pub(super) fn integer_power_callback(&mut self, node: &impl Ranged) -> Result<Expr, String> {
+        if let Some(callback) = self.helpers.integer_power.borrow().as_ref() {
+            return Ok(callback.clone());
+        }
+        let parameters = vec![Type::Int, Type::Int];
+        let returns = self.types.int_or_float();
+        let exponent = Expr::local(1, Type::Int);
+        let negative = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Compare(
+                vec![exponent.clone(), Expr::integer(0)],
+                vec![ast::CmpOp::Lt],
+            ),
+        };
+        let power = |op, ty| Expr {
+            ty,
+            kind: ExprKind::Builtin(op, vec![Expr::local(0, Type::Int), exponent.clone()]),
+        };
+        let result = Expr {
+            ty: returns,
+            kind: ExprKind::Conditional(
+                Box::new(negative),
+                Box::new(self.coerce(
+                    power(Builtin::NegativeIntegerPower, Type::Float),
+                    returns,
+                    node,
+                )?),
+                Box::new(self.coerce(power(Builtin::IntegerPower, Type::Int), returns, node)?),
+            ),
+        };
+        let function = self.returning_adapter(parameters.clone(), returns, result, HashSet::new());
+        let callable = Expr {
+            ty: self.types.callable(parameters, returns),
+            kind: ExprKind::Callable {
+                function,
+                receiver: None,
+            },
+        };
+        // All partials retain the same function object, even across call sites.
+        let callback = Expr {
+            ty: callable.ty,
+            kind: ExprKind::Builtin(Builtin::StaticFunction(function), vec![callable]),
+        };
+        self.helpers.integer_power.replace(Some(callback.clone()));
+        Ok(callback)
+    }
+
     pub(super) fn integer_power(
         &self,
         base: &Expr,

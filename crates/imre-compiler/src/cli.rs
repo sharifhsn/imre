@@ -106,6 +106,7 @@ pub(super) struct BuildOptions {
 #[derive(Default)]
 pub(super) struct LinkOptions {
     pub keep_dead_code: bool,
+    pub keep_debug: bool,
     pub relro: Relro,
     pub args: Vec<OsString>,
     pub verbose: bool,
@@ -355,6 +356,7 @@ impl BuildOptions {
                 Some("--sanitize") => self.compile.address_sanitizer = true,
                 Some("--gc-sections") => self.link.keep_dead_code = false,
                 Some("--no-gc-sections") => self.link.keep_dead_code = true,
+                Some("--keep-debug") => self.link.keep_debug = true,
                 Some("--verbose-link") => self.link.verbose = true,
                 Some("-C") => {
                     let value = value()?;

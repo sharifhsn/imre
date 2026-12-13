@@ -68,6 +68,10 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     write_class_table(&out_dir, "unicode_alnum.rs", r"[\p{L}\p{N}]");
     write_class_table(&out_dir, "unicode_alpha.rs", r"\p{L}");
+    write_class_table(&out_dir, "unicode_cased.rs", r"\p{Cased}");
+    write_class_table(&out_dir, "unicode_uppercase.rs", r"\p{Uppercase}");
+    write_class_table(&out_dir, "unicode_lowercase.rs", r"\p{Lowercase}");
+    write_class_table(&out_dir, "unicode_case_ignorable.rs", r"\p{Case_Ignorable}");
     write_class_table(&out_dir, "unicode_identifier_start.rs", r"[_\p{XID_Start}]");
     write_class_table(
         &out_dir,

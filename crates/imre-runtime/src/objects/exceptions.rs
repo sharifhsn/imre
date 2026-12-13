@@ -369,6 +369,8 @@ impl Exception {
             Kind::ZlibError => "zlib.error",
             Kind::TomlDecodeError => "tomllib.TOMLDecodeError",
             Kind::JsonDecodeError => "json.decoder.JSONDecodeError",
+            Kind::StatisticsError => "statistics.StatisticsError",
+            Kind::StructError => "struct.error",
             Kind::CancelledError => "asyncio.exceptions.CancelledError",
             Kind::BadZipFile => "zipfile.BadZipFile",
             Kind::IllegalMonthError => "calendar.IllegalMonthError",
@@ -431,6 +433,19 @@ impl Error {
             payload: Some(Payload::Arguments(Box::new(BuiltinArguments {
                 message: StrOwner::new(message.into()),
                 args: smallvec::smallvec![argument],
+                os_paths: None,
+            }))),
+            cause: None,
+        }
+    }
+
+    pub(super) fn negative_geometric_input(value: OwnedWord, repr: String) -> Self {
+        const MESSAGE: &str = "No negative inputs allowed";
+        Self {
+            kind: Kind::StatisticsError,
+            payload: Some(Payload::Arguments(Box::new(BuiltinArguments {
+                message: StrOwner::new(format!("('{MESSAGE}', {repr})").into()),
+                args: smallvec::smallvec![Self::string_arg(MESSAGE), value],
                 os_paths: None,
             }))),
             cause: None,

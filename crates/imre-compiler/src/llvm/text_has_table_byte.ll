@@ -20,7 +20,8 @@ short:
   %front = load <8 x i8>, ptr %start, align 1
   %back = load <8 x i8>, ptr %back8, align 1
   %both = shufflevector <8 x i8> %front, <8 x i8> %back, <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
-  %short_hit = call i1 %match(<16 x i8> %both)
+  %short_bits = call i16 %match(<16 x i8> %both)
+  %short_hit = icmp ne i16 %short_bits, 0
   ret i1 %short_hit
 prepare:
   %last = getelementptr inbounds i8, ptr %end, i64 -16
@@ -28,7 +29,8 @@ prepare:
 block:
   %current = phi ptr [ %start, %prepare ], [ %following, %skip ]
   %bytes = load <16 x i8>, ptr %current, align 1
-  %block_hit = call i1 %match(<16 x i8> %bytes)
+  %block_bits = call i16 %match(<16 x i8> %bytes)
+  %block_hit = icmp ne i16 %block_bits, 0
   br i1 %block_hit, label %present, label %skip
 skip:
   ; Clamp the final block to the end of the allocation. A repeated byte cannot change any().

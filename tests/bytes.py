@@ -15,6 +15,14 @@ from files import run_with_failing_output
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "bytes"
 
 REJECTED = {
+    "gzip_nonbytes": 'import gzip\ngzip.compress("text")\n',
+    "gzip_clock": 'import gzip\ngzip.compress(b"data", mtime=None)\n',
+    "struct_dynamic_format": 'import struct\ndef f(fmt: str) -> bytes:\n    return struct.pack(fmt, 1)\nprint(f("<i"))\n',
+    "struct_unknown_code": 'import struct\nstruct.calcsize("P")\n',
+    "struct_wrong_type": 'import struct\nstruct.pack("h", b"x")\n',
+    "struct_wrong_count": 'import struct\nstruct.pack("<II", 1)\n',
+    "struct_too_many_fields": 'import struct\nstruct.Struct("257c")\n',
+    "struct_huge_count": 'import struct\nstruct.calcsize("999999999999999999x")\n',
     "blake2_float_size": 'from hashlib import blake2s\nblake2s(digest_size=1.5)\n',
     "blake2_key_type": 'from hashlib import blake2b\nblake2b(key="text")\n',
     "sha256_blake2_option": 'from hashlib import new\nnew("sha256", node_offset=1)\n',

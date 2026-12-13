@@ -28,25 +28,28 @@ POPULATE = ("populate", "populate_comp")
 MASKED = ("masked", "masked_commuted")
 
 
-def cases(smoke):
-    yield "startup", 0, 0
+def groups(smoke):
+    """Keep equivalent spellings together for interleaved timing and parity."""
+    yield ("startup",), 0, 0
     for factor in (1, 2, 4):
-        yield "long_keys", 512 * factor, (4 if smoke else 65_536) * factor
-    yield "frequency", 4096, 2 if smoke else 512
-    yield "frequency_unique", 128 if smoke else 32_768, 8 if smoke else 64
-    for kernel in ("frequency_unique", *FRESH, *POPULATE):
-        yield kernel, 4100 if smoke else 262_144, 1
+        yield ("long_keys",), 512 * factor, (4 if smoke else 65_536) * factor
+    yield ("frequency",), 4096, 2 if smoke else 512
+    yield ("frequency_unique",), 128 if smoke else 32_768, 8 if smoke else 64
+    for kernels in (("frequency_unique",), FRESH, POPULATE):
+        yield kernels, 4100 if smoke else 262_144, 1
+    variants = (*POPULATE, "populate_temp", "populate_helper", "populate_while")
+    yield variants, 17 if smoke else 1_048_576, 1
     for size in (4, 1024 if smoke else 32_768):
-        yield "churn", size, 32 if smoke else 65_536
-    yield "churn", 4, 128 if smoke else 1_048_576
-    yield "window", 32 if smoke else 8192, 128 if smoke else 262_144
-    for group in SCANS:
-        for kernel in group:
-            yield kernel, 128 if smoke else 65_536, 2 if smoke else 64
-    for kernel in SCANS[0]:
-        yield kernel, 256 if smoke else 4_194_304, 1
-    for kernel in (*MASKED, "masked_xor"):
-        yield kernel, 12345, 37 if smoke else 4_194_304
+        yield ("churn",), size, 32 if smoke else 65_536
+    yield ("churn",), 4, 128 if smoke else 1_048_576
+    yield ("window",), 32 if smoke else 8192, 128 if smoke else 262_144
+    yield ("mixed_mutation",), 32 if smoke else 8192, 128 if smoke else 262_144
+    yield ("sparse_edits",), 256 if smoke else 1_048_576, 8 if smoke else 4096
+    for kernels in SCANS:
+        yield kernels, 128 if smoke else 65_536, 2 if smoke else 64
+    yield SCANS[0], 256 if smoke else 4_194_304, 1
+    for kernels in (MASKED, ("masked_xor", "masked_xor_split")):
+        yield kernels, 12345, 37 if smoke else 4_194_304
 
 
 def summary(values):
@@ -56,48 +59,88 @@ def summary(values):
     }
 
 
-def measure(commands, case, samples, stdin=b"", expected=None, *, argv=None):
-    kernel, size, rounds = case
-    wall = {name: [] for name in commands}
-    execution = {name: [] for name in commands}
+def measure_group(commands, group, samples, stdin=b"", expected=None, *, argv=None):
+    kernels, size, rounds = group
+    wall = {k: {name: [] for name in commands} for k in kernels}
+    execution = {k: {name: [] for name in commands} for k in kernels}
     app = expected is not None
-    args = (argv or []) if app else [kernel, str(size), str(rounds)]
-    # The first warmup supplies a CPython oracle for kernels.
+    if kernels[0] == "populate":
+        expected = str(size * (size - 1) // 2)
+    elif kernels[0] == "sparse_edits":
+        expected = str(size * (size - 1) // 2 + rounds)
+    # Where there is no independent oracle, use the first CPython warmup
+    # for every spelling. Alternate directions to balance variant order.
     for n in range(-1, samples):
-        for name in ORDERS[max(0, n) % len(ORDERS)]:
-            result = shared.run(commands[name] + args, stdin, timeout=120)
-            actual = result["stdout"]
-            if not app:
-                actual, duration = actual.splitlines()
-                ns = int(duration)
-                if not 0 <= ns <= result["elapsed_ns"]:
-                    raise ValueError(f"{case} {name} invalid execution time: {ns} ns")
+        order = ORDERS[max(0, n) % len(ORDERS)]
+        for kernel in kernels if n < 0 or n % 2 == 0 else reversed(kernels):
+            case = (kernel, size, rounds)
+            args = (argv or []) if app else [kernel, str(size), str(rounds)]
+            for name in order:
+                result = shared.run(commands[name] + args, stdin, timeout=120)
+                actual = result["stdout"]
+                if not app:
+                    actual, duration = actual.splitlines()
+                    ns = int(duration)
+                    if not 0 <= ns <= result["elapsed_ns"]:
+                        raise ValueError(
+                            f"{case} {name} invalid execution time: {ns} ns"
+                        )
+                    if n >= 0:
+                        execution[kernel][name].append(ns)
+                if expected is None:
+                    expected = actual
+                if actual != expected:
+                    raise ValueError(
+                        f"{case} {name} output mismatch: {actual[:100]!r} vs {expected[:100]!r}"
+                    )
                 if n >= 0:
-                    execution[name].append(ns)
-            if expected is None:
-                expected = actual
-            if actual != expected:
-                raise ValueError(
-                    f"{case} {name} output mismatch: {actual[:100]!r} vs {expected[:100]!r}"
+                    wall[kernel][name].append(result["elapsed_ns"])
+    for kernel in kernels:
+        row = {
+            "kernel": kernel,
+            "size": size,
+            "rounds": rounds,
+            "checksum": sha256(expected.encode()).hexdigest() if app else int(expected),
+            **summary(wall[kernel]),
+        }
+        if len(kernels) > 1:
+            row["equivalent"] = kernels[0]
+        if not app and kernel != "startup":
+            row["execution"] = summary(execution[kernel])
+        for label, stats in (("wall", row), ("execution", row.get("execution"))):
+            if stats:
+                display = "  ".join(
+                    f"{name} {ns / 1e6:.2f} ms"
+                    for name, ns in stats["median_ns"].items()
                 )
-            if n >= 0:
-                wall[name].append(result["elapsed_ns"])
-    row = {
-        "kernel": kernel,
-        "size": size,
-        "rounds": rounds,
-        "checksum": sha256(expected.encode()).hexdigest() if app else int(expected),
-        **summary(wall),
-    }
-    if not app and kernel != "startup":
-        row["execution"] = summary(execution)
-    for label, stats in (("wall", row), ("execution", row.get("execution"))):
-        if stats:
-            display = "  ".join(
-                f"{name} {ns / 1e6:.2f} ms" for name, ns in stats["median_ns"].items()
+                print(f"{kernel} {size} {rounds} {label}  {display}", flush=True)
+        yield row
+
+
+def measure(commands, case, samples, stdin=b"", expected=None, *, argv=None):
+    name, size, rounds = case
+    group = ((name,), size, rounds)
+    return next(measure_group(commands, group, samples, stdin, expected, argv=argv))
+
+
+def peak_rss(commands, case):
+    args = [case["kernel"], str(case["size"]), str(case["rounds"]), "--rss"]
+    peaks = {}
+    for name, command in commands.items():
+        result = shared.run(command + args, b"", timeout=120)
+        checksum, _, line = result["stdout"].splitlines()
+        field, kib, unit = line.split()
+        if (
+            int(checksum) != case["checksum"]
+            or field != "VmHWM:"
+            or unit != "kB"
+            or int(kib) <= 0
+        ):
+            raise ValueError(
+                f"{args} {name} invalid memory probe: {result['stdout']!r}"
             )
-            print(f"{kernel} {size} {rounds} {label}  {display}", flush=True)
-    return row
+        peaks[name] = int(kib)
+    return peaks
 
 
 def planner(args):
@@ -238,18 +281,25 @@ def main():
             "rust": [rust],
         }
         report["cases"] = [
-            measure(commands, case, args.samples) for case in cases(args.smoke)
+            row
+            for group in groups(args.smoke)
+            for row in measure_group(commands, group, args.samples)
         ]
-    checksums = {}
+        for case in report["cases"]:
+            if case.get("equivalent") == "populate" or case["kernel"] in (
+                "window",
+                "churn",
+                "mixed_mutation",
+                "sparse_edits",
+            ):
+                case["peak_rss_kib"] = peak_rss(commands, case)
     for case in report["cases"]:
-        if not args.smoke and "execution" in case:
-            if min(case["execution"]["median_ns"].values()) <= 0:
-                raise ValueError(f"{case['kernel']} is below clock resolution")
-        key = (case["size"], case["rounds"])
-        checksums.setdefault(case["kernel"], {})[key] = case["checksum"]
-    for group in (*SCANS, MASKED, FRESH, POPULATE):
-        if any(checksums[name] != checksums[group[0]] for name in group[1:]):
-            raise ValueError(f"Equivalent kernels differ: {group}")
+        if (
+            not args.smoke
+            and "execution" in case
+            and min(case["execution"]["median_ns"].values()) <= 0
+        ):
+            raise ValueError(f"{case['kernel']} is below clock resolution")
     if args.planner:
         report["cases"].append(planner(args))
     if args.applications:

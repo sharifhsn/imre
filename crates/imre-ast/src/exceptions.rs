@@ -134,6 +134,8 @@ exception_kinds! {
         PackageNotFoundError = 71 => "PackageNotFoundError",
         HError = 72 => "socket.herror",
         ZstdError = 98 => "ZstdError",
+        StatisticsError = 99 => "StatisticsError",
+        StructError = 100 => "error",
         LzmaError = 94 => "LZMAError",
         IllegalMonthError = 96 => "IllegalMonthError",
         IllegalWeekdayError = 97 => "IllegalWeekdayError",
@@ -208,6 +210,7 @@ impl Kind {
                     | Self::IllegalMonthError
                     | Self::IllegalWeekdayError
                     | Self::JsonDecodeError
+                    | Self::StatisticsError
                     | Self::TomlDecodeError
                     | Self::BinasciiError
                     | Self::UnicodeError

@@ -1,4 +1,4 @@
-//! Expose a discarded text write to the existing concatenation lowering.
+//! Expose fixed string joins and discarded writes to the concatenation lowering.
 
 use crate::ir::{
     Binary, Builtin, Expr, ExprKind, Function, Module, Statement, Type, rewrite_statements,
@@ -12,6 +12,9 @@ struct Write {
 /// A single write can consume the caller's fragments directly when its helper
 /// has no observable frame and the receiver already precedes the text.
 pub(crate) fn specialize(module: &mut Module) {
+    for function in module.functions.iter_mut().chain([&mut module.entry]) {
+        crate::ir::walk_expressions_mut(&mut function.body, &mut fixed_join);
+    }
     let writes: Vec<_> = module
         .functions
         .iter()
@@ -29,6 +32,49 @@ pub(crate) fn specialize(module: &mut Module) {
             rewrite_statements(&mut function.body, &mut |stmt| fuse(stmt, &writes));
         }
     }
+}
+
+/// A literal separator has no effects and a fixed list cannot escape the
+/// join. Keep each field's evaluation point and coalesce adjacent literals.
+/// Limit expansion since each fragment has its own entry-block scratch.
+fn fixed_join(expr: &mut Expr) {
+    let ExprKind::Builtin(Builtin::StringJoin, args) = &mut expr.kind else {
+        return;
+    };
+    let [sep, list] = args.as_mut_slice() else {
+        return;
+    };
+    let (ExprKind::Str(text), ExprKind::List(items)) = (&sep.kind, &mut list.kind) else {
+        return;
+    };
+    if !(2..=32).contains(&items.len())
+        || !(1..=24).contains(&text.len())
+        || items
+            .iter()
+            .any(|v| v.ty != Type::Str || v.spread_operand().is_some())
+    {
+        return;
+    }
+    let mut parts: Vec<Expr> = Vec::new();
+    let mut push = |field: Expr| {
+        if let ExprKind::Str(s) = &field.kind
+            && let Some(ExprKind::Str(prev)) = parts.last_mut().map(|e| &mut e.kind)
+        {
+            prev.push_str(s);
+        } else {
+            parts.push(field);
+        }
+    };
+    for (i, item) in items.drain(..).enumerate() {
+        if i != 0 {
+            push(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Str(text.clone()),
+            });
+        }
+        push(item);
+    }
+    expr.kind = ExprKind::Builtin(Builtin::FormatJoin, parts);
 }
 
 /// Accept exactly one write of a parameter with an optional literal suffix.
@@ -105,6 +151,26 @@ fn fuse(statement: &mut Statement, writes: &[Option<Write>]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_rows_print_fragments_without_a_temporary_list() {
+        let source = "def row(n: int, fields: list[str]) -> None:\n    print(':'.join(['x', str(n), 'z']))\n    print(':'.join(fields))\n";
+        for plain_native in [false, true] {
+            let llvm = crate::compile(
+                source,
+                &crate::CompileOptions {
+                    plain_native,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(llvm.contains("call i32 @imre_print_parts("), !plain_native);
+            assert_eq!(
+                llvm.matches("call ptr @imre_str_join(").count(),
+                if plain_native { 2 } else { 1 }
+            );
+        }
+    }
 
     #[test]
     fn fuse_only_discarded_writes_in_source_order() {

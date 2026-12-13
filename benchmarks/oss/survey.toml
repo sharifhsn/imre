@@ -1,0 +1,198 @@
+# Blockers describe the first rejection on 1e014278f. Acceptance is welcome.
+
+[[script]]
+workload = "glib-data"
+source = "GNOME/glib/e33be08bda99f453e497064e9e021d6306bbeb7d/gio/data-to-c.py"
+sha256 = "8ccf8430c1695c6c8e9dcb11e98bca692ed43cc59a9535edfc95a0c9bb9d85ee"
+task = "Convert a file to a named C string array."
+blocker = "text files"
+
+[[script]]
+workload = "cmake"
+source = "Kitware/CMake/ee515b2aa837ce9ccbd067b345625323b9149b51/Utilities/Sphinx/create_identifiers.py"
+sha256 = "6a38280700d94611704649489296b4155723747b6b98ff3ff0953f9e352e7eb3"
+task = "Add cross-reference IDs to the generated CMake Qt Help project."
+blocker = "text files"
+
+[[script]]
+workload = "binaryen"
+source = "WebAssembly/binaryen/64ba23996a10e229d46e41eb37736a55af87f79a/scripts/strip_local_names.py"
+sha256 = "9045707213b356896804f878c4ee5f7ff8bfcc55b3956de8500324bc03130b6b"
+task = "Strip local names from WebAssembly text for structural diffs."
+blocker = "text files"
+
+[[script]]
+source = "ablab/spades/76a8a75d7d50ac8b6b462483b95f630a0d417a7f/src/tools/reads_utils/conversion/fasta_to_fastq.py"
+sha256 = "59388ed66d102e4cd938f0c9ea3fdedfe0f3dd654cc00405ffe323259677de72"
+task = "Restore quality scores from the original FASTQ to corrected FASTA reads."
+blocker = "type inference"
+
+[[script]]
+workload = "espnet-split"
+source = "espnet/espnet/1987041040860c1efbe272c7c6e19bcaaf47fdd1/egs2/TEMPLATE/asr1/pyscripts/utils/split_scp_by_length.py"
+sha256 = "84f09051fc49f9fc677f15cb451afaea3d2c5269775390289dcd3fa6732436a4"
+task = "Partition an audio manifest into jobs balanced by utterance length."
+blocker = "heapq"
+
+[[script]]
+source = "espnet/espnet/1987041040860c1efbe272c7c6e19bcaaf47fdd1/egs2/emilia/tts1/local/filter_text.py"
+sha256 = "791c89550f2edec3a1c13c6f4f1c5f59f18e6f01bc424e14d0381c4fb507785c"
+task = "Reject repetitive text and long runs of digits in a text-to-speech dataset."
+blocker = "regular expressions"
+
+[[script]]
+source = "gromacs/gromacs/05a553da8ab70cec2657bb669adbc3927ba42d64/src/gromacs/selection/tests/gensphere.py"
+sha256 = "fedec32dd6472a24fe619cd1d9333c4c933b71dfa9cb09e2c1021ec28cc0ac74"
+task = "Generate spherical particle configurations for molecular simulation tests."
+blocker = "float sum"
+
+[[script]]
+source = "jts/nanopolish/28e774088b4a780b86066571896348e790f4113c/scripts/calculate_methylation_frequency.py"
+sha256 = "33a9aeb30ad929a8d412b31601ae9b65118367ac8424cb85c91469735ac9add8"
+task = "Aggregate per-site DNA methylation frequencies across nanopore reads."
+blocker = "type inference"
+
+[[script]]
+workload = "kaldi-scores"
+source = "kaldi-asr/kaldi/e02e35f0254bb033fab73d1df99fc34123e31d56/egs/bn_music_speech/v1/local/print_scores.py"
+sha256 = "2c7fe699c8a28563f445ec85b9f8ab6d631254b9b87a724a3ae637a9a0c04ae5"
+task = "Label Broadcast News music and speech scores for equal error rate computation."
+blocker = "legacy imports"
+
+[[script]]
+workload = "kaldi-filt"
+source = "kaldi-asr/kaldi/e02e35f0254bb033fab73d1df99fc34123e31d56/egs/wsj/s5/utils/filt.py"
+sha256 = "f5bd81d0532dc7a247c57a49b86bc675ef5fd5ef790fc05aab3efb9ce1ec014a"
+task = "Replace out-of-vocabulary words in a speech corpus with <UNK>."
+blocker = "legacy imports"
+
+[[script]]
+workload = "lldb-enum"
+source = "llvm/llvm-project/3623fe661ae35c6c80ac221f14d85be76aa870f1/lldb/scripts/generate-sbapi-dwarf-enum.py"
+sha256 = "9579d3fc347399e6d21392f64e40ae8d296be90466df1328e05e80c16016b6bd"
+task = "Generate the LLDB source language enum from DWARF declarations."
+blocker = "text files"
+
+[[script]]
+workload = "llvm"
+source = "llvm/llvm-project/3623fe661ae35c6c80ac221f14d85be76aa870f1/llvm/utils/gn/build/symbol_exports.py"
+sha256 = "44307892d9ea40ebb0ac0bebb932a1e1195672448ded64dd075c51ac52813fef"
+task = "Convert a list of symbols into a Linux version script, Darwin export list or Windows definition file."
+blocker = "text files"
+
+[[script]]
+workload = "llvm-microtasks"
+source = "llvm/llvm-project/3623fe661ae35c6c80ac221f14d85be76aa870f1/offload/utils/generate_microtask_cases.py"
+sha256 = "f6b016116927be1306c116c7b6925f2971a6f54674b65201864a1b7025da3b20"
+task = "Generate OpenMP device runtime C++ switch cases for different numbers of microtask arguments."
+blocker = "text files"
+
+[[script]]
+workload = "graphaligner"
+source = "maickrau/GraphAligner/3c048f29519e9818640332dc5d93b721b4e8547b/scripts/gfa_string_to_int.py"
+sha256 = "e43a5b31b5bf063ed436431f0dd4ac2e9058841e86d17e663c72d2ebaefc6bbb"
+task = "Renumber genome graph segments and links and write the name map."
+blocker = "type inference"
+
+[[script]]
+workload = "verkko"
+source = "marbl/verkko/675c4f742e618aa8cd76aa6a579f9b35ed5104ce/src/scripts/select_unused_reads.py"
+sha256 = "902a6dfa45e429c6881c385d6c452ea7e867df457f047060d81e2c3776cc69b7"
+task = "Filter genome alignments against selected reads, gap reads and cut nodes."
+blocker = "container methods"
+
+[[script]]
+workload = "micropython"
+source = "micropython/micropython/647c8b96cae7e202c7a020395b7cfe65e5b8ce04/tools/file2h.py"
+sha256 = "0dc9fecf67fee6607d0053f7505df3b3790cec81a5ffe5e1290e539e743a5b94"
+task = "Escape multiline text as a C string for inclusion in firmware."
+blocker = "legacy imports"
+
+[[script]]
+workload = "odgi"
+source = "pangenome/odgi/fb43f0817d8f3b81ce854f111d6daed8c4c8cbf4/scripts/adjacencyList2GFA.py"
+sha256 = "4f85eae75be19e3d959b2163155f34887a384ceb68658b275aae1ca98ebc3251"
+task = "Convert an adjacency list into an ordered genome graph in GFA format."
+blocker = "type inference"
+
+[[script]]
+workload = "cpython-md5"
+source = "python/cpython/5607950ef232dad16d75c0cf53101d9649d89115/Tools/msi/generate_md5.py"
+sha256 = "657066af2bfea6102f52289218c493f09f04734e09bf3a06aab3469ba9b46d1c"
+task = "Print a table of installer filenames, sizes and MD5 digests."
+blocker = "str.format"
+
+[[script]]
+source = "qemu/qemu/f8b2f64e2336a28bf0d50b6ef8a7d8c013e9bcf3/scripts/signrom.py"
+sha256 = "01833bce2a07001514444e88071eba5c8c65f3912b0515160b3b9a329e7c1b2e"
+task = "Pad and checksum an option ROM."
+blocker = "bytes methods"
+
+[[script]]
+source = "redis/redis/cd0b12938b6c99978440c6f7e44e34d7ff0aa537/utils/generate-fmtargs.py"
+sha256 = "0d5b1a9d26489c02395f2632420f03add00d5d4e08cfcb391f38d208e889887a"
+task = "Generate C preprocessor helpers for formatting arguments."
+blocker = "import order"
+
+[[script]]
+source = "rust-lang/rust/1159e78c4747b02ef996e55082b704c09b970588/src/etc/dec2flt_table.py"
+sha256 = "960a042838d6adbd5dcce5fa5881eaaf3ce88fe97daa2fe9a6c475b620245430"
+task = "Generate 128-bit powers of five for Rust's decimal-to-float parser."
+blocker = "legacy imports"
+
+[[script]]
+workload = "simdutf"
+source = "simdutf/simdutf/02111c468e44823cbfbfaba9cc2a48050dca57fa/scripts/base64/neon_generate_lut.py"
+sha256 = "04f9845fc54881261ef0ba6e1a7c8a3db8bbb65618d17d08faef09d0c847788d"
+task = "Generate NEON Base64 decoding lookup tables."
+blocker = "integer formatting"
+
+[[script]]
+source = "systemd/systemd/781d9d0789379d1ea1f2ecefb804d41e9c8b6c38/src/resolve/generate-dns_type-gperf.py"
+sha256 = "be8c929678e9f7d5bf2fc2a52820fc00c50582a427a3b8cea06943c09b2cc056"
+task = "Generate gperf lookup tables for DNS type names."
+blocker = "builtin shadowing"
+
+[[script]]
+workload = "systemd-gperf"
+source = "systemd/systemd/781d9d0789379d1ea1f2ecefb804d41e9c8b6c38/tools/generate-gperfs.py"
+sha256 = "687f400bb62424fec417814f2e3f8a2fce48c557ce00695b1ca45a9c06d35e6e"
+task = "Generate gperf lookup table inputs from lists of names."
+blocker = "str.format"
+
+[[script]]
+source = "torvalds/linux/adc218676eef25575469234709c2d87185ca223a/scripts/clang-tools/gen_compile_commands.py"
+sha256 = "71cab34315429fdbe61207421eaea6270381207851030345cd75e4a6e6ba8867"
+task = "Generate a clang compilation database from a kernel build."
+blocker = "argparse"
+
+[[script]]
+source = "torvalds/linux/adc218676eef25575469234709c2d87185ca223a/scripts/diffconfig"
+sha256 = "47211de36b2daeeae5b48220951a91a024e6f0d391e046fbdb36c508372285bb"
+task = "Compare Linux kernel configuration files."
+blocker = "container methods"
+
+[[script]]
+workload = "v8-asm"
+source = "v8/v8/3551594a5f6604c7e5070f408cc81d60d08ddbbf/tools/snapshot/asm_to_inline_asm.py"
+sha256 = "bf407bcb3caa4b57b49d585c5442c434663db200e651d389c0f02fdc5f58ec86"
+task = "Convert the V8 embedded assembly file into inline assembly for Windows Clang builds."
+blocker = "type inference"
+
+[[script]]
+source = "vcflib/vcflib/b6f022c3980b754bb901d1a70766dd3d6e3cf990/scripts/vcf2bed.py"
+sha256 = "2b6560c0c35e1679190871be76121e6f05c4fe7c43573e4ada6831e8289bb86c"
+task = "Convert VCF variants on standard input to BED intervals."
+blocker = "mixed types"
+
+[[script]]
+source = "wireshark/wireshark/009a163470b581c7d3ee66d89c819cef1f9e50fe/tools/make-regs.py"
+sha256 = "757b052b43163a862880d560676ea73256c719d57e3ccace0b7b13475804807e"
+task = "Collect registration routines into generated C source."
+blocker = "str.format"
+
+[[script]]
+source = "wireshark/wireshark/009a163470b581c7d3ee66d89c819cef1f9e50fe/tools/rdps.py"
+sha256 = "4770973fa9d0539a48110d52a7db9fb66ded1584ea39f6d456c3f820fc3b3075"
+task = "Embed a PostScript template in C source."
+blocker = "builtin shadowing"

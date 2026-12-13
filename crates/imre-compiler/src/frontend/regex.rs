@@ -37,7 +37,10 @@ impl Checker<'_> {
         else {
             return None;
         };
-        let ExprKind::Builtin(Builtin::RegexSearch(_) | Builtin::RegexMatchStart(_), _) = &rhs.kind
+        let ExprKind::Builtin(
+            Builtin::RegexSearch(_) | Builtin::RegexMatchStart(_) | Builtin::RegexFullMatch,
+            _,
+        ) = &rhs.kind
         else {
             return None;
         };
@@ -77,7 +80,10 @@ impl Checker<'_> {
                 _,
             ) => Some(CaptureLayout(pattern.clone())),
             ExprKind::Builtin(
-                Builtin::RegexSearch(_) | Builtin::RegexMatchStart(_) | Builtin::RegexGroupDict,
+                Builtin::RegexSearch(_)
+                | Builtin::RegexMatchStart(_)
+                | Builtin::RegexFullMatch
+                | Builtin::RegexGroupDict,
                 args,
             ) => self.capture_layout(&args[0]),
             ExprKind::Local(slot) => self
@@ -112,7 +118,8 @@ impl Checker<'_> {
                 ExprKind::Builtin(
                     Builtin::RegexCompile { .. }
                         | Builtin::RegexSearch(_)
-                        | Builtin::RegexMatchStart(_),
+                        | Builtin::RegexMatchStart(_)
+                        | Builtin::RegexFullMatch,
                     _
                 )
             )
@@ -422,8 +429,7 @@ impl Checker<'_> {
         Err(self.unsupported_builtin("re.compile", pattern))
     }
 
-    /// A greedy class with a known output shape has a single-pass collector. Other Python
-    /// patterns and call signatures use the ordinary object implementation.
+    /// Only fixed patterns with a native collector and known result shape are accepted.
     pub(super) fn regex_runs(&mut self, call: &ast::ExprCall, split: bool) -> Result<Expr, String> {
         let name = if split { "re.split" } else { "re.findall" };
         let ([pattern, text], []) = (
@@ -455,14 +461,23 @@ impl Checker<'_> {
                 )
             }
 
-            _ => return Err(self.unsupported_builtin(name, call)),
+            _ => {
+                return Err(error(
+                    self.source,
+                    pattern,
+                    &format!("{name} requires a literal pattern to determine the result type"),
+                ));
+            }
         };
-        let program = pattern
-            .ok()
-            .and_then(|pattern| {
-                crate::fixed_regex::collection(&pattern, !split, kind == Type::Bytes)
-            })
-            .ok_or_else(|| self.unsupported_builtin(name, call))?;
+        let pattern = pattern.map_err(|message| error(self.source, call, &message))?;
+        let program = crate::fixed_regex::collection(&pattern, !split, kind == Type::Bytes)
+            .ok_or_else(|| {
+                error(
+                    self.source,
+                    call,
+                    &format!("{name} has no native collector for this pattern"),
+                )
+            })?;
         let text = self.expr(text)?;
         if text.ty != kind {
             return Err(self.unsupported_builtin(name, call));
@@ -538,7 +553,30 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn sub_regex(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn escape_regex(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        self.reject_builtin_keywords(call)?;
+        let [arg] = call.arguments.args.as_ref() else {
+            return Err(error(
+                self.source,
+                call,
+                "re.escape expects one str or bytes argument",
+            ));
+        };
+        let value = Self::string_value(self.expr(arg)?);
+        if !matches!(value.ty, Type::Str | Type::Bytes) {
+            return Err(error(self.source, arg, "re.escape expects str or bytes"));
+        }
+        Ok(Expr {
+            ty: value.ty,
+            kind: ExprKind::Builtin(Builtin::RegexEscape, vec![value]),
+        })
+    }
+
+    pub(super) fn sub_regex(
+        &mut self,
+        call: &ast::ExprCall,
+        counted: bool,
+    ) -> Result<Expr, String> {
         let (
             [
                 pattern @ ast::Expr::StringLiteral(_),
@@ -554,11 +592,15 @@ impl Checker<'_> {
             return Err(error(
                 self.source,
                 call,
-                "re.sub expects a literal str pattern, a literal str replacement, and a str input",
+                if counted {
+                    "re.subn expects a literal str pattern, a literal str replacement, and a str input"
+                } else {
+                    "re.sub expects a literal str pattern, a literal str replacement, and a str input"
+                },
             ));
         };
         let pattern = self.fixed_regex(pattern, 0)?;
-        self.pattern_sub(pattern, replacement, text)
+        self.pattern_sub(pattern, replacement, text, counted)
     }
 
     fn pattern_sub(
@@ -566,6 +608,7 @@ impl Checker<'_> {
         pattern: Expr,
         replacement: &ast::ExprStringLiteral,
         text: &ast::Expr,
+        counted: bool,
     ) -> Result<Expr, String> {
         check_string(replacement, self.source)?;
         let groups = self
@@ -575,13 +618,21 @@ impl Checker<'_> {
                 error(
                     self.source,
                     replacement,
-                    "re.sub requires a known nonempty match",
+                    if counted {
+                        "re.subn requires a known nonempty match"
+                    } else {
+                        "re.sub requires a known nonempty match"
+                    },
                 )
             })?;
         let template = crate::fixed_regex::replacement(replacement.value.to_str(), &groups)
             .map_err(|msg| error(self.source, replacement, msg))?;
         Ok(Expr {
-            ty: Type::Str,
+            ty: if counted {
+                self.types.tuple(vec![Type::Str, Type::Int])
+            } else {
+                Type::Str
+            },
             kind: ExprKind::Builtin(
                 Builtin::RegexSub(template),
                 vec![pattern, self.expr_expected(text, Type::Str)?],
@@ -592,11 +643,10 @@ impl Checker<'_> {
     pub(super) fn search_regex(
         &mut self,
         call: &ast::ExprCall,
-        anchored: bool,
+        operation: Builtin,
     ) -> Result<Expr, String> {
         let flags = self.regex_flags(call, 2)?;
         let pattern = &call.arguments.args[0];
-        let literal = None;
         let pattern = if matches!(
             pattern,
             ast::Expr::StringLiteral(_) | ast::Expr::BytesLiteral(_)
@@ -605,6 +655,17 @@ impl Checker<'_> {
         } else {
             let value = self.expr(pattern)?;
             if value.ty == Type::Str {
+                let anchored = match operation {
+                    Builtin::RegexMatchStart(_) => true,
+                    Builtin::RegexSearch(_) => false,
+                    _ => {
+                        return Err(error(
+                            self.source,
+                            pattern,
+                            "expected a literal or compiled regex pattern",
+                        ));
+                    }
+                };
                 if flags & MULTILINE_FLAG != 0 {
                     return Err(error(
                         self.source,
@@ -643,14 +704,12 @@ impl Checker<'_> {
             }
             value
         };
-        let operation = if anchored {
-            Builtin::RegexMatchStart(literal)
+        let text = &call.arguments.args[1];
+        if matches!(operation, Builtin::RegexFindIter) {
+            self.pattern_finditer(call, pattern, text)
         } else {
-            Builtin::RegexSearch(literal)
-        };
-        let result = self.pattern_search(pattern, &call.arguments.args[1], operation)?;
-
-        Ok(result)
+            self.pattern_search(pattern, text, operation)
+        }
     }
 
     fn pattern_search(
@@ -683,6 +742,34 @@ impl Checker<'_> {
         })
     }
 
+    fn pattern_finditer(
+        &mut self,
+        call: &ast::ExprCall,
+        receiver: Expr,
+        text: &ast::Expr,
+    ) -> Result<Expr, String> {
+        if receiver.ty != Type::RegexPattern {
+            return Err(error(self.source, call, "finditer requires a str pattern"));
+        }
+        if !self
+            .capture_layout(&receiver)
+            .is_some_and(|layout| !layout.0.may_match_empty)
+        {
+            return Err(error(
+                self.source,
+                call,
+                "finditer requires a known fixed pattern that cannot match an empty string",
+            ));
+        }
+        Ok(Expr {
+            ty: self.types.cursor(Type::RegexMatch),
+            kind: ExprKind::Builtin(
+                Builtin::RegexFindIter,
+                vec![receiver, self.expr_expected(text, Type::Str)?],
+            ),
+        })
+    }
+
     pub(super) fn regex_method(
         &mut self,
         receiver: Expr,
@@ -697,29 +784,14 @@ impl Checker<'_> {
         let args = call.arguments.args.as_ref();
         if matches!(receiver.ty, Type::RegexPattern | Type::RegexBytesPattern) {
             return match (method, args) {
-                ("finditer", [text]) if receiver.ty == Type::RegexPattern => {
-                    if !self
-                        .capture_layout(&receiver)
-                        .is_some_and(|layout| !layout.0.may_match_empty)
-                    {
-                        return Err(error(
-                            self.source,
-                            call,
-                            "finditer requires a known fixed pattern that cannot match an empty string",
-                        ));
-                    }
-                    Ok(Expr {
-                        ty: self.types.cursor(Type::RegexMatch),
-                        kind: ExprKind::Builtin(
-                            Builtin::RegexFindIter,
-                            vec![receiver, self.expr_expected(text, Type::Str)?],
-                        ),
-                    })
+                ("finditer", [text]) => self.pattern_finditer(call, receiver, text),
+                ("fullmatch", [text]) => {
+                    self.pattern_search(receiver, text, Builtin::RegexFullMatch)
                 }
-                ("sub", [ast::Expr::StringLiteral(replacement), text])
+                ("sub" | "subn", [ast::Expr::StringLiteral(replacement), text])
                     if receiver.ty == Type::RegexPattern =>
                 {
-                    self.pattern_sub(receiver, replacement, text)
+                    self.pattern_sub(receiver, replacement, text, method == "subn")
                 }
                 ("search", [text]) => {
                     self.pattern_search(receiver, text, Builtin::RegexSearch(None))
@@ -730,7 +802,7 @@ impl Checker<'_> {
                 _ => Err(error(
                     self.source,
                     call,
-                    "a regex pattern supports search, match, finditer, and sub with a literal replacement",
+                    "a regex pattern supports search, match, fullmatch, finditer, and sub or subn with a literal replacement",
                 )),
             };
         }

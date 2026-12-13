@@ -16,7 +16,15 @@ from assignments import reference
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "floats"
 
 REJECTED = {
+    "math_string": "import math\nprint(math.isfinite('1'))\n",
+    "math_gcd_float": "import math\nprint(math.gcd(1, 2.5))\n",
+    "math_unknown_keyword": "import math\nprint(math.isclose(1, 2, tolerance=1))\n",
+    "math_steps_float": "import math\nprint(math.nextafter(1, 2, steps=1.5))\n",
     "annotation_does_not_convert": "value: float = 1\n",
+    "statistics_mixed": "import statistics\nprint(statistics.mean([1, 2.0]))\n",
+    "statistics_integer_cuts": "import statistics\nx = [1]\nprint(statistics.quantiles(x))\n",
+    "statistics_weights": "import statistics\nprint(statistics.fmean([1, 2], weights=[2, 1]))\n",
+    "statistics_spread": "import statistics\nprint(statistics.mean(*[[1, 2]]))\n",
     "return_does_not_convert": "def bad() -> float:\n    return 1\n",
     "argument_does_not_convert": "def bad(value: float) -> None:\n    pass\nbad(1)\n",
     "sign_value_escapes": "def bad(value: float) -> float:\n    return value if value > 0 else 0.0\nbad(1)\n",

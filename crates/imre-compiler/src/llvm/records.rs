@@ -18,33 +18,50 @@ pub(super) fn replacement_fields<'a>(module: &Module, expression: &'a Expr) -> O
     else {
         return None;
     };
-    let function = &module.functions[*initializer];
-    let (receiver, params) = function.params.split_first()?;
-    let fields = &module.class_fields[class];
-    if fields.is_empty()
-        || function.body.len() != fields.len()
-        || args.order.iter().copied().ne(0..fields.len())
-    {
-        return None;
-    }
-    for (field, (statement, ty)) in function.body.iter().zip(fields).enumerate() {
-        let Statement::SetField(object, index, value) = statement else {
-            return None;
-        };
-        if *index != field
-            || value.ty != *ty
-            || args.values[field].ty != *ty
-            || !matches!(object.kind, ExprKind::Local(slot) if slot == *receiver)
-            || !matches!(value.kind, ExprKind::Local(slot) if params.get(field) == Some(&slot))
-            || !matches!(
+    if args.order.iter().copied().ne(0..args.values.len())
+        || !field_initializer(module, class, *initializer, args)
+        || !module.class_fields[class].iter().all(|ty| {
+            matches!(
                 ty,
                 Type::Int | Type::Bool | Type::Float | Type::Str | Type::Bytes | Type::ListInt
             )
-        {
-            return None;
-        }
+        })
+    {
+        return None;
     }
     Some(&args.values)
+}
+
+/// Each formal parameter is stored once, without conversion or other work.
+/// Keyword arguments are already evaluated before consulting the permutation.
+pub(super) fn field_initializer(
+    module: &Module,
+    class: usize,
+    initializer: usize,
+    args: &CallArgs,
+) -> bool {
+    let function = &module.functions[initializer];
+    let Some((receiver, params)) = function.params.split_first() else {
+        return false;
+    };
+    let fields = &module.class_fields[class];
+    if fields.is_empty() || function.body.len() != fields.len() || params.len() != fields.len() {
+        return false;
+    }
+    for (field, (statement, ty)) in function.body.iter().zip(fields).enumerate() {
+        let Statement::SetField(object, index, value) = statement else {
+            return false;
+        };
+        if *index != field
+            || value.ty != *ty
+            || args.values[args.order[field]].ty != *ty
+            || !matches!(object.kind, ExprKind::Local(slot) if slot == *receiver)
+            || !matches!(value.kind, ExprKind::Local(slot) if slot == params[field])
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Names and field flags are shared constants. Record allocation size, field
@@ -80,10 +97,16 @@ pub(super) fn semantics(
     let output = units.entry_buffer();
     let named = module.types.tuple_metadata(ty);
     // These field owners can be dropped without scheduling child records.
-    let scalar_fields = fields.iter().all(|ty| {
+    let scalar_fields = fields.iter().all(|&field| {
         matches!(
-            ty,
-            Type::None | Type::Bool | Type::Int | Type::Float | Type::Str | Type::Bytes
+            module.types.payload(field).unwrap_or(field).word_kind(),
+            WordKind::None
+                | WordKind::Bool
+                | WordKind::Int
+                | WordKind::Float
+                | WordKind::Str
+                | WordKind::Bytes
+                | WordKind::Enum
         )
     });
     let (kind, flags, class_name, qualified_name, fields) = match ty {
@@ -173,7 +196,9 @@ pub(super) fn semantics(
         Type::Tuple(_) if named.is_some() => {
             let declaration = named.as_ref().unwrap();
             // stat_result appends raw numeric attributes after the visible tuple.
+            let leaf = scalar_fields && module.types.is_plain_or_declared_tuple(ty);
             let flags = 3
+                | (u32::from(leaf) << 6)
                 | (u32::from(module.types.is_stat_result(ty)) << 3)
                 | (u32::from(module.types.time_attributes(ty).is_some()) << 4);
             (
@@ -274,6 +299,51 @@ impl Emitter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crate::{CompileOptions, compile};
+
+    #[test]
+    fn nullable_scalar_named_tuple_has_sized_allocation_and_leaf_cleanup() {
+        let ir = compile(
+            "from typing import NamedTuple\nclass Row(NamedTuple):\n    n: int\n    name: str | None\nprint(Row(1, None))\n",
+            &CompileOptions::default(),
+        )
+        .unwrap();
+        assert!(ir.lines().any(|line| {
+            line.contains("call ptr @imre_record_try_new_sized(ptr @layout_tuple_")
+                && line.ends_with(", i64 2)")
+        }));
+        assert!(
+            ir.lines()
+                .any(|line| line.starts_with("@semantics_tuple_")
+                    && line.contains("{ i32 1, i32 67,"))
+        );
+    }
+
+    #[test]
+    fn grouped_rows_transfer_fields_and_only_build_empty_lists_on_misses() {
+        let source = include_str!("../../../../tests/fixtures/tuple_keys/grouped_records.py");
+        for plain_native in [false, true] {
+            let ir = compile(
+                source,
+                &CompileOptions {
+                    plain_native,
+                    ..CompileOptions::default()
+                },
+            )
+            .unwrap();
+            let body = ir
+                .split("\ndefine ")
+                .find(|body| body.contains("call i64 @imre_dict_setdefault("))
+                .unwrap();
+            assert_eq!(body.contains("call i8 @fn_"), plain_native);
+            let eager = body.matches("call i64 @imre_dict_setdefault(").count();
+            assert_eq!(eager, if plain_native { 2 } else { 1 });
+            if !plain_native {
+                let (_, lookup) = body.split_once("call i32 @imre_dict_try_get(").unwrap();
+                let (_, miss) = lookup.split_once("call ptr @imre_seq_new(").unwrap();
+                assert!(miss.contains("call i32 @imre_dict_set("));
+            }
+        }
+    }
 
     #[test]
     fn reading_a_tuple_field_only_needs_its_llvm_type() {

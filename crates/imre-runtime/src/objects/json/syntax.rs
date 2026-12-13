@@ -1,12 +1,7 @@
 //! Format a failed stdlib JSON parse at Python's character offset. Serde owns
 //! the shallow successful path; the iterative decoder reuses these token rules.
 
-use crate::StrOwner;
-use std::sync::LazyLock;
-
-use regex_automata::meta::Regex;
-
-use crate::Error;
+use crate::{Error, StrOwner};
 
 pub(super) type Failure = (usize, &'static str);
 
@@ -34,20 +29,54 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    #[inline]
     pub(super) fn scalar(&mut self) -> Result<&'a str, Failure> {
         let start = self.pos;
         if self.peek() == Some(b'"') {
             self.string()?;
         } else {
-            static ATOM: LazyLock<Regex> = LazyLock::new(|| {
-                Regex::new(r"^(?:-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null|NaN|-?Infinity)").unwrap()
-            });
-            let token = ATOM
-                .find(&self.source[self.pos..])
-                .ok_or((self.pos, "Expecting value"))?;
-            self.pos += token.end();
+            self.pos = self.atom_end()?;
         }
         Ok(&self.source[start..self.pos])
+    }
+
+    #[inline]
+    fn atom_end(&self) -> Result<usize, Failure> {
+        let bytes = self.source.as_bytes();
+        let digits = |mut at: usize| {
+            while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+                at += 1;
+            }
+            at
+        };
+        let first = self.pos + usize::from(self.peek() == Some(b'-'));
+        let mut end = match bytes.get(first) {
+            Some(b'0') => first + 1,
+            Some(b'1'..=b'9') => digits(first + 1),
+            _ => {
+                for word in ["true", "false", "null", "NaN", "Infinity", "-Infinity"] {
+                    if self.source[self.pos..].starts_with(word) {
+                        return Ok(self.pos + word.len());
+                    }
+                }
+                return Err((self.pos, "Expecting value"));
+            }
+        };
+        // An incomplete fraction or exponent belongs to the trailing input.
+        // Keep the last valid prefix for raw_decode and error positions.
+        if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
+            end = digits(end + 2);
+        }
+        if matches!(bytes.get(end), Some(b'e' | b'E')) {
+            let mut at = end + 1;
+            if matches!(bytes.get(at), Some(b'+' | b'-')) {
+                at += 1;
+            }
+            if bytes.get(at).is_some_and(u8::is_ascii_digit) {
+                end = digits(at + 1);
+            }
+        }
+        Ok(end)
     }
 
     fn string(&mut self) -> Result<(), Failure> {
@@ -202,6 +231,45 @@ pub(super) fn at_error(doc: StrOwner, at: usize, msg: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_stops_at_the_last_complete_token() {
+        for (text, token) in [
+            ("-01", "-0"),
+            ("-0.05e+07!", "-0.05e+07"),
+            ("12E-3é", "12E-3"),
+            ("1.e3", "1"),
+            ("1.2e-", "1.2"),
+            ("0e+", "0"),
+            ("9.٣", "9"),
+            ("true1", "true"),
+            ("false!", "false"),
+            ("null?", "null"),
+            ("NaNx", "NaN"),
+            ("Infinity-", "Infinity"),
+            ("-Infinity", "-Infinity"),
+        ] {
+            let source = format!("λ{text}");
+            let mut cursor = Cursor {
+                source: &source,
+                pos: 2,
+            };
+            assert_eq!(cursor.scalar(), Ok(token), "{text}");
+            assert_eq!(cursor.pos, 2 + token.len());
+        }
+    }
+
+    #[test]
+    fn invalid_atoms_leave_the_cursor_at_the_start() {
+        for text in ["", "-", "+1", ".2", "٣", "True", "nul", "Inf", "-NaN"] {
+            let mut cursor = Cursor {
+                source: text,
+                pos: 0,
+            };
+            assert_eq!(cursor.scalar(), Err((0, "Expecting value")), "{text}");
+            assert_eq!(cursor.pos, 0);
+        }
+    }
 
     #[test]
     fn refused_diagnostic_owner_raises_memory_error() {

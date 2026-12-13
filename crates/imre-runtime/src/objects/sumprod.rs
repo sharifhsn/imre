@@ -8,6 +8,18 @@ enum Scalar {
     Int(Int),
     Float(f64),
 }
+
+/// Reduce nonempty, equally sized float inputs with the same rounding
+/// and overflow path as math.sumprod.
+pub(super) fn dot(left: &[f64], right: &[f64]) -> Result<f64> {
+    match reduce(&mut Lists {
+        left: left.iter().copied().map(Scalar::Float),
+        right: right.iter().copied().map(Scalar::Float),
+    })? {
+        Scalar::Float(x) => Ok(x),
+        Scalar::Int(_) => unreachable!("nonempty float product"),
+    }
+}
 struct Lists<I> {
     left: I,
     right: I,

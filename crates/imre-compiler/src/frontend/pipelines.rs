@@ -8,6 +8,9 @@ use ruff_python_ast::UnaryOp;
 use super::comprehensions::{ClauseLowering, filter_suite};
 use super::*;
 
+use crate::modules::Adapter;
+
+mod adapters;
 mod groupby;
 
 /// Recognize a forward split with a literal one-byte separator and no limit.
@@ -19,24 +22,7 @@ fn byte_split_source(source: &Iteration) -> Option<(&Expr, u8)> {
     else {
         return None;
     };
-    byte_split(iterable)
-}
-
-/// The immutable input and the exact byte consumed by the field cursor.
-pub(super) fn byte_split(iterable: &Expr) -> Option<(&Expr, u8)> {
-    let (false, [text, separator, limit]) = iterable.split_operands()? else {
-        return None;
-    };
-    let ExprKind::Present(separator) = &separator.kind else {
-        return None;
-    };
-    let ExprKind::Str(separator) = &separator.kind else {
-        return None;
-    };
-    let [byte] = *separator.as_bytes() else {
-        return None;
-    };
-    matches!(&limit.kind, ExprKind::Int(n) if n == "-1").then_some((text, byte))
+    iterable.byte_split()
 }
 
 /// A skipped field must fail the guard without any observable evaluation.
@@ -397,6 +383,7 @@ pub(super) struct AccumulateArgs {
 
 pub(super) enum CallbackPipeline<'e> {
     Filter,
+    Adapter(Adapter),
     Map,
     MapBuiltin {
         converter: &'e ast::ExprName,
@@ -418,14 +405,25 @@ impl ItemCallback<'_, '_> {
         item: Type,
         returns: Option<Type>,
     ) -> Result<Expr, String> {
+        self.bind_params(checker, &[item], returns)
+    }
+
+    fn bind_params(
+        self,
+        checker: &mut Checker<'_>,
+        items: &[Type],
+        returns: Option<Type>,
+    ) -> Result<Expr, String> {
         match self {
             Self::Value(value) => Ok(value),
-            Self::Lambda(lambda) => checker.lambda_value(lambda, Some(vec![item]), returns),
+            Self::Lambda(lambda) => checker.lambda_value(lambda, Some(items.to_vec()), returns),
             Self::Function(expression, signature) => {
-                if signature.params.len() == 1
+                if signature.params.len() == items.len()
                     && let Some(inference) = checker.inference
                 {
-                    inference.learn_parameter(signature.id, 0, item);
+                    for (index, &item) in items.iter().enumerate() {
+                        inference.learn_parameter(signature.id, index, item);
+                    }
                 }
                 checker.callable_value(signature, None, None, expression)
             }
@@ -434,6 +432,53 @@ impl ItemCallback<'_, '_> {
 }
 
 impl Checker<'_> {
+    /// Single-argument list.index when equality cannot call user code.
+    pub(super) fn list_index(
+        &mut self,
+        list: Expr,
+        element: Type,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        let [arg] = call.arguments.args.as_slice() else {
+            return Err(self.unsupported_builtin("list.index", call));
+        };
+        if !fixed_positional_arguments(call) || !self.types.ordered_key(element) {
+            return Err(self.unsupported_builtin("list.index", call));
+        }
+        let value = self.expr_expected(arg, element)?;
+        let mut scope = calls::ArgumentScope::default();
+        let list = scope.hold(self, list);
+        let needle = scope.hold(self, Self::enum_text(value));
+        let end = scope.hold(
+            self,
+            Expr {
+                ty: Type::Int,
+                kind: ExprKind::Builtin(Builtin::Len, vec![list.clone()]),
+            },
+        );
+        let cursor = self.hidden(Type::Int);
+        scope.clear.push(cursor);
+        scope.body.push(Statement::Assign(cursor, Expr::integer(0)));
+        let index = self.local(cursor);
+        let item = Expr {
+            ty: element,
+            kind: ExprKind::Builtin(Builtin::ListGet(None), vec![list, index.clone()]),
+        };
+        scope.body.push(Statement::While(
+            compare(Compare::Less, index.clone(), end),
+            vec![
+                Statement::If(
+                    compare(Compare::Equal, Self::enum_text(item), needle),
+                    vec![Statement::Break],
+                    vec![],
+                ),
+                Statement::Assign(cursor, binary(Binary::Add, index.clone(), Expr::integer(1))),
+            ],
+            vec![raise_value_error("list.index(x): x not in list".into())],
+        ));
+        Ok(scope.finish(index))
+    }
+
     /// Generator creation captures arguments now. The first pull runs the body
     /// and acquires the list yielded from; later pulls observe that same list.
     pub(super) fn record_iteration(
@@ -567,6 +612,8 @@ pub(super) fn is_pipeline_expression(checker: &Checker<'_>, expression: &ast::Ex
     };
     let binding = checker.resolve(&call.func);
     checker.generator_signature(binding).is_some()
+        || matches!(binding, Some(Binding::Intrinsic(Intrinsic::LazyAdapter(_))))
+        || binding == Some(Binding::Intrinsic(Intrinsic::ZipLongest))
         || binding == Some(Binding::Intrinsic(Intrinsic::Chain))
         || checker.is_chain_from_iterable(call)
         || checker.is_builtin_iter(call)
@@ -946,6 +993,11 @@ impl<'s> Checker<'s> {
         element: Option<Type>,
         split_needle: Option<&str>,
     ) -> Result<Option<Iteration>, String> {
+        if expression.is_name_expr()
+            && let Some(input) = self.named_generators.take(expression)
+        {
+            return Ok(Some(Iteration::Prepared(input)));
+        }
         if let Some(input) = self.enum_iteration(expression) {
             return Ok(Some(input));
         }
@@ -958,6 +1010,14 @@ impl<'s> Checker<'s> {
             return Ok(None);
         };
         let binding = self.resolve(&call.func);
+        if let Some(Binding::Intrinsic(Intrinsic::LazyAdapter(op))) = binding {
+            let input = match op {
+                Adapter::Pairwise => self.pairwise_input(call, element)?,
+                Adapter::Compress => self.compress_input(call, element)?,
+                _ => self.callback_input(call, element, CallbackPipeline::Adapter(op), false)?,
+            };
+            return Ok(Some(Iteration::Prepared(input)));
+        }
         if self.is_accumulate(call, binding) {
             let args = self.accumulate_args(call)?;
             return Ok(Some(Iteration::Prepared(
@@ -975,10 +1035,15 @@ impl<'s> Checker<'s> {
                     | Intrinsic::Islice
                     | Intrinsic::Cycle
                     | Intrinsic::Combinatorial(_)
+                    | Intrinsic::Heap(ir::Heap::Merge, _)
+                    | Intrinsic::Batched
             ))
         ) {
             let cursor = self.call(call)?;
             return self.iteration_value(cursor, false, call).map(Some);
+        }
+        if binding == Some(Binding::Intrinsic(Intrinsic::ZipLongest)) {
+            return Ok(Some(Iteration::Prepared(self.longest_input(call)?)));
         }
         if binding == Some(Binding::Intrinsic(Intrinsic::Chain)) {
             return Ok(Some(Iteration::Prepared(self.chain_input(call, element)?)));
@@ -988,6 +1053,9 @@ impl<'s> Checker<'s> {
         }
         if let Some((signature, element)) = self.generator_signature(binding) {
             let frame = self.source_call(call, &signature, None, 0)?;
+            if let Some(input) = self.file_producer(binding, &signature, element, &frame) {
+                return Ok(Some(Iteration::Prepared(input)));
+            }
             let handle = self.hidden(Type::GeneratorContext);
             let value = self.hidden(element);
             let ready = self.hidden(Type::Bool);
@@ -1605,6 +1673,42 @@ impl<'s> Checker<'s> {
         source: Prepared,
         node: &impl Ranged,
     ) -> Result<Expr, String> {
+        self.collect_set_items(source, node, None)
+    }
+
+    pub(super) fn intersect_set(
+        &mut self,
+        receiver: Expr,
+        arg: &ast::Expr,
+        element: Type,
+    ) -> Result<Expr, String> {
+        let input = self.expansion_input(arg, Some(element))?;
+        if let Iteration::Container {
+            iterable,
+            items: false,
+        } = &input
+            && iterable.ty == receiver.ty
+        {
+            return Ok(Expr {
+                ty: receiver.ty,
+                kind: ExprKind::Builtin(Builtin::KeyIntersection, vec![receiver, iterable.clone()]),
+            });
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let left = scope.hold(self, receiver);
+        let input = self.prepare_iteration(input, arg, false)?;
+        self.hint_empty_iteration(&input, Some(element));
+        self.expect(element, self.locals[input.value], arg)?;
+        let result = self.collect_set_items(input, arg, Some(left))?;
+        Ok(scope.finish(result))
+    }
+
+    fn collect_set_items(
+        &mut self,
+        source: Prepared,
+        node: &impl Ranged,
+        intersection: Option<Expr>,
+    ) -> Result<Expr, String> {
         let element = self.locals[source.value];
         if !self.types.hashable_key(element) {
             return Err(error(
@@ -1627,10 +1731,34 @@ impl<'s> Checker<'s> {
             node,
             vec![Statement::Assign(result, empty)],
             |checker, value| {
-                Ok(vec![Statement::Expr(Expr {
+                let insert = Statement::Expr(Expr {
                     ty: Type::None,
-                    kind: ExprKind::Builtin(Builtin::SetAdd, vec![checker.local(result), value]),
-                })])
+                    kind: ExprKind::Builtin(
+                        Builtin::SetAdd,
+                        vec![checker.local(result), value.clone()],
+                    ),
+                });
+                let Some(left) = &intersection else {
+                    return Ok(vec![insert]);
+                };
+                let matches = Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Builtin(Builtin::SetContains, vec![value, left.clone()]),
+                };
+                // CPython stops pulling after a match fills the result.
+                let complete = compare(
+                    Compare::GreaterEqual,
+                    collection_length(checker.local(result)),
+                    collection_length(left.clone()),
+                );
+                Ok(vec![Statement::If(
+                    matches,
+                    vec![
+                        insert,
+                        Statement::If(complete, vec![Statement::Break], vec![]),
+                    ],
+                    vec![],
+                )])
             },
         )?;
         Ok(Expr {
@@ -2453,6 +2581,128 @@ impl<'s> Checker<'s> {
         })
     }
 
+    /// Each column stops pulling permanently at its first exhaustion. A row
+    /// exists if at least one column succeeded, even when its value is None.
+    fn longest_input(&mut self, call: &ast::ExprCall) -> Result<Prepared, String> {
+        let mut inputs = Vec::new();
+        let mut evaluate = Vec::new();
+        for arg in &call.arguments.args {
+            let source = self.expansion_input(arg, None)?;
+            let mut input = self.prepare_iteration(source, arg, false)?;
+            evaluate.append(&mut input.evaluate);
+            inputs.push(input);
+        }
+        let fill = match call.arguments.keywords.as_ref() {
+            [] => Expr::none(),
+            [kw] if kw
+                .arg
+                .as_ref()
+                .is_some_and(|name| name.as_str() == "fillvalue") =>
+            {
+                self.expr(&kw.value)?
+            }
+            _ => {
+                return Err(error(
+                    self.source,
+                    call,
+                    "zip_longest accepts only fillvalue=",
+                ));
+            }
+        };
+        let ready = self.hidden(Type::Bool);
+        // Typeshed starts its overloads at one input. The zero-input native
+        // loop still evaluates fillvalue and never produces a row.
+        if inputs.is_empty() {
+            self.graph.checked_overload(self.module, call.range());
+        }
+        let single = inputs.len() == 1;
+        let fill_slot = self.hidden(fill.ty);
+        let mut clear = vec![ready, fill_slot];
+        let mut writes = HashSet::new();
+        evaluate.push(Statement::Assign(fill_slot, fill));
+        let mut next = vec![Statement::Assign(ready, Expr::boolean(false))];
+        let mut fields = Vec::new();
+        let mut release = Vec::new();
+        for mut input in inputs {
+            evaluate.append(&mut input.acquire);
+            let active = self.hidden(Type::Bool);
+            evaluate.push(Statement::Assign(active, Expr::boolean(true)));
+            clear.push(active);
+            clear.extend(&input.clear);
+            writes.extend(input.writes);
+
+            let mut exhausted = vec![Statement::Assign(active, Expr::boolean(false))];
+            exhausted.extend(input.clear.into_iter().map(Statement::Clear));
+            input.next.push(Statement::If(
+                self.local(input.ready),
+                vec![Statement::Assign(ready, Expr::boolean(true))],
+                exhausted,
+            ));
+            next.push(Statement::If(self.local(active), input.next, Vec::new()));
+            let fill = self.local(fill_slot);
+            if input.elementless {
+                fields.push(fill);
+                continue;
+            }
+            let item = self.local(input.value);
+            release.push(Statement::Clear(input.value));
+            if single {
+                fields.push(item);
+                continue;
+            }
+            let ty = self.types.join(item.ty, fill.ty).ok_or_else(|| {
+                error(
+                    self.source,
+                    call,
+                    "zip_longest needs compatible item and fillvalue types",
+                )
+            })?;
+            fields.push(Expr {
+                ty,
+                kind: ExprKind::Conditional(
+                    Box::new(self.local(active)),
+                    Box::new(self.coerce(item, ty, call)?),
+                    Box::new(self.coerce(fill, ty, call)?),
+                ),
+            });
+        }
+        let ty = self
+            .types
+            .tuple(fields.iter().map(|field| field.ty).collect());
+        if self.may_own_file(ty, false) {
+            return Err(error(
+                self.source,
+                call,
+                "zip_longest cannot yield resource-owning rows",
+            ));
+        }
+        let value = self.hidden(ty);
+        clear.push(value);
+        next.insert(0, Statement::Clear(value));
+        release.insert(
+            0,
+            Statement::Assign(
+                value,
+                Expr {
+                    ty,
+                    kind: ExprKind::Tuple(fields),
+                },
+            ),
+        );
+        next.push(Statement::If(self.local(ready), release, Vec::new()));
+        Ok(Prepared {
+            evaluate,
+            acquire: Vec::new(),
+            next,
+            value,
+            ready,
+            elementless: false,
+            eager_list: None,
+            writes,
+            clear,
+        })
+    }
+
     /// Resumes private comprehension targets while all captured enclosing names
     /// continue to refer to their live slots. Only the leftmost iterator is
     /// acquired at creation; every inner source and predicate remains lazy.
@@ -2684,7 +2934,20 @@ impl<'s> Checker<'s> {
         pipeline: CallbackPipeline<'_>,
         eager: bool,
     ) -> Result<Prepared, String> {
-        let filter = matches!(pipeline, CallbackPipeline::Filter);
+        let filter = matches!(
+            pipeline,
+            CallbackPipeline::Filter
+                | CallbackPipeline::Adapter(
+                    Adapter::FilterFalse | Adapter::DropWhile | Adapter::TakeWhile
+                )
+        );
+        let starmap = matches!(pipeline, CallbackPipeline::Adapter(Adapter::StarMap));
+        let bool_predicate = filter
+            && call
+                .arguments
+                .args
+                .first()
+                .is_some_and(|arg| self.unshadowed_builtin(arg, "bool"));
         enum Callback<'e, 's> {
             Builtin(&'e ast::ExprName),
             Written(ItemCallback<'e, 's>),
@@ -2703,17 +2966,21 @@ impl<'s> Checker<'s> {
                 return Err(error(
                     self.source,
                     call,
-                    "map/filter require a callback and one concrete iterable",
+                    "this iterator requires a callback and one concrete iterable",
                 ));
             };
             if !call.arguments.keywords.is_empty() {
                 return Err(error(
                     self.source,
                     call,
-                    "map/filter do not accept keyword arguments",
+                    "this iterator requires positional arguments",
                 ));
             }
-            let callback = self.item_callback(operand)?;
+            let callback = if bool_predicate {
+                ItemCallback::Value(Expr::none())
+            } else {
+                self.item_callback(operand)?
+            };
             let callback_input = match &callback {
                 ItemCallback::Value(value)
                     if self.types.index_callable_signature(value.ty).is_none() =>
@@ -2735,9 +3002,10 @@ impl<'s> Checker<'s> {
             // The destination describes surviving values. The truth predicate may
             // still receive None from a generator, list display, or nested pipeline.
             // The internal len argument frame belongs to the call, not the source iterable.
-            let callback_input = callback_input.filter(|ty| !self.types.is_len_argument(*ty));
+            let callback_input =
+                callback_input.filter(|ty| !starmap && !self.types.is_len_argument(*ty));
             let input_hint = callback_input.or_else(|| {
-                if filter && matches!(&callback, ItemCallback::Value(callback) if callback.ty == Type::None) {
+                if matches!(pipeline, CallbackPipeline::Filter) && matches!(&callback, ItemCallback::Value(callback) if callback.ty == Type::None) {
                     element.map(|ty| self.types.optional(ty))
                 } else {
                     filter.then_some(element).flatten()
@@ -2818,15 +3086,23 @@ impl<'s> Checker<'s> {
                 };
                 (operation, false)
             }
+            Callback::Written(callback) if starmap => (
+                self.starmap_callback(&mut input, callback, element, call)?,
+                false,
+            ),
             Callback::Written(callback) => {
                 let callback =
                     callback.bind(self, input_type, if filter { None } else { element })?;
-                let truth_filter = filter && callback.ty == Type::None;
+                let truth_filter = bool_predicate
+                    || matches!(
+                        pipeline,
+                        CallbackPipeline::Filter | CallbackPipeline::Adapter(Adapter::FilterFalse)
+                    ) && callback.ty == Type::None;
                 let operation = if truth_filter {
                     input.evaluate.insert(0, Statement::Expr(callback));
                     self.local(input.value)
                 } else {
-                    self.apply_item_callback(&mut input, callback, 0, "map/filter", call)?
+                    self.apply_item_callback(&mut input, callback, 0, "this iterator", call)?
                         .0
                 };
                 (operation, truth_filter)
@@ -2836,13 +3112,38 @@ impl<'s> Checker<'s> {
         if filter {
             let ready = self.hidden(Type::Bool);
             let mut step = std::mem::take(&mut input.next);
+            let mut again = not(self.local(ready));
+            let mut keep = vec![Statement::Assign(ready, Expr::boolean(true))];
+            let mut discard = vec![Statement::Clear(input.value)];
+            let mut test = self.test_truth(operation, call)?;
+            match pipeline {
+                CallbackPipeline::Adapter(Adapter::FilterFalse) => test = not(test),
+                CallbackPipeline::Adapter(Adapter::DropWhile | Adapter::TakeWhile) => {
+                    let boundary = self.hidden(Type::Bool);
+                    input
+                        .evaluate
+                        .push(Statement::Assign(boundary, Expr::boolean(false)));
+                    input.clear.push(boundary);
+                    let crossed = Statement::Assign(boundary, Expr::boolean(true));
+                    if matches!(pipeline, CallbackPipeline::Adapter(Adapter::DropWhile)) {
+                        test = Expr {
+                            ty: Type::Bool,
+                            kind: ExprKind::Boolean(false, vec![self.local(boundary), not(test)]),
+                        };
+                        keep.push(crossed);
+                    } else {
+                        again = Expr {
+                            ty: Type::Bool,
+                            kind: ExprKind::Boolean(true, vec![again, not(self.local(boundary))]),
+                        };
+                        discard.push(crossed);
+                    }
+                }
+                _ => {}
+            }
             let predicate = catch_stop_iteration(
                 self.types,
-                vec![Statement::If(
-                    self.test_truth(operation, call)?,
-                    vec![Statement::Assign(ready, Expr::boolean(true))],
-                    vec![Statement::Clear(input.value)],
-                )],
+                vec![Statement::If(test, keep, discard)],
                 vec![Statement::Clear(input.value), Statement::Break],
             );
             step.push(Statement::If(
@@ -2853,11 +3154,14 @@ impl<'s> Checker<'s> {
             input.next = vec![
                 Statement::Clear(input.value),
                 Statement::Assign(ready, Expr::boolean(false)),
-                Statement::While(not(self.local(ready)), step, Vec::new()),
+                Statement::While(again, step, Vec::new()),
             ];
             input.ready = ready;
             input.clear.push(ready);
-            if truth_filter && let Some(payload) = self.types.payload(input_type) {
+            if truth_filter
+                && matches!(pipeline, CallbackPipeline::Filter)
+                && let Some(payload) = self.types.payload(input_type)
+            {
                 let value = self.hidden(payload);
                 input.next.push(Statement::If(
                     self.local(ready),
@@ -3002,16 +3306,27 @@ impl<'s> Checker<'s> {
             self.coerce(item, *parameter, call)?
         };
         let args = ir::CallArgs::positional(vec![argument]);
+        Ok(self.invoke_pipeline(input, callback, evaluation_index, args, returns))
+    }
+
+    fn invoke_pipeline(
+        &mut self,
+        input: &mut Prepared,
+        callback: Expr,
+        evaluation_index: usize,
+        args: ir::CallArgs,
+        returns: Type,
+    ) -> (Expr, Option<usize>) {
         if matches!(returns, Type::Coroutine(_)) {
             let slot = self.hidden(callback.ty);
             input
                 .evaluate
                 .insert(evaluation_index, Statement::Assign(slot, callback));
             input.clear.push(slot);
-            return Ok((
+            return (
                 self.indirect_coroutine(self.local(slot), args.values, returns),
                 Some(slot),
-            ));
+            );
         }
         let direct = match &callback.kind {
             ExprKind::Callable {
@@ -3038,7 +3353,7 @@ impl<'s> Checker<'s> {
                 Some(slot),
             )
         };
-        Ok((Expr { ty: returns, kind }, captured))
+        (Expr { ty: returns, kind }, captured)
     }
 
     /// A pull can replace bindings established by a later consumer argument.

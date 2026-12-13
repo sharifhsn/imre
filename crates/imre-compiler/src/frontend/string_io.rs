@@ -41,7 +41,7 @@ impl Checker<'_> {
         })
     }
 
-    fn string_io_write(
+    fn text_stream_write(
         &self,
         receiver: Expr,
         text: Expr,
@@ -67,27 +67,61 @@ impl Checker<'_> {
             Type::Dict(_) => "dict",
             Type::Set(_) => "set",
             Type::Class(id) => &self.classes.declarations.definitions[id].name,
-            _ => return Err(error(self.source, node, "unsupported StringIO write value")),
+            _ => {
+                return Err(error(
+                    self.source,
+                    node,
+                    "unsupported text stream write value",
+                ));
+            }
         };
-        let exception = Expr {
-            ty: Type::Exception,
-            kind: ExprKind::Exception {
-                kind: exception_kind("TypeError").unwrap(),
-                message: Some(Box::new(unpacking::string(format!(
-                    "string argument expected, got '{name}'"
-                )))),
-            },
+        let memory = unpacking::string(format!("string argument expected, got '{name}'"));
+        let message = if receiver.ty == Type::StringIO {
+            memory
+        } else {
+            // writelines roots the receiver in a local. A TextIO parameter
+            // may still hold a StringIO with its own write diagnostic.
+            debug_assert!(matches!(receiver.kind, ExprKind::Local(_)));
+            let is_memory = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(
+                    Builtin::IsInstance(vec![ir::InstanceType::Exact(Type::StringIO)]),
+                    vec![receiver.clone()],
+                ),
+            };
+            let file = unpacking::string(format!("write() argument must be str, not {name}"));
+            Expr {
+                ty: Type::Str,
+                kind: ExprKind::Conditional(Box::new(is_memory), Box::new(memory), Box::new(file)),
+            }
         };
-        Ok(Expr {
-            ty: Type::Int,
-            kind: ExprKind::Builtin(Builtin::RaiseException, vec![receiver, text, exception]),
-        })
+        Ok(calls::type_error_message(
+            Type::Int,
+            vec![receiver, text],
+            message,
+        ))
+    }
+
+    pub(super) fn text_readlines(
+        &mut self,
+        file: Expr,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        let integer = self.types.optional(Type::Int);
+        let none = self.coerce(Expr::none(), integer, call)?;
+        let hint = ParameterKind::PositionalOnly.parameter("hint", integer, Some(none));
+        let args = self.arguments(call, &[hint], Some(file))?;
+        Ok(self.ordered_builtin(Builtin::TextReadlines, self.types.list(Type::Str), args))
     }
 
     /// Use the ordinary iteration lowering. A type error in a later line must
     /// leave earlier writes visible and the input at that failing item.
-    fn string_io_writelines(&mut self, file: Expr, lines: &ast::Expr) -> Result<Expr, String> {
-        let slot = self.hidden(Type::StringIO);
+    pub(super) fn text_writelines(
+        &mut self,
+        file: Expr,
+        lines: &ast::Expr,
+    ) -> Result<Expr, String> {
+        let slot = self.hidden(file.ty);
         let mut body = vec![Statement::Assign(slot, file)];
         let mut clear = vec![slot];
         let open = Statement::Expr(Expr {
@@ -120,7 +154,7 @@ impl Checker<'_> {
             }
         };
         body.extend(self.expand_items(input, lines, |checker, item| {
-            Ok(vec![Statement::Expr(checker.string_io_write(
+            Ok(vec![Statement::Expr(checker.text_stream_write(
                 checker.local(slot),
                 item,
                 lines,
@@ -185,9 +219,8 @@ impl Checker<'_> {
         let value = match (name, call.arguments.args.as_ref()) {
             ("write", [value]) => {
                 let text = self.expr(value)?;
-                self.string_io_write(receiver.clone(), text, value)?
+                self.text_stream_write(receiver.clone(), text, value)?
             }
-            ("writelines", [lines]) => self.string_io_writelines(receiver.clone(), lines)?,
             ("__iter__", []) => self.open_string_io(receiver.clone()),
             ("__next__", []) => self.next_value(receiver.clone(), &[], call)?,
             ("writable" | "readable" | "seekable", []) => string_io_flag(receiver, true),
@@ -221,7 +254,6 @@ impl Checker<'_> {
         let size = || pos.parameter("size", integer, Some(none.clone()));
         let (op, returns, params) = match name {
             "getvalue" => (Op::Value, Type::Str, vec![]),
-            "readlines" => (Op::Readlines, self.types.list(Type::Str), vec![size()]),
             "read" | "readline" => (Op::Read, Type::Str, vec![size()]),
             "seek" => (
                 Op::Seek,

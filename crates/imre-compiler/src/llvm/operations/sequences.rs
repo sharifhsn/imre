@@ -92,6 +92,9 @@ impl Emitter<'_, '_> {
             Element::Value(value) => {
                 if matches!(container.ty, Type::Set(_)) {
                     self.set_member(container, &value.value, true);
+                } else if tuple && !self.plain_native {
+                    self.initialize_field(container, index, &value);
+                    return;
                 } else if tuple {
                     self.set_field(container, index, &value.value);
                 } else {

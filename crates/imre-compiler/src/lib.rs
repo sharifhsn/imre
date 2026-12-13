@@ -12,13 +12,17 @@ mod frontend;
 use frontend::phase::Kind as LoweringKind;
 
 mod guarded_text;
+mod integer_updates;
 mod ir;
+mod json_predicates;
+mod json_rows;
 mod list_bounds;
 mod list_specialization;
 mod llvm;
 mod loop_fusion;
 mod modules;
 mod narrowing;
+mod numbered_keys;
 mod pair_tables;
 mod range_specialization;
 mod ranges;
@@ -647,6 +651,9 @@ fn checked_lower_with(
 }
 
 fn specialize(module: &mut ir::Module) -> Result<Vec<usize>, String> {
+    json_rows::specialize(module);
+    json_predicates::specialize(module);
+    verify_after(module, "private JSON record storage")?;
     loop_fusion::specialize(module);
     verify_after(module, "producer-consumer loop fusion")?;
     sorted_rows::specialize(module);
@@ -655,6 +662,8 @@ fn specialize(module: &mut ir::Module) -> Result<Vec<usize>, String> {
     verify_after(module, "record copy scalarization")?;
     tuples::scalarize(module);
     verify_after(module, "tuple scalarization")?;
+    integer_updates::specialize(module);
+    verify_after(module, "private integer forwarding")?;
     character_locals::specialize(module);
     verify_after(module, "character local specialization")?;
     digit_sums::specialize(module);
@@ -663,6 +672,8 @@ fn specialize(module: &mut ir::Module) -> Result<Vec<usize>, String> {
     verify_after(module, "text write forwarding")?;
     split_fields::specialize(module);
     verify_after(module, "integer split fields")?;
+    numbered_keys::specialize(module);
+    verify_after(module, "guarded integer insertions")?;
     case_membership::specialize(module);
     verify_after(module, "case-converted string set membership")?;
     list_bounds::specialize(module);

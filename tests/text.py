@@ -12,6 +12,8 @@ from comprehensions import require_result, run
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "text"
 REJECTED = {
+    "query_nontext": "from urllib.parse import parse_qs\nprint(parse_qs(1))\n",
+    "query_mixed_layouts": "from urllib.parse import parse_qs\nparse_qs('a=1')['a'].append(b'x')\n",
     "uuid_subclass_key": (
         "from uuid import UUID\nclass Ticket(UUID):\n    pass\n"
         "def lookup(key: UUID, query: UUID) -> str:\n    values: dict[UUID, str] = {key: 'found'}\n    return values[query]\n"
@@ -77,6 +79,14 @@ REJECTED = {
     "regex_optional_group_as_str": 'import re\ndef bad() -> str:\n    if m := re.search("(?P<x>x)?z", "z"):\n        a, = m.groups()\n        return a\n    return ""',
     "regex_aliased_dict_as_str": 'import re\ndef bad() -> str:\n    match = re.search("(?P<x>x)", "x")\n    if match is None:\n        return ""\n    groups = match.groupdict()\n    alias = groups\n    alias["x"] = None\n    return groups["x"]',
     "regex_nested_repeat": 'import re\nre.compile("(x?)*")',
+    "findall_dynamic": 'import re\ndef bad(p: str) -> None:\n    print(re.findall(p, "a"))',
+    "fullmatch_dynamic": 'import re\ndef bad(p: str) -> None:\n    print(re.fullmatch(p, "x"))',
+    "fullmatch_lookahead": 'import re\nre.fullmatch("(?=a)a", "a")',
+    "finditer_nullable": 'import re\nre.finditer("a?", "a")',
+    "subn_nullable": 'import re\nre.subn("a*", "x", "a")',
+    "subn_invalid_group": 'import re\nre.subn("(a)", r"\\2", "none")',
+    "escape_invalid_type": 'import re\nre.escape(42)',
+    "purge_invalid_arity": 'import re\nre.purge("a")',
     "sub_nullable": 'import re\nre.sub("x*", "!", "xxx")',
     # Only the text pattern can consume a character outside the byte range.
     "sub_text_after_bytes_layout": (

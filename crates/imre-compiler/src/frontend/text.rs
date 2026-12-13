@@ -761,6 +761,7 @@ impl Checker<'_> {
             "split" | "rsplit" => (
                 TextOperation::Split {
                     reverse: name == "rsplit",
+                    private: false,
                 },
                 self.types.list(Type::Str),
                 vec![

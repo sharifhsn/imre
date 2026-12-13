@@ -462,8 +462,18 @@ impl Checker<'_> {
         } else {
             implementation.decorator_list.as_slice()
         };
+        // A bare tuple annotation specifies no field layout. Infer it while
+        // checking the body, retaining the original declaration for reflection.
+        let infer_tuple = implementation
+            .returns
+            .as_deref()
+            .is_some_and(|value| self.unshadowed_builtin(value, "tuple"));
+        let mut declaration = Cow::Borrowed(implementation);
+        if infer_tuple {
+            declaration.to_mut().returns = None;
+        }
         let mut signature = signature(
-            implementation,
+            &declaration,
             decorators,
             self.graph,
             keyword_forwarding::Defaults::local(self.module),
@@ -479,6 +489,13 @@ impl Checker<'_> {
             signature,
             site.value_read && !overload && definition.decorator_list.is_empty(),
         )?;
+        if infer_tuple && !matches!(function.signature.returns, Type::Tuple(_)) {
+            return Err(error(
+                self.source,
+                definition,
+                "a bare tuple return needs one fixed tuple layout",
+            ));
+        }
         let value = if let Some(config) = wraps {
             let (scope, wrapped) = self.wraps_config(config)?;
             let wrapper = function.callback(self, definition)?;
@@ -706,8 +723,12 @@ impl Checker<'_> {
         helper.omitted_assert_free = omitted_free;
         helper.inference = self.inference;
         helper.returns = signature.returns;
-        helper.inferred_returns =
-            (definition.returns.is_none() && !annotations::inert_body(definition)).then(Vec::new);
+        helper.inferred_returns = (definition
+            .returns
+            .as_deref()
+            .is_none_or(|value| self.unshadowed_builtin(value, "tuple"))
+            && !annotations::inert_body(definition))
+        .then(Vec::new);
         helper.asynchronous = signature.asynchronous;
         let mut params = Vec::new();
         for (index, (parameter, layout)) in closed_calls::parameters(&definition.parameters)

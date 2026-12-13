@@ -7,10 +7,12 @@ impl Emitter<'_, '_> {
         match builtin {
             Builtin::SortByComparator => {
                 let list = &args[0].value;
-                let callable = &args[1].value;
+                let keys = &args[1].value;
+                let key = self.module.types.element(keys.ty).unwrap();
+                let callable = &args[2].value;
                 let element = self.module.types.element(list.ty).unwrap();
                 let (_, returns) = self.module.types.signature(callable.ty).unwrap();
-                let abi = match element.llvm_type() {
+                let abi = match key.llvm_type() {
                     LlvmType::I8 => 0,
                     LlvmType::I1 => 1,
                     LlvmType::I64 => 2,
@@ -18,13 +20,14 @@ impl Emitter<'_, '_> {
                     LlvmType::Double => 7,
                 };
                 // Resource parameters take an owner, as in transfer_call_operands.
-                let abi = abi | (u32::from(self.resource_types.contains(&element)) << 8);
+                let abi = abi | (u32::from(self.resource_types.contains(&key)) << 8);
                 let target = self.instruction(format!("load ptr, ptr {}", callable.operand));
                 let context = self.callable_context_slot(callable);
                 let context = self.instruction(format!("load ptr, ptr {context}"));
-                let reverse = self.instruction(format!("zext i1 {} to i32", args[2].value.operand));
-                self.checked_line(format!("call void @imre_sort_by_comparator(ptr {}, i32 {}, ptr {target}, ptr {context}, i32 {abi}, i32 {}, i32 {reverse})",
-                    list.operand, representation_kind(element, &self.module.types), representation_kind(returns, &self.module.types)));
+                let reverse = self.instruction(format!("zext i1 {} to i32", args[3].value.operand));
+                self.checked_line(format!("call void @imre_sort_keys_by_comparator(ptr {}, i32 {}, ptr {}, i32 {}, ptr {target}, ptr {context}, i32 {abi}, i32 {}, i32 {reverse})",
+                    list.operand, representation_kind(element, &self.module.types),
+                    keys.operand, representation_kind(key, &self.module.types), representation_kind(returns, &self.module.types)));
                 none()
             }
             Builtin::SortByKeys(source) => {
@@ -197,12 +200,12 @@ impl Emitter<'_, '_> {
                 Type::Str,
                 &[&args[0].value, &args[1].value, &args[2].value],
             ),
-            Builtin::HexFormat { width, zero, upper } => Value {
+            Builtin::HexFormat { width, .. } => Value {
                 ty: Type::Str,
-                operand: self.instruction(format!(
+                operand: self.checked_pointer(format!(
                     "call ptr @imre_int_hex_format(i64 {}, i32 {width}, i32 {})",
                     args[0].value.operand,
-                    u32::from(*zero) | (u32::from(*upper) << 1)
+                    builtin.hex_flags()
                 )),
                 small_integer: false,
             },
@@ -219,11 +222,6 @@ impl Emitter<'_, '_> {
                 )),
                 small_integer: false,
             },
-            Builtin::FloatCopySign => self.call(
-                "llvm.copysign.f64",
-                Type::Float,
-                &[&args[0].value, &args[1].value],
-            ),
             Builtin::Abs if args[0].value.ty == Type::Int => self.integer_absolute(&args[0].value),
             Builtin::Abs => self.call("llvm.fabs.f64", Type::Float, &[&args[0].value]),
             _ => unreachable!("only typed stdlib operations enter this dispatch"),
@@ -352,13 +350,26 @@ print(f"{abs(-0.125):.2%}")
     }
 
     #[test]
+    fn only_bounded_hex_fields_can_use_integer_scratch() {
+        let source = "print('{0:x} {0:02X} {0:040x} {0:041x} {0:2x}'.format(-5))";
+        let llvm = crate::compile(source, &crate::CompileOptions::default()).unwrap();
+        assert_eq!(llvm.matches("call ptr @imre_int_hex_part_into(").count(), 4);
+        assert_eq!(llvm.matches("call ptr @imre_int_hex_format(").count(), 1);
+    }
+
+    #[test]
     fn sorting_and_formatting_reject_unproved_dynamic_operations() {
         for source in [
             "values = sorted([1.0, 2.0])\nprint(len(values))",
             "values = sorted([1, 2], key=lambda value: float(value))\nprint(len(values))",
             "values = sorted([1, 2], reverse=1)\nprint(len(values))",
             "print(','.join([1, 2]))",
-            "print('{x}'.format('positional'))",
+            "def f(template: str) -> str:\n    return template.format(1)\nprint(f('{}'))",
+            "print('{0.real}'.format(1))",
+            "print('{:{}}'.format(1, 2))",
+            "print(b'%s%s' % b'x')",
+            "print(b'%b' % 'text')",
+            "print(hex('12'))",
             "print('{x}'.format(x=[1]))",
             "print('{x}'.format(x='first', x='second'))",
         ] {

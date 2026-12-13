@@ -1,7 +1,7 @@
 //! Source-ordered comparison links, with an early exit for each false middle result.
 use super::super::{Compare, Expr, Type, Value, read_only_field_operand};
 use super::ValueJoin;
-use crate::ir::ExprKind;
+use crate::ir::{Builtin, ExprKind};
 use crate::llvm::Emitter;
 use ruff_python_ast::CmpOp;
 
@@ -16,6 +16,38 @@ impl Value {
 }
 
 impl Emitter<'_, '_> {
+    /// Only an immutable literal can be moved across the checked subscription.
+    pub(in crate::llvm) fn split_field_equal(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        op: CmpOp,
+    ) -> Option<Value> {
+        let (literal, field) = match (&left.kind, &right.kind) {
+            (ExprKind::Str(s), field) | (field, ExprKind::Str(s)) => (s, field),
+            _ => return None,
+        };
+        let ExprKind::Builtin(Builtin::SplitTextField(index, origin), args) = field else {
+            return None;
+        };
+        let ExprKind::Local(slot) = args[0].kind else {
+            unreachable!()
+        };
+        let source = self.operand(&args[0]);
+        let literal = self.literal_root(literal.as_bytes(), Type::Str);
+        let status = self.instruction(format!(
+            "call i32 @imre_str_field_eq(ptr {}, ptr %text_fields{slot}, i32 {index}, ptr {})",
+            source.value.operand, literal.operand
+        ));
+        let failed = self.instruction(format!("icmp slt i32 {status}, 0"));
+        self.check_failed_at(&failed, origin.as_deref());
+        self.release_operand(&source);
+        Some(Value::condition(self.instruction(format!(
+            "icmp eq i32 {status}, {}",
+            i32::from(op == CmpOp::Eq)
+        ))))
+    }
+
     /// A display evaluates every field before the first comparison. A stored tuple
     /// keeps its immutable fields alive until the search releases the tuple.
     pub(in crate::llvm) fn tuple_membership(

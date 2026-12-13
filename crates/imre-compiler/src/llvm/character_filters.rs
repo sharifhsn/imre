@@ -1,7 +1,32 @@
 //! Build a SIMD membership test for a literal ASCII character class.
 use std::fmt::Write;
 
-use super::Output;
+use super::{Emitter, Output, Type, Value};
+
+impl Emitter<'_, '_> {
+    /// Scan either an owned string or an inline file line of known byte length.
+    pub(super) fn count_ascii(&mut self, keys: &str, text: &str, len: Option<&str>) -> Value {
+        let mut table = vec![0; 256];
+        for key in keys.bytes() {
+            table[usize::from(key)] = 1;
+        }
+        let matcher = vector_matcher(self.output, &table, self.strings.len());
+        let table = self.byte_array(table);
+        self.output
+            .local_helper("count_ascii", include_str!("count_ascii.ll"));
+        let call = match len {
+            Some(n) => format!(
+                "call i64 @count_ascii_bytes(ptr {text}, i64 {n}, ptr @{table}, ptr {matcher})"
+            ),
+            None => format!("call i64 @count_ascii(ptr {text}, ptr @{table}, ptr {matcher})"),
+        };
+        Value {
+            ty: Type::Int,
+            operand: self.instruction(call),
+            small_integer: true,
+        }
+    }
+}
 
 /// Emit a predicate over 16 bytes when the class consists of a few contiguous ranges.
 /// The caller uses the scalar lookup table for more fragmented classes.
@@ -28,7 +53,7 @@ pub(super) fn vector_matcher(output: &mut Output, table: &[u8], id: usize) -> St
     output.define_function(
         output.current,
         &name,
-        "i1",
+        "i16",
         "<16 x i8> %bytes",
         " alwaysinline",
         |body| {
@@ -46,7 +71,11 @@ pub(super) fn vector_matcher(output: &mut Output, table: &[u8], id: usize) -> St
                 writeln!(body, "  %mask{index} = or <16 x i1> {mask}, %hit{index}").unwrap();
                 mask = format!("%mask{index}");
             }
-            writeln!(body, "  %bits = bitcast <16 x i1> {mask} to i16\n  %any = icmp ne i16 %bits, 0\n  ret i1 %any").unwrap();
+            writeln!(
+                body,
+                "  %bits = bitcast <16 x i1> {mask} to i16\n  ret i16 %bits"
+            )
+            .unwrap();
         },
     );
     format!("@{name}")
@@ -55,4 +84,24 @@ pub(super) fn vector_matcher(output: &mut Output, table: &[u8], id: usize) -> St
 fn byte_splat(value: usize) -> String {
     let lane = format!("i8 {value}");
     format!("<{}>", [lane.as_str(); 16].join(", "))
+}
+
+#[test]
+fn only_ascii_membership_sums_over_strings_scan_bytes() {
+    let source = include_str!("../../../../tests/fixtures/iterator_pipelines/character_sum.py");
+    for plain_native in [false, true] {
+        let options = crate::CompileOptions {
+            plain_native,
+            ..Default::default()
+        };
+        let llvm = crate::compile(source, &options).unwrap();
+        assert_eq!(
+            llvm.contains("call ptr @imre_text_readline_inline("),
+            !plain_native
+        );
+        assert_eq!(
+            llvm.matches("call i64 @count_ascii(").count(),
+            if plain_native { 0 } else { 4 }
+        );
+    }
 }

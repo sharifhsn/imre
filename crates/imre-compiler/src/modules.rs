@@ -238,7 +238,9 @@ pub(crate) enum IntrinsicModule {
     FunctoolsNative,
     Calendar,
     Bisect,
+    Heapq,
     Fractions,
+    Statistics,
     Fnmatch,
     Glob,
     Time,
@@ -366,6 +368,7 @@ pub(crate) enum Intrinsic {
     BooleanOptionalAction,
     RawDescriptionHelpFormatter,
     FutureAnnotations,
+    FuturePrintFunction,
     ShallowCopy,
     DeepCopy,
     TypeChecking,
@@ -596,13 +599,20 @@ pub(crate) enum Intrinsic {
     BadZipFile,
     BadGzipFile,
     CsvReader,
+    CsvWriter,
     FormatterParser,
     FormatterFieldNameSplit,
     CsvError,
     RegexCompile,
     RegexSearch,
     RegexMatchStart,
-    RegexSub,
+    RegexFullMatch,
+    RegexFindIter,
+    RegexEscape,
+    RegexPurge,
+    RegexSub {
+        counted: bool,
+    },
     RegexRuns {
         split: bool,
     },
@@ -629,9 +639,13 @@ pub(crate) enum Intrinsic {
     Count,
     Islice,
     Combinatorial(crate::ir::Combinatorial),
+    Heap(crate::ir::Heap, bool),
+    Batched,
+    ZipLongest,
     Tee,
     Cycle,
     GroupBy,
+    LazyAdapter(Adapter),
     Chain,
     AbstractSet,
     TomllibLoad,
@@ -647,17 +661,24 @@ pub(crate) enum Intrinsic {
     JsonEncoderClass,
     JsonLoad,
     JsonDecodeError,
+    StatisticsError,
+    BinaryStruct(&'static str),
+    StructError,
+    Statistic(imre_ast::statistics::Statistic),
     Any,
     TomlDecode,
     Dataclass,
     Struct,
     AsDict,
+    TypedNamedTuple,
     SelfType,
     ClassVar,
     AssertNever,
     Cast,
     Path,
     PurePath(crate::ir::PathFlavor),
+    Makedirs,
+    DiskUsage,
     Which,
     Copy(CopyOperation),
     RmTree,
@@ -717,7 +738,9 @@ pub(crate) enum Intrinsic {
     UrlSplit,
     UrlUnsplit,
     UrlJoin,
-    ParseQsl,
+    ParseQuery {
+        grouped: bool,
+    },
     EmailParseDate,
     EmailFormatDateTime,
     EmailFormatDate,
@@ -782,6 +805,16 @@ impl Intrinsic {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Adapter {
+    Pairwise,
+    Compress,
+    FilterFalse,
+    DropWhile,
+    TakeWhile,
+    StarMap,
+}
+
 impl IntrinsicModule {
     fn named(name: &str) -> Option<Self> {
         match name {
@@ -814,7 +847,9 @@ impl IntrinsicModule {
             "_functools" => Some(Self::FunctoolsNative),
             "calendar" => Some(Self::Calendar),
             "bisect" => Some(Self::Bisect),
+            "heapq" => Some(Self::Heapq),
             "fractions" => Some(Self::Fractions),
+            "statistics" => Some(Self::Statistics),
             "fnmatch" => Some(Self::Fnmatch),
             "glob" => Some(Self::Glob),
             "time" => Some(Self::Time),
@@ -933,8 +968,30 @@ impl IntrinsicModule {
     }
 
     pub(crate) fn symbol(self, name: &str) -> Option<Binding> {
+        if self == Self::Statistics {
+            let symbol = match name {
+                "StatisticsError" => Intrinsic::StatisticsError,
+                _ => Intrinsic::Statistic(imre_ast::statistics::Statistic::named(name)?),
+            };
+            return Some(Binding::Intrinsic(symbol));
+        }
         if self == Self::Fractions {
             return (name != "Fraction").then_some(Binding::ConditionalValue);
+        }
+        if self == Self::Heapq {
+            use crate::ir::Heap;
+            let op = match name {
+                "heapify" | "heapify_max" => Heap::Heapify,
+                "heappush" | "heappush_max" => Heap::Push,
+                "heappop" | "heappop_max" => Heap::Pop,
+                "heappushpop" | "heappushpop_max" => Heap::PushPop,
+                "heapreplace" | "heapreplace_max" => Heap::Replace,
+                "nlargest" | "nsmallest" => Heap::Select,
+                "merge" => Heap::Merge,
+                _ => return None,
+            };
+            let reverse = name == "nlargest" || name.ends_with("_max");
+            return Some(Binding::Intrinsic(Intrinsic::Heap(op, reverse)));
         }
         if self == Self::Bisect {
             return Some(match name {
@@ -1109,6 +1166,11 @@ impl IntrinsicModule {
             (Self::PickleNative, "PicklingError") => Intrinsic::Named("_pickle.PicklingError"),
             (Self::PickleNative, "UnpicklingError") => Intrinsic::Named("_pickle.UnpicklingError"),
             (Self::Struct, "_clearcache") => Intrinsic::Named("struct._clearcache"),
+            (Self::Struct, "error") => Intrinsic::StructError,
+            (Self::Struct, "Struct") => Intrinsic::BinaryStruct("Struct"),
+            (Self::Struct, "calcsize") => Intrinsic::BinaryStruct("calcsize"),
+            (Self::Struct, "pack") => Intrinsic::BinaryStruct("pack"),
+            (Self::Struct, "unpack") => Intrinsic::BinaryStruct("unpack"),
             (Self::Tempfile, "gettempdir") => Intrinsic::Named("tempfile.gettempdir"),
             (Self::Tempfile, "gettempdirb") => Intrinsic::Named("tempfile.gettempdirb"),
             (Self::Tempfile, "gettempprefix") => Intrinsic::Named("tempfile.gettempprefix"),
@@ -1171,6 +1233,9 @@ impl IntrinsicModule {
             (Self::ImportlibUtil, "cache_from_source") => Intrinsic::CachePath { reverse: false },
             (Self::ImportlibUtil, "source_from_cache") => Intrinsic::CachePath { reverse: true },
             (Self::Future, "annotations") => Intrinsic::FutureAnnotations,
+            // Python 3 already uses function-call semantics for print. Keep
+            // the name bound so it cannot resolve as a different symbol.
+            (Self::Future, "print_function") => Intrinsic::FuturePrintFunction,
             (Self::Logging, "Formatter") => Intrinsic::LogFormatter,
             (Self::Time, "strptime") => Intrinsic::Named("time.strptime"),
             (Self::Time, "_STRUCT_TM_ITEMS") => Intrinsic::Named("time._STRUCT_TM_ITEMS"),
@@ -1540,6 +1605,10 @@ impl IntrinsicModule {
             (Self::DoctestRuntime, "exception_name") => Intrinsic::DocExceptionName,
             (Self::DoctestRuntime, "execute") => Intrinsic::DocExecute,
             (Self::MockRuntime, "mark_call_list") => Intrinsic::MarkMockCallList,
+            (Self::Typing, "List") => Intrinsic::Named("typing.List"),
+            (Self::Typing, "Set") => Intrinsic::Named("typing.Set"),
+            (Self::Typing, "Tuple") => Intrinsic::Named("typing.Tuple"),
+            (Self::Typing, "Dict") => Intrinsic::Named("typing.Dict"),
             (Self::Typing, "Mapping") => Intrinsic::TYPING_MAPPING,
             (Self::Typing, "Protocol") => Intrinsic::TYPING_PROTOCOL,
             (Self::Typing, "Final") => Intrinsic::Final,
@@ -1549,6 +1618,7 @@ impl IntrinsicModule {
             (Self::Typing, "Optional") => Intrinsic::Optional,
             (Self::Typing, "Union") => Intrinsic::Union,
             (Self::Typing, "Literal") => Intrinsic::Literal,
+            (Self::Typing, "NamedTuple") => Intrinsic::TypedNamedTuple,
             (Self::Typing, "Self") => Intrinsic::SelfType,
             (Self::Typing, "ClassVar") => Intrinsic::ClassVar,
             (Self::Typing, "Any") => Intrinsic::Any,
@@ -1742,6 +1812,7 @@ impl IntrinsicModule {
             }),
             (Self::Codecs, "getwriter") => Intrinsic::CodecGetWriter,
             (Self::Hashlib, "sha1") => Intrinsic::Sha1,
+            (Self::Hashlib, "md5") => Intrinsic::NamedHash("md5"),
             (Self::Hmac, "compare_digest") => Intrinsic::HmacCompareDigest,
             (Self::Hashlib, "sha256") => Intrinsic::Sha256,
             (Self::Hashlib, "sha224") => Intrinsic::NamedHash("sha224"),
@@ -1810,6 +1881,7 @@ impl IntrinsicModule {
             (Self::Io, "StringIO") => Intrinsic::StringIo,
             (Self::Zipfile, "BadZipFile") => Intrinsic::BadZipFile,
             (Self::Csv, "reader") => Intrinsic::CsvReader,
+            (Self::Csv, "writer") => Intrinsic::CsvWriter,
             (Self::StringFormatting, "formatter_parser") => Intrinsic::FormatterParser,
             (Self::StringFormatting, "formatter_field_name_split") => {
                 Intrinsic::FormatterFieldNameSplit
@@ -1822,7 +1894,12 @@ impl IntrinsicModule {
             (Self::Re, "compile") => Intrinsic::RegexCompile,
             (Self::Re, "search") => Intrinsic::RegexSearch,
             (Self::Re, "match") => Intrinsic::RegexMatchStart,
-            (Self::Re, "sub") => Intrinsic::RegexSub,
+            (Self::Re, "fullmatch") => Intrinsic::RegexFullMatch,
+            (Self::Re, "finditer") => Intrinsic::RegexFindIter,
+            (Self::Re, "escape") => Intrinsic::RegexEscape,
+            (Self::Re, "purge") => Intrinsic::RegexPurge,
+            (Self::Re, "sub") => Intrinsic::RegexSub { counted: false },
+            (Self::Re, "subn") => Intrinsic::RegexSub { counted: true },
             (Self::Re, "findall") => Intrinsic::RegexRuns { split: false },
             (Self::Re, "split") => Intrinsic::RegexRuns { split: true },
             (Self::Re, "DEBUG") => Intrinsic::REGEX_DEBUG,
@@ -1883,6 +1960,15 @@ impl IntrinsicModule {
             (Self::Math, "atan2") => Intrinsic::Named("math.atan2"),
             (Self::Math, "atanh") => Intrinsic::Named("math.atanh"),
             (Self::Math, "cbrt") => Intrinsic::Named("math.cbrt"),
+            (Self::Math, "ceil") => Intrinsic::Named("math.ceil"),
+            (Self::Math, "floor") => Intrinsic::Named("math.floor"),
+            (Self::Math, "trunc") => Intrinsic::Named("math.trunc"),
+            (Self::Math, "gcd") => Intrinsic::Named("math.gcd"),
+            (Self::Math, "isinf") => Intrinsic::Named("math.isinf"),
+            (Self::Math, "isnan") => Intrinsic::Named("math.isnan"),
+            (Self::Math, "isqrt") => Intrinsic::Named("math.isqrt"),
+            (Self::Math, "log") => Intrinsic::Named("math.log"),
+            (Self::Math, "modf") => Intrinsic::Named("math.modf"),
             (Self::Math, "perm") => Intrinsic::MathPerm,
             (Self::Math, "factorial") => Intrinsic::Named("math.factorial"),
             (Self::Math, "comb") => Intrinsic::Named("math.comb"),
@@ -1934,6 +2020,8 @@ impl IntrinsicModule {
             (Self::Math, "nan") => Intrinsic::Named("math.nan"),
             (Self::Copy, "copy") => Intrinsic::ShallowCopy,
             (Self::Copy, "deepcopy") => Intrinsic::DeepCopy,
+            (Self::Itertools, "batched") => Intrinsic::Batched,
+            (Self::Itertools, "zip_longest") => Intrinsic::ZipLongest,
             (Self::Itertools, "product") => {
                 Intrinsic::Combinatorial(crate::ir::Combinatorial::Product)
             }
@@ -1953,6 +2041,12 @@ impl IntrinsicModule {
             (Self::Itertools, "cycle") => Intrinsic::Cycle,
             (Self::Itertools, "repeat") => Intrinsic::Repeat,
             (Self::Itertools, "groupby") => Intrinsic::GroupBy,
+            (Self::Itertools, "pairwise") => Intrinsic::LazyAdapter(Adapter::Pairwise),
+            (Self::Itertools, "compress") => Intrinsic::LazyAdapter(Adapter::Compress),
+            (Self::Itertools, "filterfalse") => Intrinsic::LazyAdapter(Adapter::FilterFalse),
+            (Self::Itertools, "dropwhile") => Intrinsic::LazyAdapter(Adapter::DropWhile),
+            (Self::Itertools, "takewhile") => Intrinsic::LazyAdapter(Adapter::TakeWhile),
+            (Self::Itertools, "starmap") => Intrinsic::LazyAdapter(Adapter::StarMap),
             (Self::Itertools, "chain") => Intrinsic::Chain,
             (Self::CollectionsAbc, "Set") => Intrinsic::AbstractSet,
             (Self::Tomllib, "load") => Intrinsic::TomllibLoad,
@@ -2022,6 +2116,7 @@ impl IntrinsicModule {
             (Self::Shutil, "move") => Intrinsic::Move,
             (Self::Shutil, "_destinsrc") => Intrinsic::DestInSrc,
             (Self::Shutil, "ignore_patterns") => Intrinsic::IgnorePatterns,
+            (Self::Shutil, "disk_usage") => Intrinsic::DiskUsage,
             (Self::Shutil, "which") => Intrinsic::Which,
             (Self::Shutil, "copyfile") => Intrinsic::Copy(CopyOperation::File),
             (Self::Shutil, "copymode") => Intrinsic::Copy(CopyOperation::Mode),
@@ -2053,7 +2148,7 @@ impl IntrinsicModule {
                 Intrinsic::Named("posix._path_splitroot_ex")
             }
             (Self::Posix, name) => os::symbol(name)?,
-            (Self::Os, "makedirs") if cfg!(unix) => Intrinsic::Named("os.makedirs"),
+            (Self::Os, "makedirs") if cfg!(unix) => Intrinsic::Makedirs,
             (Self::Os, "removedirs") if cfg!(unix) => Intrinsic::Named("os.removedirs"),
             (Self::Os, "execvp") if cfg!(target_os = "linux") => Intrinsic::Named("os.execvp"),
             (Self::Os, "execvpe") if cfg!(target_os = "linux") => Intrinsic::Named("os.execvpe"),
@@ -2105,12 +2200,17 @@ impl IntrinsicModule {
                 Intrinsic::StringConstant("..")
             }
             (Self::GenericPath | Self::PosixPath, "exists") => Intrinsic::OsPathExists,
+            (Self::GenericPath | Self::PosixPath, "isfile") => {
+                Intrinsic::PosixPath(PosixPathOperation::IsFile)
+            }
             (Self::PosixPath, "commonpath") => Intrinsic::PosixPath(PosixPathOperation::Commonpath),
             (Self::PosixPath, "join") => Intrinsic::PosixPath(PosixPathOperation::Join),
             (Self::PosixPath, "basename") => Intrinsic::PosixPath(PosixPathOperation::Basename),
             (Self::PosixPath, "dirname") => Intrinsic::PosixPath(PosixPathOperation::Dirname),
+            (Self::PosixPath, "split") => Intrinsic::PosixPath(PosixPathOperation::Split),
             (Self::PosixPath, "splitext") => Intrinsic::PosixPath(PosixPathOperation::Splitext),
             (Self::PosixPath, "normpath") => Intrinsic::PosixPath(PosixPathOperation::Normpath),
+            (Self::PosixPath, "relpath") => Intrinsic::PosixPath(PosixPathOperation::Relpath),
             (Self::PosixPath, "abspath") => Intrinsic::PosixPath(PosixPathOperation::Abspath),
             (Self::UrllibRobotParser, "RobotFileParser") => {
                 Intrinsic::Named("urllib.robotparser.RobotFileParser")
@@ -2192,7 +2292,8 @@ impl IntrinsicModule {
             (Self::EmailParser, "Parser") => Intrinsic::Named("email.parser.Parser"),
             (Self::EmailUtils, "formatdate") => Intrinsic::EmailFormatDate,
             (Self::UrllibParse, "urljoin") => Intrinsic::UrlJoin,
-            (Self::UrllibParse, "parse_qsl") => Intrinsic::ParseQsl,
+            (Self::UrllibParse, "parse_qs") => Intrinsic::ParseQuery { grouped: true },
+            (Self::UrllibParse, "parse_qsl") => Intrinsic::ParseQuery { grouped: false },
             (Self::UrllibParse, "urlsplit") => Intrinsic::UrlSplit,
             (Self::UrllibParse, "urlunsplit") => Intrinsic::UrlUnsplit,
             (Self::UrllibParse, "SplitResult") => Intrinsic::SplitResult { bytes: false },
@@ -2572,7 +2673,6 @@ impl SourceGraph {
         let method = match attr.attr.as_str() {
             "findall" => "re.Pattern.findall",
             "split" => "re.Pattern.split",
-            "subn" => "re.Pattern.subn",
             _ => return None,
         };
         self.session
@@ -5031,6 +5131,9 @@ impl<'a> Loader<'a> {
             if module == IntrinsicModule::Bisect {
                 self.reject_stdlib_shadow("_bisect")?;
             }
+            if module == IntrinsicModule::Heapq {
+                self.reject_stdlib_shadow("_heapq")?;
+            }
             if module == IntrinsicModule::Fractions {
                 // The checked representation has the same import shadowing rules as fractions.py.
                 for dependency in ["functools", "math", "numbers", "operator", "re", "sys"] {
@@ -6100,6 +6203,42 @@ fn conditional_export_name(statement: &ast::Stmt) -> Option<&str> {
 mod native_tests {
     use super::SourceGraph;
     use std::fs;
+
+    #[test]
+    fn print_function_is_a_future_directive_without_a_runtime_value() {
+        let options = crate::CompileOptions::default();
+        crate::compile(
+            "'docstring'\nfrom __future__ import print_function as feature, annotations\n\
+             from __future__ import print_function as again\nprint(42)\n",
+            &options,
+        )
+        .unwrap();
+        for (source, reason) in [
+            (
+                "import sys\nfrom __future__ import print_function\n",
+                "beginning of the file",
+            ),
+            (
+                "from __future__ import print_function as feature\nprint(feature)\n",
+                "feature object",
+            ),
+            (
+                "from __future__ import print_function\nprint_function()\n",
+                "feature object",
+            ),
+            (
+                "from __future__ import print_function as print\nprint(42)\n",
+                "reserved builtin",
+            ),
+            (
+                "from __future__ import print_function\nprint(annotations)\n",
+                "name is not a local value",
+            ),
+        ] {
+            let error = crate::compile(source, &options).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
 
     #[test]
     fn installed_archive_precedes_an_intrinsic_without_a_competing_source() {

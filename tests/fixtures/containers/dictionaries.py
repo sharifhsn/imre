@@ -474,6 +474,23 @@ histogram(["", "\0", "é雪🙂", "🙂🙂", "ab\0", "ab", "ab\0\0"] * 32, {}, 
 histogram_subscription(["a"] * 100 + ["b", "missing"] + ["a"] * 100)
 
 
+def private_updates(words: list[str], initial: int) -> None:
+    counts: dict[str, int] = {}
+    for key in words:
+        previous = counts.get(key, initial)
+        count = 1 + previous
+        counts[key] = count
+    print(counts)
+    old = counts.get("hi", 0)
+    try:
+        counts["hi"] = old + counts.pop("absent")
+    except KeyError:
+        print(old, counts["hi"])
+
+
+private_updates(["hi", "é雪🙂"] * 65, (1 << 62) - 4)
+
+
 def histogram_collisions(size: int) -> None:
     keys = ["k" + str(i) for i in range(size)]
     counts = {key: 10 for key in keys}
@@ -517,3 +534,75 @@ def distinct_ranges() -> None:
 
 
 distinct_ranges()
+
+
+def range_mutations() -> None:
+    wide = 1 << 96
+    d: dict[int, int] = {}
+    for i in range(80):
+        key = i
+        d[key] = wide + i
+
+    original = d.copy()
+    alias = d
+    total = 0
+    for k, value in d.items():
+        if k == 0:
+            alias[0] = -1
+            # Change the unvisited tail while keeping the iterator's size.
+            last, saved = alias.popitem()
+            alias[wide] = saved
+            print(last, value, original[0])
+        total += value
+    print(total == sum(original.values()), list(d)[-1], len(original.keys() | d.keys()))
+
+    # Leave holes, compact, and reinsert an earlier key at the end.
+    for removed in range(1, 70):
+        del d[removed]
+    d[3] = alias.pop(wide)
+    d[0] = original.pop(0)
+    print(list(alias), d[3], original[3], d == d.copy())
+
+
+range_mutations()
+
+
+def compact_during_iteration() -> None:
+    d = {k: k for k in range(0, -288, -3)}
+    expected = 0
+    for key in d:
+        if key != expected:
+            print("out of order", key, expected)
+        expected -= 6
+        if key == 0:
+            # Compact twice, first with a gap and then with a new stride.
+            for i in range(1, 96, 2):
+                del d[-3 * i]
+            for i in range(46, 96, 2):
+                del d[-3 * i]
+            print(len(d), -138 in d)
+            # Restore the size before the iterator resumes.
+            for i in range(23, 96):
+                d[-6 * i] = i
+    print(expected, d[-138], sum(d.values()))
+
+
+def pop_and_store(key: int, delta: int) -> None:
+    d = {k: k for k in range(32)}
+    alias = d
+    d[delta] = key
+    d[key] = d.pop(key) + delta
+    d[delta] = alias.pop((delta - 1) + 1) - 1
+    print(list(d)[-2:], alias[key], d[delta])
+    try:
+        d[key] = d.pop(key) + alias[key]
+    except KeyError:
+        print(key in alias)
+    try:
+        d[key] = d.pop(key) + delta
+    except KeyError as err:
+        print(str(err), len(d))
+
+
+compact_during_iteration()
+pop_and_store(3, 1 << 90)

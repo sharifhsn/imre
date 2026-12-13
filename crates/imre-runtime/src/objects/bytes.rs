@@ -784,14 +784,33 @@ pub unsafe extern "C" fn imre_bytes_list(value: *const List) -> *const Bytes {
 
 /// Copy two byte slices into one owned result after checking the total allocation.
 pub(crate) fn concat_bytes(left: &[u8], right: &[u8]) -> Result<Bytes> {
-    let length = left
-        .len()
-        .checked_add(right.len())
+    join_bytes(&[left, right])
+}
+
+fn join_bytes(parts: &[&[u8]]) -> Result<Bytes> {
+    let length = parts
+        .iter()
+        .try_fold(0usize, |len, part| len.checked_add(part.len()))
         .ok_or_else(|| Error::new(Kind::MemoryError, "bytes allocation failed"))?;
     let mut result = allocate(length)?;
-    result.extend_from_slice(left);
-    result.extend_from_slice(right);
+    for part in parts {
+        result.extend_from_slice(part);
+    }
     Ok(result)
+}
+
+/// # Safety
+/// The three immutable byte inputs remain rooted; the caller owns the result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytes_interpolate(
+    prefix: *const Bytes,
+    value: *const Bytes,
+    suffix: *const Bytes,
+) -> *const Bytes {
+    // SAFETY: each pointer refers to an exact immutable input rooted by the caller.
+    let result = unsafe { join_bytes(&[&*prefix, &*value, &*suffix]) }
+        .map(|bytes| crate::BytesOwner::into_raw(crate::BytesOwner::new(bytes)));
+    finish(result, std::ptr::null())
 }
 
 /// An unchanged immutable sequence keeps its original owner.

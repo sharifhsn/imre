@@ -2,8 +2,9 @@
 
 use super::*;
 
-fn lazy_constructor(ty: Type) -> Option<&'static str> {
+fn lazy_constructor(ty: Type, purge: bool) -> Option<&'static str> {
     match ty {
+        Type::RegexPattern | Type::RegexBytesPattern if purge => Some("imre_regex_literal"),
         Type::Bytes => Some("imre_bytes_literal"),
         Type::Int => Some("imre_int_literal"),
         _ => None,
@@ -55,7 +56,7 @@ impl Emitter<'_, '_> {
         })
     }
 
-    /// Returns an owned reference while the pool keeps its root until main exits.
+    /// Returns an owned reference independent of the pool root.
     pub(super) fn pooled_literal(&mut self, contents: &[u8], ty: Type) -> Value {
         let value = self.literal_root(contents, ty);
         self.retain(&value);
@@ -67,7 +68,7 @@ impl Emitter<'_, '_> {
         let id = self.intern_literal(contents, ty);
         let name = self.output.literal_ref(id);
         let repr = ty.llvm();
-        let operand = if let Some(init) = lazy_constructor(ty) {
+        let operand = if let Some(init) = lazy_constructor(ty, self.uses_regex_purge) {
             let bytes = self.output.string_name(id, "str");
             let bytes = self.output.used(self.output.string_owner(id), bytes);
             self.instruction(format!(
@@ -218,8 +219,23 @@ impl Emitter<'_, '_> {
         } else {
             ""
         };
+        // Drop only the cache roots. Patterns retained by user code and
+        // cursors remain valid, and the next use rebuilds the literal.
+        if self.uses_regex_purge {
+            let roots: Vec<_> = self
+                .regex_literals
+                .values()
+                .map(|&id| self.output.string_name(id, "literal"))
+                .collect();
+            self.output.define_function(self.output.entry, "imre_purge_regex", "void", "", attributes, |out| {
+                for (id, root) in roots.iter().enumerate() {
+                    writeln!(out, "  %old{id} = load ptr, ptr @{root}\n  store ptr null, ptr @{root}\n  call void @imre_object_release(ptr %old{id})").unwrap();
+                }
+                writeln!(out, "  ret void").unwrap();
+            });
+        }
         for (pool, ty, init, _) in pools {
-            if pool.is_empty() || lazy_constructor(ty).is_none() {
+            if pool.is_empty() || lazy_constructor(ty, self.uses_regex_purge).is_none() {
                 continue;
             }
             let repr = ty.llvm();
@@ -256,7 +272,7 @@ ready:
                 .push_str("  call void @imre_sys_init_encoding_names()\n");
         }
         for (bytes, id, ty, init, _) in literals.clone() {
-            if lazy_constructor(ty).is_some() {
+            if lazy_constructor(ty, self.uses_regex_purge).is_some() {
                 continue;
             }
             // Stock CPython interns ASCII name characters and its Latin-1

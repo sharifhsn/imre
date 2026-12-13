@@ -9,6 +9,15 @@ from assignments import main
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "iterables"
 
 REJECTED = {
+    "distance_strings": 'from math import dist\nprint(dist(["1"], ["2"]))\n',
+    "fsum_strings": 'from math import fsum\nprint(fsum(["1.0"]))\n',
+    "hypot_complex": "from math import hypot\nprint(hypot(1j, 3))\n",
+    "product_unknown_length_float_return": (
+        "from math import prod\n"
+        "def multiply(a: list[float]) -> float:\n"
+        "    return prod(a)\n"
+        "print(multiply([]))\n"
+    ),
     # A range's stored bounds are not tuple elements for the numeric literal shortcut.
     "sumprod_range": "from math import sumprod\nprint(sumprod(range(3), [10, 20, 30]))\n",
     "sumprod_unknown_length_unconditional_float_return": (

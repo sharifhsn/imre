@@ -217,6 +217,24 @@ impl Verifier<'_> {
     fn statement(&self, statement: &Statement) -> Result<(), String> {
         match statement {
             Statement::Assign(slot, value) => same(value.ty, self.local(*slot)?),
+            Statement::UnpackSplitInts {
+                input,
+                length,
+                items,
+            } => {
+                require(
+                    matches!(
+                        input.kind,
+                        ExprKind::Builtin(Builtin::SplitIntList { .. }, _)
+                    ),
+                    "integer unpack requires an eager split conversion",
+                )?;
+                same(self.local(*length)?, Type::Int)?;
+                for &slot in items {
+                    same(self.local(slot)?, Type::Int)?;
+                }
+                Ok(())
+            }
             Statement::Move(target, source) => same(self.local(*source)?, self.local(*target)?),
             Statement::Clear(slot) => self.local(*slot).map(|_| ()),
             Statement::Scope { body, clear } => {

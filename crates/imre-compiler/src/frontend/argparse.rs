@@ -1028,24 +1028,37 @@ impl Parsers {
     ) -> Self {
         let mut parsers = Self::default();
         for (module_id, module) in graph.modules.iter().enumerate() {
-            let functions =
-                module
-                    .parsed
-                    .syntax()
-                    .body
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(statement, node)| {
-                        let declarations = match node {
-                            ast::Stmt::ClassDef(class) => class.body.as_ref(),
-                            _ => std::slice::from_ref(node),
-                        };
-                        declarations.iter().filter_map(move |node| match node {
-                            ast::Stmt::FunctionDef(function) => Some((statement, function)),
-                            _ => None,
-                        })
-                    });
-            for (statement, function) in functions {
+            let statements = &module.parsed.syntax().body;
+            let functions = statements.iter().enumerate().flat_map(|(statement, node)| {
+                let declarations = match node {
+                    ast::Stmt::ClassDef(class) => class.body.as_ref(),
+                    _ => std::slice::from_ref(node),
+                };
+                declarations.iter().filter_map(move |node| match node {
+                    ast::Stmt::FunctionDef(function) => Some((
+                        statement,
+                        Some(&function.parameters),
+                        function.body.as_slice(),
+                        false,
+                    )),
+                    _ => None,
+                })
+            });
+            // Executable statements after the entry definitions share a local scope.
+            // Imported modules and entry globals can export a builder, so exclude them.
+            let entry = module
+                .executable
+                .first()
+                .filter(|_| module_id == graph.entry)
+                .map(|&first| (first, None, &statements[first..], true));
+            let guarded = module.executable.iter().filter_map(|&i| {
+                let ast::Stmt::If(branch) = &statements[i] else {
+                    return None;
+                };
+                (module_id == graph.entry && graph.main_guard(module_id, &statements[i]))
+                    .then_some((i, None, branch.body.as_slice(), false))
+            });
+            for (statement, parameters, body, top_level) in functions.chain(entry).chain(guarded) {
                 let mut specialize = |start: usize, name: &ast::ExprName, ctor: &ast::ExprCall| {
                     if !ctor.arguments.args.is_empty() {
                         return Err(module
@@ -1118,10 +1131,10 @@ impl Parsers {
                             let name = name.id.as_str();
                             if reserved(name)
                                 || module.bindings.contains_key(name)
-                                || function
-                                    .parameters
-                                    .iter_non_variadic_params()
-                                    .any(|param| param.name() == name)
+                                || parameters.is_some_and(|p| {
+                                    p.iter_non_variadic_params()
+                                        .any(|param| param.name() == name)
+                                })
                                 || builders.iter().any(|builder| builder == name)
                             {
                                 return Err(module
@@ -1142,7 +1155,7 @@ impl Parsers {
                          -> Result<RegisteredArguments, String> {
                             let failures = |owner, from| {
                                 registration::failures(
-                                    &function.body[from..],
+                                    &body[from..],
                                     owner,
                                     graph,
                                     module_id,
@@ -1154,7 +1167,7 @@ impl Parsers {
                             let mut spellings = HashSet::new();
                             let mut group_names = HashMap::new();
                             let mut mutex_names = HashMap::new();
-                            while let Some(stmt) = function.body.get(*index) {
+                            while let Some(stmt) = body.get(*index) {
                                 if let Some((group, call)) =
                                     assigned_call(Some(stmt), builder, "add_argument_group")
                                 {
@@ -1271,7 +1284,7 @@ impl Parsers {
                     let mut command = None;
                     let mut command_config = None;
                     if let Some((group, add)) =
-                        builder_call(function.body.get(index), builder, "add_subparsers")
+                        builder_call(body.get(index), builder, "add_subparsers")
                     {
                         if let Some(group) = group {
                             register(group, &builders)?;
@@ -1353,17 +1366,15 @@ impl Parsers {
                         if let Some(group) = group {
                             loop {
                                 if let Some(value) =
-                                    required_assignment(function.body.get(index), group.id.as_str())
+                                    required_assignment(body.get(index), group.id.as_str())
                                 {
                                     required = boolean(value)?;
                                     index += 1;
                                     continue;
                                 }
-                                let Some((child, call)) = builder_call(
-                                    function.body.get(index),
-                                    group.id.as_str(),
-                                    "add_parser",
-                                ) else {
+                                let Some((child, call)) =
+                                    builder_call(body.get(index), group.id.as_str(), "add_parser")
+                                else {
                                     break;
                                 };
                                 if let Some(child) = child {
@@ -1414,9 +1425,9 @@ impl Parsers {
                             escaped: false,
                             allow_calls: false,
                         };
-                        uses.visit_body(&function.body[..start]);
+                        uses.visit_body(&body[..start]);
                         uses.allow_calls = declared == builder;
-                        uses.visit_body(&function.body[index..]);
+                        uses.visit_body(&body[index..]);
                         if uses.escaped {
                             return Err(module.error(
                                 name,
@@ -1433,7 +1444,11 @@ impl Parsers {
                     }
                     let definition = DefinitionId {
                         module: module_id,
-                        statement,
+                        statement: if top_level {
+                            statement + start
+                        } else {
+                            statement
+                        },
                     };
                     let root = options.iter().chain(command.iter()).collect::<Vec<_>>();
                     let class = namespace_class(classes, layouts, definition, ctor.range(), &root);
@@ -1472,7 +1487,7 @@ impl Parsers {
                         config["choices"] = Value::Array(child_schemas);
                         config
                     });
-                    for stmt in &function.body[start..index] {
+                    for stmt in &body[start..index] {
                         if !matches!(stmt, ast::Stmt::Expr(stmt)
                             if registration_errors.contains_key(&stmt.value.start())
                                 || registrations.contains_key(&stmt.value.range()))
@@ -1507,7 +1522,7 @@ impl Parsers {
                     }
                     Ok(())
                 };
-                for (start, stmt) in function.body.iter().enumerate() {
+                for (start, stmt) in body.iter().enumerate() {
                     let ast::Stmt::Assign(assign) = stmt else {
                         continue;
                     };

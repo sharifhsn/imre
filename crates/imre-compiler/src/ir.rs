@@ -145,6 +145,7 @@ pub(crate) enum Type {
     Semaphore,
     /// An immutable compiled text pattern or one successful search and its captures.
     RegexPattern,
+    BinaryStruct(usize),
     RegexBytesPattern,
     NativeModule,
     ModuleNamespace,
@@ -184,6 +185,7 @@ pub(crate) enum Type {
     ZipFile,
     ZipInfo,
     CsvReader,
+    CsvWriter,
     RegexMatch,
     RegexBytesMatch,
     /// Immutable selections from decoded JSON. Only the object form has a source annotation.
@@ -443,6 +445,7 @@ impl std::fmt::Display for Type {
             Self::Patch(PatchKind::File) => "unidiff.PatchedFile",
             Self::Patch(PatchKind::Hunk) => "unidiff.Hunk",
             Self::RegexPattern => "re.Pattern[str]",
+            Self::BinaryStruct(_) => "struct.Struct",
             Self::RegexBytesPattern => "re.Pattern[bytes]",
             Self::NativeModule => "builtin module",
             Self::ModuleNamespace => "module namespace",
@@ -476,6 +479,7 @@ impl std::fmt::Display for Type {
             Self::ZipFile => "zipfile.ZipFile",
             Self::ZipInfo => "zipfile.ZipInfo",
             Self::CsvReader => "CSV reader",
+            Self::CsvWriter => "CSV writer",
             Self::RegexMatch => "re.Match[str]",
             Self::RegexBytesMatch => "re.Match[bytes]",
             Self::JsonRoot => "JSON document",
@@ -603,6 +607,39 @@ pub(crate) struct Function {
 }
 
 impl Function {
+    /// A private definition must have exactly one read and one write over
+    /// the whole function, including handlers, eager scopes and cleanup.
+    pub(crate) fn single_use_locals(&self) -> Vec<bool> {
+        let (reads, writes) = self.local_uses();
+        reads
+            .iter()
+            .zip(writes)
+            .map(|(&r, w)| r == 1 && w == 1)
+            .collect()
+    }
+
+    pub(crate) fn local_uses(&self) -> (Vec<usize>, Vec<usize>) {
+        let mut reads = vec![0; self.locals.len()];
+        let mut writes = vec![0; self.locals.len()];
+        for &slot in &self.params {
+            writes[slot] += 1;
+        }
+        walk_nodes(&self.body, &mut |node, _| {
+            if let Node::Expression(Expr {
+                kind: ExprKind::Local(slot),
+                ..
+            })
+            | Node::Statement(
+                Statement::IterNext { iterator: slot, .. } | Statement::Move(_, slot),
+            ) = node
+            {
+                reads[*slot] += 1;
+            }
+            node_writes(node, &mut |slot, _| writes[slot] += 1);
+        });
+        (reads, writes)
+    }
+
     /// These slots can change while an earlier operand is still being used.
     /// Comprehension targets stay private; only explicit binding expressions
     /// write into the enclosing source scope.
@@ -819,6 +856,23 @@ impl Expr {
             return None;
         };
         Some((*reverse, args.as_slice().try_into().ok()?))
+    }
+
+    /// The immutable input and the exact byte consumed by the field cursor.
+    pub(crate) fn byte_split(&self) -> Option<(&Expr, u8)> {
+        let (false, [text, separator, limit]) = self.split_operands()? else {
+            return None;
+        };
+        let ExprKind::Present(separator) = &separator.kind else {
+            return None;
+        };
+        let ExprKind::Str(separator) = &separator.kind else {
+            return None;
+        };
+        let [byte] = *separator.as_bytes() else {
+            return None;
+        };
+        matches!(&limit.kind, ExprKind::Int(n) if n == "-1").then_some((text, byte))
     }
 
     /// A single explicit split whose immediately selected field is its prefix
@@ -1231,6 +1285,8 @@ pub(crate) enum RandomOperation {
     ChoiceRange { secure: bool },
 }
 
+pub(crate) use imre_ast::Heap;
+
 /// Selects an ordering over the pooled inputs of an itertools iterator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -1330,6 +1386,49 @@ pub(crate) enum SortKeys {
     ObjectText,
 }
 
+/// Non-unary or mixed-representation scalar math calls.
+#[derive(Clone, Copy)]
+pub(crate) enum ScalarMath {
+    Atan2,
+    CopySign,
+    Fma,
+    Gcd,
+    IntLog,
+    IntLog2,
+    IntLog10,
+    IsClose,
+    Isqrt,
+    Lcm,
+    Ldexp,
+    NextAfter,
+    NextSteps,
+    Pow,
+    Remainder,
+}
+
+impl ScalarMath {
+    pub(crate) fn signature(self) -> (&'static str, &'static [Type], Type) {
+        use Type::{Bool, Float, Int};
+        match self {
+            Self::Atan2 => ("atan2", &[Float, Float], Float),
+            Self::CopySign => ("llvm.copysign.f64", &[Float, Float], Float),
+            Self::Fma => ("imre_math_fma", &[Float, Float, Float], Float),
+            Self::Gcd => ("imre_math_gcd", &[Int, Int], Int),
+            Self::IntLog => ("imre_int_log", &[Int], Float),
+            Self::IntLog2 => ("imre_int_log2", &[Int], Float),
+            Self::IntLog10 => ("imre_int_log10", &[Int], Float),
+            Self::IsClose => ("imre_math_isclose", &[Float, Float, Float, Float], Bool),
+            Self::Isqrt => ("imre_math_isqrt", &[Int], Int),
+            Self::Lcm => ("imre_math_lcm", &[Int, Int], Int),
+            Self::Ldexp => ("imre_math_ldexp", &[Float, Int], Float),
+            Self::NextAfter => ("nextafter", &[Float, Float], Float),
+            Self::NextSteps => ("imre_math_next_steps", &[Float, Float, Int], Float),
+            Self::Pow => ("imre_math_pow", &[Float, Float], Float),
+            Self::Remainder => ("imre_math_remainder", &[Float, Float], Float),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Builtin {
     /// An indeterminate operand during source checking. Its containing body retains
@@ -1343,6 +1442,8 @@ pub(crate) enum Builtin {
     ByteArrayReverse,
     PairTable(PairTableOp),
     Combinatorial(Combinatorial),
+    Heap(Heap, bool),
+    Batched,
     DecimalIntegerText,
     Random(RandomOperation),
     Linecache(LinecacheOperation, Type, bool),
@@ -1562,8 +1663,17 @@ pub(crate) enum Builtin {
     FloatFmod,
     FloatRadians,
     FloatUnary(&'static str),
+    ScalarMath(ScalarMath),
+    FrexpMantissa,
+    FrexpExponent,
     Sumprod,
-    IntLog10,
+    Fsum,
+    FsumNew,
+    FsumAdd,
+    FsumFinish,
+    Hypot,
+    Distance,
+    Statistic(imre_ast::statistics::Statistic),
     IntSignAsFloat,
     Bool,
     Str,
@@ -1621,7 +1731,6 @@ pub(crate) enum Builtin {
     Len,
     LengthResult(Box<FixedOrigin>),
     Abs,
-    FloatCopySign,
     SortByKeys(SortKeys),
     SortByComparator,
     ListExtendBuffer,
@@ -1646,6 +1755,7 @@ pub(crate) enum Builtin {
         width: u32,
         zero: bool,
         upper: bool,
+        prefix: bool,
     },
     FloatFormat {
         precision: u32,
@@ -1749,6 +1859,7 @@ pub(crate) enum Builtin {
     DecodeAscii,
     DecodeLatin1,
     BytesHex,
+    BytesInterpolate,
     FloatDivmod,
     UrlsafeB64encode,
     Base64Translate,
@@ -1843,12 +1954,24 @@ pub(crate) enum Builtin {
     Split,
     /// Parse a single field of an exact no-separator str.split() as a decimal integer.
     SplitIntField(u32, Box<SplitFieldOrigins>),
+    /// Eager base-ten conversion after an optional strip and an ASCII split.
+    SplitIntList {
+        sep: u8,
+        strip: Option<u8>,
+        origin: Option<Box<FixedOrigin>>,
+    },
     /// Prepare small decimal fields from one private immutable split source.
     SplitIntSource(u8),
     SplitIntCached(u32, Box<SplitFieldOrigins>),
-    SplitTextSource(u8),
+    SplitTextSource {
+        fields: u8,
+        byte: Option<u8>,
+        count_all: bool,
+    },
     SplitTextLen,
     SplitTextField(u8, Option<Box<FixedOrigin>>),
+    /// Unchanged span between edited fields, consumed only by FormatJoin.
+    SplitTextGap(u8, u8),
     SplitLines,
     /// Only the first line and a joined remainder can be observed.
     JoinedSplitLines,
@@ -1861,6 +1984,8 @@ pub(crate) enum Builtin {
     /// Collect characters in a set or below a Unicode scalar threshold. An
     /// optional result represents an empty selection as an absent set.
     FilterCharacterSet(CharacterFilter),
+    JoinSetWords,
+    CountAscii(String),
     /// Stable sort by the suffix after a fixed number of Unicode code points.
     StringListSortSuffix(u32),
     /// Ask whether a source has an item before evaluating a comprehension predicate.
@@ -1896,6 +2021,12 @@ pub(crate) enum Builtin {
         split: bool,
     },
     ExactRecord(usize),
+    CsvWriter {
+        delimiter: char,
+        quote: char,
+    },
+    CsvWriteRow,
+    CsvWriteRows,
     CsvReader {
         delimiter: char,
         quote: Option<char>,
@@ -1909,6 +2040,8 @@ pub(crate) enum Builtin {
     /// Decodes one string into a checked record, list, or string-key dictionary.
     JsonDecode(Type),
     JsonLoads,
+    /// The loaded document is private to one literal-key equality.
+    JsonLoadsPredicate(String, String),
     JsonDecoderNew,
     JsonDecoderMemo,
     JsonDecoderDecode,
@@ -1947,6 +2080,7 @@ pub(crate) enum Builtin {
     JsonGetReceiver,
     JsonIndex,
     JsonIter,
+    JsonSortedField(String),
     JsonLen,
     /// A literal-key path rooted in a readonly JSON owner. The result type selects
     /// an owned view, an exact scalar, or comparison with a supplied string literal.
@@ -1968,6 +2102,14 @@ pub(crate) enum Builtin {
     TextOpen(u32),
     BinaryOpen(u32),
     GzipOpen,
+    GzipBytes {
+        compress: bool,
+    },
+    BinaryStruct {
+        layout: Vec<u8>,
+        size: u32,
+        pack: bool,
+    },
     /// Compiles its literal operand with the validated pattern and flags.
     RegexCompile {
         supplied_flags: u16,
@@ -1981,6 +2123,9 @@ pub(crate) enum Builtin {
         anchored: bool,
         verbose: bool,
     },
+    RegexFullMatch,
+    RegexEscape,
+    RegexPurge,
     RegexSub(Vec<u8>),
     RegexCollect {
         program: imre_regex::Collection,
@@ -2000,6 +2145,7 @@ pub(crate) enum Builtin {
     BinaryWrite,
     TextEnter,
     TextRead,
+    TextReadlines,
     TextWrite,
     TextFlush,
     TextClose,
@@ -2080,6 +2226,7 @@ pub(crate) enum Builtin {
     KeyDifference,
     /// Produces sorted unique string keys from a small union of local dictionaries.
     SortedStringKeys,
+    SortedIntSet,
     /// Each generated field reads the sorted key (0) or one input dictionary (1-based).
     SortedRecordRows {
         class: usize,
@@ -2092,6 +2239,8 @@ pub(crate) enum Builtin {
     DictGatherBytesInt,
     DictGetDefault,
     DictSetDefault,
+    /// Insert the proposed integer if absent and return the previous optional value.
+    DictInsertInt,
     /// The stored value type determines optional promotion on successful lookup.
     /// A third argument, when present, already has the flattened result type.
     DictTryGet(Type),
@@ -2114,6 +2263,7 @@ pub(crate) enum Builtin {
     SetCasePrefixPossible(SetCasePrefix),
     SetAdd,
     SetDiscard,
+    SetUpdate,
     SetIter,
     FreezeStrings,
     ExceptionMessage,
@@ -2127,6 +2277,19 @@ pub(crate) enum Builtin {
 }
 
 impl Builtin {
+    pub(crate) fn hex_flags(&self) -> u32 {
+        let Self::HexFormat {
+            zero,
+            upper,
+            prefix,
+            ..
+        } = self
+        else {
+            unreachable!("checked hexadecimal field")
+        };
+        u32::from(*zero) | (u32::from(*upper) << 1) | (u32::from(*prefix) << 2)
+    }
+
     pub(crate) fn process(operation: ProcessOperation) -> Self {
         Self::Process(operation, None)
     }
@@ -2186,7 +2349,6 @@ pub(crate) enum StringIoOperation {
     New,
     Newlines,
     Capability,
-    Readlines,
     Value,
     Read,
     Seek,
@@ -2388,6 +2550,7 @@ pub(crate) enum TextOperation {
     },
     Split {
         reverse: bool,
+        private: bool,
     },
     /// 0 strips both ends, 1 the leading end, and 2 the trailing end.
     Strip(u32),
@@ -2402,7 +2565,7 @@ pub(crate) enum TextOperation {
     UrlUnquote,
     UrlSplit,
     UrlJoin,
-    ParseQsl,
+    ParseQuery,
     UrlProperty(UrlProperty),
     UrlGetUrl,
     UrlTranscode {
@@ -2491,6 +2654,8 @@ pub(crate) enum PathOperation {
     Info,
     InfoRepr,
     CheckStatPath,
+    Makedirs,
+    DiskUsage,
     Stat {
         lstat: bool,
     },
@@ -2536,7 +2701,7 @@ pub(crate) enum FnmatchOperation {
     Parts,
 }
 
-/// POSIX lexical operations preserve raw str or bytes spellings.
+/// POSIX path operations preserve raw str or bytes spellings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PosixPathOperation {
     Join,
@@ -2544,9 +2709,12 @@ pub(crate) enum PosixPathOperation {
     Commonpath,
     Basename,
     Dirname,
+    IsFile,
+    Split,
     Splitext,
     Normpath,
     Abspath,
+    Relpath,
 }
 
 /// Operations on a timed file handler and its immutable wall-clock time.
@@ -3077,6 +3245,13 @@ pub(crate) struct RaisedException {
 #[derive(Clone)]
 pub(crate) enum Statement {
     Assign(usize, Expr),
+    /// Snapshot an eager split conversion in private integer slots. Unpack
+    /// guards check the actual length before any user target is bound.
+    UnpackSplitInts {
+        input: Expr,
+        length: usize,
+        items: Vec<usize>,
+    },
     /// Transfers an owned local to another local, resetting its source.
     Move(usize, usize),
     /// Releases an owned temporary and restores its cleanup-safe initial value.
@@ -3135,6 +3310,7 @@ macro_rules! statement_children {
             Statement::Assign(_, value) | Statement::Expr(value) | Statement::Return(value) => {
                 ($expression)(value)
             }
+            Statement::UnpackSplitInts { input, .. } => ($expression)(input),
             Statement::SetItem(order, receiver, index, value) => {
                 order.evaluate(receiver, index, value, $expression);
             }
@@ -3627,6 +3803,12 @@ fn node_writes(node: Node<'_>, visit: &mut impl FnMut(usize, Option<&Expr>)) {
     };
     match statement {
         Statement::Assign(slot, value) => visit(*slot, Some(value)),
+        Statement::UnpackSplitInts { length, items, .. } => {
+            visit(*length, None);
+            for &slot in items {
+                visit(slot, None);
+            }
+        }
         Statement::Clear(slot) => visit(*slot, None),
         Statement::Move(target, source) => {
             visit(*target, None);

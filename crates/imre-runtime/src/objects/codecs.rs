@@ -726,13 +726,7 @@ impl Codec {
                 } else {
                     data
                 };
-                let mut offset = 0;
-                while let Some(issue) = utf8_prefix(&mut text, data, offset)? {
-                    decoding_error(&mut text, errors, &data[issue.start..issue.end], || {
-                        issue.error(data)
-                    })?;
-                    offset = issue.end;
-                }
+                decode_utf8_chunk(&mut text, data, errors, true)?;
                 Ok(text)
             }
         }
@@ -915,27 +909,44 @@ pub(super) fn option_error(kind: Kind, prefix: &str, value: &str, suffix: &str) 
     Error::new(kind, message)
 }
 
-/// Append valid text until the next malformed sequence or the end of the bytes.
-pub(crate) fn utf8_prefix(
+/// Python's incremental decoder also waits for the third byte of a surrogate
+/// encoding before rejecting it.
+pub(super) fn incomplete_utf8(data: &[u8], error: std::str::Utf8Error) -> bool {
+    error.error_len().is_none() || matches!(&data[error.valid_up_to()..], [0xed, 0xa0..=0xbf])
+}
+
+/// Append decoded text and return the number of source bytes consumed.
+pub(super) fn decode_utf8_chunk(
     text: &mut String,
     data: &[u8],
-    offset: usize,
-) -> Result<Option<DecodeIssue>> {
-    let (valid, issue) = match std::str::from_utf8(&data[offset..]) {
-        Ok(valid) => (valid, None),
-        Err(error) => {
-            let issue = DecodeIssue::utf8(data, offset, error);
-            // The validator has already checked this prefix.
-            (
-                std::str::from_utf8(&data[offset..issue.start]).unwrap(),
-                Some(issue),
-            )
+    errors: Option<&str>,
+    eof: bool,
+) -> Result<usize> {
+    let mut offset = 0;
+    loop {
+        let rest = &data[offset..];
+        let (valid, error) = match std::str::from_utf8(rest) {
+            Ok(valid) => (valid, None),
+            Err(error) => (
+                std::str::from_utf8(&rest[..error.valid_up_to()]).unwrap(),
+                Some(error),
+            ),
+        };
+        text.try_reserve(valid.len())
+            .map_err(|_| Error::allocation())?;
+        text.push_str(valid);
+        let Some(error) = error else {
+            return Ok(data.len());
+        };
+        if !eof && incomplete_utf8(rest, error) {
+            return Ok(offset + valid.len());
         }
-    };
-    text.try_reserve(valid.len())
-        .map_err(|_| Error::allocation())?;
-    text.push_str(valid);
-    Ok(issue)
+        let issue = DecodeIssue::utf8(data, offset, error);
+        decoding_error(text, errors, &data[issue.start..issue.end], || {
+            issue.error(data)
+        })?;
+        offset = issue.end;
+    }
 }
 
 pub(crate) fn unknown_handler(name: &str) -> Error {

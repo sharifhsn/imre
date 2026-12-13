@@ -87,6 +87,7 @@ mod combinatorial;
 mod count;
 pub(crate) use count::CountValue;
 mod counter_elements;
+mod heap;
 mod sources;
 mod tee;
 use std::cell::{Cell, RefCell};
@@ -94,6 +95,8 @@ use std::cell::{Cell, RefCell};
 pub(super) enum Adapter {
     CounterElements(RefCell<counter_elements::Elements>),
     Combinatorial(RefCell<combinatorial::Cursor>),
+    HeapMerge(RefCell<heap::Merge>),
+    Batched(RefCell<Batch>),
     Sequence(sources::Sequence),
     Progression(sources::Progression),
     Count {
@@ -152,6 +155,7 @@ impl Adapter {
     fn take_source(&mut self) -> Option<crate::ObjectOwner> {
         match self {
             Self::Tee(fork) => fork.take_source(),
+            Self::Batched(batch) => batch.get_mut().source.take(),
             Self::Slice(slice) => slice.source.get_mut().take(),
             Self::Cycle(cycle) => cycle.source.get_mut().take(),
             _ => None,
@@ -174,7 +178,9 @@ impl Adapter {
                 return Ok(());
             }
             Self::Progression(_) => "range_iterator",
+            Self::Batched(_) => "itertools.batched",
             Self::Combinatorial(cursor) => cursor.borrow().name(),
+            Self::HeapMerge(_) => return write!(output, "<generator object merge at {owner:p}>"),
             Self::CounterElements(_) => "itertools.chain",
             Self::Sequence(_) => "iterator",
             Self::Tee(_) => "itertools._tee",
@@ -192,6 +198,7 @@ impl Adapter {
     fn advance(&self, item: Option<ItemResult>) -> Advance {
         match self {
             Self::Tee(fork) => fork.advance(item),
+            Self::Batched(batch) => batch.borrow_mut().advance(item),
             Self::Slice(slice) => slice.advance(item),
             Self::Cycle(cycle) => cycle.advance(item),
             _ => unreachable!("only composed cursors request source items"),
@@ -216,7 +223,10 @@ impl Adapter {
                             Storage::IteratorAdapter(state)
                                 if matches!(
                                     **state,
-                                    Self::Tee(_) | Self::Slice(_) | Self::Cycle(_)
+                                    Self::Tee(_)
+                                        | Self::Slice(_)
+                                        | Self::Cycle(_)
+                                        | Self::Batched(_)
                                 ) =>
                             {
                                 Some(Rc::clone(state))
@@ -243,6 +253,7 @@ impl Adapter {
     pub(super) fn next(&self) -> Result<Option<OwnedWord>, Error> {
         match self {
             Self::Combinatorial(cursor) => cursor.borrow_mut().next(),
+            Self::HeapMerge(cursor) => cursor.borrow_mut().next(),
             Self::CounterElements(elements) => elements.borrow_mut().next(),
             Self::Sequence(seq) => seq.next(),
             Self::Progression(count) => Ok(count.next()),
@@ -251,11 +262,79 @@ impl Adapter {
                 let next = value.successor(step)?;
                 Ok(Some(std::mem::replace(&mut *value, next).into_word()))
             }
-            Self::Tee(_) | Self::Slice(_) | Self::Cycle(_) => self.next_composed(),
+            Self::Tee(_) | Self::Slice(_) | Self::Cycle(_) | Self::Batched(_) => {
+                self.next_composed()
+            }
             Self::PathWalk(walk) => walk.next(),
             Self::Format(cursor) => cursor.next(),
         }
     }
+}
+
+pub(super) struct Batch {
+    source: Option<crate::ObjectOwner>,
+    size: usize,
+    strict: bool,
+    pending: Vec<OwnedWord>,
+}
+
+impl Batch {
+    fn advance(&mut self, item: Option<ItemResult>) -> Advance {
+        match item {
+            Some(Ok(Some(value))) => self.pending.push(value),
+            Some(end) => {
+                self.source.take();
+                if end.is_err() || self.pending.is_empty() {
+                    self.pending.clear();
+                    return Advance::Return(end);
+                }
+                if self.strict {
+                    self.pending.clear();
+                    return Advance::Return(Err(Error::new(
+                        Kind::ValueError,
+                        "batched(): incomplete batch",
+                    )));
+                }
+            }
+            None if self.source.is_none() => return Advance::Return(Ok(None)),
+            None if self.pending.try_reserve_exact(self.size).is_err() => {
+                return Advance::Return(Err(Error::allocation()));
+            }
+            None => {}
+        }
+        if let Some(source) = &self.source
+            && self.pending.len() < self.size
+        {
+            return Advance::Pull(source.clone());
+        }
+        Advance::Return(records::tuples::tuple_from_words(self.pending.drain(..)).map(Some))
+    }
+}
+
+/// # Safety
+/// The source has the supplied cursor mode and n is a rooted canonical int.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_batched(
+    mode: u32,
+    source: usize,
+    n: usize,
+    strict: u32,
+) -> *const Object {
+    // SAFETY: the caller roots both operands through iterator acquisition.
+    let result = unsafe {
+        ssize(&Int::borrow(n)).and_then(|n| {
+            if n < 1 {
+                return Err(Error::new(Kind::ValueError, "n must be at least one"));
+            }
+            Ok(adapter(Adapter::Batched(RefCell::new(Batch {
+                source: Some(sources::acquire(mode, source)?),
+                size: n as usize,
+                strict: strict != 0,
+                pending: Vec::new(),
+            }))))
+        })
+    };
+    finish(result.map(crate::ObjectOwner::into_raw), std::ptr::null())
 }
 
 pub(super) struct Slice {
@@ -327,7 +406,10 @@ pub unsafe extern "C" fn imre_islice(
         return Error::new(Kind::ValueError, message).returning(std::ptr::null());
     }
     // SAFETY: the caller roots the exact source through validation and acquisition.
-    let source = unsafe { sources::acquire(mode, source) };
+    let source = match unsafe { sources::acquire(mode, source) } {
+        Ok(source) => source,
+        Err(error) => return error.returning(std::ptr::null()),
+    };
     crate::ObjectOwner::into_raw(adapter(Adapter::Slice(Slice {
         source: RefCell::new(Some(source)),
         position: Cell::new(0),
@@ -578,7 +660,10 @@ impl Cycle {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_cycle(mode: u32, source: usize) -> *const Object {
     // SAFETY: the caller provides the exact representation until acquisition completes.
-    let source = unsafe { sources::acquire(mode, source) };
+    let source = match unsafe { sources::acquire(mode, source) } {
+        Ok(source) => source,
+        Err(error) => return error.returning(std::ptr::null()),
+    };
     crate::ObjectOwner::into_raw(adapter(Adapter::Cycle(Cycle {
         source: RefCell::new(Some(source)),
         saved: RefCell::new(Vec::new()),

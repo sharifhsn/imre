@@ -24,8 +24,11 @@ def run(argv, path, marker, mode):
 
 def check(args, temp):
     marker = temp / "parsed"
+    # Leave room for smaller executables in RLIMIT_AS. Both expansions
+    # must exceed the limit even when the initial lazy parse fits easily.
+    large = 800_000
     paths = {}
-    for n in (10_000, 650_000):
+    for n in (10_000, large):
         path = temp / f"{n}.json"
         path.write_bytes(b'{"x":[' + b'{"v":1},' * (n - 1) + b'{"v":1}]}')
         paths[n] = path
@@ -42,12 +45,13 @@ def check(args, temp):
         for exe in binaries:
             assert run([exe], paths[10_000], marker, mode) == (normal, True), (mode, exe)
             # Native retries expand the same lazy array; refusal leaves its length usable.
-            expected = ["refused 0", "refused 1", "length 650000",
-                        f"source {paths[650_000].stat().st_size}"]
-            assert run([exe], paths[650_000], marker, mode) == (expected, True), (mode, exe)
+            expected = ["refused 0", "refused 1", f"length {large}",
+                        f"source {paths[large].stat().st_size}"]
+            result = run([exe], paths[large], marker, mode)
+            assert result == (expected, True), (mode, exe, result)
         # CPython allocates the rows eagerly and may not reach the marker.
-        lines, parsed = run([args.python, SOURCE], paths[650_000], marker, mode)
-        assert lines[-1] == f"source {paths[650_000].stat().st_size}"
+        lines, parsed = run([args.python, SOURCE], paths[large], marker, mode)
+        assert lines[-1] == f"source {paths[large].stat().st_size}"
         assert parsed or lines[0] == "parse refused"
     print("12 CPython and native JSON allocation cases passed")
 

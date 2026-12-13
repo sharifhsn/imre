@@ -329,7 +329,10 @@ impl Checker<'_> {
         }
         Ok(Expr {
             ty: Type::None,
-            kind: ExprKind::Builtin(Builtin::SortByComparator, vec![values, comparator, reverse]),
+            kind: ExprKind::Builtin(
+                Builtin::SortByComparator,
+                vec![values.clone(), values, comparator, reverse],
+            ),
         })
     }
 

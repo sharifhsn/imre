@@ -439,9 +439,9 @@ fn resolve_existing(base: &str, path: &StrOwner) -> Option<StrOwner> {
     use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 
     let tail = path.strip_prefix('/').unwrap_or(path);
-    // Opening and closing one descriptor replaces at least three metadata lookups.
+    // One descriptor walk can replace multiple component-wise metadata lookups.
     let mut parts = tail.split('/');
-    if parts.clone().nth(2).is_none() || parts.any(|part| matches!(part, "" | "." | "..")) {
+    if !tail.contains('/') || parts.any(|part| matches!(part, "" | "." | "..")) {
         return None;
     }
     let exists_without_links = |absolute: &str| {

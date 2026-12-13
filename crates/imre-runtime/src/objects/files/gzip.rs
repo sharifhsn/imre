@@ -6,16 +6,17 @@ use std::ops::Range;
 
 use flate2::{Crc, Decompress, FlushDecompress, Status};
 
-use super::Kind;
+use super::{Bytes, Error, Kind};
+use crate::BytesOwner;
 
 const CHUNK_SIZE: usize = 128 * 1024;
 
 #[derive(Debug)]
-pub(super) struct GzipError(pub(super) Kind, pub(super) &'static str);
+pub(super) struct GzipError(pub(super) Kind, String);
 
 impl std::fmt::Display for GzipError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.1)
+        f.write_str(&self.1)
     }
 }
 
@@ -157,7 +158,7 @@ impl GzipDecoder {
             if err.kind() == io::ErrorKind::UnexpectedEof {
                 io::Error::other(GzipError(
                     Kind::EOFError,
-                    "Compressed file ended before the end-of-stream marker was reached",
+                    "Compressed file ended before the end-of-stream marker was reached".into(),
                 ))
             } else {
                 err
@@ -171,32 +172,25 @@ impl MemberDecoder {
     /// Python consumes the header CRC and ignores reserved flag bits.
     fn header(&mut self, input: &mut GzipInput<'_>) -> io::Result<bool> {
         let mut magic = [0; 2];
-        if input.borrowed {
-            if input.read(&mut magic)? == 0 {
-                return Ok(false);
-            }
-        } else {
-            if input.fill_buf()?.is_empty() {
-                return Ok(false);
-            }
-            if let Err(err) = input.read_exact(&mut magic)
-                && err.kind() != io::ErrorKind::UnexpectedEof
-            {
-                return Err(err);
-            }
+        let mut length = input.read(&mut magic)?;
+        if length == 0 {
+            return Ok(false);
+        }
+        if length == 1 && !input.borrowed {
+            length += input.read(&mut magic[1..])?;
         }
         if magic != [0x1f, 0x8b] {
-            return Err(io::Error::other(GzipError(
-                Kind::BadGzipFile,
-                "Not a gzipped file",
-            )));
+            let mut message = String::from("Not a gzipped file (");
+            crate::objects::write_bytes_repr(&mut message, &magic[..length]);
+            message.push(')');
+            return Err(io::Error::other(GzipError(Kind::BadGzipFile, message)));
         }
         let mut header = [0; 8];
         input.read_exact(&mut header)?;
         if header[0] != 8 {
             return Err(io::Error::other(GzipError(
                 Kind::BadGzipFile,
-                "Unknown compression method",
+                "Unknown compression method".into(),
             )));
         }
         let flags = header[1];
@@ -232,13 +226,13 @@ impl MemberDecoder {
         if trailer[..4] != self.crc.sum().to_le_bytes() {
             return Err(io::Error::other(GzipError(
                 Kind::BadGzipFile,
-                "CRC check failed",
+                "CRC check failed".into(),
             )));
         }
         if trailer[4..] != self.crc.amount().to_le_bytes() {
             return Err(io::Error::other(GzipError(
                 Kind::BadGzipFile,
-                "Incorrect length of data produced",
+                "Incorrect length of data produced".into(),
             )));
         }
         loop {
@@ -282,8 +276,12 @@ impl MemberDecoder {
                     let status = self
                         .decoder
                         .decompress_uninit(compressed, out, FlushDecompress::None)
-                        .map_err(|_| {
-                            io::Error::other(GzipError(Kind::ZlibError, "invalid DEFLATE stream"))
+                        .map_err(|error| {
+                            let detail = error.message().unwrap_or("invalid DEFLATE stream");
+                            io::Error::other(GzipError(
+                                Kind::ZlibError,
+                                format!("Error -3 while decompressing data: {detail}"),
+                            ))
                         })?;
                     let consumed = (self.decoder.total_in() - before.0) as usize;
                     let written = (self.decoder.total_out() - before.1) as usize;
@@ -308,5 +306,52 @@ impl MemberDecoder {
                 }
             }
         }
+    }
+}
+
+fn decompress(mut input: &[u8]) -> Result<Bytes, Error> {
+    let mut output = Bytes::new();
+    if input.is_empty() {
+        return Ok(output);
+    }
+    let mut decoder = GzipDecoder::new();
+    loop {
+        if output.len() == output.capacity() {
+            output
+                .try_reserve(8192)
+                .map_err(|_| Error::memory_error())?;
+        }
+        let n = decoder
+            .read_file(&mut input, output.spare_capacity_mut())
+            .map_err(super::os_error)?;
+        if n == 0 {
+            return Ok(output);
+        }
+        // SAFETY: GzipDecoder initialized this prefix of the spare capacity.
+        unsafe { output.set_len(output.len() + n) };
+    }
+}
+
+/// # Safety
+/// The caller roots an exact immutable byte string through the operation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_gzip_bytes(input: *const Bytes, compress: u32) -> *const Bytes {
+    // SAFETY: input is rooted and immutable.
+    let data = unsafe { &*input }.as_slice();
+    let result = if compress != 0 {
+        let mut output = Bytes::new();
+        flate2::GzBuilder::new()
+            .mtime(0)
+            .operating_system(255)
+            .read(data, flate2::Compression::best())
+            .read_to_end(&mut output)
+            .map(|_| output)
+            .map_err(super::os_error)
+    } else {
+        decompress(data)
+    };
+    match result {
+        Ok(output) => BytesOwner::into_raw(BytesOwner::new(output)),
+        Err(error) => error.returning(std::ptr::null()),
     }
 }

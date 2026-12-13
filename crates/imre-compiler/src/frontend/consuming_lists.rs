@@ -137,7 +137,7 @@ impl Plan {
     /// only after the checker identifies the built-in, unlimited string split.
     pub(super) fn capture_split(&mut self, target: TextRange, value: Expr) -> Expr {
         if let Some(&consumer) = self.split_sites.get(&target)
-            && let Some((receiver, byte)) = pipelines::byte_split(&value)
+            && let Some((receiver, byte)) = value.byte_split()
         {
             self.split_consumers.insert(consumer, byte);
             receiver.clone()

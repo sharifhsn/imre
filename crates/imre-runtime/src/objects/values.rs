@@ -32,13 +32,43 @@ pub unsafe extern "C" fn imre_tuple_compare(left: *const usize, right: *const us
     )
 }
 
+pub(super) fn nan_priority() -> Error {
+    Error::new(super::Kind::ValueError, "NaN in a native tuple priority")
+}
+
+/// Check the layout once for a whole exact list. The checker admits float
+/// fields only in flat priorities, so nested ordered tuples need no traversal.
+///
+/// # Safety
+/// Every word roots a tuple of the same exact ordered shape.
+pub(super) unsafe fn check_priorities(words: &[usize]) -> Result<(), Error> {
+    let Some(&first) = words.first() else {
+        return Ok(());
+    };
+    // SAFETY: the first rooted tuple describes every field of every key.
+    let layout = unsafe { descriptor(first as *const usize) };
+    for index in 0..layout.length {
+        // SAFETY: kind 7 denotes a native f64 slot at this field index.
+        unsafe {
+            if *layout.kinds.add(index) == 7
+                && words
+                    .iter()
+                    .any(|&word| (*(word as *const f64).add(index)).is_nan())
+            {
+                return Err(nan_priority());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// # Safety
 /// Both rooted tuples share a descriptor containing only ordered scalar/tuple fields.
 pub(super) unsafe fn tuple_order(left: *const usize, right: *const usize) -> Option<Ordering> {
     if left == right {
         return Some(Ordering::Equal);
     }
-    let mut pending = Vec::new();
+    let mut pending = smallvec::SmallVec::<[_; 2]>::new();
     let mut current = (left, right, 0);
     'tuples: loop {
         let (left_tuple, right_tuple, position) = current;
@@ -67,6 +97,7 @@ pub(super) unsafe fn tuple_order(left: *const usize, right: *const usize) -> Opt
                         current = (left as *const usize, right as *const usize, 0);
                         continue 'tuples;
                     }
+                    7 => f64::from_bits(left as u64).partial_cmp(&f64::from_bits(right as u64))?,
                     8 => (&*(left as *const Bytes)).cmp(&*(right as *const Bytes)),
                     _ => unreachable!("the checker proves ordered immutable tuple fields"),
                 }
@@ -203,7 +234,7 @@ pub(super) unsafe fn equal(left: usize, right: usize, kind: WordKind) -> bool {
 /// # Safety
 /// The words must remain rooted and match the same concrete or nullable kind.
 pub(super) unsafe fn try_equal(left: usize, right: usize, kind: WordKind) -> Result<bool, Error> {
-    let mut pending = Vec::new();
+    let mut pending = smallvec::SmallVec::<[_; 2]>::new();
     let mut current = (left, right, kind, 0);
     loop {
         let (left, right, kind, position) = current;
@@ -801,6 +832,7 @@ unsafe fn write_repr_with(
                             }
                         }
                         Storage::Set(set) => {
+                            let set = set.full().map_err(|_| std::fmt::Error)?;
                             format_entry(owner, set.repr_entry(output, position)?, &mut pending)
                         }
                         Storage::Json(value) => {
@@ -1236,6 +1268,27 @@ mod tests {
         assert!(writer.quoted_buffer(usize::MAX).is_err());
         super::super::exceptions::write_quoted_repr("a\nb", &mut writer).unwrap();
         assert_eq!(text, "prefix 'a\\nb'");
+    }
+
+    #[test]
+    fn priorities_check_nan_even_in_uncompared_fields() {
+        let kinds = [2, 7];
+        let layout = RecordDescriptor {
+            length: 2,
+            kinds: kinds.as_ptr(),
+            semantics: std::ptr::null(),
+        };
+        // SAFETY: the exact field kinds and layout outlive the rooted record.
+        unsafe {
+            let row = imre_record_new(&layout);
+            row.write(Int::small(1).unwrap().0);
+            let priority = row.add(1).cast::<f64>();
+            priority.write(f64::INFINITY);
+            assert!(check_priorities(&[row as usize]).is_ok());
+            priority.write(f64::NAN);
+            assert!(check_priorities(&[row as usize]).is_err());
+            imre_record_release(row);
+        }
     }
 
     #[test]

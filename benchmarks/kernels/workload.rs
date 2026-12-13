@@ -80,6 +80,31 @@ fn churn(size: usize, rounds: usize) -> u64 {
     items.values().sum()
 }
 
+fn mixed_mutation(size: usize, rounds: usize) -> u64 {
+    let key = |i: usize| ((i * 31) ^ 85) as i64 - 65536;
+    let mut items: HashMap<_, _> = (0..size).map(|i| (key(i), i as u64)).collect();
+    for i in 0..rounds {
+        let k = key((i * 4325) & (size - 1));
+        if i % 3 == 0 {
+            *items.get_mut(&k).unwrap() += 1 + (i & 7) as u64;
+        } else {
+            let value = items.remove(&k).unwrap();
+            items.insert(k, value + 1);
+        }
+    }
+    items.values().map(|value| value * value).sum()
+}
+
+fn sparse_edits(size: usize, rounds: usize) -> u64 {
+    let mut items: HashMap<_, _> = (0..size).map(|i| (i as i64, i as u64)).collect();
+    for i in 0..rounds {
+        let k = ((i * 4325) & (size - 1)) as i64;
+        let value = items.remove(&k).unwrap();
+        items.insert(-k - 1, value + 1);
+    }
+    items.values().sum()
+}
+
 fn indexed(size: usize, rounds: usize) -> u64 {
     let text = "aé漢🙂".repeat(size / 4);
     let chars: Vec<_> = text.chars().collect();
@@ -140,19 +165,26 @@ fn main() {
         "frequency" => frequency(size, rounds),
         "frequency_unique" => frequency_unique(size, rounds),
         "frequency_fresh" | "frequency_fresh_split" => frequency_fresh(size),
-        "populate" => populate(size),
+        "populate" | "populate_temp" | "populate_helper" | "populate_while" => populate(size),
         "populate_comp" => populate_comp(size),
         "window" => window(size, rounds),
         "churn" => churn(size, rounds),
+        "mixed_mutation" => mixed_mutation(size, rounds),
+        "sparse_edits" => sparse_edits(size, rounds),
         "indexed" | "indexed_len" => indexed(size, rounds),
         "iterated" => iterated(size, rounds),
         "count_indexed" | "count_iterated" => count(size, rounds),
         "masked" | "masked_commuted" => masked(size, rounds),
-        "masked_xor" => masked_xor(size, rounds),
+        "masked_xor" | "masked_xor_split" => masked_xor(size, rounds),
         "startup" => 0,
         _ => panic!("unknown workload {name}"),
     };
     std::hint::black_box(result);
     let elapsed = start.elapsed().as_nanos();
     println!("{result}\n{elapsed}");
+    if args.next().is_some() {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let peak = status.lines().find(|s| s.starts_with("VmHWM:")).unwrap();
+        println!("{peak}");
+    }
 }

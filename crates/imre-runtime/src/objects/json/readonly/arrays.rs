@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use serde_json::value::RawValue;
 
-use super::{Error, KeyMemo, Nodes, Source, View, elements, push, push_array};
+use super::{Error, KeyMemo, Nodes, Source, View, deep, push, push_array};
 
 pub(in crate::objects::json) struct Deferred {
     text: StrOwner,
@@ -115,6 +115,9 @@ impl Deferred {
             return Ok(view);
         }
         let original = &self.text[self.range.clone()];
+        if let Some(view) = deep::flat_array(original, &self.keys)? {
+            return Ok(self.parsed.get_or_init(|| view));
+        }
         let refused = Cell::new(false);
         let parse = |text: &str, unmodified: Option<(&str, &Rc<String>)>| {
             let mut nodes = Vec::new();
@@ -125,19 +128,7 @@ impl Deferred {
                 shared: Some((&self.text, self.range.start)),
                 refused: &refused,
             };
-            // Escaped strings use the bounded decoder on their validated raw spans.
-            let flat = if text.as_bytes().contains(&b'\\') {
-                None
-            } else {
-                elements::parse(text, &mut nodes, &self.keys, &refused)
-            };
-            let node = match flat {
-                Some(array) => array,
-                None if refused.get() => {
-                    return Err(super::allocation_error::<serde_json::Error>(&refused));
-                }
-                None => push_array(&mut nodes, text, source)?,
-            };
+            let node = push_array(&mut nodes, text, source)?;
             let index = nodes.len();
             push(&mut nodes, node, &refused)?;
             Ok::<_, serde_json::Error>(View {

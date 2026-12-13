@@ -82,6 +82,16 @@ def exhausted_frame() -> None:
         print(error)
 
 
+def named_frame(divisor: int) -> None:
+    try:
+        values = (1 // divisor for stream in [open_part("named", 0)])
+        print(any(values))
+    except ZeroDivisionError:
+        print("pull failed")
+    # A short circuit retains the writer. Exhaustion and failure release it.
+    read_part("named0.txt")
+
+
 def previous_part(prefix: str, index: int) -> int:
     if index > 0:
         read_part(prefix + str(index - 1) + ".txt")
@@ -221,6 +231,9 @@ print(any(zip((open_part("zip", index) for index in range(4)), [1], strict=True)
 break_files()
 print(return_files())
 exhausted_frame()
+for divisor in [1, 2, 0]:
+    named_frame(divisor)
+    read_part("named0.txt")
 cached_results()
 shared_results()
 sequence_resources()

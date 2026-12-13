@@ -321,7 +321,16 @@ impl Words {
 
     /// A mutating alias gets its own ordinary buffer. Copies share only the
     /// immutable snapshot and retain independent list identities and contents.
+    #[inline]
     pub(super) fn resolve_mut(&mut self) -> Result<(), super::exceptions::Error> {
+        if self.kind.0 < WordKind::STRUCT_ROWS.0 {
+            return Ok(());
+        }
+        self.resolve_mut_view()
+    }
+
+    #[inline(never)]
+    fn resolve_mut_view(&mut self) -> Result<(), super::exceptions::Error> {
         if let Some(rows) = self.rows_mut() {
             *self = rows.take_boxed();
         } else if let Some(plan) = self.plan() {
@@ -596,6 +605,14 @@ impl Drop for Words {
             return;
         }
         if self.kind.is_bitwise_copy() {
+            return;
+        }
+        if self.kind.raw() == 3 {
+            for &word in self.values.iter().rev().filter(|&&word| word != 0) {
+                // SAFETY: each non-transferred word owns a string. The raw
+                // word buffer itself has no element destructor.
+                unsafe { StrOwner::decrement_strong_count(word as *const Str) };
+            }
             return;
         }
         if self.values.spilled() && self.kind.can_queue_release() {

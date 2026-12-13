@@ -56,6 +56,10 @@ def missed(case, speedup, rust_time):
         minimum, maximum = 1, 1.5
     elif case["kernel"].startswith(("masked", "indexed", "iterated", "count_")):
         minimum, maximum = 10, 2
+    elif case.get("equivalent") == "populate" and case["size"] >= 1_000_000:
+        minimum, maximum = 2, float("inf")
+    elif case["kernel"] in ("window", "churn", "mixed_mutation"):
+        minimum, maximum = 3, 1.3
     else:
         minimum, maximum = 1, float("inf")
     names = []
@@ -88,6 +92,48 @@ def table(current, previous, label):
         )
 
 
+def variation(cases):
+    groups = {}
+    for case in cases:
+        if "equivalent" in case:
+            key = (case["equivalent"], case["size"], case["rounds"])
+            times = groups.setdefault(key, {})
+            times[case["kernel"]] = case["execution"]["median_ns"]["imre"]
+    if not groups:
+        return
+    print("\n### Equivalent spellings\n")
+    print(
+        "The slowest Imre execution median should be less than 15% above the fastest.\n"
+    )
+    print("| Group (size, rounds) | Fastest | Slowest | Difference | Goal missed |")
+    print("|---|---|---|---:|---|")
+    for (group, size, rounds), times in groups.items():
+        fastest = min(times, key=times.get)
+        slowest = max(times, key=times.get)
+        spread = times[slowest] / times[fastest] - 1
+        flag = "Variation" if 100 * times[slowest] >= 115 * times[fastest] else ""
+        print(
+            f"| `{group}` ({size}, {rounds}) | `{fastest}` | `{slowest}` "
+            f"| {spread:.1%} | {flag} |"
+        )
+
+
+def memory(cases):
+    rows = [c for c in cases if "peak_rss_kib" in c]
+    if not rows:
+        return
+    print("\n### Peak resident memory\n")
+    print("One separate, untimed process per workload and implementation.\n")
+    print("| Workload (size, rounds) | Imre MiB | CPython MiB | Rust MiB |")
+    print("|---|---:|---:|---:|")
+    for case in rows:
+        peak = case["peak_rss_kib"]
+        print(
+            f"| `{case['kernel']}` ({case['size']}, {case['rounds']}) "
+            f"| {peak['imre'] / 1024:.2f} | {peak['cpython'] / 1024:.2f} | {peak['rust'] / 1024:.2f} |"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("current", type=Path)
@@ -109,13 +155,18 @@ def main():
     print(
         "Every workload should be at least as fast as CPython. For arithmetic and Unicode scans, "
         "the targets are ≥10× CPython speed and ≤2× Rust time. Applications target ≤1.5× Rust time. "
+        "Million-entry dictionary fills target ≥2× CPython speed. "
+        "Churn, window and mixed mutation target ≥3× CPython speed and ≤1.3× Rust time. "
+        "Sparse edits primarily measure construction. "
         "Positive changes mean Imre took longer than on main. A dash means no comparable main run. "
         "Differences may reflect host noise.\n"
     )
     print("### Kernel execution including input construction\n")
     table(current, previous, "execution")
+    variation(current["cases"])
     print("\n### Whole process including startup, input and output\n")
     table(current, previous, "wall")
+    memory(current["cases"])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
-//! Check f-string fields in Python evaluation order before choosing their representation.
+//! Lower f-strings and literal format templates in Python evaluation order.
 use super::*;
+
+mod template;
 
 #[derive(Default)]
 struct Parts {
@@ -26,6 +28,41 @@ impl Parts {
             },
         }
     }
+}
+
+/// Literal bytes templates support one exact bytes insertion and escaped percents.
+pub(super) fn bytes_interpolation(template: Expr, value: Expr) -> Option<Expr> {
+    let ExprKind::Bytes(template) = template.kind else {
+        return None;
+    };
+    if value.ty != Type::Bytes {
+        return None;
+    }
+    let mut prefix = None;
+    let mut text = Vec::new();
+    let mut bytes = template.into_iter();
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            text.push(byte);
+        } else {
+            match bytes.next()? {
+                b'%' => text.push(b'%'),
+                b's' | b'b' if prefix.is_none() => prefix = Some(std::mem::take(&mut text)),
+                _ => return None,
+            }
+        }
+    }
+    let literal = |bytes| Expr {
+        ty: Type::Bytes,
+        kind: ExprKind::Bytes(bytes),
+    };
+    Some(Expr {
+        ty: Type::Bytes,
+        kind: ExprKind::Builtin(
+            Builtin::BytesInterpolate,
+            vec![literal(prefix?), value, literal(text)],
+        ),
+    })
 }
 
 pub(super) enum FieldValue {
@@ -192,7 +229,7 @@ impl Checker<'_> {
         &self,
         value: Expr,
         flag: char,
-        field: &ast::InterpolatedElement,
+        field: &impl Ranged,
     ) -> Result<Expr, String> {
         let op = match flag {
             's' if value.ty == Type::Str => return Ok(value),

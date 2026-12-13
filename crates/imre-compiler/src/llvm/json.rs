@@ -31,7 +31,7 @@ impl Emitter<'_, '_> {
         self.output.global_ref(schema_name(ty))
     }
 
-    fn json_key(&mut self, key: &str) -> String {
+    pub(super) fn json_key(&mut self, key: &str) -> String {
         let name = self.byte_array(key.as_bytes().to_vec());
         format!("ptr @{name}, i64 {}", key.len())
     }
@@ -190,9 +190,17 @@ impl Schemas<'_, '_> {
             Type::Tuple(_) => {
                 let parts = self.module.types.fields(ty).unwrap();
                 let fields_name = format!("{name}_fields");
-                let fields: Vec<_> = parts.iter().map(|&part| {
+                let keys = self.module.types.json_row_names(ty);
+                let fields: Vec<_> = parts.iter().enumerate().map(|(i, &part)| {
                     let child = self.schema(part);
-                    format!("%json_field {{ ptr null, i64 0, ptr @{child}, i32 0, ptr null, i64 0 }}")
+                    let (key, len) = if let Some(keys) = &keys {
+                        let key = format!("{name}_key_{i}");
+                        write_private_bytes(self.output.entry_buffer(), &key, &keys[i]);
+                        (format!("@{key}"), keys[i].len())
+                    } else {
+                        ("null".to_owned(), 0)
+                    };
+                    format!("%json_field {{ ptr {key}, i64 {len}, ptr @{child}, i32 0, ptr null, i64 0 }}")
                 }).collect();
                 let count = fields.len();
                 writeln!(
@@ -201,7 +209,13 @@ impl Schemas<'_, '_> {
                     fields.join(", ")
                 )
                 .unwrap();
-                (10, None, None, count, Some(fields_name))
+                (
+                    if keys.is_some() { 17 } else { 10 },
+                    None,
+                    None,
+                    count,
+                    Some(fields_name),
+                )
             }
             Type::Class(class) => {
                 let record = self

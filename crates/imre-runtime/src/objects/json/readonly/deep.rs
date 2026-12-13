@@ -1,32 +1,23 @@
-//! Decode deeply nested standard JSON without recursing on the Rust stack.
+//! Decode standard JSON in postorder without recursing on the Rust stack.
 //! Frames contain arena indices, so errors and discarded results unwind iteratively too.
 use crate::StrOwner;
 use std::rc::Rc;
 
+use super::super::ArenaHint;
 use super::super::syntax::{self, Cursor, Failure};
-use super::{Error, JsonNumber, KeyMemo, Kind, Node, Nodes, Object, Str, View, Words, number};
+use super::keys::FieldArena;
+use super::{Error, KeyMemo, Kind, Node, Nodes, Object, Str, View, Words, number};
 
 // Imre has one decoder. CPython's pure scanner counts Python calls and its C
 // scanner checks the native stack, so their platform-dependent boundaries differ.
 const MAX_OPEN_CONTAINERS: usize = 50_000;
 
-/// A completed JSON value whose children already have handles in the caller's storage.
-pub(crate) enum DecodedJson<T, S> {
-    Null,
-    Bool(bool),
-    Number(JsonNumber),
-    Constant(&'static str),
-    String(S),
-    Array(Vec<T>),
-    Object(Vec<(S, T)>),
+enum Frame {
+    Array(Vec<usize>),
+    Object { start: usize, key: Option<Str> },
 }
 
-enum Frame<T, S> {
-    Array(Vec<T>),
-    Object { fields: Vec<(S, T)>, key: Option<S> },
-}
-
-impl<T, S> Frame<T, S> {
+impl Frame {
     fn close(&self) -> u8 {
         match self {
             Self::Array(_) => b']',
@@ -34,11 +25,7 @@ impl<T, S> Frame<T, S> {
         }
     }
 
-    fn key<E>(
-        &mut self,
-        cursor: &mut Cursor<'_>,
-        string: &impl Fn(&str, usize) -> Result<S, Problem<E>>,
-    ) -> Result<(), Problem<E>> {
+    fn key<const PLAIN: bool>(&mut self, cursor: &mut Cursor<'_>) -> Result<(), Problem> {
         if let Self::Object { key, .. } = self {
             if cursor.peek() != Some(b'"') {
                 return Err((
@@ -47,8 +34,7 @@ impl<T, S> Frame<T, S> {
                 )
                     .into());
             }
-            let start = cursor.pos;
-            *key = Some(string(cursor.scalar()?, start)?);
+            *key = Some(string::<PLAIN>(cursor)?);
             cursor.space();
             if cursor.peek() != Some(b':') {
                 return Err((cursor.pos, "Expecting ':' delimiter").into());
@@ -59,41 +45,43 @@ impl<T, S> Frame<T, S> {
         Ok(())
     }
 
-    fn add<E>(&mut self, value: T) -> Result<(), Problem<E>> {
+    fn add(&mut self, value: usize, fields: &mut FieldArena) -> Result<(), Problem> {
         match self {
             Self::Array(items) => push(items, value),
-            Self::Object { fields, key } => push(fields, (key.take().expect("parsed key"), value)),
+            Self::Object { key, .. } => push(
+                &mut fields.pending,
+                (key.take().expect("parsed key"), value),
+            ),
         }
     }
 
-    fn finish(self) -> DecodedJson<T, S> {
-        match self {
-            Self::Array(items) => DecodedJson::Array(items),
-            Self::Object { fields, .. } => DecodedJson::Object(fields),
-        }
+    fn finish(self, fields: &mut FieldArena) -> Result<Node, Problem> {
+        Ok(match self {
+            Self::Array(items) => Node::Array(items),
+            Self::Object { start, .. } => Node::Object(fields.close(start)?),
+        })
     }
 }
 
-/// Distinguish document errors from exceptions raised while building a value.
-pub(crate) enum JsonTokenError<E> {
-    Parse(Error),
-    Build(E),
-}
-
-enum Problem<E> {
+enum Problem {
     Syntax(Failure),
     String(usize, serde_json::Error),
     Parse(Error),
-    Build(E),
 }
 
-impl<E> From<Failure> for Problem<E> {
+impl From<allocator_api2::alloc::AllocError> for Problem {
+    fn from(_: allocator_api2::alloc::AllocError) -> Self {
+        Self::Parse(Error::allocation())
+    }
+}
+
+impl From<Failure> for Problem {
     fn from(failure: Failure) -> Self {
         Self::Syntax(failure)
     }
 }
 
-fn push<T, E>(items: &mut Vec<T>, value: T) -> Result<(), Problem<E>> {
+fn push<T>(items: &mut Vec<T>, value: T) -> Result<(), Problem> {
     items
         .try_reserve(1)
         .map_err(|_| Problem::Parse(Error::allocation()))?;
@@ -101,18 +89,88 @@ fn push<T, E>(items: &mut Vec<T>, value: T) -> Result<(), Problem<E>> {
     Ok(())
 }
 
-fn string(token: &str, start: usize) -> Result<Str, Problem<Error>> {
+/// Upper bound for valid JSON. Each container adds at most one first
+/// child and each comma another. Punctuation inside strings only adds slack.
+fn node_bound(bytes: &[u8]) -> usize {
+    1 + memchr::memchr_iter(b'{', bytes).count()
+        + memchr::memchr_iter(b'[', bytes).count()
+        + memchr::memchr_iter(b',', bytes).count()
+}
+
+/// Scan small records in place when the arena is bounded and strings
+/// cannot contain escapes or illegal control characters. Large or dense
+/// nested arrays keep their lazy spans.
+pub(super) fn compact(text: &str) -> Option<ArenaHint> {
+    let bytes = text.as_bytes();
+    if !(4096..=128 * 1024).contains(&bytes.len())
+        || bytes[0] != b'{'
+        || bytes.contains(&b'\\')
+        || bytes.iter().copied().min()? < 32
+    {
+        return None;
+    }
+    let nodes = node_bound(bytes);
+    (nodes <= 2048).then_some(ArenaHint {
+        nodes,
+        fields: nodes,
+    })
+}
+
+fn string<const PLAIN: bool>(cursor: &mut Cursor<'_>) -> Result<Str, Problem> {
+    let start = cursor.pos;
+    if PLAIN {
+        // The entire document is free of escapes. Either the compact
+        // scan or the validation of the deferred span ruled out controls.
+        let rest = &cursor.source[start + 1..];
+        let end = memchr::memchr(b'"', rest.as_bytes())
+            .ok_or((start, "Unterminated string starting at"))?;
+        cursor.pos += end + 2;
+        return Str::try_new(&rest[..end]).map_err(|_| Problem::Parse(Error::allocation()));
+    }
+    let token = cursor.scalar()?;
+    if !token.as_bytes().contains(&b'\\') {
+        return Str::try_new(&token[1..token.len() - 1])
+            .map_err(|_| Problem::Parse(Error::allocation()));
+    }
     serde_json::from_str::<String>(token)
         .map(Str::from)
         .map_err(|e| Problem::String(start, e))
 }
 
-fn parse<T, S, E>(
+const MAX_RESERVE: usize = 1 << 16;
+
+/// Materialize an already validated span with the parent document's key
+/// identities. Numeric limits were applied when the document was read.
+pub(super) fn flat_array(text: &str, keys: &KeyMemo) -> Result<Option<View>, Error> {
+    let bytes = text.as_bytes();
+    // A nested array may itself need a deferred span.
+    if memchr::memchr2(b'[', b'\\', &bytes[1..]).is_some() {
+        return Ok(None);
+    }
+    let mut cursor = Cursor {
+        source: text,
+        pos: 0,
+    };
+    let nodes = node_bound(&bytes[..bytes.len().min(MAX_RESERVE)]);
+    let fields = if bytes.contains(&b'{') { nodes } else { 0 };
+    let nodes = parse::<true>(&mut cursor, ArenaHint { nodes, fields }, keys, 0)
+        .map_err(|problem| problem.finish(text, || None))?;
+    Ok(Some(View {
+        index: nodes.len() - 1,
+        nodes: Nodes::Document(Rc::new(nodes)),
+    }))
+}
+
+fn parse<const PLAIN: bool>(
     cursor: &mut Cursor<'_>,
-    string: impl Fn(&str, usize) -> Result<S, Problem<E>>,
-    mut build: impl FnMut(DecodedJson<T, S>) -> Result<T, E>,
-) -> Result<T, Problem<E>> {
+    hint: ArenaHint,
+    keys: &KeyMemo,
+    digit_limit: u32,
+) -> Result<Vec<Node>, Problem> {
     let mut frames = Vec::new();
+    let mut nodes = Vec::new();
+    let _ = nodes.try_reserve(hint.nodes.min(MAX_RESERVE));
+    let mut fields = FieldArena::new(keys, hint.fields.min(MAX_RESERVE))?;
     loop {
         let mut node = match cursor.peek() {
             Some(open @ (b'[' | b'{')) => {
@@ -128,55 +186,49 @@ fn parse<T, S, E>(
                     Frame::Array(Vec::new())
                 } else {
                     Frame::Object {
-                        fields: Vec::new(),
+                        start: fields.pending.len(),
                         key: None,
                     }
                 };
                 if cursor.peek() != Some(frame.close()) {
-                    frame.key(cursor, &string)?;
+                    frame.key::<PLAIN>(cursor)?;
                     push(&mut frames, frame)?;
                     continue;
                 }
                 cursor.pos += 1;
-                frame.finish()
+                frame.finish(&mut fields)?
             }
-            _ => {
-                let start = cursor.pos;
-                match cursor.scalar()? {
-                    "true" => DecodedJson::Bool(true),
-                    "false" => DecodedJson::Bool(false),
-                    "null" => DecodedJson::Null,
-                    "NaN" => DecodedJson::Constant("NaN"),
-                    "Infinity" => DecodedJson::Constant("Infinity"),
-                    "-Infinity" => DecodedJson::Constant("-Infinity"),
-                    token if token.starts_with('"') => DecodedJson::String(string(token, start)?),
-                    token => {
-                        // A hook for an earlier object may have changed the integer digit limit.
-                        let digit_limit = crate::integer_text::decimal_digit_limit();
-                        if digit_limit != 0
-                            && token.len() > digit_limit as usize
-                            && !token.contains(['.', 'e', 'E'])
-                        {
-                            let digits = token.strip_prefix('-').unwrap_or(token);
-                            crate::integer_text::check_input_digits(digits, digit_limit)
-                                .map_err(Problem::Parse)?;
-                        }
-                        DecodedJson::Number(number(token))
+            Some(b'"') => Node::String(StrOwner::try_new(string::<PLAIN>(cursor)?)?),
+            _ => match cursor.scalar()? {
+                "true" => Node::Bool(true),
+                "false" => Node::Bool(false),
+                "null" => Node::Null,
+                token => {
+                    if digit_limit != 0
+                        && token.len() > digit_limit as usize
+                        && !token.contains(['.', 'e', 'E'])
+                    {
+                        let digits = token.strip_prefix('-').unwrap_or(token);
+                        crate::integer_text::check_input_digits(digits, digit_limit)
+                            .map_err(Problem::Parse)?;
                     }
+                    number(token)
                 }
-            }
+            },
         };
         loop {
-            let value = build(node).map_err(Problem::Build)?;
+            let index = nodes.len();
+            push(&mut nodes, node)?;
             let Some(frame) = frames.last_mut() else {
-                return Ok(value);
+                fields.finish();
+                return Ok(nodes);
             };
             cursor.space();
-            frame.add(value)?;
+            frame.add(index, &mut fields)?;
             match cursor.peek() {
                 Some(close) if close == frame.close() => {
                     cursor.pos += 1;
-                    node = frames.pop().unwrap().finish();
+                    node = frames.pop().unwrap().finish(&mut fields)?;
                 }
                 Some(b',') => {
                     let comma = cursor.pos;
@@ -189,7 +241,7 @@ fn parse<T, S, E>(
                         };
                         return Err((comma, message).into());
                     }
-                    frame.key(cursor, &string)?;
+                    frame.key::<PLAIN>(cursor)?;
                     break;
                 }
                 _ => return Err((cursor.pos, "Expecting ',' delimiter").into()),
@@ -198,11 +250,10 @@ fn parse<T, S, E>(
     }
 }
 
-impl<E> Problem<E> {
-    fn finish(self, text: &str, owner: impl FnOnce() -> Option<StrOwner>) -> JsonTokenError<E> {
+impl Problem {
+    fn finish(self, text: &str, owner: impl FnOnce() -> Option<StrOwner>) -> Error {
         let (at, message) = match self {
-            Problem::Parse(error) => return JsonTokenError::Parse(error),
-            Problem::Build(error) => return JsonTokenError::Build(error),
+            Problem::Parse(error) => return error,
             Problem::Syntax((at, message)) => (at, std::borrow::Cow::Borrowed(message)),
             Problem::String(start, error) => {
                 let message = error.to_string();
@@ -215,74 +266,36 @@ impl<E> Problem<E> {
                 )
             }
         };
-        JsonTokenError::Parse(
-            owner().map_or_else(Error::allocation, |doc| syntax::at_error(doc, at, &message)),
-        )
+        owner().map_or_else(Error::allocation, |doc| syntax::at_error(doc, at, &message))
     }
 }
 
-/// Scan one value at a validated UTF-8 byte boundary. String bodies and the end
-/// of the root (before trailing whitespace) are byte offsets in the original document.
-#[cfg(test)]
-fn decode_json_tokens_at<T, E>(
-    text: &str,
-    start: usize,
-    owner: impl FnOnce() -> Option<StrOwner>,
-    build: impl FnMut(DecodedJson<T, std::ops::Range<usize>>) -> Result<T, E>,
-) -> Result<(T, usize), JsonTokenError<E>> {
-    debug_assert!(text.is_char_boundary(start));
-    let mut cursor = Cursor {
-        source: text,
-        pos: start,
-    };
-    let value = parse(
-        &mut cursor,
-        |token, start| Ok(start + 1..start + token.len() - 1),
-        build,
-    )
-    .map_err(|err| err.finish(text, owner))?;
-    Ok((value, cursor.pos))
-}
-
-pub(super) fn loads(
+pub(super) fn loads<const PLAIN: bool>(
     text: &str,
     owner: impl FnOnce() -> Option<StrOwner>,
+    hint: ArenaHint,
 ) -> Result<*const Object, Error> {
-    let keys = KeyMemo::default();
-    let mut nodes = Vec::new();
     let mut cursor = Cursor {
         source: text,
         pos: 0,
     };
     cursor.space();
-    let index = parse(&mut cursor, string, |value| {
-        let node = match value {
-            DecodedJson::Null => Node::Null,
-            DecodedJson::Bool(value) => Node::Bool(value),
-            DecodedJson::Number(value) => value.into(),
-            DecodedJson::Constant(raw) => number(raw).into(),
-            DecodedJson::String(value) => Node::String(StrOwner::new(value)),
-            DecodedJson::Array(items) => Node::Array(items),
-            DecodedJson::Object(fields) => {
-                Node::Object(keys.fields(fields).map_err(|_| Error::allocation())?)
-            }
-        };
-        let index = nodes.len();
-        nodes.try_reserve(1).map_err(|_| Error::allocation())?;
-        nodes.push(node);
-        Ok(index)
-    })
-    .and_then(|index| {
+    let mut nodes = parse::<PLAIN>(
+        &mut cursor,
+        hint,
+        &KeyMemo::default(),
+        crate::integer_text::decimal_digit_limit(),
+    )
+    .and_then(|nodes| {
         cursor.space();
         if cursor.pos == text.len() {
-            Ok(index)
+            Ok(nodes)
         } else {
             Err((cursor.pos, "Extra data").into())
         }
     })
-    .map_err(|problem| match problem.finish(text, owner) {
-        JsonTokenError::Parse(error) | JsonTokenError::Build(error) => error,
-    })?;
+    .map_err(|problem| problem.finish(text, owner))?;
+    let index = nodes.len() - 1;
     // A standard root list, unlike its nested views, may be mutated by its caller.
     if let Node::Array(children) = &mut nodes[index] {
         let children = std::mem::take(children);
@@ -317,42 +330,87 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prefix_ends_before_whitespace_and_distinguishes_constants_from_overflow() {
-        let text = "π{ \"x\" : [ NaN, Infinity, -Infinity, 1e999 ] }   tail";
-        let mut literals = Vec::new();
-        let result = decode_json_tokens_at(
-            text,
-            "π".len(),
-            || None,
-            |value| {
-                match value {
-                    DecodedJson::Constant(raw) => literals.push(raw),
-                    DecodedJson::Number(JsonNumber::Float(n)) => assert_eq!(n, f64::INFINITY),
-                    DecodedJson::Array(values) => assert_eq!(values.len(), 4),
-                    DecodedJson::Object(fields) => assert_eq!(&text[fields[0].0.clone()], "x"),
-                    _ => panic!("unexpected token"),
-                }
-                Ok::<_, ()>(())
-            },
+    fn compact_scan_only_admits_bounded_unescaped_records() {
+        let text = format!(r#"{{"rows":[{{"name":"{}π[]"}}]}}"#, "x".repeat(4096));
+        assert!(compact(&text).is_some());
+        assert!(compact(&text.replace('π', "\\t")).is_none());
+        assert!(compact(&text.replace('π', "\t")).is_none());
+        assert!(compact(&format!(r#"{{"rows":[{}0]}}"#, "0,".repeat(2048))).is_none());
+        // A missing closing quote still reports the original character offset.
+        let truncated = &text[..text.rfind('"').unwrap()];
+        let err = loads::<true>(
+            truncated,
+            || Some(StrOwner::new(Str::new(truncated))),
+            compact(truncated).unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.json_decode_fields(),
+            Some(("Unterminated string starting at", truncated, 17))
         );
-        assert!(matches!(result, Ok(((), end)) if &text[end..] == "   tail"));
-        assert_eq!(literals, ["NaN", "Infinity", "-Infinity"]);
     }
 
     #[test]
-    fn prefix_preserves_error_positions_and_builder_exceptions() {
+    fn materialized_rows_preserve_key_identity_and_exact_numbers() {
+        let keys = KeyMemo::default();
+        let field = Str::new("value");
+        let parent = keys.fields(vec![(field.clone(), 0)]).unwrap();
+        let view = flat_array(
+            r#"[{"value":18446744073709551615,"value":1e999,"name":"π"}]"#,
+            &keys,
+        )
+        .ok()
+        .unwrap()
+        .unwrap();
+        assert!(matches!(&view.nodes[0], Node::Integer(n) if n.big().as_ref() == &u64::MAX.into()));
+        assert!(matches!(view.nodes[1], Node::Float(n) if n == f64::INFINITY));
+        let Node::Object(child) = &view.nodes[3] else {
+            panic!()
+        };
+        assert!(child.is_shadowed(0));
+        assert!(StrOwner::ptr_eq(
+            &parent.owner(&field).ok().unwrap(),
+            &child.owner(&field).ok().unwrap()
+        ));
+        assert!(flat_array("[0,[1]]", &keys).ok().unwrap().is_none());
+    }
+
+    #[test]
+    fn prefix_decodes_constants_and_overflow_and_ends_before_whitespace() {
+        let text = "π{ \"x\" : [ NaN, Infinity, -Infinity, 1e999 ] }   tail";
+        let mut cursor = Cursor {
+            source: text,
+            pos: "π".len(),
+        };
+        let Ok(nodes) = parse::<false>(&mut cursor, ArenaHint::default(), &KeyMemo::default(), 0)
+        else {
+            panic!("valid JSON prefix")
+        };
+        assert_eq!(&text[cursor.pos..], "   tail");
+        assert_eq!(nodes.last().unwrap().lookup("x"), Some(4));
+        assert!(matches!(nodes[0], Node::ConstantNan));
+        assert!(matches!(nodes[1], Node::Float(f64::INFINITY)));
+        assert!(matches!(nodes[2], Node::Float(f64::NEG_INFINITY)));
+        assert!(matches!(nodes[3], Node::Float(f64::INFINITY)));
+    }
+
+    #[test]
+    fn prefix_preserves_error_positions() {
         for (text, at) in [("π null", 1), ("π[ { \"x\" :  ?} ]", 12)] {
-            let result = decode_json_tokens_at(
-                text,
-                "π".len(),
-                || Some(StrOwner::new(Str::new(text))),
-                |_| Ok::<_, ()>(()),
+            let mut cursor = Cursor {
+                source: text,
+                pos: "π".len(),
+            };
+            let Err(problem) =
+                parse::<false>(&mut cursor, ArenaHint::default(), &KeyMemo::default(), 0)
+            else {
+                panic!("invalid JSON prefix")
+            };
+            let error = problem.finish(text, || Some(StrOwner::new(Str::new(text))));
+            assert_eq!(
+                error.json_decode_fields(),
+                Some(("Expecting value", text, at))
             );
-            assert!(matches!(result, Err(JsonTokenError::Parse(e))
-                if e.json_decode_fields() == Some(("Expecting value", text, at))));
         }
-        let raised = Rc::new(());
-        let result = decode_json_tokens_at("[0, ?]", 0, || None, |_| Err::<(), _>(raised.clone()));
-        assert!(matches!(result, Err(JsonTokenError::Build(e)) if Rc::ptr_eq(&raised, &e)));
     }
 }

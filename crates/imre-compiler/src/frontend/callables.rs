@@ -305,7 +305,7 @@ impl<'a> Checker<'a> {
 
     /// Adapters use the selected function's receiver and the ordinary positional
     /// call ABI without adding a Python source frame.
-    fn returning_adapter(
+    pub(super) fn returning_adapter(
         &self,
         locals: Vec<Type>,
         returns: Type,
@@ -564,14 +564,23 @@ impl<'a> Checker<'a> {
         parameters: Option<Vec<Type>>,
         returns: Option<Type>,
     ) -> Result<Expr, String> {
-        self.lower_lambda(lambda, parameters, returns, false)
+        self.lower_lambda(lambda, parameters, returns, None)
     }
 
     /// An immediate iterator invokes its lambda in a fresh lexical frame on every
     /// pull. Its private arguments read enclosing slots at that point, so later
     /// rebinding is visible without creating an escaping closure.
     pub(super) fn pull_lambda(&mut self, lambda: &ast::ExprLambda) -> Result<Expr, String> {
-        self.lower_lambda(lambda, Some(Vec::new()), None, true)
+        self.immediate_lambda(lambda, Vec::new())
+    }
+
+    pub(super) fn immediate_lambda(
+        &mut self,
+        lambda: &ast::ExprLambda,
+        args: Vec<Expr>,
+    ) -> Result<Expr, String> {
+        let parameters = args.iter().map(|arg| arg.ty).collect();
+        self.lower_lambda(lambda, Some(parameters), None, Some(args))
     }
 
     fn lower_lambda(
@@ -579,8 +588,9 @@ impl<'a> Checker<'a> {
         lambda: &ast::ExprLambda,
         parameters: Option<Vec<Type>>,
         returns: Option<Type>,
-        pull: bool,
+        immediate: Option<Vec<Expr>>,
     ) -> Result<Expr, String> {
+        let pull = immediate.is_some();
         if matches!(*lambda.body, ast::Expr::Yield(_)) {
             return Err(self.unsupported_builtin("generator lambda", lambda));
         }
@@ -694,7 +704,7 @@ impl<'a> Checker<'a> {
         for (parameter, ty) in variadics {
             params.push(helper.bind_parameter(parameter, ty, None, None)?);
         }
-        let mut args = Vec::with_capacity(captures.len());
+        let mut args = immediate.unwrap_or_default();
         captures.sort_unstable_by_key(|(slot, _)| *slot);
         for (source, name) in captures {
             if !self.assigned.contains(&source) {

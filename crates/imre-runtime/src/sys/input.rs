@@ -105,3 +105,15 @@ pub(crate) fn read_input_line() -> Result<Str> {
     let mut input = INPUT.lock().unwrap_or_else(|poison| poison.into_inner());
     input.line()
 }
+
+/// Consume a complete decoded line without allocating a temporary string.
+/// The closure must not reenter standard input while the buffer is borrowed.
+pub(crate) fn map_input_line<T>(consume: impl FnOnce(&str) -> T) -> Result<T> {
+    let mut input = INPUT.lock().unwrap_or_else(|poison| poison.into_inner());
+    let start = input.offset;
+    if let Some(end) = memchr::memchr(b'\n', &input.text.as_bytes()[start..]) {
+        input.offset += end + 1;
+        return Ok(consume(&input.text[start..input.offset]));
+    }
+    Ok(consume(&input.line()?))
+}

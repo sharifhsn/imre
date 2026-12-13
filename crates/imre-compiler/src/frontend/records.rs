@@ -863,6 +863,72 @@ impl Checker<'_> {
         }
     }
 
+    /// Compare rooted operands. Python tuple order uses the first *unequal*
+    /// field, even if that field's ordering method returns False both ways.
+    pub(super) fn record_order(
+        &mut self,
+        left: Expr,
+        right: Expr,
+        op: ast::CmpOp,
+        at: &impl Ranged,
+    ) -> Result<Expr, String> {
+        let ty = left.ty;
+        debug_assert_eq!(ty, right.ty);
+        let compare = |a, b, op| Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Compare(vec![a, b], vec![op]),
+        };
+        if self.types.ordered_key(ty) {
+            // A boolean is stored as i1. Widen it before signed ordering.
+            let convert = Self::scalar_conversion(ty, Type::Int).unwrap_or(Self::enum_text);
+            return Ok(compare(convert(left), convert(right), op));
+        }
+        if matches!(ty, Type::Tuple(_)) && self.types.hashable_key(ty) {
+            let mut result = Expr::boolean(false);
+            for (i, field) in self.types.fields(ty).unwrap().into_iter().enumerate().rev() {
+                if field == Type::None {
+                    continue;
+                }
+                let project = |value: &Expr| Expr {
+                    ty: field,
+                    kind: ExprKind::Field(Box::new(value.clone()), i),
+                };
+                let (a, b) = (project(&left), project(&right));
+                let equal = compare(a.clone(), b.clone(), ast::CmpOp::Eq);
+                let ordered = self.record_order(a, b, op, at)?;
+                result = Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Conditional(
+                        Box::new(equal),
+                        Box::new(result),
+                        Box::new(ordered),
+                    ),
+                };
+            }
+            return Ok(result);
+        }
+        let name = match op {
+            ast::CmpOp::Lt => "__lt__",
+            ast::CmpOp::Gt => "__gt__",
+            _ => unreachable!("strict ordering"),
+        };
+        if let Type::Class(c) = ty
+            && !self.classes.has_concrete_subclasses(c)
+            && let Some(method) = self.classes.methods[c].get(name)
+            && !method.asynchronous
+            && method.returns == Type::Bool
+            && method.params.len() == 2
+            && method.params[1].ty == ty
+        {
+            self.calls.insert(method.id);
+            return Ok(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Call(method.id, ir::CallArgs::positional(vec![left, right])),
+            });
+        }
+        Err(self.unsupported_comparison(at, ty, ty))
+    }
+
     pub(super) fn record_text(&mut self, value: Expr, at: &impl Ranged) -> Result<Expr, String> {
         self.record_display(value, at, "__str__")
     }
@@ -910,7 +976,11 @@ impl Checker<'_> {
         at: &impl Ranged,
         method_name: &str,
     ) -> Result<Expr, String> {
-        let method = if let Type::Class(id) = value.ty {
+        let method = if let Some(id) = self.tuple_class(value.ty) {
+            self.classes.methods[id]
+                .get(method_name)
+                .map(|method| method.id)
+        } else if let Type::Class(id) = value.ty {
             let methods = &self.classes.methods[id];
             if method_name == "__str__"
                 && let Some(method) = methods.get("__str__")

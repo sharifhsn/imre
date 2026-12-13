@@ -45,6 +45,23 @@ def scoped() -> int:
     return items[0]
 
 
+def parallel_items(items: list[str]) -> None:
+    names, sizes = [], []
+    value = 100
+    for item in items:
+        names.append(item)
+        sizes.append(len(item))
+    for value, count in zip(names, sizes):
+        try:
+            if count == 0:
+                continue
+            print(count)
+        finally:
+            print(value.upper())
+
+
+parallel_items([])
+parallel_items(["", "one", "two"])
 print(render([]))
 print(render([0, -2, 5]))
 print(len(flags(False)))

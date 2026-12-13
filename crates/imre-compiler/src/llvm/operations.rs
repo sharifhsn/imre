@@ -123,8 +123,8 @@ impl Emitter<'_, '_> {
         let key = self.operand(key);
         self.at_builtin_origin(&Builtin::DeleteItem, |code| {
             let word = code.key_word(&key.value);
-            code.checked_line(format!(
-                "call void @imre_dict_delete(ptr {}, i64 {word})",
+            code.checked_status(format!(
+                "call i32 @imre_dict_delete(ptr {}, i64 {word})",
                 receiver.value.operand
             ));
             code.release_operand(&receiver);
@@ -304,6 +304,19 @@ impl Emitter<'_, '_> {
 
     fn emit_builtin(&mut self, op: &Builtin, args: &[Expr], returns: Type) -> Value {
         if !self.plain_native
+            && let (Builtin::Print, [line]) = (op, args)
+            && let ExprKind::Builtin(Builtin::FormatJoin, parts) = &line.kind
+        {
+            let (scratch, count, owners) = self.concat_parts(parts.iter().collect());
+            self.checked_status(format!(
+                "call i32 @imre_print_parts(ptr {scratch}, i64 {count})"
+            ));
+            for owner in &owners {
+                self.release_operand(owner);
+            }
+            return none();
+        }
+        if !self.plain_native
             && let (Builtin::Ord, [character]) = (op, args)
             && let ExprKind::Builtin(get @ Builtin::StringGet, operands) = &character.kind
         {
@@ -338,6 +351,13 @@ impl Emitter<'_, '_> {
                 };
                 let value = self.expr(expr);
                 self.assign_native(*slot, value, previous_small);
+            }
+            Statement::UnpackSplitInts {
+                input,
+                length,
+                items,
+            } => {
+                self.unpack_split_ints(input, *length, items);
             }
             Statement::AugmentItem(receiver, key, op, rhs) => {
                 self.augment_item(receiver, key, *op, rhs)
@@ -524,11 +544,19 @@ impl Emitter<'_, '_> {
             self.store(slot, &value);
             return None;
         }
-        if let ExprKind::Builtin(Builtin::SplitTextSource(fields), args) = &expression.kind {
+        if let ExprKind::Builtin(
+            Builtin::SplitTextSource {
+                fields,
+                byte,
+                count_all,
+            },
+            args,
+        ) = &expression.kind
+        {
             let value = self.expr(&args[0]);
             self.line(format!(
-                "call void @imre_str_field_spans(ptr {}, ptr %text_fields{slot}, i32 {fields})",
-                value.operand
+                "call void @imre_str_field_spans(ptr {}, ptr %text_fields{slot}, i32 {fields}, i32 {}, i1 {count_all})",
+                value.operand, byte.map_or(-1, i32::from)
             ));
             self.store(slot, &value);
             return None;
@@ -636,7 +664,9 @@ impl Emitter<'_, '_> {
         let grouped = self.integer_assignments(remaining);
         if grouped == 0
             && let [statement, next, ..] = remaining
-            && (self.move_cleared_local(statement, next) || self.append_pair(statement, next))
+            && (self.move_cleared_local(statement, next)
+                || self.append_pair(statement, next)
+                || self.insert_set_member(statement, next))
         {
             2
         } else {

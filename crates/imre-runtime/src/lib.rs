@@ -67,7 +67,7 @@ use num_traits::{Signed, ToPrimitive, Zero};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::io::{self, IsTerminal, Write};
-use std::mem::ManuallyDrop;
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::os::fd::AsFd;
 use std::sync::{LazyLock, Mutex, Once, OnceLock};
 
@@ -1549,12 +1549,159 @@ pub unsafe extern "C" fn imre_int_parse(value: *const Str) -> usize {
 }
 
 fn decimal_word(original: &str) -> Result<usize> {
+    decimal_value(original).map(Int::into_raw)
+}
+
+fn decimal_value(original: &str) -> Result<Int> {
     if let Some(digit) = integer_text::single_decimal_digit(original) {
-        return Ok(Int::from(i64::from(digit)).into_raw());
+        return Ok(Int::from(i64::from(digit)));
     }
     parse_decimal_int_with_limit(original, integer_text::decimal_digit_limit())?
-        .map(Int::into_raw)
         .ok_or_else(|| integer_text::invalid_literal(original))
+}
+
+fn strip_split_source(source: &str, strip: i32) -> &str {
+    if strip >= 0 {
+        source.trim_matches(char::from(strip as u8))
+    } else {
+        source
+    }
+}
+
+fn split_int_list(source: &str, sep: u8, strip: i32) -> Result<*const List> {
+    let source = strip_split_source(source, strip);
+    let mut result = try_new_list(Vec::new()).map_err(|_| Error::allocation())?;
+    let storage = &mut ListOwner::get_mut(&mut result).unwrap().0;
+    let words = storage.words.0.get_mut();
+    for field in source.split(char::from(sep)) {
+        let value = decimal_value(field)?;
+        if words.len() == words.capacity() && !grow_int_list(words, &storage.flags) {
+            return Err(Error::allocation());
+        }
+        words.push(value);
+    }
+    Ok(ListOwner::into_raw(result))
+}
+
+/// # Safety
+/// The caller roots an immutable string for the conversion.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_split_int_list(
+    source: *const Str,
+    sep: u32,
+    strip: i32,
+) -> *const List {
+    // SAFETY: the source is live, and no slices escape the conversion.
+    finish(
+        split_int_list(unsafe { &*source }, sep as u8, strip),
+        std::ptr::null(),
+    )
+}
+
+/// # Safety
+/// The caller roots a valid, immutable UTF-8 span for the conversion.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_span_split_int_list(
+    data: *const u8,
+    len: usize,
+    sep: u32,
+    strip: i32,
+) -> *const List {
+    // SAFETY: the inline line reader already validated this span.
+    let source = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(data, len)) };
+    finish(split_int_list(source, sep as u8, strip), std::ptr::null())
+}
+
+/// Convert even surplus fields before reporting the length. Only the prefix
+/// is retained. On success the caller owns all scratch words, even for a short
+/// row; on conversion failure no references escape.
+fn unpack_split_ints(
+    source: &str,
+    sep: u8,
+    strip: i32,
+    out: &mut [MaybeUninit<Int>],
+) -> Result<usize> {
+    // Successful fields are nonempty, so their count fits the list length bound.
+    if source.len() > MAX_LIST_LEN {
+        return Err(Error::allocation());
+    }
+    let source = strip_split_source(source, strip);
+    let bytes = source.as_bytes();
+    let mut count = 0;
+    let mut at = 0;
+    loop {
+        // Recognize and convert an entire unsigned field in one load. A
+        // digit delimiter, a longer number or other Python integer syntax
+        // requires the general splitter and decimal parser.
+        let (end, value) = if !sep.is_ascii_digit()
+            && let Some((n, value)) = short_decimal(bytes, at)
+            && (at + n == bytes.len() || bytes[at + n] == sep)
+        {
+            (at + n, Int::from(value))
+        } else {
+            let rest = &source[at..];
+            let field = rest.split_once(char::from(sep)).map_or(rest, |(s, _)| s);
+            match decimal_value(field) {
+                Ok(value) => (at + field.len(), value),
+                Err(err) => {
+                    for slot in out.iter_mut().take(count) {
+                        // SAFETY: each preceding field initialized one prefix slot.
+                        unsafe { slot.assume_init_drop() };
+                    }
+                    return Err(err);
+                }
+            }
+        };
+        if let Some(slot) = out.get_mut(count) {
+            slot.write(value);
+        }
+        count += 1;
+        if end == bytes.len() {
+            break;
+        }
+        at = end + 1; // SplitIntList separators are ASCII.
+    }
+    for slot in out.iter_mut().skip(count) {
+        slot.write(Int::from(0));
+    }
+    Ok(Int::from_usize(count).into_raw())
+}
+
+/// # Safety
+/// The separator is ASCII. The caller roots a live string and lends disjoint, aligned scratch space
+/// for `count` integer words. A nonzero result transfers all words to the caller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_unpack_split_ints(
+    source: *const Str,
+    sep: u32,
+    strip: i32,
+    out: *mut usize,
+    count: usize,
+) -> usize {
+    // SAFETY: Int has transparent word layout and the scratch is exclusive.
+    let out = unsafe { std::slice::from_raw_parts_mut(out.cast(), count) };
+    // SAFETY: the caller roots the string separately from the output slots.
+    let source = unsafe { &*source };
+    finish(unpack_split_ints(source, sep as u8, strip, out), 0)
+}
+
+/// # Safety
+/// The separator is ASCII. The caller roots an immutable UTF-8 span and lends scratch space as for
+/// `imre_str_unpack_split_ints`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_span_unpack_split_ints(
+    data: *const u8,
+    len: usize,
+    sep: u32,
+    strip: i32,
+    out: *mut usize,
+    count: usize,
+) -> usize {
+    // SAFETY: the line reader validated the span. Int has transparent word layout.
+    let source = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(data, len)) };
+    // SAFETY: the caller lends exclusive storage for count transparent Int words.
+    let out = unsafe { std::slice::from_raw_parts_mut(out.cast(), count) };
+    finish(unpack_split_ints(source, sep as u8, strip, out), 0)
 }
 
 /// Decode one to eight leading ASCII digits without reading outside the line.

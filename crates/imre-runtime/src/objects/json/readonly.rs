@@ -8,10 +8,11 @@ mod constants;
 mod deep;
 mod deep_values;
 pub(in crate::objects) mod document;
-mod elements;
 mod keys;
 mod values;
 mod writer;
+
+pub(in crate::objects) use values::key_order;
 
 use std::cell::Cell;
 use std::fmt;
@@ -369,16 +370,19 @@ impl View {
                 items,
             )));
         }
-        Self::children(&self.nodes, children)
+        Self::children(&self.nodes, children.iter().copied())
     }
 
-    fn children(nodes: &Nodes, children: &[usize]) -> Result<*const Object, Error> {
+    fn children(
+        nodes: &Nodes,
+        children: impl ExactSizeIterator<Item = usize>,
+    ) -> Result<*const Object, Error> {
         let mut result = Words::new(5);
         result
             .values
             .try_reserve_exact(children.len())
             .map_err(|_| Error::allocation())?;
-        for &index in children {
+        for index in children {
             let child = Self {
                 nodes: nodes.child(),
                 index,
@@ -430,7 +434,7 @@ impl View {
                 let items = if index == self.index {
                     self.array(children)
                 } else {
-                    Self::children(&self.nodes, children)
+                    Self::children(&self.nodes, children.iter().copied())
                 }?;
                 Ok(items as usize)
             }
@@ -446,6 +450,14 @@ impl View {
                     value.to_bits() as usize
                 })
             }
+            (2, _) if literal.is_some() => Err(Error::new(
+                Kind::AttributeError,
+                format!(
+                    "'{}' object has no attribute '{}'",
+                    node.kind(),
+                    literal.unwrap()
+                ),
+            )),
             (1..=3 | 5..=8, _) => {
                 let expected = [
                     "", "dict", "str", "int", "", "list", "list", "bool", "float",
@@ -574,44 +586,32 @@ fn push_node(
         b't' => Node::Bool(true),
         b'f' => Node::Bool(false),
         b'n' => Node::Null,
-        _ => number(source.token(raw)).into(),
+        _ => number(source.token(raw)),
     };
     let index = nodes.len();
     push(nodes, node, source.refused)?;
     Ok(index)
 }
 
-pub(crate) enum JsonNumber {
-    Integer(Int),
-    Float(f64),
-}
-
-impl From<JsonNumber> for Node {
-    fn from(number: JsonNumber) -> Self {
-        match number {
-            JsonNumber::Integer(value) => Self::Integer(value),
-            JsonNumber::Float(value) if value.is_nan() => Self::ConstantNan,
-            JsonNumber::Float(value) => Self::Float(value),
-        }
-    }
-}
-
-fn number(raw: &str) -> JsonNumber {
+fn number(raw: &str) -> Node {
     match raw {
-        "NaN" => JsonNumber::Float(f64::NAN),
-        "Infinity" => JsonNumber::Float(f64::INFINITY),
-        "-Infinity" => JsonNumber::Float(f64::NEG_INFINITY),
+        "NaN" => Node::ConstantNan,
+        "Infinity" => Node::Float(f64::INFINITY),
+        "-Infinity" => Node::Float(f64::NEG_INFINITY),
         _ if raw.contains(['.', 'e', 'E']) => {
-            JsonNumber::Float(raw.parse().expect("validated JSON float"))
+            Node::Float(raw.parse().expect("validated JSON float"))
         }
-        _ => JsonNumber::Integer(raw.parse::<i64>().ok().and_then(Int::small).unwrap_or_else(
-            || {
-                Int::new(
-                    num_bigint::BigInt::parse_bytes(raw.as_bytes(), 10)
-                        .expect("validated JSON integer"),
-                )
-            },
-        )),
+        _ => Node::Integer(
+            raw.parse::<i64>()
+                .ok()
+                .and_then(Int::small)
+                .unwrap_or_else(|| {
+                    Int::new(
+                        num_bigint::BigInt::parse_bytes(raw.as_bytes(), 10)
+                            .expect("validated JSON integer"),
+                    )
+                }),
+        ),
     }
 }
 
@@ -772,10 +772,18 @@ pub(super) fn loads(
     text: &str,
     owner: impl FnOnce() -> Option<StrOwner>,
 ) -> Result<*const Object, Error> {
-    if check_depth(text).is_err()
-        || has_long_digit_run(text, crate::integer_text::decimal_digit_limit() as usize)
-    {
-        return deep::loads(text, owner);
+    if let Some(hint) = deep::compact(text) {
+        return deep::loads::<true>(text, owner, hint);
+    }
+    match check_depth(text) {
+        // No lazy descendants. Build in postorder, scanning each field
+        // once instead of reparsing a raw span at each nesting level.
+        Ok(Some(hint)) => return deep::loads::<false>(text, owner, hint),
+        Err(_) => return deep::loads::<false>(text, owner, Default::default()),
+        Ok(None) => {}
+    }
+    if has_long_digit_run(text, crate::integer_text::decimal_digit_limit() as usize) {
+        return deep::loads::<false>(text, owner, Default::default());
     }
     let keys = KeyMemo::default();
     let refused = Cell::new(false);
@@ -834,8 +842,98 @@ pub unsafe extern "C" fn imre_json_loads(text: *const Str) -> *const Object {
     finish(result, std::ptr::null())
 }
 
+thread_local! {
+    // Ordinary reference-counted owners let moves, copies, and exceptional
+    // cleanup share the exact same code as a materialized document.
+    static PREDICATES: [crate::ObjectOwner; 2] = [false, true].map(|value| {
+        crate::ObjectOwner::new(Object(StorageCell::new(Storage::JsonPredicate(value))))
+    });
+}
+
+fn predicate(matched: bool) -> *const Object {
+    PREDICATES.with(|values| crate::ObjectOwner::into_raw(values[matched as usize].clone()))
+}
+
+/// A private file line needs only an emptiness test and a JSON comparison.
+/// Keep the full text on decline, so even a syntax error waits for json.loads.
+///
 /// # Safety
-/// The caller roots the JSON handle and any comparison string. The compiler
+/// Root the text file, provide writable tag storage and immutable UTF-8
+/// key and comparison bytes. The returned owner and tag travel together.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_json_readline(
+    file: *const Object,
+    tag: *mut usize,
+    key: *const u8,
+    key_len: usize,
+    literal: *const u8,
+    literal_len: usize,
+) -> *const Str {
+    // SAFETY: the file and compiler constants outlive the read. No borrowed
+    // line escapes the callback and a failed read never touches the tag.
+    let result = unsafe {
+        let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, key_len));
+        let literal =
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(literal, literal_len));
+        object(file).0.with_mut(|s| {
+            s.file_mut().map_line(|line| {
+                if let Some(matched) = super::try_match(&line, key, literal) {
+                    tag.write(1 + matched as usize);
+                    std::ptr::null()
+                } else {
+                    tag.write(usize::from(!line.is_empty()));
+                    StrOwner::into_raw(StrOwner::new(Str::from(line)))
+                }
+            })
+        })
+    };
+    finish(result, std::ptr::null())
+}
+
+/// # Safety
+/// Pass a live owner or null and its corresponding tag from imre_json_readline.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_json_load_line(raw: *const Str, tag: usize) -> *const Object {
+    if raw.is_null() {
+        debug_assert!(matches!(tag, 1 | 2));
+        predicate(tag == 2)
+    } else {
+        // SAFETY: the private line slot still roots the complete string.
+        unsafe { imre_json_loads(raw) }
+    }
+}
+
+/// # Safety
+/// The caller roots text and supplies immutable UTF-8 key and literal bytes.
+/// Its only read of the result is a mode-4 selection with this key and literal.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_json_loads_predicate(
+    text: *const Str,
+    key: *const u8,
+    key_len: usize,
+    literal: *const u8,
+    literal_len: usize,
+) -> *const Object {
+    // SAFETY: the input and compiler-emitted byte slices live through this call.
+    let matched = unsafe {
+        super::try_match(
+            &*text,
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, key_len)),
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(literal, literal_len)),
+        )
+    };
+    if let Some(matched) = matched {
+        predicate(matched)
+    } else {
+        // A missing key must raise at selection. A malformed document must
+        // raise here, even if the selection is conditional.
+        // SAFETY: the caller still roots the original text.
+        unsafe { imre_json_loads(text) }
+    }
+}
+
+/// # Safety
+/// The caller roots the JSON handle and any comparison string or method name. The compiler
 /// supplies one complete immutable length-prefixed path and the exact result mode.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_json_select(
@@ -848,9 +946,19 @@ pub unsafe extern "C" fn imre_json_select(
     // SAFETY: all borrows end before an error is published; selected owners are independent.
     let result = unsafe {
         object(value).0.with(|storage| {
+            if let Storage::JsonPredicate(matched) = storage {
+                debug_assert_eq!(mode, 4);
+                return Ok(usize::from(*matched));
+            }
             let Storage::Json(view) = storage else {
                 unreachable!("typed JSON owner")
             };
+            // Narrowing an argument to a read-only object changes no data.
+            // Reuse its handle after the same kind check as a projection.
+            if len == 0 && mode == 1 && matches!(view.nodes[view.index], Node::Object(_)) {
+                crate::ObjectOwner::increment_strong_count(value);
+                return Ok(value as usize);
+            }
             view.select(
                 std::slice::from_raw_parts(path, len),
                 mode,
@@ -1119,6 +1227,53 @@ pub unsafe extern "C" fn imre_json_iter(value: *const Object) -> *const Object {
     finish(result, std::ptr::null())
 }
 
+/// Sort a private projection of an immutable array, borrowing each literal
+/// string key from the source. Other shapes run the ordinary native sort so
+/// missing fields, mixed keys and mutable roots retain their usual behavior.
+///
+/// # Safety
+/// The caller roots the JSON view and supplies the compiler's UTF-8 key bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_json_sorted_field(
+    value: *const Object,
+    key: *const u8,
+    len: usize,
+    reverse: u32,
+) -> *const Object {
+    // SAFETY: no callbacks run and only a fresh list of owned views escapes.
+    let result = unsafe {
+        with_view(value, |view| {
+            let (view, index) = view.try_resolved(view.index)?;
+            let Node::Array(rows) = &view.nodes[index] else {
+                return Ok(std::ptr::null());
+            };
+            if view.nodes.root_items().is_some() {
+                return Ok(std::ptr::null());
+            }
+            let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, len));
+            let mut keys = SmallVec::<[&str; 4]>::new();
+            keys.try_reserve_exact(rows.len())
+                .map_err(|_| Error::allocation())?;
+            for &row in rows {
+                let Some(index) = view.nodes[row].lookup(key) else {
+                    return Ok(std::ptr::null());
+                };
+                let Node::String(text) = &view.nodes[index] else {
+                    return Ok(std::ptr::null());
+                };
+                keys.push(text.as_str());
+            }
+            let order =
+                crate::objects::stdlib::ordered_indices(rows.len(), reverse != 0, |a, b| {
+                    keys[a].cmp(keys[b])
+                })
+                .ok_or_else(Error::allocation)?;
+            View::children(&view.nodes, order.into_iter().map(|i| rows[i]))
+        })
+    };
+    finish(result, std::ptr::null())
+}
+
 /// # Safety
 /// The caller roots the checked document through the length operation.
 #[unsafe(no_mangle)]
@@ -1149,6 +1304,68 @@ pub unsafe extern "C" fn imre_json_len(value: *const Object) -> usize {
         })
     };
     finish(result, 0)
+}
+
+/// # Safety
+/// The JSON receiver and its nullable integer slice bounds remain rooted.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_json_slice(
+    value: *const Object,
+    start: usize,
+    stop: usize,
+    step: usize,
+) -> *const Object {
+    use crate::objects::sequences::{SliceIndices, imre_seq_slice, imre_str_slice};
+
+    // SAFETY: only independent string, list or view owners escape the borrow.
+    let result = unsafe {
+        with_view(value, |view| {
+            let view = view.try_resolved(view.index)?.0;
+            let sliced = match &view.nodes[view.index] {
+                Node::String(text) => {
+                    let ptr = imre_str_slice(text.as_ref(), start, stop, step);
+                    if ptr.is_null() {
+                        return Ok(std::ptr::null()); // The slice already raised.
+                    }
+                    View::single(Node::String(StrOwner::from_raw(ptr)))
+                }
+                Node::Array(children) => {
+                    // A projected root list may have changed since parsing.
+                    // Nested arrays need views only for the selected children.
+                    let ptr = if let Some(items) = view.nodes.root_items() {
+                        imre_seq_slice(crate::ObjectOwner::as_ptr(items), start, stop, step)
+                    } else {
+                        let slice = SliceIndices::new(children.len(), start, stop, step)?;
+                        View::children(&view.nodes, slice.map(|i| children[i]))?
+                    };
+                    if ptr.is_null() {
+                        return Ok(std::ptr::null());
+                    }
+                    let items = crate::ObjectOwner::from_raw(ptr);
+                    let nodes = Rc::new(vec![Node::Array(Vec::new())]);
+                    View {
+                        nodes: if view.nodes.deep() {
+                            Nodes::DeepRoot(nodes, items)
+                        } else {
+                            Nodes::Root(nodes, items)
+                        },
+                        index: 0,
+                    }
+                }
+                node => {
+                    return Err(Error::new(
+                        Kind::TypeError,
+                        format!(
+                            "JSON slicing requires a string or list, got {}",
+                            node.kind()
+                        ),
+                    ));
+                }
+            };
+            View::try_handle(Storage::Json(sliced))
+        })
+    };
+    finish(result, std::ptr::null())
 }
 
 /// # Safety
@@ -1197,4 +1414,24 @@ pub unsafe extern "C" fn imre_json_index(value: *const Object, key: usize) -> *c
         })
     };
     finish(result, std::ptr::null())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrowing_an_object_acquires_the_existing_view() {
+        let ptr = loads("{}", || None).ok().unwrap();
+        // SAFETY: both operations transfer a strong reference, and the
+        // original owner roots the receiver during the empty-path selection.
+        unsafe {
+            let original = crate::ObjectOwner::from_raw(ptr);
+            let narrowed = imre_json_select(ptr, b"".as_ptr(), 0, 1, std::ptr::null());
+            assert_eq!(narrowed, ptr as usize);
+            let narrowed = crate::ObjectOwner::from_raw(narrowed as *const Object);
+            drop(original);
+            assert_eq!(crate::ObjectOwner::strong_count(&narrowed), 1);
+        }
+    }
 }

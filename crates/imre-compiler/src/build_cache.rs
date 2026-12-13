@@ -214,13 +214,27 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// lets parallel builds safely finish the same action in either order.
 struct ObjectEntry {
     directory: PathBuf,
-    index: PathBuf,
+    action: blake3::Hash,
 }
 
 impl ObjectEntry {
+    fn index(&self) -> PathBuf {
+        self.directory.join(format!("{}.key", self.action))
+    }
+
+    // Share identical objects but reject an intact index filed under another action.
+    fn record(&self, digest: blake3::Hash) -> String {
+        let checksum = blake3::keyed_hash(self.action.as_bytes(), digest.as_bytes());
+        format!("{digest} {checksum}")
+    }
+
     fn restore(&self, staged: &Path) -> Option<()> {
-        let expected = blake3::Hash::from_hex(fs::read_to_string(&self.index).ok()?).ok()?;
-        let bytes = fs::read(self.directory.join(format!("{}.o", expected.to_hex()))).ok()?;
+        let record = fs::read_to_string(self.index()).ok()?;
+        let expected = blake3::Hash::from_hex(record.split_once(' ')?.0).ok()?;
+        if record != self.record(expected) {
+            return None;
+        }
+        let bytes = fs::read(self.directory.join(format!("{expected}.o"))).ok()?;
         if blake3::hash(&bytes) != expected {
             return None;
         }
@@ -229,9 +243,9 @@ impl ObjectEntry {
 
     fn publish(&self, staged: &Path) -> io::Result<()> {
         let bytes = fs::read(staged)?;
-        let digest = blake3::hash(&bytes).to_hex();
+        let digest = blake3::hash(&bytes);
         atomic_write(&self.directory.join(format!("{digest}.o")), &bytes)?;
-        atomic_write(&self.index, digest.as_bytes())
+        atomic_write(&self.index(), self.record(digest).as_bytes())
     }
 }
 
@@ -263,7 +277,7 @@ pub fn compile_objects(
             action.update(unit.llvm_ir.as_bytes());
             ObjectEntry {
                 directory: dir.clone(),
-                index: dir.join(format!("{}.key", action.finalize().to_hex())),
+                action: action.finalize(),
             }
         });
         let hit = entry.as_ref().is_some_and(|e| e.restore(&staged).is_some());
@@ -346,7 +360,12 @@ fn compile_object(
 }
 
 /// Preserve output symlinks, and keep writable user outputs independent of the cache.
-pub fn materialize(from: &Path, output: &Path) -> io::Result<()> {
+pub fn materialize(from: &Path, output: &Path, execute: bool) -> io::Result<()> {
+    // A run image lives in a temporary directory and is unlinked before user
+    // code starts. Copy it only if the filesystems cannot share a hard link.
+    if execute && fs::hard_link(from, output).is_ok() {
+        return Ok(());
+    }
     let target = super::identity(output).map_err(io::Error::other)?;
     let temp = NamedTempFile::new_in(
         target
@@ -534,6 +553,7 @@ impl Cache {
             module_root,
             Stamp::read(toolchain.linker())?,
             link.keep_dead_code,
+            link.keep_debug,
             relro,
         ))
         .ok()?;

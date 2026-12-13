@@ -357,6 +357,7 @@ impl Plan<'_> {
                 | Statement::While(..)
                 | Statement::For { .. }
                 | Statement::IterNext { .. }
+                | Statement::UnpackSplitInts { .. }
                 | Statement::Try { .. } => return false,
             }
         }

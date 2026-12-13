@@ -79,16 +79,20 @@ impl Builtin {
                 }
             }
             Self::SplitIntSource(_)
-            | Self::SplitTextSource(_)
+            | Self::SplitTextSource { .. }
+            | Self::SplitTextGap(..)
             | Self::SplitTextLen
+            | Self::CountAscii(_)
             | Self::StringSliceEqual => Contract::new(false, PreservesLists),
             Self::SplitTextField(..) => Contract::new(true, PreservesLists),
             Self::StringTupleContains => Contract::new(false, PreservesLists),
             Self::SplitIntField(..)
+            | Self::SplitIntList { .. }
             | Self::SplitIntCached(..)
             | Self::StringListNonempty
             | Self::StringListContains
             | Self::StringListFilter(_)
+            | Self::JoinSetWords
             | Self::FilterCharacterSet(_) => Contract::new(true, PreservesLists),
             Self::Random(crate::ir::RandomOperation::Shuffle) => Contract::new(true, Unknown),
             Self::ListReverse => Contract::new(
@@ -206,7 +210,7 @@ impl Builtin {
                     | TextOperation::UrlQuotePlus
                     | TextOperation::UrlUnquote
                     | TextOperation::UrlJoin
-                    | TextOperation::ParseQsl
+                    | TextOperation::ParseQuery
                     | TextOperation::UrlSplit
                     | TextOperation::UrlProperty(_)
                     | TextOperation::UrlGetUrl
@@ -271,6 +275,8 @@ impl Builtin {
                     | PathOperation::WriteUnion { .. }
                     | PathOperation::WriteTypeError
                     | PathOperation::WriteBytes
+                    | PathOperation::Makedirs
+                    | PathOperation::DiskUsage
                     | PathOperation::Stat { .. }
                     | PathOperation::CheckStatPath
                     | PathOperation::Mkdir
@@ -458,6 +464,9 @@ impl Builtin {
                     .is_none_or(|arg| !matches!(arg.ty, Type::Int | Type::Bool)),
                 PreservesLists,
             ),
+            Self::ScalarMath(op) => {
+                Contract::new(runtime_call_may_raise(op.signature().0), PreservesLists)
+            }
             Self::FloatUnary(symbol) => {
                 Contract::new(runtime_call_may_raise(symbol), PreservesLists)
             }
@@ -480,6 +489,7 @@ impl Builtin {
             | Self::DecodeLatin1
             | Self::FloatDivmod
             | Self::BytesHex
+            | Self::BytesInterpolate
             | Self::UrlsafeB64encode
             | Self::Base64Translate
             | Self::BinasciiAsciiInput
@@ -512,6 +522,9 @@ impl Builtin {
             | Self::FreezeStrings
             | Self::SetAdd
             | Self::SetDiscard
+            | Self::SetUpdate
+            | Self::SetIter
+            | Self::SortedIntSet
             | Self::CounterUpdate
             | Self::DictUpdate
             | Self::BindSourceKeywords
@@ -534,10 +547,14 @@ impl Builtin {
             | Self::RecordCopy
             | Self::JsonDecode(_)
             | Self::CsvReader { .. }
+            | Self::CsvWriter { .. }
+            | Self::CsvWriteRow
+            | Self::CsvWriteRows
             | Self::FormatCursor { .. }
             | Self::CsvNext { .. }
             | Self::JsonEncode(_)
             | Self::JsonLoads
+            | Self::JsonLoadsPredicate(..)
             | Self::JsonEmptyObject
             | Self::JsonDecoderDecode
             | Self::JsonEncoderEncode(_)
@@ -553,6 +570,7 @@ impl Builtin {
             | Self::JsonDump(_)
             | Self::JsonIndex
             | Self::JsonIter
+            | Self::JsonSortedField(_)
             | Self::JsonLen
             | Self::JsonSelect(_)
             | Self::TupleGet
@@ -567,6 +585,7 @@ impl Builtin {
             | Self::Slice
             | Self::StringFormat(_)
             | Self::RegexCollect { .. }
+            | Self::RegexFullMatch
             | Self::RegexSub(_)
             | Self::UnittestCompilePattern
             | Self::RegexSearch(_)
@@ -581,13 +600,20 @@ impl Builtin {
             | Self::StringIntList(_)
             | Self::ListAccumulate
             | Self::Sumprod
+            | Self::Fsum
+            | Self::FsumNew
+            | Self::FsumAdd
+            | Self::FsumFinish
+            | Self::Hypot
+            | Self::Distance
+            | Self::Statistic(_)
             | Self::MathComb
             | Self::MathPerm
             | Self::MathFactorial
             | Self::EnumLookup(_)
             | Self::TomlDecode(_)
             | Self::FloatFmod
-            | Self::IntLog10
+            | Self::HexFormat { .. }
             | Self::FloatFormat { .. } => Contract::new(true, PreservesLists),
             Self::Abs
             | Self::DefaultFactoryEnabled
@@ -613,7 +639,6 @@ impl Builtin {
             | Self::ExceptionCause
             | Self::ExceptionOrigin(_)
             | Self::ExceptionSuppressContext
-            | Self::HexFormat { .. }
             | Self::GlobalGet(_)
             | Self::BoundedCursorValue { .. }
             | Self::IntBounded { .. }
@@ -628,10 +653,11 @@ impl Builtin {
             | Self::IntHash
             | Self::IntFromBytes
             | Self::FloatIsInteger
+            | Self::FrexpMantissa
+            | Self::FrexpExponent
             | Self::FloatDegrees
             | Self::FloatRadians
             | Self::IntSignAsFloat
-            | Self::FloatCopySign
             | Self::IsInstance(_)
             | Self::IsBuiltinSubclass
             | Self::TryDigitSums(_)
@@ -656,6 +682,7 @@ impl Builtin {
             | Self::LiteralStringView
             | Self::RStrip
             | Self::RegexCompile { .. }
+            | Self::RegexEscape
             | Self::RegexFlags
             | Self::RegexSpelling
             | Self::Split
@@ -730,12 +757,15 @@ impl Builtin {
             | Self::DictPop
             | Self::DictPopItem
             | Self::DictSetDefault
+            | Self::DictInsertInt
             | Self::DefaultDictMissing
             | Self::DictTryPop(_)
             | Self::DictGatherBytesInt
             | Self::DictGatherStrInt
             | Self::FileReadline
             | Self::GzipOpen
+            | Self::GzipBytes { .. }
+            | Self::BinaryStruct { .. }
             | Self::BytesIo
             | Self::StringIo(_)
             | Self::WeakProxyNew
@@ -823,8 +853,13 @@ impl Builtin {
             | Self::TextFlush
             | Self::TextOpen(_)
             | Self::TextRead
+            | Self::TextReadlines
             | Self::TextWrite
             | Self::TomlKeys => Contract::new(true, Unknown),
+            Self::Heap(crate::ir::Heap::Select | crate::ir::Heap::Merge, _) => {
+                Contract::new(true, PreservesLists)
+            }
+            Self::Heap(..) => Contract::new(true, Unknown),
             Self::Repeat
             | Self::CursorLengthHint
             | Self::Progression { .. }
@@ -835,6 +870,7 @@ impl Builtin {
             | Self::TupleBufferFinish
             | Self::TupleIndex
             | Self::Combinatorial(_)
+            | Self::Batched
             | Self::Islice
             | Self::Cycle
             | Self::AccumulateCursor => Contract::new(true, PreservesLists),
@@ -864,13 +900,13 @@ impl Builtin {
             | Self::ListPresent
             | Self::DequeClear
             | Self::DequeReverse
-            | Self::SetIter
             | Self::MatchingSplitIter(_)
             | Self::SortedSplitByteIter(_)
             | Self::SplitByteIter(_)
             | Self::SplitLinesIter
             | Self::StringIter
             | Self::StringReverseIter
+            | Self::RegexPurge
             | Self::TextClosed => Contract::new(false, Unknown),
             Self::CounterMath { .. }
             | Self::CounterMostCommon
@@ -905,6 +941,19 @@ impl Builtin {
             _ => false,
         };
         let valid = match self {
+            Self::SortedIntSet => matches!(args, [source]
+                if types.set_element(source.ty) == Some(Type::Int) && result == Type::ListInt),
+            Self::SetUpdate => matches!(args, [receiver, source]
+                if matches!(receiver.ty, Type::Set(_)) && source.ty == receiver.ty && result == Type::None),
+            Self::SortByComparator => {
+                result == Type::None
+                    && matches!(args, [values, keys, comparator, reverse]
+                        if types.element(values.ty).is_some()
+                            && reverse.ty == Type::Bool
+                            && types.element(keys.ty).is_some_and(|key|
+                                types.signature(comparator.ty).is_some_and(|(params, returns)|
+                                    params == [key, key] && matches!(returns, Type::Int | Type::Bool | Type::Float))))
+            }
             Self::SortByKeys(SortKeys::ObjectText) => {
                 result == Type::None
                     && matches!(args, [values, reverse]
@@ -915,7 +964,7 @@ impl Builtin {
                 result == Type::None
                     && matches!(args, [values, keys, reverse]
                         if types.element(values.ty).is_some()
-                            && types.element(keys.ty).is_some_and(|ty| types.ordered_key(ty))
+                            && types.element(keys.ty).is_some_and(|ty| types.sortable_key(ty))
                             && reverse.ty == Type::Bool)
             }
             Self::RecordCopy => matches!(result, Type::Class(_)) && signature(&[result], result),
@@ -1010,6 +1059,21 @@ impl Builtin {
                 signature(&[Type::ListInt], Type::Int)
                     || signature(&[Type::ListInt, Type::Int], Type::Int)
             }
+            Self::Statistic(op) => {
+                crate::frontend::statistics::result(*op, types, args) == Some(result)
+            }
+            Self::Fsum | Self::Distance => {
+                result == Type::Float
+                    && (args.len() == 1 || matches!(self, Self::Distance) && args.len() == 2)
+                    && args.iter().all(|a| types.numeric_sequence(a.ty))
+            }
+            Self::FsumNew => signature(&[], Type::PlainObject),
+            Self::FsumAdd => signature(&[Type::PlainObject, Type::Float], Type::None),
+            Self::FsumFinish => signature(&[Type::PlainObject], Type::Float),
+            Self::Hypot => {
+                result == Type::Float
+                    && args.iter().all(|a| matches!(a.ty, Type::Float | Type::Int))
+            }
             Self::Sumprod => {
                 matches!(args, [left, right] if left.ty == right.ty && match types.element(left.ty) {
                     Some(Type::Int) => result == Type::Int,
@@ -1027,6 +1091,12 @@ impl Builtin {
                 signature(&[Type::Int], Type::Int)
             }
             Self::FloatIsInteger => signature(&[Type::Float], Type::Bool),
+            Self::FrexpMantissa => signature(&[Type::Float], Type::Float),
+            Self::FrexpExponent => signature(&[Type::Float], Type::Int),
+            Self::ScalarMath(op) => {
+                let (_, inputs, output) = op.signature();
+                signature(inputs, output)
+            }
             Self::FloatFmod => {
                 result == Type::Float
                     && args.len() == 2
@@ -1037,7 +1107,7 @@ impl Builtin {
             Self::FloatDegrees | Self::FloatRadians | Self::FloatUnary(_) => {
                 signature(&[Type::Float], Type::Float)
             }
-            Self::IntSignAsFloat | Self::IntLog10 => signature(&[Type::Int], Type::Float),
+            Self::IntSignAsFloat => signature(&[Type::Int], Type::Float),
             Self::PairTable(op) => {
                 use crate::ir::PairTableOp::*;
                 let table = if matches!(op, New) {
@@ -1068,8 +1138,14 @@ impl Builtin {
             Self::SplitIntSource(mask) => {
                 mask.count_ones() >= 2 && signature(&[Type::Str], Type::Str)
             }
-            Self::SplitTextSource(count) => {
-                (1..=8).contains(count) && signature(&[Type::Str], Type::Str)
+            Self::SplitTextSource {
+                fields: count,
+                byte,
+                ..
+            } => {
+                byte.is_none_or(|b| b.is_ascii())
+                    && (1..=16).contains(count)
+                    && signature(&[Type::Str], Type::Str)
             }
             Self::SplitTextLen => {
                 matches!(
@@ -1080,8 +1156,15 @@ impl Builtin {
                     }]
                 ) && signature(&[Type::Str], Type::Int)
             }
+            Self::SplitTextGap(left, right) => {
+                *left <= 16
+                    && *right <= 16
+                    && (*right == 0 || left < right)
+                    && signature(&[Type::Str], Type::Str)
+                    && matches!(args[0].kind, ExprKind::Local(_))
+            }
             Self::SplitTextField(i, _) => {
-                *i < 8
+                *i < 16
                     && matches!(
                         args,
                         [Expr {
@@ -1103,6 +1186,11 @@ impl Builtin {
                     && signature(&[Type::Str], Type::Int)
             }
             Self::SplitIntField(..) => signature(&[Type::Str], Type::Int),
+            Self::SplitIntList { sep, strip, .. } => {
+                sep.is_ascii()
+                    && strip.is_none_or(|b| b.is_ascii())
+                    && signature(&[Type::Str], Type::ListInt)
+            }
             Self::MatchingSplitIter(_) => {
                 signature(&[Type::Str, Type::Str, Type::Int], Type::Iterator)
             }
@@ -1375,6 +1463,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_int_negative_pow"
                 | "imre_patch_parse"
                 | "imre_json_index"
+                | "imre_json_slice"
                 | "imre_json_decoder_decode"
                 | "imre_exception_args"
                 | "imre_exception_message"
@@ -1484,6 +1573,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_optional_str_concat"
                 | "imre_str_concat"
                 | "imre_bytes_concat"
+                | "imre_bytes_interpolate"
                 | "imre_bytes_repeat"
                 | "imre_counter_update"
                 | "imre_dict_update"
@@ -1553,6 +1643,9 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_binary_read_size"
                 | "imre_binary_readline"
                 | "imre_gzip_open"
+                | "imre_struct_pack"
+                | "imre_struct_unpack"
+                | "imre_csv_write_row"
                 | "imre_binary_write"
                 | "imre_print_bool"
                 | "imre_print_none"
@@ -1608,6 +1701,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_text_enter"
                 | "imre_text_read"
                 | "imre_text_readline"
+                | "imre_text_readlines"
                 | "imre_text_write"
                 | "imre_text_output_write"
                 | "imre_text_flush"
@@ -1616,7 +1710,6 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_string_io"
                 | "imre_string_io_newlines"
                 | "imre_string_io_capable"
-                | "imre_string_io_readlines"
                 | "imre_string_io_value"
                 | "imre_string_io_read"
                 | "imre_string_io_seek"
@@ -1643,7 +1736,26 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_sumprod_int_lists"
                 | "imre_sumprod_float_lists"
                 | "imre_sumprod_number_lists"
+                | "imre_fsum_new"
+                | "imre_fsum_add"
+                | "imre_fsum_finish"
                 | "imre_float_acos"
+                | "imre_float_acosh"
+                | "imre_float_atanh"
+                | "imre_float_cosh"
+                | "imre_float_exp"
+                | "imre_float_log"
+                | "imre_float_sinh"
+                | "imre_float_tan"
+                | "imre_int_log"
+                | "imre_int_log2"
+                | "imre_math_fma"
+                | "imre_math_isclose"
+                | "imre_math_isqrt"
+                | "imre_math_ldexp"
+                | "imre_math_next_steps"
+                | "imre_math_pow"
+                | "imre_math_remainder"
                 | "imre_float_fmod"
                 | "imre_float_asin"
                 | "imre_float_sqrt"

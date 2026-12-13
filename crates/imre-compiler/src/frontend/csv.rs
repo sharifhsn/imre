@@ -220,3 +220,116 @@ impl Checker<'_> {
         Ok([absent, name])
     }
 }
+
+impl Checker<'_> {
+    pub(super) fn csv_writer(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let [stream] = call.arguments.args.as_ref() else {
+            return Err(error(
+                self.source,
+                call,
+                "csv.writer requires a text output stream",
+            ));
+        };
+        let stream = self.expr(stream)?;
+        if !matches!(stream.ty, Type::TextIO | Type::StringIO) {
+            return Err(error(
+                self.source,
+                call,
+                "csv.writer requires a text output stream",
+            ));
+        }
+        let (mut delimiter, mut quote) = (',', '"');
+        let mut terminator = Expr {
+            ty: Type::Str,
+            kind: ExprKind::Str("\r\n".into()),
+        };
+        let mut seen = HashSet::new();
+        for option in &call.arguments.keywords {
+            let name = option.arg.as_deref().unwrap_or_default();
+            if !seen.insert(name) {
+                return Err(error(self.source, option, "duplicate csv.writer option"));
+            }
+            match name {
+                "delimiter" | "quotechar" => {
+                    let ast::Expr::StringLiteral(s) = &option.value else {
+                        return Err(error(
+                            self.source,
+                            option,
+                            "expected a literal CSV character",
+                        ));
+                    };
+                    check_string(s, self.source)?;
+                    let mut chars = s.value.to_str().chars();
+                    let (Some(ch), None) = (chars.next(), chars.next()) else {
+                        return Err(error(
+                            self.source,
+                            option,
+                            "expected a literal CSV character",
+                        ));
+                    };
+                    if name == "delimiter" {
+                        delimiter = ch;
+                    } else {
+                        quote = ch;
+                    }
+                }
+                "lineterminator" => {
+                    terminator = self.expr_expected(&option.value, Type::Str)?;
+                    if terminator.ty != Type::Str {
+                        return Err(error(
+                            self.source,
+                            option,
+                            "csv.writer lineterminator requires str",
+                        ));
+                    }
+                }
+                _ => return Err(error(self.source, option, "unsupported csv.writer option")),
+            }
+        }
+        Ok(Expr {
+            ty: Type::CsvWriter,
+            kind: ExprKind::Builtin(
+                Builtin::CsvWriter { delimiter, quote },
+                vec![stream, terminator],
+            ),
+        })
+    }
+
+    pub(super) fn csv_write(
+        &mut self,
+        call: &ast::ExprCall,
+        name: &str,
+        receiver: Expr,
+    ) -> Result<Expr, String> {
+        let [row] = call.arguments.args.as_ref() else {
+            return Err(self.unsupported_builtin("csv.writer method", call));
+        };
+        if !call.arguments.keywords.is_empty() {
+            return Err(self.unsupported_builtin("csv.writer method", call));
+        }
+        let strings = self.types.list(Type::Str);
+        let (ty, expected, op, reason) = match name {
+            "writerow" => (
+                Type::Int,
+                strings,
+                Builtin::CsvWriteRow,
+                "writerow requires list[str]",
+            ),
+            "writerows" => (
+                Type::None,
+                self.types.list(strings),
+                Builtin::CsvWriteRows,
+                "writerows requires list[list[str]]",
+            ),
+            _ => return Err(self.unsupported_builtin("csv.writer method", call)),
+        };
+        let input = self.expr_expected(row, expected)?;
+        if input.ty != expected {
+            return Err(error(self.source, row, reason));
+        }
+        Ok(Expr {
+            ty,
+            kind: ExprKind::Builtin(op, vec![receiver, input]),
+        })
+    }
+}

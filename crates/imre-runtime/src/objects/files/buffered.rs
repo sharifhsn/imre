@@ -7,7 +7,7 @@ use std::mem::MaybeUninit;
 
 use smallvec::SmallVec;
 
-use super::super::codecs::{Codec, StrEncoder};
+use super::super::codecs::{Codec, StrEncoder, decode_utf8_chunk, incomplete_utf8};
 use super::gzip::GzipDecoder;
 use super::{Bytes, Error, Kind, Result, Str, decode_text, errno_error};
 use crate::{BinaryOutput, StrOwner};
@@ -383,8 +383,9 @@ impl Input {
         }
     }
 
-    pub(super) fn preserve_newlines(&mut self) {
-        self.text.preserve_newlines = true;
+    pub(super) fn set_decoding(&mut self, preserve_newlines: bool, backslash_replace: bool) {
+        self.text.preserve_newlines = preserve_newlines;
+        self.text.backslash_replace = backslash_replace;
     }
 
     /// Exclude read-ahead from the file or decompressor's position.
@@ -532,7 +533,11 @@ impl Input {
         if bytes.len() < hint / 2 {
             bytes.shrink_to_fit();
         }
-        let remaining = decode_text(bytes, self.text.preserve_newlines)?;
+        let remaining = decode_text(
+            bytes,
+            self.text.preserve_newlines,
+            self.text.backslash_replace,
+        )?;
         self.text.carry.clear();
         let prefix = &self.text.decoded[self.text.pos..];
         if prefix.is_empty() {
@@ -690,6 +695,7 @@ pub(in crate::objects) fn decode_text_lines(bytes: &[u8], codec: Codec) -> Resul
 #[derive(Default)]
 struct TextBuffer {
     preserve_newlines: bool,
+    backslash_replace: bool,
     decoded: String,
     line_scratch: String,
     pos: usize,
@@ -707,17 +713,18 @@ impl TextBuffer {
             joined = [self.carry.as_slice(), chunk].concat();
             &joined
         };
-        let text = match str::from_utf8(bytes) {
+        let mut escaped = String::new();
+        let mut consumed = bytes.len();
+        let mut text = match str::from_utf8(bytes) {
             Ok(text) => text,
-            // CPython's incremental decoder also waits for the third byte of
-            // a surrogate encoding before rejecting it, even in strict mode.
-            Err(err)
-                if !eof
-                    && (err.error_len().is_none()
-                        || matches!(&bytes[err.valid_up_to()..], [0xed, 0xa0..=0xbf])) =>
-            {
+            Err(err) if !eof && incomplete_utf8(bytes, err) => {
+                consumed = err.valid_up_to();
                 // SAFETY: valid_up_to is the byte length of the validated prefix.
-                unsafe { str::from_utf8_unchecked(&bytes[..err.valid_up_to()]) }
+                unsafe { str::from_utf8_unchecked(&bytes[..consumed]) }
+            }
+            Err(_) if self.backslash_replace => {
+                consumed = decode_utf8_chunk(&mut escaped, bytes, Some("backslashreplace"), eof)?;
+                &escaped
             }
             Err(err) => {
                 // A decoded CR was retained for newline translation, independently
@@ -731,13 +738,12 @@ impl TextBuffer {
                 return Err(super::super::bytes::decode_error(source, error));
             }
         };
-        let mut text = if eof {
-            text
-        } else {
-            text.strip_suffix('\r').unwrap_or(text)
-        };
+        if !eof && let Some(prefix) = text.strip_suffix('\r') {
+            consumed -= 1;
+            text = prefix;
+        }
         self.carry.clear();
-        self.carry.extend_from_slice(&bytes[text.len()..]);
+        self.carry.extend_from_slice(&bytes[consumed..]);
         self.pos = 0;
         self.decoded.clear();
         if self.preserve_newlines {

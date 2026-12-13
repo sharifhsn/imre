@@ -108,6 +108,12 @@ pub(crate) struct Classes<'syntax> {
     pub(crate) exceptions: HashMap<DefinitionId, u32>,
     pub(crate) exception_declarations: Vec<crate::types::NamedException>,
     pub(crate) ids: HashMap<DefinitionId, usize>,
+    pub(crate) tuples: HashMap<usize, TupleLayout>,
+}
+
+pub(crate) struct TupleLayout {
+    pub(crate) ty: Type,
+    pub(crate) defaults: Vec<Option<crate::ir::Expr>>,
 }
 
 #[derive(Clone)]
@@ -259,6 +265,9 @@ impl<'syntax> Classes<'syntax> {
     }
 
     pub(crate) fn instance(&self, id: usize) -> Type {
+        if let Some(tuple) = self.tuples.get(&id) {
+            return tuple.ty;
+        }
         if let Some(members) = &self.definitions[id].enum_members {
             if members.http == Some(enums::HttpEnum::Status) {
                 Type::IntEnum(id)
@@ -276,6 +285,7 @@ impl<'syntax> Classes<'syntax> {
     pub(crate) fn collect(graph: &'syntax SourceGraph) -> Result<Self, Diagnostic> {
         let resolved = exceptions::collect(graph)?;
         let mut source_nodes = Vec::new();
+        let mut tuples = HashMap::new();
         let mut ids = HashMap::new();
         for (module_id, module) in graph.modules.iter().enumerate() {
             for (statement, node) in module.parsed.syntax().body.iter().enumerate() {
@@ -332,9 +342,25 @@ impl<'syntax> Classes<'syntax> {
                             record.to_mut().arguments = None;
                         }
                     }
-                    // An inactive unittest skip returns the original function. Normalize only
-                    // calls whose arguments and namespace lookups cannot execute Python code.
                     for (index, statement) in node.body.iter().enumerate() {
+                        // Plain classes evaluate ClassVar initializers in the
+                        // class namespace just like ordinary assignments.
+                        if node.decorator_list.is_empty()
+                            && let ast::Stmt::AnnAssign(field) = statement
+                            && let Some(value) = &field.value
+                            && let ast::Expr::Subscript(annotation) = &*field.annotation
+                            && graph.resolve(module_id, &annotation.value)
+                                == Some(Binding::Intrinsic(Intrinsic::ClassVar))
+                        {
+                            record.to_mut().body[index] = ast::Stmt::Assign(ast::StmtAssign {
+                                node_index: ast::AtomicNodeIndex::NONE,
+                                range: field.range,
+                                targets: vec![*field.target.clone()],
+                                value: value.clone(),
+                            });
+                        }
+                        // Inactive unittest skips with inert arguments return the
+                        // original function.
                         if let ast::Stmt::FunctionDef(method) = statement
                             && !method.decorator_list.is_empty()
                             && method.decorator_list.iter().all(|decorator| {
@@ -345,6 +371,27 @@ impl<'syntax> Classes<'syntax> {
                         {
                             normalized.decorator_list.clear();
                         }
+                    }
+                    if node.arguments.as_ref().is_some_and(|args| {
+                        matches!(args.args.as_ref(), [base] if graph.resolve(module_id, base)
+                            == Some(Binding::Intrinsic(Intrinsic::TypedNamedTuple)))
+                            && args.keywords.is_empty()
+                    }) {
+                        // Resolve descriptors here. Field layouts are immutable tuples,
+                        // resolved after all nominal types have IDs.
+                        let id = source_nodes.len();
+                        tuples.insert(
+                            id,
+                            TupleLayout {
+                                ty: Type::Class(id),
+                                defaults: Vec::new(),
+                            },
+                        );
+                        record.to_mut().arguments = None;
+                        record
+                            .to_mut()
+                            .body
+                            .retain(|stmt| !matches!(stmt, ast::Stmt::AnnAssign(_)));
                     }
                     source_nodes.push((definition, record));
                 }
@@ -364,6 +411,7 @@ impl<'syntax> Classes<'syntax> {
             definitions,
             attribute_writes,
             ids,
+            tuples,
             exceptions: resolved.ids,
             exception_declarations: resolved.named,
         })
@@ -686,6 +734,21 @@ fn collect_class<'syntax>(
                 || matches!(args.args.as_ref(), [ast::Expr::Name(name)]
                     if name.id == "object" && graph.resolve(definition.module, &args.args[0]).is_none()))
         });
+    let marked_abstract = |method: &ast::StmtFunctionDef| {
+        matches!(method.decorator_list.as_slice(), [decorator]
+            if graph.resolve(definition.module, &decorator.expression) == Some(Binding::Intrinsic(Intrinsic::AbstractMethod)))
+    };
+    // A constructor-free interface may describe class values supplied by
+    // subclasses. Its bare annotations do not create instance storage.
+    let annotations_only = slot_root
+        && node
+            .body
+            .iter()
+            .any(|stmt| matches!(stmt, ast::Stmt::FunctionDef(f) if marked_abstract(f)))
+        && !node
+            .body
+            .iter()
+            .any(|stmt| matches!(stmt, ast::Stmt::FunctionDef(f) if f.name.as_str() == "__init__"));
     let mut fixed_slots = None;
     for (ordinal, statement) in node.body.iter().enumerate() {
         let statement = graph.runtime_class_item(definition.module, statement);
@@ -767,6 +830,9 @@ fn collect_class<'syntax>(
                     );
                 };
                 let name = name.id.as_str();
+                if annotations_only && field.value.is_none() {
+                    continue;
+                }
                 if name.starts_with("__") {
                     return Err(
                         module.diagnostic(field, "field names starting with '__' are reserved")
@@ -825,8 +891,7 @@ fn collect_class<'syntax>(
                     || http == Some(enums::HttpEnum::Method)
                         && method.name.as_str() == "__repr__" => {}
             ast::Stmt::FunctionDef(method) => {
-                let abstract_method = matches!(method.decorator_list.as_slice(), [decorator]
-                    if graph.resolve(definition.module, &decorator.expression) == Some(Binding::Intrinsic(Intrinsic::AbstractMethod)));
+                let abstract_method = marked_abstract(method);
                 if !abstract_method && !graph.includes_method(definition.module, method) {
                     abstract_methods.remove(method.name.as_str());
                     continue;
@@ -840,7 +905,9 @@ fn collect_class<'syntax>(
                     return Err(module
                         .diagnostic(method, "a method cannot replace an inherited fixed field"));
                 }
-                if abstract_method {
+                // Only ABCMeta enforces abstract methods. On an ordinary
+                // class the decorated function remains callable.
+                if abstract_method && abc {
                     if name.starts_with("__") && !name.ends_with("__") {
                         return Err(module.diagnostic(
                             method,
@@ -853,7 +920,7 @@ fn collect_class<'syntax>(
                             "an abstract method default requires executable initialization",
                         ));
                     }
-                    if !abc || !method.body.iter().all(|stmt| matches!(stmt, ast::Stmt::Pass(_))
+                    if !method.body.iter().all(|stmt| matches!(stmt, ast::Stmt::Pass(_))
                         || matches!(stmt, ast::Stmt::Expr(value) if matches!(&*value.value, ast::Expr::StringLiteral(_) | ast::Expr::EllipsisLiteral(_)))) {
                         return Err(module.diagnostic(method, "an abstract record method must be a declaration on an ABC"));
                     }
@@ -900,6 +967,7 @@ fn collect_class<'syntax>(
                         "__init__" | "__call__" | "__fspath__" | "__getitem__" | "__setitem__"
                     )
                     && !(name == "__getattr__" && graph.is_http_handler(definition))
+                    && !(matches!(name, "__lt__" | "__gt__") && dataclass.is_some())
                     && !unary_protocol
                     && !context_method(name)
                     && !(mapping && name == "__contains__")
@@ -913,6 +981,14 @@ fn collect_class<'syntax>(
                 } else {
                     method_kind(graph, definition.module, method, &class_bindings)?
                 };
+                if matches!(name, "__lt__" | "__gt__")
+                    && (kind != MethodKind::Instance
+                        || method.parameters.len() != 2
+                        || method.parameters.posonlyargs.len() + method.parameters.args.len() != 2)
+                {
+                    return Err(module
+                        .diagnostic(method, "ordering requires self and one positional operand"));
+                }
                 if name == "__call__" && kind != MethodKind::Instance {
                     return Err(module.diagnostic(
                         method,

@@ -1,8 +1,63 @@
 //! Keep the source and byte spans when a temporary split list is only counted and indexed.
 use super::*;
-use crate::ir::{Function, rewrite_statements};
+use crate::ir::{Compare, Function, Node, all_nodes, rewrite_statements};
 
-fn projection(value: &Expr) -> Option<(usize, Option<u8>)> {
+/// A field may escape even when the split list cannot. Don't share any
+/// fields if an object identity test or an external call can observe them.
+pub(crate) fn no_identity_observers(module: &Module) -> bool {
+    module.functions.iter().chain([&module.entry]).all(|f| {
+        all_nodes(&f.body, &mut |node, _| {
+            !matches!(
+                node,
+                Node::Expression(Expr {
+                    kind: ExprKind::Builtin(
+                        Builtin::NominalIdentity
+                            | Builtin::PointerIdentity
+                            | Builtin::BaseObjectRepr
+                            | Builtin::DefaultRecordRepr
+                            | Builtin::WeakProxyNew
+                            | Builtin::ExceptionFieldIdentity { .. }
+                            | Builtin::ObjectRecordIdentity { .. }
+                            | Builtin::ExceptionTupleIdentity
+                            | Builtin::ExtensionCall { .. },
+                        _
+                    ),
+                    ..
+                })
+            )
+        })
+    })
+}
+
+/// Private lists that need slices or repeated projections cannot use the
+/// offset cursor. Each read must project a value or create a fresh slice.
+pub(super) fn private_splits(f: &mut Function, reads: &[usize], writes: &[usize]) {
+    let mut projections = vec![0; reads.len()];
+    walk_expressions(&f.body, &mut |value| {
+        if let ExprKind::Builtin(Builtin::Len | Builtin::ListGet(_) | Builtin::Slice, args) =
+            &value.kind
+            && let ExprKind::Local(i) = args[0].kind
+        {
+            projections[i] += 1;
+        }
+    });
+    rewrite_statements(&mut f.body, &mut |stmt| {
+        if let Statement::Assign(slot, value) = stmt
+            && writes[*slot] == 1
+            && reads[*slot] >= 2
+            && reads[*slot] == projections[*slot]
+            && value.byte_split().is_some()
+            && let ExprKind::Builtin(
+                Builtin::Text(crate::ir::TextOperation::Split { private, .. }),
+                _,
+            ) = &mut value.kind
+        {
+            *private = true;
+        }
+    });
+}
+
+pub(super) fn projection(value: &Expr) -> Option<(usize, Option<u8>)> {
     let ExprKind::Builtin(op, args) = &value.kind else {
         return None;
     };
@@ -19,7 +74,7 @@ fn projection(value: &Expr) -> Option<(usize, Option<u8>)> {
             ],
         ) if value.ty == Type::Str => {
             let index = n.parse::<u8>().ok()?;
-            if index >= 8 {
+            if index >= 16 {
                 return None;
             }
             (source, Some(index))
@@ -32,56 +87,96 @@ fn projection(value: &Expr) -> Option<(usize, Option<u8>)> {
     Some((slot, index))
 }
 
+/// A count capped above a literal preserves every ordering comparison with it.
+/// All other length consumers require the exact count.
+fn length_needed(parent: Option<&Expr>) -> u8 {
+    if let Some(ExprKind::Compare(values, ops)) = parent.map(|p| &p.kind)
+        && let ([left, right], [op]) = (values.as_slice(), ops.as_slice())
+        && Compare::from_operator(*op).is_some()
+        && let (ExprKind::Int(n), _) | (_, ExprKind::Int(n)) = (&left.kind, &right.kind)
+        && let Ok(n) = n.parse::<u8>()
+    {
+        n.saturating_add(1)
+    } else {
+        u8::MAX
+    }
+}
+
 /// A second read of a field could observe its identity. A loop could repeat a single read.
-fn uses(following: &[Statement], slot: usize) -> (usize, u8) {
-    let mut seen = 0_u8;
+fn uses(following: &[Statement], slot: usize) -> (usize, u16, u8) {
+    let mut seen = 0_u16;
     let mut count = 0;
+    let mut length = 0;
     for stmt in following {
-        match stmt {
-            Statement::Assign(target, _) if *target != slot => {}
-            Statement::Return(_) | Statement::Expr(_) => {}
-            Statement::If(_, yes, no)
-                if matches!(yes.as_slice(), [Statement::Raise(_)]) && no.is_empty() => {}
-            _ => break,
-        }
-        let mut safe = true;
         let mut found = 0;
-        walk_expressions(std::slice::from_ref(stmt), &mut |value| {
-            safe &= !matches!(value.kind, ExprKind::Scope { .. });
+        let safe = all_nodes(std::slice::from_ref(stmt), &mut |node, parent| {
+            let value = match node {
+                Node::Statement(Statement::Assign(target, _)) => return *target != slot,
+                Node::Statement(
+                    Statement::Return(_)
+                    | Statement::Expr(_)
+                    | Statement::If(..)
+                    | Statement::Raise(_),
+                ) => return true,
+                Node::Statement(_) => return false,
+                Node::Expression(value) => value,
+            };
             if let Some((read, index)) = projection(value)
                 && read == slot
             {
                 if let Some(index) = index {
                     let bit = 1 << index;
-                    safe &= seen & bit == 0;
+                    if seen & bit != 0 {
+                        return false;
+                    }
                     seen |= bit;
+                } else {
+                    length = length.max(length_needed(parent));
                 }
                 found += 1;
             }
+            !matches!(value.kind, ExprKind::Scope { .. })
         });
         if !safe {
             break;
         }
         count += found;
     }
-    (count, seen)
+    (count, seen, length)
 }
 
-/// Require every write to produce a split and every use to follow its own producer.
+/// Require every binding to produce a split and every use to follow its own producer.
 pub(super) fn specialize(f: &mut Function, reads: &[usize], writes: &[usize]) {
     #[derive(Clone, Default)]
     struct Uses {
         reads: usize,
         writes: usize,
-        mask: u8,
+        mask: u16,
+        length: u8,
     }
     let mut uses_by_slot = vec![Uses::default(); reads.len()];
-    super::capture(&mut f.body, &mut |slot, following| {
-        let (count, mask) = uses(following, slot);
+    // Fixed unpacks release the private list before binding their targets and
+    // again on scope exit. Both resets release a string just as well. The
+    // projection scan stops at either boundary, excluding reads after a reset.
+    crate::ir::walk_statements(&f.body, &mut |stmt| match stmt {
+        Statement::Clear(slot) => uses_by_slot[*slot].writes += 1,
+        Statement::Scope { clear, .. } => {
+            for &slot in clear {
+                uses_by_slot[slot].writes += 1;
+            }
+        }
+        _ => {}
+    });
+    super::capture(&mut f.body, &mut |slot, value, following| {
+        if !split(value) && value.byte_split().is_none() {
+            return None;
+        }
+        let (count, mask, length) = uses(following, slot);
         let entry = &mut uses_by_slot[slot];
         entry.writes += 1;
         entry.reads += count;
         entry.mask |= mask;
+        entry.length = entry.length.max(length);
         None
     });
     for (slot, entry) in uses_by_slot.iter_mut().enumerate() {
@@ -95,14 +190,20 @@ pub(super) fn specialize(f: &mut Function, reads: &[usize], writes: &[usize]) {
     rewrite_statements(&mut f.body, &mut |stmt| {
         if let Statement::Assign(slot, value) = stmt
             && uses_by_slot[*slot].mask != 0
-            && split(value)
-            && let ExprKind::Builtin(_, args) = &mut value.kind
+            && (split(value) || value.byte_split().is_some())
         {
+            let byte = value.byte_split().map(|(_, byte)| byte);
+            let ExprKind::Builtin(op, args) = &mut value.kind else {
+                unreachable!()
+            };
+            args.truncate(1);
+            let fields = 16 - uses_by_slot[*slot].mask.leading_zeros() as u8;
+            *op = Builtin::SplitTextSource {
+                fields,
+                byte,
+                count_all: uses_by_slot[*slot].length > fields,
+            };
             value.ty = Type::Str;
-            value.kind = ExprKind::Builtin(
-                Builtin::SplitTextSource(8 - uses_by_slot[*slot].mask.leading_zeros() as u8),
-                std::mem::take(args),
-            );
             f.locals[*slot] = Type::Str;
         }
     });

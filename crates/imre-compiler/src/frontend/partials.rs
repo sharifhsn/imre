@@ -204,6 +204,8 @@ impl Checker<'_> {
                 if let Some(first) = items.next() {
                     break (operand, first, items.collect::<Vec<_>>());
                 }
+            } else if self.unshadowed_builtin(operand, "pow") {
+                break (operand, self.integer_power_callback(operand)?, Vec::new());
             } else {
                 break (operand, self.expr(operand)?, Vec::new());
             }

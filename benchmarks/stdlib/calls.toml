@@ -1,0 +1,250 @@
+[heapq]
+heapify = '''
+v = [4, 1, 6]
+heapq.heapify(v)
+print(v)
+'''
+heapify_max = '''
+v = [4, 1, 6]
+heapq.heapify_max(v)
+print(v)
+'''
+heappop = '''
+v = [1, 4, 6]
+print(heapq.heappop(v))
+print(v)
+'''
+heappop_max = '''
+v = [6, 4, 1]
+print(heapq.heappop_max(v))
+print(v)
+'''
+heappush = '''
+v = [1, 4, 6]
+heapq.heappush(v, 3)
+print(v)
+'''
+heappush_max = '''
+v = [6, 4, 1]
+heapq.heappush_max(v, 3)
+print(v)
+'''
+heappushpop = '''
+v = [1, 4, 6]
+print(heapq.heappushpop(v, 3))
+print(v)
+'''
+heappushpop_max = '''
+v = [6, 4, 1]
+print(heapq.heappushpop_max(v, 3))
+print(v)
+'''
+heapreplace = '''
+v = [1, 4, 6]
+print(heapq.heapreplace(v, 3))
+print(v)
+'''
+heapreplace_max = '''
+v = [6, 4, 1]
+print(heapq.heapreplace_max(v, 3))
+print(v)
+'''
+merge = '''
+for n in heapq.merge([1, 3], [2, 4]):
+    print(n)
+'''
+nlargest = 'print(heapq.nlargest(2, [3, 2, 1]))'
+nsmallest = 'print(heapq.nsmallest(2, [3, 2, 1]))'
+
+[itertools]
+accumulate = '''
+for x in itertools.accumulate([1, 2, 3]):
+    print(x)
+'''
+batched = '''
+for x in itertools.batched([1, 2, 3], 2):
+    print(x)
+'''
+chain = '''
+for x in itertools.chain([1, 2], [3, 4]):
+    print(x)
+'''
+combinations = '''
+for x in itertools.combinations([1, 2, 3], 2):
+    print(x)
+'''
+combinations_with_replacement = '''
+for x in itertools.combinations_with_replacement([1, 2, 3], 2):
+    print(x)
+'''
+compress = '''
+for x in itertools.compress([1, 2, 3], [True, False, True]):
+    print(x)
+'''
+count = '''
+for x in itertools.count(1):
+    print(x)
+    break
+'''
+cycle = '''
+for x in itertools.cycle([1, 2, 3]):
+    print(x)
+    break
+'''
+dropwhile = '''
+for x in itertools.dropwhile(lambda i: i < 2, [1, 2, 3]):
+    print(x)
+'''
+filterfalse = '''
+for x in itertools.filterfalse(lambda i: i < 2, [1, 2, 3]):
+    print(x)
+'''
+groupby = '''
+for k, group in itertools.groupby([1, 2, 3]):
+    print(k, list(group))
+'''
+islice = '''
+for x in itertools.islice([1, 2, 3], 2):
+    print(x)
+'''
+pairwise = '''
+for x in itertools.pairwise([1, 2, 3]):
+    print(x)
+'''
+permutations = '''
+for x in itertools.permutations([1, 2, 3], 2):
+    print(x)
+'''
+product = '''
+for x in itertools.product([1, 2], [3, 4]):
+    print(x)
+'''
+repeat = '''
+for x in itertools.repeat(1, 3):
+    print(x)
+'''
+starmap = '''
+for x in itertools.starmap(lambda x, y: x + y, [(1, 2), (3, 4)]):
+    print(x)
+'''
+takewhile = '''
+for x in itertools.takewhile(lambda i: i < 2, [1, 2, 3]):
+    print(x)
+'''
+tee = '''
+a, b = itertools.tee([1, 2, 3])
+print(list(a), list(b))
+'''
+zip_longest = '''
+for x in itertools.zip_longest([1, 2], [3, 4]):
+    print(x)
+'''
+
+[json]
+dump = '''
+with open('out.json', 'w') as f:
+    json.dump({'a': 'yes'}, f)
+'''
+dumps = '''print(json.dumps({'a': 'yes'}))'''
+load = '''
+with open('in.json') as f:
+    print(json.load(f)['a'] == 'yes')
+'''
+loads = '''print(json.loads('{"a":"yes"}')['a'] == 'yes')'''
+
+[math]
+acos = 'print(math.acos(0.5))'
+acosh = 'print(math.acosh(2.0))'
+asin = 'print(math.asin(0.5))'
+asinh = 'print(math.asinh(0.5))'
+atan = 'print(math.atan(0.5))'
+atan2 = 'print(math.atan2(1.0, 0.5))'
+atanh = 'print(math.atanh(0.5))'
+cbrt = 'print(math.cbrt(0.5))'
+ceil = 'print(math.ceil(0.5))'
+comb = 'print(math.comb(5, 2))'
+copysign = 'print(math.copysign(1.0, 0.5))'
+cos = 'print(math.cos(0.5))'
+cosh = 'print(math.cosh(0.5))'
+degrees = 'print(math.degrees(0.5))'
+dist = 'print(math.dist([1.0, 2.0], [3.0, 4.0]))'
+erf = 'print(math.erf(0.5))'
+erfc = 'print(math.erfc(0.5))'
+exp = 'print(math.exp(0.5))'
+exp2 = 'print(math.exp2(0.5))'
+expm1 = 'print(math.expm1(0.5))'
+fabs = 'print(math.fabs(0.5))'
+factorial = 'print(math.factorial(5))'
+floor = 'print(math.floor(0.5))'
+fma = 'print(math.fma(1.0, 2.0, 3.0))'
+fmod = 'print(math.fmod(1.0, 0.5))'
+frexp = 'print(math.frexp(0.5))'
+fsum = 'print(math.fsum([1.0, 2.0]))'
+gamma = 'print(math.gamma(0.5))'
+gcd = 'print(math.gcd(5, 2))'
+hypot = 'print(math.hypot(1.0, 0.5))'
+isclose = 'print(math.isclose(1.0, 0.5))'
+isfinite = 'print(math.isfinite(0.5))'
+isinf = 'print(math.isinf(0.5))'
+isnan = 'print(math.isnan(0.5))'
+isqrt = 'print(math.isqrt(5))'
+lcm = 'print(math.lcm(5, 2))'
+ldexp = 'print(math.ldexp(1.0, 2))'
+lgamma = 'print(math.lgamma(0.5))'
+log = 'print(math.log(0.5))'
+log10 = 'print(math.log10(0.5))'
+log1p = 'print(math.log1p(0.5))'
+log2 = 'print(math.log2(0.5))'
+modf = 'print(math.modf(0.5))'
+nextafter = 'print(math.nextafter(1.0, 0.5))'
+perm = 'print(math.perm(5, 2))'
+pow = 'print(math.pow(1.0, 0.5))'
+prod = 'print(math.prod([1.0, 2.0]))'
+radians = 'print(math.radians(0.5))'
+remainder = 'print(math.remainder(1.0, 0.5))'
+sin = 'print(math.sin(0.5))'
+sinh = 'print(math.sinh(0.5))'
+sqrt = 'print(math.sqrt(0.5))'
+sumprod = 'print(math.sumprod([1.0, 2.0], [3.0, 4.0]))'
+tan = 'print(math.tan(0.5))'
+tanh = 'print(math.tanh(0.5))'
+trunc = 'print(math.trunc(0.5))'
+ulp = 'print(math.ulp(0.5))'
+
+[re]
+compile = '''print(re.compile('a+').search('aaa') is not None)'''
+escape = '''print(re.escape('(a'))'''
+findall = '''print(re.findall('a+', 'xayaz'))'''
+finditer = '''
+for x in re.finditer('a+', 'a aaa'):
+    print(x.group(0))
+'''
+fullmatch = '''print(re.fullmatch('a+', 'aa') is not None)'''
+match = '''print(re.match('a+', 'aa') is not None)'''
+purge = 're.purge()'
+search = '''print(re.search('a+', 'aa') is not None)'''
+split = '''print(re.split('a+', 'xayaz'))'''
+sub = '''print(re.sub('a+', 'b', 'aa'))'''
+subn = '''print(re.subn('a+', 'b', 'aa'))'''
+
+[statistics]
+correlation = 'print(statistics.correlation([1.0, 2.0, 3.0], [3.0, 4.0, 5.0]))'
+covariance = 'print(statistics.covariance([1.0, 2.0, 3.0], [3.0, 4.0, 5.0]))'
+fmean = 'print(statistics.fmean([1.0, 2.0, 3.0]))'
+geometric_mean = 'print(statistics.geometric_mean([1.0, 2.0, 3.0]))'
+harmonic_mean = 'print(statistics.harmonic_mean([1.0, 2.0, 3.0]))'
+kde = 'print(statistics.kde([1.0, 2.0, 3.0], 1.0)(2.0))'
+kde_random = 'print(statistics.kde_random([1.0, 2.0, 3.0], 1.0, seed=7)())'
+linear_regression = 'print(statistics.linear_regression([1.0, 2.0, 3.0], [3.0, 4.0, 5.0]))'
+mean = 'print(statistics.mean([1.0, 2.0, 3.0]))'
+median = 'print(statistics.median([1.0, 2.0, 3.0]))'
+median_grouped = 'print(statistics.median_grouped([1.0, 2.0, 3.0]))'
+median_high = 'print(statistics.median_high([1.0, 2.0, 3.0]))'
+median_low = 'print(statistics.median_low([1.0, 2.0, 3.0]))'
+mode = 'print(statistics.mode([1.0, 2.0, 3.0]))'
+multimode = 'print(statistics.multimode([1.0, 2.0, 3.0]))'
+pstdev = 'print(statistics.pstdev([1.0, 2.0, 3.0]))'
+pvariance = 'print(statistics.pvariance([1.0, 2.0, 3.0]))'
+quantiles = 'print(statistics.quantiles([1.0, 2.0, 3.0]))'
+stdev = 'print(statistics.stdev([1.0, 2.0, 3.0]))'
+variance = 'print(statistics.variance([1.0, 2.0, 3.0]))'

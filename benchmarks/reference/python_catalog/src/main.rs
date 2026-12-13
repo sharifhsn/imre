@@ -194,6 +194,23 @@ struct Release {
     artifacts: Vec<Artifact>,
 }
 
+impl Release {
+    fn parse(line: &str) -> Result<(Rc<Version>, Integer, Vec<Artifact>), Failure> {
+        let mut record: Self =
+            serde_json::from_str(line).map_err(|error| invalid(error.to_string()))?;
+        let (version, date) = record
+            .version
+            .split_once('+')
+            .unwrap_or((&record.version, ""));
+        let version = Rc::new(Version::parse(version)?);
+        let release = Integer::parse(date)?;
+        record
+            .artifacts
+            .sort_by(|left, right| left.url.cmp(&right.url));
+        Ok((version, release, record.artifacts))
+    }
+}
+
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Version {
     major: Integer,
@@ -476,6 +493,12 @@ fn line_break(character: char) -> bool {
     )
 }
 
+fn may_have_extra_breaks(bytes: &[u8]) -> bool {
+    memchr3(0x0b, 0x0c, 0x1c, bytes).is_some()
+        || memchr3(0x1d, 0x1e, 0xc2, bytes).is_some()
+        || memchr(0xe2, bytes).is_some()
+}
+
 #[derive(Default)]
 struct Selection {
     positions: HashMap<Rc<Version>, usize>,
@@ -489,20 +512,10 @@ impl Selection {
         if line.is_empty() {
             return Ok(());
         }
-        let mut record: Release =
-            serde_json::from_str(line).map_err(|error| invalid(error.to_string()))?;
-        let (version, date) = record
-            .version
-            .split_once('+')
-            .unwrap_or((&record.version, ""));
-        let version = Rc::new(Version::parse(version)?);
-        let release = Integer::parse(date)?;
+        let (version, release, artifacts) = Release::parse(line)?;
         let build: Rc<str> = release.to_string().into();
         let mut position = self.positions.get(&version).copied();
-        record
-            .artifacts
-            .sort_by(|left, right| left.url.cmp(&right.url));
-        for artifact in record.artifacts {
+        for artifact in artifacts {
             let filename = unquote(artifact.url.rsplit('/').next().unwrap_or(""));
             let Some(target) = self.targets.get(&artifact.platform, &artifact.variant)? else {
                 continue;
@@ -525,10 +538,7 @@ impl Selection {
         let line = std::str::from_utf8(bytes)
             .map_err(|error| Failure("UnicodeDecodeError", error.to_string()))?;
         // Keep Python's wider str.splitlines() boundaries within each file line.
-        if memchr3(0x0b, 0x0c, 0x1c, bytes).is_some()
-            || memchr3(0x1d, 0x1e, 0xc2, bytes).is_some()
-            || memchr(0xe2, bytes).is_some()
-        {
+        if may_have_extra_breaks(bytes) {
             for part in line.split(line_break) {
                 self.offer_line(part)?;
             }
@@ -589,6 +599,66 @@ fn find_downloads(mut reader: impl BufRead, gzip: bool) -> Result<Vec<Download>,
         .into_iter()
         .flat_map(|group| group.selected)
         .collect())
+}
+
+/// Like uv, retain all eligible candidates by version before picking winners.
+/// Its debug calls eagerly compute these keys even when logging is disabled.
+fn grouped_downloads(text: &str) -> Result<Vec<Download>, Failure> {
+    let mut groups = Vec::<Vec<Download>>::new();
+    let mut positions = HashMap::new();
+    let lines: Vec<_> = if may_have_extra_breaks(text.as_bytes()) || text.contains('\r') {
+        text.split(line_break).collect()
+    } else {
+        text.lines().collect()
+    };
+    for line in lines {
+        let line = line.trim_matches(python_space);
+        if line.is_empty() {
+            continue;
+        }
+        let (version, release, artifacts) = Release::parse(line)?;
+        for artifact in artifacts {
+            let filename = unquote(artifact.url.rsplit('/').next().unwrap_or(""));
+            let Some(target) = parse_target(&artifact.platform, &artifact.variant)? else {
+                continue;
+            };
+            if release < Integer::Small(20250311) && target.key.libc == "musl" {
+                continue;
+            }
+            let download = Download {
+                version: Rc::clone(&version),
+                build: release.to_string().into(),
+                target: Rc::new(target),
+                url: artifact.url,
+                sha256: artifact.sha256,
+                filename,
+            };
+            std::hint::black_box(download_key(&download));
+            let position = positions.entry(Rc::clone(&version)).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[*position].push(download);
+        }
+    }
+    let mut winners = Vec::<Download>::new();
+    for candidates in groups {
+        let mut selected = HashMap::<_, usize>::new();
+        for download in candidates {
+            if let Some(&position) = selected.get(&download.target.key) {
+                let existing = &mut winners[position];
+                if download.target.priority >= existing.target.priority {
+                    std::hint::black_box((download_key(&download), download_key(existing)));
+                    continue;
+                }
+                *existing = download;
+            } else {
+                selected.insert(Rc::clone(&download.target.key), winners.len());
+                winners.push(download);
+            }
+        }
+    }
+    Ok(winners)
 }
 
 fn prerelease_key(text: &str) -> Result<(u8, Integer), Failure> {
@@ -723,10 +793,14 @@ impl Formatter for AsciiPretty {
     }
 }
 
-/// Preserve stable winner order and emit the complete Python-compatible JSON.
 fn generate(reader: impl BufRead, gzip: bool) -> Result<Vec<u8>, Failure> {
+    render(find_downloads(reader, gzip)?)
+}
+
+/// Preserve stable winner order and emit the complete Python-compatible JSON.
+fn render(downloads: Vec<Download>) -> Result<Vec<u8>, Failure> {
     let mut keyed = Vec::new();
-    for download in find_downloads(reader, gzip)? {
+    for download in downloads {
         keyed.push((prerelease_key(&download.version.prerelease)?, download));
     }
     keyed.sort_by(|(left_pre, left), (right_pre, right)| {
@@ -803,7 +877,8 @@ fn normalized_path(text: &str) -> String {
 fn run() -> Result<(), Failure> {
     let arguments = std::env::args().collect::<Vec<_>>();
     let repeated = arguments.len() == 5 && arguments[1] == "--compute";
-    if !repeated && arguments.len() != 3 {
+    let grouped = arguments.len() == 4 && arguments[1] == "--grouped";
+    if !repeated && !grouped && arguments.len() != 3 {
         return Err(invalid("expected INPUT.ndjson OUTPUT.json"));
     }
     let rounds = if repeated {
@@ -815,10 +890,15 @@ fn run() -> Result<(), Failure> {
     } else {
         BigInt::from(1)
     };
-    let input_index = if repeated { 3 } else { 1 };
+    let input_index = arguments.len() - 2;
     let source = normalized_path(&arguments[input_index]);
     let mut checksum = BigInt::from(0);
-    let rendered = if repeated {
+    let rendered = if grouped {
+        let raw = fs::read(&source).map_err(file_error)?;
+        let text = std::str::from_utf8(&raw)
+            .map_err(|error| Failure("UnicodeDecodeError", error.to_string()))?;
+        render(grouped_downloads(text)?)?
+    } else if repeated {
         let raw = fs::read(&source).map_err(file_error)?;
         let text = String::from_utf8(raw)
             .map_err(|error| Failure("UnicodeDecodeError", error.to_string()))?;

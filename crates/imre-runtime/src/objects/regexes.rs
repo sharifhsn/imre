@@ -27,11 +27,19 @@ pub(super) struct Pattern {
     flags: i64,
     regex: Regex,
     cache: meta::Cache,
+    full: FullPattern,
     slots: Vec<Option<NonMaxUsize>>,
     required: Vec<(Finder<'static>, Option<Vec<u8>>)>,
     anchored: Option<AnchoredCaptures>,
     final_newline_slot: Option<usize>,
     named_groups: Vec<(usize, StrOwner)>,
+}
+
+/// An end assertion participates in branch selection for fullmatch. Build
+/// its matcher only for patterns whose callers actually need it.
+enum FullPattern {
+    Source(Box<str>),
+    Compiled(Box<(Regex, meta::Cache)>),
 }
 
 /// Every match must contain this literal; branches and optional repetitions do
@@ -160,6 +168,7 @@ impl Pattern {
             flags,
             regex,
             cache,
+            full: FullPattern::Source(literal.source.into()),
             slots,
             anchored,
             required,
@@ -174,9 +183,10 @@ impl Pattern {
         &mut self,
         text: &str,
         template: &[u8],
-    ) -> Result<Option<String>, std::collections::TryReserveError> {
+    ) -> Result<(Option<String>, usize), std::collections::TryReserveError> {
         let mut output = String::new();
         let mut consumed = 0;
+        let mut count = 0;
         let mut append = |part: &str| {
             output.try_reserve(part.len())?;
             output.push_str(part);
@@ -214,6 +224,7 @@ impl Pattern {
                     program = rest;
                 }
             }
+            count += 1;
             consumed = self.slots[1].unwrap().get();
             debug_assert!(consumed > start);
             if consumed == text.len() {
@@ -221,10 +232,10 @@ impl Pattern {
             }
         }
         if consumed == 0 {
-            Ok(None)
+            Ok((None, 0))
         } else {
             append(&text[consumed..])?;
-            Ok(Some(output))
+            Ok((Some(output), count))
         }
     }
 
@@ -254,6 +265,58 @@ impl Pattern {
         self.regex
             .search_slots_with(&mut self.cache, &input, &mut self.slots)
             .is_some()
+    }
+
+    fn full_match(&mut self, text: &[u8]) -> Result<bool, Error> {
+        // The first anchored match already settles both a miss and a complete
+        // hit. A shorter hit may hide a later branch that consumes everything.
+        if matches!(self.full, FullPattern::Source(_)) {
+            if !self.match_start(text) {
+                return Ok(false);
+            }
+            if self.slots[1].unwrap().get() == text.len()
+                && self
+                    .final_newline_slot
+                    .is_none_or(|i| self.slots[i].is_none())
+            {
+                return Ok(true);
+            }
+        }
+        if let FullPattern::Source(source) = &self.full {
+            let bytes = matches!(self.spelling, Spelling::Bytes(_));
+            // '$' may succeed before a final newline in search or match.
+            // In a full match that newline must be consumed by the pattern.
+            let source = source
+                .strip_suffix(imre_regex::FINAL_NEWLINE_ANCHOR)
+                .unwrap_or(source);
+            let unsupported = |reason| {
+                Error::new(
+                    Kind::NotImplementedError,
+                    format!("unsupported native fullmatch pattern: {reason}"),
+                )
+            };
+            let hir = imre_regex::fixed_hir(source, bytes, self.flags & flags::MULTILINE != 0)
+                .map_err(unsupported)?;
+            let hir = Hir::concat(vec![hir, Hir::look(regex_syntax::hir::Look::End)]);
+            let regex = Regex::builder()
+                .configure(Regex::config().utf8_empty(!bytes))
+                .build_from_hir(&hir)
+                .map_err(|error| unsupported(error.to_string()))?;
+            let cache = regex.create_cache();
+            self.full = FullPattern::Compiled(Box::new((regex, cache)));
+        }
+        let FullPattern::Compiled(engine) = &mut self.full else {
+            unreachable!()
+        };
+        // A previous search may have populated the hidden newline slot.
+        if let Some(slot) = self.final_newline_slot {
+            self.slots[slot] = None;
+        }
+        let input = Input::new(text).anchored(Anchored::Yes);
+        Ok(engine
+            .0
+            .search_slots_with(&mut engine.1, &input, &mut self.slots)
+            .is_some())
     }
 
     /// Hide the matcher's synthetic final-newline group and restore Python's visible endpoint.
@@ -428,6 +491,57 @@ pub unsafe extern "C" fn imre_regex_literal(data: *const u8, len: usize) -> *con
     handle(Storage::RegexPattern(Box::new(Pattern::from_literal(
         literal,
     ))))
+}
+
+/// Escape exactly the ASCII characters special to Python regexes, including
+/// in a character class and in VERBOSE mode. UTF-8 and arbitrary bytes pass through.
+///
+/// # Safety
+/// The caller roots a str or bytes operand of the indicated kind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_regex_escape(value: *const c_void, bytes: u32) -> *const c_void {
+    // SAFETY: the compiler supplies the operand's storage tag.
+    let input: &[u8] = unsafe {
+        if bytes != 0 {
+            &*value.cast::<crate::Bytes>()
+        } else {
+            (&*value.cast::<Str>()).as_bytes()
+        }
+    };
+    let mut output = Vec::with_capacity(input.len());
+    for &b in input {
+        if matches!(
+            b,
+            b'(' | b')'
+                | b'['
+                | b']'
+                | b'{'
+                | b'}'
+                | b'?'
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'|'
+                | b'^'
+                | b'$'
+                | b'\\'
+                | b'.'
+                | b'&'
+                | b'~'
+                | b'#'
+                | b' '
+                | b'\t'..=b'\r'
+        ) {
+            output.push(b'\\');
+        }
+        output.push(b);
+    }
+    if bytes != 0 {
+        crate::BytesOwner::into_raw(super::bytes::copied_bytes(&output)).cast()
+    } else {
+        let output = String::from_utf8(output).expect("ASCII escaping preserves UTF-8");
+        StrOwner::into_raw(StrOwner::new(Str::from(output))).cast()
+    }
 }
 
 /// Emit the match spans or the gaps before, between and after them.
@@ -880,13 +994,15 @@ pub unsafe extern "C" fn imre_regex_search_text(
 /// # Safety
 /// Root the compiled nonempty pattern and text. The compiler supplies an encoded
 /// replacement of exactly `len` bytes, with valid capture indices and UTF-8 runs.
+/// For subn, `layout` describes a static (str, int) tuple. For sub it is null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_regex_sub(
+pub unsafe extern "C" fn imre_regex_replace(
     pattern: *const Object,
     text: *const Str,
     template: *const u8,
     len: usize,
-) -> *const Str {
+    layout: *const super::records::RecordDescriptor,
+) -> *const c_void {
     // SAFETY: the static template is initialized even for an empty replacement;
     // neither the matching engine nor substitution can reenter the pattern.
     unsafe {
@@ -896,8 +1012,20 @@ pub unsafe extern "C" fn imre_regex_sub(
                 unreachable!()
             };
             match compiled.substitute(&*text, template) {
-                Ok(Some(output)) => StrOwner::into_raw(StrOwner::new(Str::from(output))),
-                Ok(None) => StrOwner::into_raw(crate::StrOwner::acquire_word(text as usize)),
+                Ok((output, count)) => {
+                    let result = output.map_or_else(
+                        || StrOwner::acquire_word(text as usize),
+                        |output| StrOwner::new(Str::from(output)),
+                    );
+                    if layout.is_null() {
+                        StrOwner::into_raw(result).cast()
+                    } else {
+                        let row = super::records::imre_record_new(layout);
+                        row.write(StrOwner::into_raw(result) as usize);
+                        row.add(1).write(Int::from_usize(count).into_raw());
+                        row.cast_const().cast()
+                    }
+                }
                 Err(_) => {
                     super::exceptions::sequence_allocation_failed();
                     ptr::null()
@@ -907,7 +1035,7 @@ pub unsafe extern "C" fn imre_regex_sub(
     }
 }
 
-/// Execute Pattern.search or Pattern.match against an evaluated text or bytes subject.
+/// Execute Pattern.search, Pattern.match or Pattern.fullmatch against an evaluated text or bytes subject.
 ///
 /// # Safety
 /// The caller roots a compiled pattern and a subject of the indicated kind. The
@@ -942,7 +1070,9 @@ pub unsafe extern "C" fn imre_regex_execute(
             } else {
                 (&*subject.cast::<Str>()).as_bytes()
             };
-            let found = if anchored != 0 {
+            let found = if anchored == 2 {
+                compiled.full_match(input)?
+            } else if anchored != 0 {
                 compiled.match_start(input)
             } else {
                 compiled.search(input)

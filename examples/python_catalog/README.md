@@ -6,6 +6,10 @@ It turns the raw python-build-standalone release index into the complete JSON
 catalog used to select Python downloads. PyPy, GraalPy, and Pyodide's separate
 network finders are outside this example.
 
+To compile the original finder and renderer with an offline HTTP client,
+see the [native application benchmarks](../../benchmarks/applications/README.md).
+That run keeps uv's candidate selection algorithm unchanged.
+
 From the repository root, after building Imre:
 
 ```sh

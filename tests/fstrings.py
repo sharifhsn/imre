@@ -23,6 +23,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "fstrings"
 
 # Literal whitespace is data, while expression/code indentation remains checked.
 ACCEPTED = {
+    "shadowed_hex": 'def hex(value: int) -> str:\n    return "shadow"\nprint(hex(15), f"{15:#x}")\n',
     "tab_expression_indentation": 'print(f"""{\n\t1\n}""")\n',
     "tab_code_indentation": 'if True:\n\tprint(f"{1}")\n',
     "continuation_padding": 'def message() -> str:\n    \t# This comment does not start a statement.\n    return (\n\tf"{4}"\n    )\nprint(message())\n',
@@ -46,6 +47,7 @@ ACCEPTED = {
 }
 
 REJECTED = {
+    "hex_noninteger": 'print(hex("15"))\n',
     "decimal_float": 'print(f"{1.5:+}")\n',
     "decimal_conversion": 'print(f"{1!r:+d}")\n',
     "numeric_string_conversion": 'print(f"{1!s:.2f}")\n',
@@ -79,6 +81,8 @@ ERRORS = {
 
 
 def rejection_message(name: str) -> str:
+    if name == "hex_noninteger":
+        return "hex() requires an int or bool"
     if name in ("decimal_float", "decimal_conversion"):
         return "decimal integer formats require an unconverted int or bool"
     if name in ("numeric_string_conversion", "numeric_string_field"):

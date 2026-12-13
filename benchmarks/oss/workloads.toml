@@ -1,0 +1,191 @@
+[[script]]
+name = "harfbuzz"
+source = "harfbuzz/harfbuzz/455633725467978788ac9742984d4fa23675aa44/src/gen-gpu-shader-artifacts.py"
+sha256 = "ac9abe2d6ad65339c9822279be1c67e0ac5e5c0aec29ad35ceb57565b798fb2c"
+
+[[script]]
+name = "llama.cpp"
+source = "ggml-org/llama.cpp/8b80239087ffda0531dd438f8646f34720636b24/ggml/src/ggml-opencl/kernels/embed_kernel.py"
+sha256 = "6d251d56b50405e40f071fd68441ed6fa7c94ad3c46b810b2bc16ee1df4d392e"
+
+[[script]]
+name = "bedtools"
+source = "arq5x/bedtools2/3c982f5292588533454ef81f68035861bd4c747f/test/genomecov/mk-deep.py"
+sha256 = "c75d2592d754ae1b28fc15ffc18126c192914ad206d9e57c0166f47a676e9880"
+stdout = "4689d5002568afe5f6f5fe08198f3c03b76891b526b04ab4242ff60e29b05c40"
+
+[[script]]
+name = "espnet"
+source = "espnet/espnet/1987041040860c1efbe272c7c6e19bcaaf47fdd1/egs2/tedlium2/asr1/local/join_suffix.py"
+sha256 = "860694e03d831635fa89dfecfd0163d86bfca72a64b356521f071fca9cc32c84"
+stdout = "6962ffc6cc01f9059135de064f6fbea679c073fc89c331d8da36e57bb8542692"
+[[script.input]]
+source = "owentemple/TED-talks/87e180799792ee15c6d5911529a928627950a9f0/data/transcripts.csv"
+sha256 = "d8cf68d94b266edff307cd0fe7924525d187ca7fbc7ff9104c157fb61245b28a"
+
+[[script]]
+name = "vg"
+source = "vgteam/vg/14201518194a9e108a3329d1f2dae9ba62d66615/scripts/format_reads.py"
+sha256 = "74c30fd96f0dadf79c74bc85055c22dbb02dc2691581ab4b2973df0d328381b0"
+stdout = "4e9f985998df4af6ba36d8677f5ae16b510fb0c888789851ca16f89931b649e2"
+[[script.input]]
+source = "vgteam/vg/14201518194a9e108a3329d1f2dae9ba62d66615/test/wiki-data/mock-hs37d5/data/sim.fq"
+sha256 = "842476e179470a44257ee761ce1ff04ff06d869310772c660e608a66595251b6"
+
+[[script]]
+name = "systemd"
+source = "systemd/systemd/781d9d0789379d1ea1f2ecefb804d41e9c8b6c38/hwdb.d/acpi-update.py"
+sha256 = "50317ad3489f99c1dbf53ec039e2cf4f914dbf66a4fec8f267a4950b1a50c849"
+stdout = "a10067ac22568482288e1bfc06fe10023c29adef857ada43ea310b42fc727e91"
+[[script.input]]
+source = "systemd/systemd/781d9d0789379d1ea1f2ecefb804d41e9c8b6c38/hwdb.d/acpi_id_registry.csv"
+sha256 = "e8cfe39cef8a436d49bb2fe4da45e4972409f526dcaf242638cd4dd1222c766e"
+[[script.input]]
+source = "systemd/systemd/781d9d0789379d1ea1f2ecefb804d41e9c8b6c38/hwdb.d/pnp_id_registry.csv"
+sha256 = "efd73a7fd97753ecb8ca5a7fa1fc1b2136d73ffcc1fb625846312f5538299316"
+
+[[script]]
+name = "sra-tools"
+source = "ncbi/sra-tools/0dc2c24302137932c449429f05228b79cfa87700/test/external/sam-dump/count_qual.py"
+sha256 = "417f0711cce7f692d9c3b5244ae7d03cfa419f90347fc2bb26b6f321d4118fbc"
+stdout = "7a0129c931c9b23e62f819995480503ef2d34f47eb0f07ff11d60053f55a2165"
+scaled_stdout = "97e879673c3c5dd95f78e9b31f13b0a7cb7d6251f8f9e9d98025247cc1e20eab"
+[[script.input]]
+source = "vgteam/vg/14201518194a9e108a3329d1f2dae9ba62d66615/test/alignment/sample1.fa.fastq.sam"
+sha256 = "702f719bfddcb0cdfa7122f06b7c4595d8f07487eabc6e5a1520df5466c08db2"
+
+# Promoted workloads retain their original source pins in survey.toml.
+[[script]]
+name = "binaryen"
+stdout = "5b25d36bd4cbcdf2758394dc5edf4f5f7204d3df5bf5518237f7ba14f7a79b3f"
+[[script.input]]
+source = "WebAssembly/binaryen/64ba23996a10e229d46e41eb37736a55af87f79a/test/lit/passes/optimize-instructions-mvp.wast"
+sha256 = "098f0e297ea8116d908110671aaa2a4286a162a1c30a07b88ca7781cd957afed"
+
+[[script]]
+name = "llvm"
+[script.files]
+linux = "7ec4aff84fca7fadbefc638ca485ec2cfef7ca6fdf0a63112978ccf4bb34ef31"
+mac = "85e68e8a81e9f74ad3568fc044dd0206772211722b9ddc30032e561340ab4c89"
+win = "e8f63d0a52b3adcf1dcb9ff078e9e8a3c32cbcd76c0b0539017d8d486ea5bb91"
+[[script.input]]
+source = "llvm/llvm-project/3623fe661ae35c6c80ac221f14d85be76aa870f1/llvm/tools/lto/lto.exports"
+sha256 = "171e44dc6229e6f5f17b871a7013e12b7b79bdef1df8576bd0e4f025ac80c4e3"
+
+[[script]]
+name = "cmake"
+[script.files]
+"CMake.qhp" = "9718feaba125008b1cd9c482f62d04bdfac4d0b4c397fcc2683a8a51bb5b5a84"
+[[script.input]]
+source = "Kitware/CMake/ee515b2aa837ce9ccbd067b345625323b9149b51/Help/manual/cmake-commands.7.rst"
+sha256 = "230799faa8d58c59e609c64ef02e8f0818cb003384bf7ee79118e9392fb3f7bf"
+[[script.input]]
+source = "Kitware/CMake/ee515b2aa837ce9ccbd067b345625323b9149b51/Help/manual/cmake-variables.7.rst"
+sha256 = "a3bdb1c35d0f1fb360cde5e8f36762000624e7f180aa02f3e44cc693d02cdcd2"
+
+[[script]]
+name = "kaldi-filt"
+stdout = "4fd35aabd241a2a33f9ee85477a7ba79f26e62f39a206c376343048b77e63862"
+[[script.input]]
+source = "owentemple/TED-talks/87e180799792ee15c6d5911529a928627950a9f0/data/transcripts.csv"
+sha256 = "d8cf68d94b266edff307cd0fe7924525d187ca7fbc7ff9104c157fb61245b28a"
+
+[[script]]
+name = "kaldi-scores"
+stdout = "4973524ac893c1470fa67edd71b5eb15be2a456dd0609285a9e87dc31b7116b2"
+
+[[script]]
+name = "cpython-md5"
+stdout = "d450292fdbd98a5f40142f47fcc9ae36d5805005dcaabd19cd76bd95df4cda72"
+[[script.input]]
+source = "python/cpython/5607950ef232dad16d75c0cf53101d9649d89115/Lib/ensurepip/_bundled/pip-26.1.1-py3-none-any.whl"
+sha256 = "99cb1c2899893b075ff56e4ed0af55669a955b49ad7fb8d8603ecdaf4ed653fb"
+
+# Both graph tools process LPA, 64 disjoint copies of LPA, Poales and MHC.
+[[script]]
+name = "graphaligner"
+[script.small]
+"out.gfa" = "58424a49711ec2c4ce20ffbc0748268b6403e1c56918431e364defb0844a4b45"
+"names.txt" = "b93ea4878b61a69c120fc1216fdb6dd704f8139ca6925676c2461f4bdb5db45d"
+[script.large]
+"out.gfa" = "9957f2fac117fe2aafb3d651eb5478423e4665907af408dfe19f5562fcf4c03e"
+"names.txt" = "a3515a88bd67e99a80f9abccabaaae12d5d3db4ae98df2365650cfd45257f530"
+[script.poales]
+"out.gfa" = "ef5144d577736890b0fe68ad24ba866d699084b460e98ab52b6f52c1b241207e"
+"names.txt" = "d1b8a628f3aac4930fc6a400b86ad14e7ce06f753ca4d47a393e818c1e6144d3"
+[script.mhc]
+"out.gfa" = "618e23c2cf33e14dbf736162754138804b919e1c8eafe65a921199c2c69b2e4b"
+"names.txt" = "f00815280d1e0821d04c87f2f4028982de5e9b9c7b1a4bf5b070fda8f1083b0d"
+
+[[script]]
+name = "odgi"
+[script.small]
+stdout = "10f6cb711f210fb2567d793d3673376bd05721032abe7e470bd3edfe2cb01803"
+[script.large]
+stdout = "2b1b5e75ff9ba8799df11239d917b1b7d1d4f59bc70723fb13a291023722ada4"
+[script.poales]
+stdout = "251457a3293e5b5014d48068c47e47cc2a55e0476082a9b5d6a6fa454c39bdd0"
+[script.mhc]
+stdout = "6e02f12fada1096e3b1984b20104215043d32f759fb0e1323a9121e878707eda"
+
+[[script]]
+name = "glib-data"
+[script.files]
+"out.c" = "50cc2620f550ab69ab08536513cfb512762e86802d2e7694101861e627c98f2d"
+[[script.input]]
+source = "GNOME/glib/e33be08bda99f453e497064e9e021d6306bbeb7d/glib/gconstructor.h"
+sha256 = "e5e54aaa6b9815fff4e16bc2826bbd3816a6ed81072014816dfc36f51d9dc8ba"
+output_sha256 = "3632a96f9f6cd312ef679668a192660aa27c8b9dc7e3c970290a928997bc4938"
+[[script.input]]
+source = "GNOME/glib/e33be08bda99f453e497064e9e021d6306bbeb7d/glib/gunibreak.h"
+sha256 = "dccdaba111c7093e1952a41f9b1246d67816e4277122b58eb1cf058a18d8ba66"
+output_sha256 = "26741fe9738c3e14af00d3cdfaccbb9910078a73cea80bf0c01d227fd4fae891"
+
+[[script]]
+name = "espnet-split"
+[script.files]
+"out.1.scp" = "eb3a735355598df7fc6de5c795ae97de4cc56b93e8bb6ac547be06c431a6f93f"
+"out.2.scp" = "9bf890faafb92963f7ee2faa47fa298d0f0d7bf3877ecc759990b9e07e22787a"
+"out.3.scp" = "c9d5a7b70f6126ba221ff2ff1a31876125fc3d72f9e4395df8ada9041d8dd3f1"
+"out.4.scp" = "15903d01acc441faf2e5e86f80cdd4a60d968c26d2ece5ba6e4f62bd6007045e"
+
+[[script]]
+name = "lldb-enum"
+[script.files]
+"include/SBLanguages.h" = "edd1dab6b75bd505334b5e7f31e1d7124b0bda138a3b197fd96ac01cc1bfb67f"
+[[script.input]]
+source = "llvm/llvm-project/3623fe661ae35c6c80ac221f14d85be76aa870f1/llvm/include/llvm/BinaryFormat/Dwarf.def"
+sha256 = "7940ba9c7fbadcbc0f85fed569a0a4b18b2baed34b9150519039293395b9cd7a"
+
+[[script]]
+name = "llvm-microtasks"
+[script.files]
+"cases.h" = "9050af62c953bd7c9ad0ec0b6fd531032569b14d10d82f57fcb176b2c3ad1315"
+
+[[script]]
+name = "verkko"
+stdout = "61def0c000711523b4e1c477c923f6eb99d78eceeb9f20e735d7697006b5a08a"
+
+[[script]]
+name = "micropython"
+stdout = "c1423758ce831bf8b13783f1739f57b762df68deaa37a1170f27fff5c68b2434"
+
+[[script]]
+name = "simdutf"
+stdout = "cbdf7ee4006b73c06bde6e2d7e953feb6b6e526e4fb06484a50cff7e31b31a66"
+
+[[script]]
+name = "systemd-gperf"
+stdout = "d3b4b54b4dcfd4fc99b0eabd0c2d1ca8fdd665b59d1fb455408d9dd1e3b215c1"
+arphrd_stdout = "34761bd643b4b0fde8970dd4e2e92ef5f0c3839ced8ae6bb222adc5d8d75fd9f"
+[[script.input]]
+source = "torvalds/linux/adc218676eef25575469234709c2d87185ca223a/include/uapi/linux/if_arp.h"
+sha256 = "be4336c5d79350d74609a48266d106e0c003f6ae8047e5878ba5b274f58912be"
+
+[[script]]
+name = "v8-asm"
+[script.files]
+"inline.cc" = "7da9a5aae90a5356925f7bdaf974ae6919853472bd816dabb140c2afd731ab00"
+[[script.input]]
+source = "llvm/llvm-project/3623fe661ae35c6c80ac221f14d85be76aa870f1/llvm/test/MC/X86/x86-64.s"
+sha256 = "d949c186ba7e18fb91ad12f31d0bb486619727dc3d5519ba69f5b84da2c0e0eb"

@@ -2,6 +2,8 @@
 
 use crate::StrOwner;
 mod expandtabs;
+mod hex;
+mod labels;
 pub(crate) mod legacy;
 mod lowercase;
 mod normalization;
@@ -318,26 +320,6 @@ pub unsafe extern "C" fn imre_ord(mut word: usize, mut kind: u32) -> usize {
     finish(result, 0)
 }
 
-/// # Safety
-/// The caller roots the integer and supplies a bounded literal width. BigInt's
-/// formatter pads signed magnitudes, including zeroes after a negative sign.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_hex_format(value: usize, width: u32, flags: u32) -> *const Str {
-    // SAFETY: the native integer owner stays live until formatting completes.
-    let value = unsafe { Int::borrow(value) };
-    let big = value.big();
-    let n = big.as_ref();
-    let width = width as usize;
-    let output = match flags {
-        0 => format!("{n:width$x}"),
-        1 => format!("{n:0width$x}"),
-        2 => format!("{n:width$X}"),
-        3 => format!("{n:0width$X}"),
-        _ => unreachable!("invalid hexadecimal format flags"),
-    };
-    StrOwner::into_raw(StrOwner::new(Str::from(output)))
-}
-
 /// Returns Python's substring membership for two exact strings.
 ///
 /// # Safety
@@ -528,6 +510,7 @@ thread_local! {
 }
 
 /// Reuses immutable owners for empty and single Latin-1 strings.
+#[inline]
 pub(super) fn owned_string(value: &str) -> StrOwner {
     let Ok(owner) = owned_string_with(value, |text| {
         Ok::<_, std::convert::Infallible>(StrOwner::new(Str::new(text)))
@@ -587,6 +570,7 @@ fn cached_short<E>(
 }
 
 /// Appends an owned slice of source, retaining its allocation for a full slice.
+#[inline]
 pub(super) fn push_part(parts: &mut Words, source: &StrOwner, value: &str) {
     parts
         .values
@@ -644,7 +628,7 @@ fn whitespace_parts<'a>(
 }
 
 /// A one-byte UTF-8 separator is ASCII, so each match is a scalar boundary.
-fn byte_parts<'a>(
+pub(super) fn byte_parts<'a>(
     source: &'a str,
     separator: u8,
     limit: usize,

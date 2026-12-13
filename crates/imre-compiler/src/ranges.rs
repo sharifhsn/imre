@@ -128,6 +128,11 @@ impl RangeFacts<'_> {
         let mut moves = Vec::new();
         crate::ir::walk_statements(body, &mut |statement| match statement {
             Statement::Assign(slot, value) => small[*slot] &= self.integer(value).is_some(),
+            Statement::UnpackSplitInts { items, .. } => {
+                for &slot in items {
+                    small[slot] = false;
+                }
+            }
             Statement::Move(target, source) => moves.push((*source, *target)),
             Statement::IterNext {
                 key,
@@ -561,6 +566,17 @@ impl Analyzer {
         match statement {
             Statement::Assign(slot, value) => {
                 state.0[*slot] = self.expression(value, &mut state, record)
+            }
+            Statement::UnpackSplitInts {
+                input,
+                length,
+                items,
+            } => {
+                self.expression(input, &mut state, record);
+                state.0[*length] = Interval::bounded(1, MAX_LIST_LEN);
+                for &slot in items {
+                    state.0[slot] = Interval::UNKNOWN;
+                }
             }
             Statement::Move(target, source) => {
                 let value = state.0[*source];
@@ -1328,31 +1344,44 @@ fn cursor_values(args: &[Interval]) -> Option<Interval> {
     Some(result)
 }
 
+#[derive(Clone, Copy)]
 struct Affine {
     slot: Option<usize>,
     scale: i128,
     offset: i128,
 }
 
+impl Affine {
+    fn local(slot: usize) -> Self {
+        Self {
+            slot: Some(slot),
+            scale: 1,
+            offset: 0,
+        }
+    }
+}
+
 /// Recognizes one-local affine forms without re-reading any heap expression.
 /// Checked coefficients and offsets make unusually large literals conservative.
 fn affine(expression: &Expr) -> Option<Affine> {
+    affine_with(expression, &|leaf| match leaf.kind {
+        ExprKind::Local(slot) => Some(Affine::local(slot)),
+        _ => None,
+    })
+}
+
+fn affine_with(expression: &Expr, resolve: &impl Fn(&Expr) -> Option<Affine>) -> Option<Affine> {
     if expression.ty != Type::Int {
         return None;
     }
     match &expression.kind {
-        ExprKind::Local(slot) => Some(Affine {
-            slot: Some(*slot),
-            scale: 1,
-            offset: 0,
-        }),
         ExprKind::Int(value) => Some(Affine {
             slot: None,
             scale: 0,
             offset: value.parse().ok()?,
         }),
         ExprKind::Unary(UnaryOp::USub, value) => {
-            let value = affine(value)?;
+            let value = affine_with(value, resolve)?;
             Some(Affine {
                 slot: value.slot,
                 scale: value.scale.checked_neg()?,
@@ -1360,8 +1389,8 @@ fn affine(expression: &Expr) -> Option<Affine> {
             })
         }
         ExprKind::Binary(op, left, right) => {
-            let left = affine(left)?;
-            let right = affine(right)?;
+            let left = affine_with(left, resolve)?;
+            let right = affine_with(right, resolve)?;
             match op {
                 Binary::Add | Binary::Subtract => {
                     if left.slot.is_some() && right.slot.is_some() && left.slot != right.slot {
@@ -1391,8 +1420,115 @@ fn affine(expression: &Expr) -> Option<Affine> {
                 _ => None,
             }
         }
-        _ => None,
+        _ => resolve(expression),
     }
+}
+
+/// Express each assigned integer in terms of iteration-entry slots. A single
+/// direct helper can project its argument, without inspecting another call.
+fn assigned_form(
+    expr: &Expr,
+    slots: &HashMap<usize, Affine>,
+    functions: &[Function],
+) -> Option<Affine> {
+    affine_with(expr, &|leaf| match &leaf.kind {
+        ExprKind::Local(slot) => Some(
+            slots
+                .get(slot)
+                .copied()
+                .unwrap_or_else(|| Affine::local(*slot)),
+        ),
+        ExprKind::Call(id, args) => {
+            let f = &functions[*id];
+            let ([arg], [param], [Statement::Return(result)]) = (
+                args.values.as_slice(),
+                f.params.as_slice(),
+                f.body.as_slice(),
+            ) else {
+                return None;
+            };
+            let arg = assigned_form(arg, slots, functions)?;
+            affine_with(result, &|leaf| {
+                matches!(leaf.kind, ExprKind::Local(slot) if slot == *param).then_some(arg)
+            })
+        }
+        _ => None,
+    })
+}
+
+/// Find a stable dictionary root receiving one distinct key per iteration.
+/// Only integer assignments may precede the store. They cannot rebind the
+/// table or run callbacks. A nonzero affine scale preserves distinctness even
+/// beyond the immediate integer range, since Python arithmetic is exact.
+pub(crate) fn distinct_range_keys(
+    body: &[Statement],
+    index: usize,
+    functions: &[Function],
+) -> Option<usize> {
+    let (Statement::SetItem(_, table, key, value), prefix) = body.split_last()? else {
+        return None;
+    };
+    let ExprKind::Local(table_slot) = table.kind else {
+        return None;
+    };
+    if !matches!(table.ty, Type::Dict(_)) {
+        return None;
+    }
+    let mut slots = HashMap::new();
+    for statement in prefix {
+        let Statement::Assign(slot, expr) = statement else {
+            return None;
+        };
+        let form = assigned_form(expr, &slots, functions)?;
+        slots.insert(*slot, form);
+    }
+    if !matches!(value.kind, ExprKind::Local(_) | ExprKind::Int(_)) {
+        assigned_form(value, &slots, functions)?;
+    }
+    let form = assigned_form(key, &slots, functions)?;
+    (form.slot == Some(index) && form.scale != 0).then_some(table_slot)
+}
+
+/// A counted while has the same trip count as a range if its limit and
+/// cursor are untouched before the final constant increment.
+pub(crate) fn counted_while_keys<'a>(
+    test: &'a Expr,
+    body: &[Statement],
+    functions: &[Function],
+) -> Option<(usize, usize, &'a Expr, i64)> {
+    let ExprKind::Compare(values, ops) = &test.kind else {
+        return None;
+    };
+    let ([lhs, rhs], [op]) = (values.as_slice(), ops.as_slice()) else {
+        return None;
+    };
+    let (Statement::Assign(index, next), stores) = body.split_last()? else {
+        return None;
+    };
+    let form = affine(next)?;
+    let step = form.offset;
+    let (cursor, bound) = match (op, step.signum()) {
+        (CmpOp::Lt, 1) | (CmpOp::Gt, -1) => (lhs, rhs),
+        (CmpOp::Gt, 1) | (CmpOp::Lt, -1) => (rhs, lhs),
+        _ => return None,
+    };
+    let stop = match bound.kind {
+        ExprKind::Local(k) if bound.ty == Type::Int && k != *index => Some(k),
+        _ if bound.tagged_integer_literal().is_some() => None,
+        _ => return None,
+    };
+    if !matches!(cursor.kind, ExprKind::Local(k) if k == *index)
+        || form.slot != Some(*index)
+        || form.scale != 1
+        || !(MIN_SMALL..=MAX_SMALL).contains(&step)
+        || stores
+            .iter()
+            .any(|s| matches!(s, Statement::Assign(k, _) if k == index || Some(*k) == stop))
+    {
+        return None;
+    }
+    let table = distinct_range_keys(stores, *index, functions)?;
+    Some((table, *index, bound, step as i64))
 }
 
 fn refine(expression: &Expr, bounds: Interval, mut state: State) -> Option<State> {

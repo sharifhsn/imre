@@ -5,11 +5,15 @@ use crate::ir::{
     statement_children_mut, walk_expressions, walk_expressions_mut,
 };
 use crate::reductions::count_writes;
+
+mod edit;
 mod text;
+pub(crate) use text::no_identity_observers;
 
 /// Keep the exact input string in a private local and parse each projection at
 /// its original use. A skipped or reordered read must still see the right error.
 pub(crate) fn specialize(module: &mut Module) {
+    let reusable = no_identity_observers(module);
     for function in module.functions.iter_mut().chain([&mut module.entry]) {
         let mut splits = false;
         let mut reads = vec![0; function.locals.len()];
@@ -17,7 +21,7 @@ pub(crate) fn specialize(module: &mut Module) {
             if let ExprKind::Local(slot) = value.kind {
                 reads[slot] += 1;
             }
-            splits |= split(value);
+            splits |= split(value) || value.byte_split().is_some();
         });
         if !splits {
             continue;
@@ -28,8 +32,8 @@ pub(crate) fn specialize(module: &mut Module) {
             writes[slot] += 1;
         }
         let mut masks = vec![0u8; reads.len()];
-        capture(&mut function.body, &mut |slot, following| {
-            if writes[slot] != 1 || reads[slot] == 0 {
+        capture(&mut function.body, &mut |slot, value, following| {
+            if !split(value) || writes[slot] != 1 || reads[slot] == 0 {
                 return None;
             }
             let (count, mask) = nearby_fields(following, slot);
@@ -66,6 +70,10 @@ pub(crate) fn specialize(module: &mut Module) {
             value.kind = ExprKind::Builtin(op, vec![input]);
         });
         text::specialize(function, &reads, &writes);
+        if reusable {
+            text::private_splits(function, &reads, &writes);
+            edit::specialize(function);
+        }
     }
 }
 
@@ -137,13 +145,15 @@ fn nearby_fields(body: &[Statement], slot: usize) -> (usize, u8) {
     (count, mask)
 }
 
-fn capture(body: &mut [Statement], private: &mut impl FnMut(usize, &[Statement]) -> Option<u8>) {
+fn capture(
+    body: &mut [Statement],
+    private: &mut impl FnMut(usize, &Expr, &[Statement]) -> Option<u8>,
+) {
     let mut remaining = body;
     while let Some((statement, rest)) = remaining.split_first_mut() {
         remaining = rest;
         if let Statement::Assign(slot, value) = statement
-            && split(value)
-            && let Some(mask) = private(*slot, remaining)
+            && let Some(mask) = private(*slot, value, remaining)
             && let ExprKind::Builtin(_, inputs) = &mut value.kind
         {
             let source = inputs.pop().unwrap();
@@ -169,17 +179,40 @@ fn capture(body: &mut [Statement], private: &mut impl FnMut(usize, &[Statement])
 mod tests {
     use super::*;
 
+    #[test]
+    fn repeated_labels_require_private_lists_and_unobserved_field_identity() {
+        let cached = |input: &str| {
+            crate::compile(input, &crate::CompileOptions::default())
+                .unwrap()
+                .contains("call ptr @imre_str_split_private(")
+        };
+        let input = "def field(s: str) -> str:\n    xs = s.split('-')\n    print(xs[-1])\n    return xs[-1]\n";
+        assert!(cached(&format!("{input}print(field('a-name'))")));
+        for extra in ["xs.append('x')", "xs[0] = 'x'", "alias = xs"] {
+            assert!(!cached(
+                &input.replace("    print(", &format!("    {extra}\n    print("))
+            ));
+        }
+        assert!(!cached(&format!(
+            "{input}print(field('a-name') is field('a-name'))"
+        )));
+        assert!(!cached(&format!(
+            "{input}error = RuntimeError(field('a-name'))\nprint(error.args[0] is field('a-name'))"
+        )));
+    }
+
     /// Count actual typed operations rather than their always-declared ABI symbols.
-    fn operations(body: &str) -> (usize, usize, usize) {
+    fn operations(body: &str) -> (usize, usize, usize, usize) {
         let graph = crate::modules::SourceGraph::single(body).unwrap();
         let mut module = crate::frontend::lower(&graph).unwrap();
         specialize(&mut module);
-        let mut counts = (0, 0, 0);
+        let mut counts = (0, 0, 0, 0);
         for function in module.functions.iter().chain([&module.entry]) {
             walk_expressions(&function.body, &mut |value| match value.kind {
                 ExprKind::Builtin(Builtin::Split, _) => counts.0 += 1,
                 ExprKind::Builtin(Builtin::SplitIntField(..), _) => counts.1 += 1,
                 ExprKind::Builtin(Builtin::SplitIntCached(..), _) => counts.2 += 1,
+                ExprKind::Builtin(Builtin::SplitTextSource { .. }, _) => counts.3 += 1,
                 _ => {}
             });
         }
@@ -190,25 +223,43 @@ mod tests {
     fn replaces_only_the_private_straight_line_projections() {
         assert_eq!(
             operations(
+                "def row(s: str) -> str:\n    a, b = s.rstrip().split()\n    return a + b\n"
+            ),
+            (0, 0, 0, 1)
+        );
+        assert_eq!(
+            operations("def row(s: str) -> str:\n    a, *b = s.split()\n    return a\n"),
+            (1, 0, 0, 0)
+        );
+        assert_eq!(
+            operations(
                 "def fields(s: str) -> int:\n    f = s.split()\n    return int(f[2]) - int(f[1])\n"
             ),
-            (0, 0, 2)
+            (0, 0, 2, 0)
         );
         assert_eq!(
             operations("def one(s: str) -> int:\n    return int(s.split()[3])\n"),
-            (0, 1, 0)
+            (0, 1, 0, 0)
+        );
+        // Both producers can share text spans. The second changes the
+        // separator, so the whitespace-specific integer path must stay off.
+        assert_eq!(
+            operations(
+                "def mixed(s: str) -> int:\n    f = s.split()\n    f = s.split(',')\n    return int(f[0])\n"
+            ),
+            (0, 0, 0, 2)
         );
         for body in [
             "f = s.split()\n    a = f\n    a[0] = '9'\n    return int(f[0])",
-            "f = s.split()\n    f = s.split(',')\n    return int(f[0])",
+            "f = s.split()\n    f = s.split(', ')\n    return int(f[0])",
             "f = s.split()\n    n = 0\n    for i in range(3):\n        n += int(f[0])\n    return n",
             "f = s.split()\n    return int(f[100])",
             "f = s.split()\n    return int(f[-1])",
         ] {
-            let (splits, direct, cached) =
+            let (splits, direct, cached, spans) =
                 operations(&format!("def f1(s: str) -> int:\n    {body}\n"));
             assert!(splits > 0, "{body}");
-            assert_eq!((direct, cached), (0, 0), "{body}");
+            assert_eq!((direct, cached, spans), (0, 0, 0), "{body}");
         }
     }
 }

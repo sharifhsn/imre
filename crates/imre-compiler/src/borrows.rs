@@ -233,6 +233,12 @@ fn local_roots(function: &Function, types: &Types, functions: &[Function]) -> Fu
             }
         }
         Statement::Move(target, source) => dependencies[*target].push(*source),
+        Statement::UnpackSplitInts { length, items, .. } => {
+            candidates[*length] = false;
+            for &slot in items {
+                candidates[slot] = false;
+            }
+        }
         Statement::For {
             target,
             cursor,

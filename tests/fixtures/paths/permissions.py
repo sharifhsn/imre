@@ -1,3 +1,4 @@
+from os.path import isfile
 from pathlib import Path
 
 
@@ -6,6 +7,7 @@ for name in ["denied", "denied/secret.json", "denied.txt"]:
     print(path.exists())
     print(path.is_file())
     print(path.is_dir())
+    print(isfile(name))
 try:
     print(Path("denied.txt").read_text(encoding="utf-8"))
 except PermissionError:

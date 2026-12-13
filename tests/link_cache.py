@@ -88,6 +88,10 @@ def main():
         invoke("--gc-sections", "-Crelro-level=full", events=["hit"], mode="run")
 
         # Link-only changes reuse both compiled modules, but produce a different ELF.
+        assert ".debug_info" not in readelf(binary, "--sections")
+        invoke("--keep-debug", events=miss, objects="hit")
+        assert collected == runtime_functions(binary)
+        invoke("--keep-debug", mode="run", events=["hit"])
         invoke("--no-gc-sections", events=miss, objects="hit")
         assert collected < runtime_functions(binary)
         invoke(events=["hit"], IMREFLAGS="--no-gc-sections")
@@ -118,11 +122,13 @@ def main():
                 f'__attribute__((constructor)) static void start(void) {{ '
                 f'write(1, "{marker}\\n", {len(marker) + 1}); }}\n'
             )
-            subprocess.run(["cc", "-x", "c", "-c", "-", "-o", external], input=program,
+            subprocess.run(["cc", "-g", "-x", "c", "-c", "-", "-o", external], input=program,
                            text=True, check=True)
             invoke(option, events=["bypass"])
             assert subprocess.check_output([binary], text=True) == f"{marker}\n17\n"
-        invoke(events=["bypass"], IMRE_ENCODED_FLAGS=option)
+        assert ".debug_info" not in readelf(binary, "--sections")
+        invoke("--keep-debug", events=["bypass"], IMRE_ENCODED_FLAGS=option)
+        assert ".debug_info" in readelf(binary, "--sections")
         assert subprocess.check_output([binary], text=True) == "second\n17\n"
         invoke(events=["hit"], mode="run")
 

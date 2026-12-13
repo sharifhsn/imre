@@ -22,6 +22,8 @@ use super::{Error, Int, Kind, Object, Storage, StorageCell, Str, finish};
 mod binary;
 mod decoder;
 mod encode;
+mod matcher;
+pub(crate) use matcher::try_match;
 
 #[cfg(test)]
 pub(super) use encode::imre_json_dumps;
@@ -581,18 +583,30 @@ fn empty_list(schema: &Schema) -> OwnedWord {
     unsafe { OwnedWord::from_owned(word, schema.storage()) }
 }
 
+#[derive(Debug, Default, PartialEq)]
+struct ArenaHint {
+    nodes: usize,
+    fields: usize,
+}
+
 /// Counts containers even in ignored values, where serde's skipping path does
 /// not consume its recursion budget. Syntax validation remains the parser's job.
-fn check_depth(text: &str) -> Result<(), &'static str> {
+/// A full scan can also size the arena for an eager decode. Return no
+/// estimate if we skip the scan or a nested array may be deferred.
+fn check_depth(text: &str) -> Result<Option<ArenaHint>, &'static str> {
     // Even brackets inside strings are a conservative upper bound. Most flat
     // numeric documents can be certified without tokenizing quotes and escapes.
     if memchr::memchr2_iter(b'[', b'{', text.as_bytes())
         .nth(MAX_DEPTH)
         .is_none()
     {
-        return Ok(());
+        return Ok(None);
     }
     let mut depth = 0_usize;
+    let mut root_array = false;
+    let mut nested_array = false;
+    let mut roots = 1;
+    let mut fields = 0;
     let mut remaining = text.as_bytes();
     while let Some((&byte, rest)) = remaining.split_first() {
         remaining = rest;
@@ -602,7 +616,7 @@ fn check_depth(text: &str) -> Result<(), &'static str> {
                 // in vectorized spans, retaining the early limit on containers.
                 let Some(index) = memchr::memchr2(b'"', b'\\', remaining) else {
                     // The parser reports unterminated strings and escapes.
-                    return Ok(());
+                    return Ok(None);
                 };
                 let closed = remaining[index] == b'"';
                 remaining = &remaining[index + 1..];
@@ -612,16 +626,29 @@ fn check_depth(text: &str) -> Result<(), &'static str> {
                 remaining = remaining.get(1..).unwrap_or(&[]);
             },
             b'[' | b'{' => {
+                if byte == b'[' {
+                    if depth == 0 {
+                        root_array = true;
+                        roots += 1;
+                    } else {
+                        nested_array = true;
+                    }
+                }
                 depth += 1;
                 if depth > MAX_DEPTH {
                     return Err("JSON nesting exceeds 128 containers");
                 }
             }
+            b':' => fields += 1,
+            b',' if depth == 1 && root_array => roots += 1,
             b']' | b'}' => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
-    Ok(())
+    Ok((!nested_array).then_some(ArenaHint {
+        nodes: roots + fields,
+        fields,
+    }))
 }
 
 fn decode(
@@ -701,6 +728,36 @@ pub unsafe extern "C" fn imre_json_decode(text: *const Str, schema: *const Schem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arena_hint_counts_values_outside_strings_and_preserves_nested_arrays() {
+        let rows = r#"{"\":":"[,a:b","k":{"v":-14}},"#.repeat(MAX_DEPTH);
+        let text = format!("[{rows}{{}}]");
+        assert_eq!(
+            check_depth(&text),
+            Ok(Some(ArenaHint {
+                nodes: 2 + 4 * MAX_DEPTH,
+                fields: 3 * MAX_DEPTH
+            }))
+        );
+        assert_eq!(check_depth(&format!("[{rows}{{\"items\":[]}}]")), Ok(None));
+        assert_eq!(check_depth("[]"), Ok(None));
+        assert!(check_depth(&"[".repeat(MAX_DEPTH + 1)).is_err());
+    }
+
+    #[test]
+    fn full_arena_scan_still_reports_malformed_integer_at_document_offset() {
+        let rows = "{},".repeat(MAX_DEPTH);
+        let text = format!("[{rows}-03]");
+        let Err(error) = readonly::loads(&text, || Some(crate::StrOwner::new(Str::new(&text))))
+        else {
+            panic!("leading zero in JSON integer");
+        };
+        assert_eq!(
+            error.json_decode_fields(),
+            Some(("Expecting ',' delimiter", text.as_str(), text.len() - 2))
+        );
+    }
 
     #[test]
     fn optional_integer_list_factories_preserve_payload_layout_and_fresh_identity() {

@@ -174,9 +174,9 @@ impl Graph {
                         Ok(Storage::Dictionary(owner))
                     }
                     Storage::Set(set) => {
-                        let copy = set.copy_keys()?;
+                        let copy = set.full()?.copy_keys()?;
                         let owner = TableOwner::try_new(copy).map_err(|_| Error::memory_error())?;
-                        Ok(Storage::Set(owner))
+                        Ok(Storage::Set(owner.into()))
                     }
                     _ => unreachable!("deep-copy admission requires an exact builtin container"),
                 })

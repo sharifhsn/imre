@@ -32,6 +32,8 @@ enum Shape {
     Set(Type),
     Deque(Type),
     Tuple(Vec<Type>),
+    /// Snapshot with dictionary semantics, visible only to the JSON encoder.
+    JsonRow(Vec<String>, Vec<Type>),
     ModuleSpec(Vec<Type>),
     NamedTuple(TupleOrigin, Vec<Type>),
     PartialFrame(Vec<Type>),
@@ -292,6 +294,7 @@ impl Types {
                 storage.shapes.get(id),
                 Some(
                     Shape::Tuple(_)
+                        | Shape::JsonRow(..)
                         | Shape::NamedTuple(..)
                         | Shape::PartialFrame(_)
                         | Shape::LenFrame(_)
@@ -414,7 +417,9 @@ impl Types {
             | Type::ZipFile
             | Type::ZipInfo
             | Type::CsvReader
+            | Type::CsvWriter
             | Type::RegexPattern
+            | Type::BinaryStruct(_)
             | Type::RegexBytesPattern
             | Type::RegexBytesMatch
             | Type::RegexMatch
@@ -457,6 +462,7 @@ impl Types {
                 | Shape::OrderedDict(key, value)
                 | Shape::DefaultListDict(key, value) => vec![*key, *value],
                 Shape::Tuple(fields)
+                | Shape::JsonRow(_, fields)
                 | Shape::ModuleSpec(fields)
                 | Shape::NamedTuple(_, fields)
                 | Shape::PartialFrame(fields)
@@ -700,6 +706,25 @@ impl Types {
         }
     }
 
+    /// A top-level JSON key is shape-checked before sorting. JSON members
+    /// inside tuples cannot use the tuple comparator's statically proven order.
+    pub(crate) fn sortable_key(&self, ty: Type) -> bool {
+        ty == Type::JsonValue || self.ordered_key(ty) || self.float_priority(ty)
+    }
+
+    /// Flat float priorities are checked for NaN before ordering. They do
+    /// not provide the unconditional total order required by other consumers.
+    pub(crate) fn float_priority(&self, ty: Type) -> bool {
+        matches!(ty, Type::Tuple(_))
+            && self.fields(ty).is_some_and(|fields| {
+                fields.contains(&Type::Float)
+                    && fields.into_iter().all(|field| {
+                        matches!(field, Type::None | Type::Float)
+                            || (!matches!(field, Type::Tuple(_)) && self.ordered_key(field))
+                    })
+            })
+    }
+
     /// A sealed total order permits native stable sorting without comparison
     /// callbacks. Nullable fields and floats are excluded because they need
     /// fallible comparisons or Python's observable boxed-NaN identity.
@@ -878,6 +903,10 @@ impl Types {
         Type::Union(self.intern(Shape::Union(vec![Type::Str, Type::Int])))
     }
 
+    pub(crate) fn int_or_float(&self) -> Type {
+        Type::Union(self.intern(Shape::Union(vec![Type::Int, Type::Float])))
+    }
+
     pub(crate) fn is_bool_or_int(&self, ty: Type) -> bool {
         let Type::Union(id) = ty else { return false };
         matches!(&self.0.borrow().shapes[id], Shape::Union(members) if members == &[Type::Bool, Type::Int])
@@ -1004,7 +1033,9 @@ impl Types {
             | Type::ZipFile
             | Type::ZipInfo
             | Type::CsvReader
+            | Type::CsvWriter
             | Type::RegexPattern
+            | Type::BinaryStruct(_)
             | Type::RegexBytesPattern
             | Type::RegexBytesMatch
             | Type::RegexMatch
@@ -1323,6 +1354,18 @@ impl Types {
 
     pub(crate) fn is_plain_tuple(&self, ty: Type) -> bool {
         matches!(ty, Type::Tuple(id) if matches!(self.0.borrow().shapes[id], Shape::Tuple(_)))
+    }
+
+    pub(crate) fn json_row(&self, names: Vec<String>, fields: Vec<Type>) -> Type {
+        Type::Tuple(self.intern(Shape::JsonRow(names, fields)))
+    }
+
+    pub(crate) fn json_row_names(&self, ty: Type) -> Option<Vec<String>> {
+        let Type::Tuple(id) = ty else { return None };
+        match &self.0.borrow().shapes[id] {
+            Shape::JsonRow(names, _) => Some(names.clone()),
+            _ => None,
+        }
     }
 
     /// Tuple layouts whose directories are provided by the native tuple namespace.
@@ -1807,6 +1850,17 @@ impl Types {
             .then(|| self.optional(payload))
     }
 
+    /// Storage layouts safely borrowed by native numeric reductions.
+    pub(crate) fn numeric_sequence(&self, ty: Type) -> bool {
+        let numeric = |ty| matches!(ty, Type::Int | Type::Float | Type::Bool);
+        match ty {
+            Type::ListInt | Type::List(_) => self.element(ty).is_some_and(numeric),
+            Type::Tuple(_) => self.fields(ty).unwrap().into_iter().all(numeric),
+            Type::VarTuple(_) => self.var_tuple_element(ty).is_some_and(numeric),
+            _ => false,
+        }
+    }
+
     /// The element contract for an ordinary container or mapping view.
     pub(crate) fn iteration_element(&self, ty: Type, items: bool) -> Option<Type> {
         self.indexed_element(ty)
@@ -1898,6 +1952,7 @@ impl Types {
             Shape::CallbackArgument(positional) => Some(vec![Type::Str, *positional, Type::Bool]),
             Shape::CallbackPositional => Some(Vec::new()),
             Shape::Tuple(fields)
+            | Shape::JsonRow(_, fields)
             | Shape::NamedTuple(_, fields)
             | Shape::PartialFrame(fields)
             | Shape::DeferredCmpFrame(_, fields) => Some(fields.clone()),
@@ -1940,6 +1995,7 @@ impl Types {
                 }
                 Shape::CallbackPositional => Some((Type::Tuple(id), Vec::new())),
                 Shape::Tuple(fields)
+                | Shape::JsonRow(_, fields)
                 | Shape::NamedTuple(_, fields)
                 | Shape::PartialFrame(fields)
                 | Shape::DeferredCmpFrame(_, fields) => Some((Type::Tuple(id), fields.clone())),
@@ -1996,6 +2052,7 @@ impl Types {
                 | Type::BytesIO
                 | Type::BinaryIO
                 | Type::CsvReader
+                | Type::CsvWriter
                 | Type::ZipFile
                 | Type::Socket
                 | Type::Popen(..)
@@ -2149,6 +2206,7 @@ impl TypeDescription<'_> {
             Shape::CallbackArgument(_) => return self.write_str("object"),
             Shape::CallbackPositional => return self.write_str("callback positional arguments"),
             Shape::ModuleSpec(_) => return self.write_str("importlib.machinery.ModuleSpec"),
+            Shape::JsonRow(..) => return self.write_str("dict[str, Any]"),
             Shape::IndexCallable(callable)
             | Shape::SourceMethod(callable, ..)
             | Shape::DeclaredCache(callable, _) => {

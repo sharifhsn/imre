@@ -17,7 +17,7 @@ pub(crate) use encoding::localeconv::numeric_locale;
 mod warnoptions;
 pub(crate) use encoding::{file_encoding, with_errno_message, with_process_locale};
 mod input;
-pub(super) use input::read_input_line;
+pub(super) use input::{map_input_line, read_input_line};
 mod encoding_names;
 pub(crate) use encoding_names::{FILESYSTEM_ERRORS, filesystem_codec};
 
@@ -133,6 +133,19 @@ fn stdout_chunk(
 /// Encode before changing pending bytes, preserving the Python error on failure.
 pub(super) fn write_stdout(text: &str, newline: bool) -> super::Result<()> {
     write_stdout_with(text, newline, || error_text(text))
+}
+
+/// Combine a print's text and newline only when both would stay buffered.
+pub(super) fn try_print_parts<'a>(parts: impl Iterator<Item = &'a [u8]>) -> bool {
+    let mut out = OUTPUT.lock().unwrap_or_else(|poison| poison.into_inner());
+    !out.line_buffered
+        && out.raw.buffer.capacity() != 0
+        && out.captures.is_empty()
+        && matches!(
+            encoding::settings(false, None).codec,
+            Codec::Utf8 { signature: false }
+        )
+        && out.text.try_append_parts(parts.chain([b"\n".as_slice()]))
 }
 
 /// Keep the original Python string when a direct stream write fails to encode it.

@@ -26,10 +26,19 @@ impl PendingText {
             let Some((destination, rest)) = remaining.split_at_mut_checked(part.len()) else {
                 return false;
             };
-            if let [byte] = part {
-                destination[0].write(*byte);
-            } else {
-                destination.write_copy_of_slice(part);
+            // A separator or formatted number usually fits in two word
+            // stores. Copy both ends, overlapping only inside this fragment.
+            match part.len() {
+                0 => {}
+                1 => {
+                    destination[0].write(part[0]);
+                }
+                2..=3 => copy_ends::<2>(destination, part),
+                4..=7 => copy_ends::<4>(destination, part),
+                8..=16 => copy_ends::<8>(destination, part),
+                _ => {
+                    destination.write_copy_of_slice(part);
+                }
             }
             remaining = rest;
         }
@@ -75,6 +84,13 @@ impl PendingText {
         self.drain(raw)?;
         raw.flush()
     }
+}
+
+#[inline(always)]
+fn copy_ends<const N: usize>(dst: &mut [std::mem::MaybeUninit<u8>], src: &[u8]) {
+    let tail = src.len() - N;
+    dst[..N].write_copy_of_slice(&src[..N]);
+    dst[tail..].write_copy_of_slice(&src[tail..]);
 }
 
 #[cfg(test)]

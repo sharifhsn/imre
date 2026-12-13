@@ -17,6 +17,9 @@ pub(super) struct Reachable {
     pub(super) unused_literals: HashSet<DefinitionId>,
     unittest_classes: HashSet<DefinitionId>,
     value_reads: HashSet<DefinitionId>,
+    // Class initialization alone does not make same-named instance calls
+    // on unrelated objects reachable.
+    initialization_only: HashSet<DefinitionId>,
     attributes: HashSet<String>,
     properties: HashSet<String>,
     class_attributes: HashSet<(DefinitionId, String)>,
@@ -220,7 +223,7 @@ impl<'a> Visitor<'a> for References<'_> {
             self.found.value_reads.insert(id);
         }
         if let Some(Binding::Definition(id)) = self.graph.resolve_type(self.module, expr)
-            && self.found.definitions.insert(id)
+            && (self.found.initialization_only.remove(&id) || self.found.definitions.insert(id))
         {
             if self.graph.is_unittest_main(id) {
                 self.found.root_unittest_main(self.graph, id.module);
@@ -437,6 +440,29 @@ impl<'a> Visitor<'a> for References<'_> {
 }
 
 impl SourceGraph {
+    /// A direct comparison of the module name with the main namespace.
+    pub(crate) fn imported_main_guard(&self, module: ModuleId, stmt: &ast::Stmt) -> bool {
+        module != self.entry && self.main_guard(module, stmt)
+    }
+
+    pub(crate) fn main_guard(&self, module: ModuleId, stmt: &ast::Stmt) -> bool {
+        if self.modules[module].bindings.contains_key("__name__") {
+            return false;
+        }
+        let ast::Stmt::If(branch) = stmt else {
+            return false;
+        };
+        let ast::Expr::Compare(test) = branch.test.as_ref() else {
+            return false;
+        };
+        branch.elif_else_clauses.is_empty()
+            && matches!(test.ops.as_ref(), [ast::CmpOp::Eq])
+            && matches!(test.operands.as_ref(),
+            [ast::Expr::Name(name), ast::Expr::StringLiteral(text)]
+            | [ast::Expr::StringLiteral(text), ast::Expr::Name(name)]
+            if name.id == "__name__" && text.value.to_str() == "__main__")
+    }
+
     /// A type-only method declaration can have a different runtime signature.
     pub(crate) fn runtime_class_item<'a>(
         &self,
@@ -571,10 +597,14 @@ impl Reachable {
                     }
                     ast::Stmt::ClassDef(c) => {
                         // An arbitrary class body or decorator can execute at import time.
-                        if class_effect(graph, module, c) {
-                            found.definitions.insert(id);
+                        if class_effect(graph, module, c)
+                            && found.definitions.insert(id)
+                            && !source.bundled
+                        {
+                            found.initialization_only.insert(id);
                         }
                     }
+                    _ if graph.imported_main_guard(module, node) => {}
                     _ => References {
                         graph,
                         module,
@@ -590,6 +620,7 @@ impl Reachable {
         loop {
             let before = (
                 found.definitions.len(),
+                found.initialization_only.len(),
                 found.methods.len(),
                 found.attributes.len(),
                 found.properties.len(),
@@ -745,6 +776,9 @@ impl Reachable {
                                 || unittest_method
                                 || assertion_helper
                                 || mock_dispatch
+                                || (matches!(name, "__lt__" | "__gt__")
+                                    && !refs.found.initialization_only.contains(&id)
+                                    && is_dataclass(graph, id.module, class))
                                 || (source.closes_context(class.name.as_str())
                                     && matches!(name, "__enter__" | "close"))
                                 || (refs.found.http_commands
@@ -756,7 +790,8 @@ impl Reachable {
                                     // any further repr methods during checked lowering.
                                     graph.includes_method(id.module, method)
                                 } else {
-                                    refs.found.attributes.contains(name)
+                                    !refs.found.initialization_only.contains(&id)
+                                        && refs.found.attributes.contains(name)
                                 })
                                 || matches!(
                                     name,
@@ -789,6 +824,7 @@ impl Reachable {
             if before
                 == (
                     found.definitions.len(),
+                    found.initialization_only.len(),
                     found.methods.len(),
                     found.attributes.len(),
                     found.properties.len(),
@@ -804,6 +840,10 @@ impl Reachable {
             let mut skipped = graph.entry_profile.ranges(module).collect::<Vec<_>>();
             for (statement, node) in source.parsed.syntax().body.iter().enumerate() {
                 let id = DefinitionId { module, statement };
+                if graph.imported_main_guard(module, node) {
+                    skipped.push(node.range());
+                    continue;
+                }
                 if module != graph.entry
                     && !found.value_reads.contains(&id)
                     && !source.rebound_values.contains(&statement)
@@ -1012,15 +1052,18 @@ fn empty_field(
         })
 }
 
-fn class_effect(graph: &SourceGraph, module: ModuleId, class: &ast::StmtClassDef) -> bool {
-    let dataclass = class.decorator_list.iter().any(|d| {
+fn is_dataclass(graph: &SourceGraph, module: ModuleId, class: &ast::StmtClassDef) -> bool {
+    class.decorator_list.iter().any(|d| {
         let expr = if let ast::Expr::Call(call) = &d.expression {
             &*call.func
         } else {
             &d.expression
         };
         graph.resolve(module, expr) == Some(Binding::Intrinsic(Intrinsic::Dataclass))
-    });
+    })
+}
+fn class_effect(graph: &SourceGraph, module: ModuleId, class: &ast::StmtClassDef) -> bool {
+    let dataclass = is_dataclass(graph, module, class);
     let verified = dataclass && simple_dataclass(graph, module, class);
     class
         .decorator_list
@@ -1316,6 +1359,41 @@ run()
         assert!(
             reachable(&source.replace("print(Used().value())", "print(Used().unused())")).is_err()
         );
+    }
+
+    #[test]
+    fn imported_main_and_unused_methods_do_not_hide_class_initialization() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("app.py");
+        let library = directory.path().join("library.py");
+        let source = r#"from collections.abc import Generator
+class Cold:
+    tags = ["a"]
+    def run(self) -> Generator:
+        yield 0
+class Live:
+    def run(self) -> int:
+        return 7
+if __name__ == "__main__":
+    print(list(Cold().run()))
+"#;
+        let options = CompileOptions {
+            reachable_only: true,
+            ..Default::default()
+        };
+        std::fs::write(&entry, "from library import Live\nprint(Live().run())\n").unwrap();
+        std::fs::write(&library, source).unwrap();
+        crate::check_file_with_options(&entry, None, &options).unwrap();
+        assert!(crate::check_file_with_options(&library, None, &options).is_err());
+        assert!(crate::check_file_with_options(&entry, None, &CompileOptions::default()).is_err());
+        // Cold's class body still runs on import. The method cannot hide an
+        // unsupported side effect during class construction.
+        std::fs::write(
+            &library,
+            source.replace("tags = [\"a\"]", "tags = globals()"),
+        )
+        .unwrap();
+        assert!(crate::check_file_with_options(&entry, None, &options).is_err());
     }
 
     #[test]

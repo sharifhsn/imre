@@ -578,7 +578,10 @@ impl Checker<'_> {
                 self.keep_module_list_layout(&receiver);
                 let declaration = probe.value_declaration(&receiver);
                 if probe.inferred_storage(&receiver).is_some()
-                    && rhs.is_some_and(|rhs| self.empty_argument_type(rhs).is_none())
+                    && rhs.is_some_and(|rhs| {
+                        self.empty_argument_type(rhs).is_none()
+                            && !self.empty_constructor(rhs, "set")
+                    })
                 {
                     // Check the item against the receiver reached after evaluating the RHS.
                     return None;

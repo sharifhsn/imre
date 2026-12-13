@@ -236,7 +236,9 @@ impl Checker<'_> {
             Some(Binding::Definition(id)) => self.functions.get(&id).cloned(),
             _ => None,
         };
-        let checked = if definition.is_some() || matches!(function, ast::Expr::Lambda(_)) {
+        let add = self.collection_binding(function)
+            == Some(Binding::Intrinsic(Intrinsic::Named("operator.add")));
+        let checked = if add || definition.is_some() || matches!(function, ast::Expr::Lambda(_)) {
             None
         } else if let Some(binding) = self.local_function_binding(function) {
             Some(self.local_callback(binding, function)?)
@@ -269,19 +271,25 @@ impl Checker<'_> {
             .map(|initial| self.boolean_operand(initial, acc_hint.or(Some(item))))
             .transpose()?;
         let accumulator = initial.as_ref().map_or(item, |v| v.ty);
-        let callback = if let Some(checked) = checked {
-            checked
-        } else if let ast::Expr::Lambda(lambda) = function {
-            self.lambda_value(lambda, Some(vec![accumulator, item]), None)?
+        let callback_slot = if add {
+            None
         } else {
-            let signature = definition.unwrap();
-            let expected = self.types.callable(vec![accumulator, item], accumulator);
-            self.callable_value(&signature, None, Some(expected), function)?
+            let callback = if let Some(checked) = checked {
+                checked
+            } else if let ast::Expr::Lambda(lambda) = function {
+                self.lambda_value(lambda, Some(vec![accumulator, item]), None)?
+            } else {
+                let signature = definition.unwrap();
+                let expected = self.types.callable(vec![accumulator, item], accumulator);
+                self.callable_value(&signature, None, Some(expected), function)?
+            };
+            let slot = self.hidden(callback.ty);
+            body.insert(0, Statement::Assign(slot, callback));
+            clear.push(slot);
+            Some(slot)
         };
-        let callback_slot = self.hidden(callback.ty);
-        body.insert(0, Statement::Assign(callback_slot, callback));
         let result = self.hidden(accumulator);
-        clear.extend([callback_slot, result]);
+        clear.push(result);
         let missing = if let Some(initial) = initial {
             body.push(Statement::Assign(result, initial));
             None
@@ -293,8 +301,9 @@ impl Checker<'_> {
         };
         body.extend(
             self.expand_items(Iteration::Prepared(input), call, |checker, item| {
-                let step = if let Some((params, returns)) =
-                    checker.types.signature(checker.locals[callback_slot])
+                let step = if let Some(callback_slot) = callback_slot
+                    && let Some((params, returns)) =
+                        checker.types.signature(checker.locals[callback_slot])
                 {
                     let [left, right] = params.as_slice() else {
                         return Err(error(
@@ -315,13 +324,21 @@ impl Checker<'_> {
                         },
                     };
                     Statement::Assign(result, checker.coerce(value, accumulator, function)?)
-                } else {
+                } else if let Some(callback_slot) = callback_slot {
                     // Exact noncallable values are valid until a step actually calls one.
                     let name =
                         noncallable_type(checker.locals[callback_slot]).ok_or_else(|| {
                             error(checker.source, function, "unsupported reduce callback type")
                         })?;
                     type_error(&format!("'{name}' object is not callable"))
+                } else {
+                    let value = checker.binary_expr(
+                        ast::Operator::Add,
+                        checker.local(result),
+                        item.clone(),
+                        function,
+                    )?;
+                    Statement::Assign(result, checker.coerce(value, accumulator, function)?)
                 };
                 Ok(vec![if let Some(slot) = missing {
                     Statement::If(

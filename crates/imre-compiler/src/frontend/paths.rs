@@ -78,6 +78,22 @@ pub(super) fn file_open_mode(mode: &str) -> Option<(Type, Builtin)> {
 }
 
 impl Checker<'_> {
+    pub(super) fn os_makedirs(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let params = [
+            parameter("name", Type::Str, None),
+            parameter("mode", Type::Int, Some(Expr::integer(0o777))),
+            parameter("exist_ok", Type::Bool, Some(Expr::boolean(false))),
+        ];
+        let args = self.arguments_with(call, &params, None, |checker, index, node| {
+            if index == 0 {
+                checker.fspath_argument(node)
+            } else {
+                checker.expr_expected(node, params[index].ty)
+            }
+        })?;
+        Ok(self.ordered_path_operation(PathOperation::Makedirs, Type::None, args))
+    }
+
     /// Path-like values are exactly strings or native paths; no user protocol runs.
     pub(super) fn path_argument(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
         let value = self.expr(expression)?;
@@ -104,6 +120,33 @@ impl Checker<'_> {
         }
     }
 
+    /// Check an optional text path when consuming it. Callers have no later
+    /// side-effecting operands whose evaluation the TypeError could suppress.
+    pub(super) fn require_text_path(&mut self, value: Expr) -> Expr {
+        if self.types.payload(value.ty) != Some(Type::Str) {
+            return value;
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let local = scope.hold(self, value);
+        let absent = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(Builtin::IsNone, vec![local.clone()]),
+        };
+        let missing = calls::type_error(
+            Type::Str,
+            vec![],
+            "expected str, bytes or os.PathLike object, not NoneType".into(),
+        );
+        let present = Expr {
+            ty: Type::Str,
+            kind: ExprKind::Unwrap(Box::new(local)),
+        };
+        scope.finish(Expr {
+            ty: Type::Str,
+            kind: ExprKind::Conditional(Box::new(absent), Box::new(missing), Box::new(present)),
+        })
+    }
+
     pub(super) fn path_text(&self, value: Expr, node: &impl Ranged) -> Result<Expr, String> {
         match value.ty {
             Type::Str => Ok(value),
@@ -121,7 +164,10 @@ impl Checker<'_> {
             _ => Err(error(
                 self.source,
                 node,
-                "a filesystem path requires str or pathlib.Path",
+                &format!(
+                    "a filesystem path requires str or pathlib.Path, got {}",
+                    self.type_name(value.ty)
+                ),
             )),
         }
     }

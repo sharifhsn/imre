@@ -3,24 +3,76 @@ use crate::ir::{Binary, Builtin, DictEntry, Expr, ExprKind, ItemOrder, Statement
 use crate::llvm::{Value, representation_kind};
 
 impl Emitter<'_, '_> {
-    /// A single store keyed by the range index plus a constant visits distinct
-    /// keys. Hint at capacity without moving any Python evaluation out of the loop.
-    pub(super) fn reserve_range_keys(&mut self, body: &[Statement], index: usize, args: &[Value]) {
-        let [Statement::SetItem(_, table, key, value)] = body else {
-            return;
-        };
-        let Some(slot) = local(table) else {
-            return;
-        };
-        if !matches!(table.ty, Type::Dict(_))
-            || key
-                .local_integer_offset()
-                .is_none_or(|(slot, _)| slot != index)
-            || !(matches!(value.kind, ExprKind::Local(_) | ExprKind::Int(_))
-                || value.local_integer_offset().is_some())
+    fn guarded_set_slots(&self, test: &Expr, read: &Expr) -> Option<(usize, usize)> {
+        if let ExprKind::Builtin(Builtin::DictContains, probes) = &test.kind
+            && let [key, table] = probes.as_slice()
+            && key.ty == Type::Int
+            && matches!(table.ty, Type::Dict(_))
+            && matches!(read.ty, Type::Set(_))
+            && self.module.types.mapping(table.ty) == Some((key.ty, read.ty))
+            && let ExprKind::Builtin(Builtin::DictGet, args) = &read.kind
+            && let [dict, index] = args.as_slice()
+            && let (Some(k), Some(d)) = (local(key), local(table))
+            && (local(index), local(dict)) == (Some(k), Some(d))
         {
-            return;
+            return Some((d, k));
         }
+        None
+    }
+
+    /// A successful membership test can lend the object to an immediate
+    /// read. The caller must finish consuming it before any Python effects.
+    pub(super) fn guarded_bucket(&mut self, test: &Expr, read: &Expr) -> Option<Value> {
+        let (d, k) = self.guarded_set_slots(test, read)?;
+        let key = self.borrow_slot(k);
+        let dict = self.borrow_slot(d);
+        let operand = self.instruction(format!(
+            "call ptr @imre_dict_probe_object(ptr {}, i64 {})",
+            dict.operand, key.operand
+        ));
+        Some(Value {
+            ty: read.ty,
+            operand,
+            small_integer: false,
+        })
+    }
+
+    /// Share the membership, insertion and read of an integer-keyed bucket.
+    /// Bare locals are bound and cannot mutate the table or raise between probes.
+    pub(super) fn insert_set_member(&mut self, guard: &Statement, update: &Statement) -> bool {
+        if let Statement::If(test, yes, no) = guard
+            && no.is_empty()
+            && let ExprKind::Unary(ruff_python_ast::UnaryOp::Not, test) = &test.kind
+            && let [Statement::SetItem(ItemOrder::Assignment, table, index, empty)] = yes.as_slice()
+            && let ExprKind::Set { element, values } = &empty.kind
+            && values.is_empty()
+            && matches!(element, Type::Int | Type::Str | Type::Bytes)
+            && let Statement::Expr(add) = update
+            && let ExprKind::Builtin(Builtin::SetAdd, args) = &add.kind
+            && let [bucket, item] = args.as_slice()
+            && let Some(v) = local(item)
+            && item.ty == *element
+            && empty.ty == bucket.ty
+            && let Some((d, k)) = self.guarded_set_slots(test, bucket)
+            && (local(table), local(index)) == (Some(d), Some(k))
+        {
+            let key = self.borrow_slot(k);
+            let dict = self.borrow_slot(d);
+            let item = self.borrow_slot(v);
+            let word = self.key_word(&item);
+            let kind = representation_kind(*element, &self.module.types);
+            self.checked_status(format!(
+                "call i32 @imre_dict_set_add(ptr {}, i64 {}, i32 {kind}, i64 {word})",
+                dict.operand, key.operand
+            ));
+            return true;
+        }
+        false
+    }
+
+    /// Borrow the original bounds and destination. Every expression in the
+    /// Python body still runs in its original order.
+    pub(super) fn reserve_range_keys(&mut self, slot: usize, args: &[Value]) {
         let table = self.borrow_slot(slot);
         self.line(format!(
             "call void @imre_dict_reserve_range(ptr {}, i64 {}, i64 {}, i64 {})",
@@ -99,19 +151,12 @@ impl<'a> Histogram<'a> {
         let (table, at, default, delta) = match update {
             Statement::AugmentItem(dict, at, Binary::Add, delta) => (dict, at, None, delta),
             Statement::SetItem(ItemOrder::Assignment, dict, at, value) => {
-                let ExprKind::Binary(Binary::Add, read, delta) = &value.kind else {
+                let (Binary::Add, default, delta) =
+                    crate::integer_updates::dictionary_operands(dict, at, value)?
+                else {
                     return None;
                 };
-                let ExprKind::Builtin(Builtin::DictGetDefault, args) = &read.kind else {
-                    return None;
-                };
-                let [receiver, other, default] = args.as_slice() else {
-                    return None;
-                };
-                if local(receiver)? != local(dict)? || local(other)? != *key {
-                    return None;
-                }
-                (dict, at, Some(default), delta.as_ref())
+                (dict, at, Some(default), delta)
             }
             _ => return None,
         };
@@ -182,15 +227,79 @@ impl Emitter<'_, '_> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn snapshot_only_an_immediately_guarded_bucket() {
+        let src = "def visit(d: dict[int, set[int]], k: int, v: int) -> None:\n    if k in d:\n        for n in sorted(d[k]):\n            print(n)\n";
+        for (source, plain_native, guarded) in [
+            (src.to_owned(), false, true),
+            (src.to_owned(), true, false),
+            (src.replace("d[k]", "d[v]"), false, false),
+            (
+                src.replace("for n in", "del d[k]\n        for n in"),
+                false,
+                false,
+            ),
+        ] {
+            let opts = crate::CompileOptions {
+                plain_native,
+                ..Default::default()
+            };
+            let llvm = crate::compile(&source, &opts).unwrap();
+            assert_eq!(
+                llvm.contains("call ptr @imre_dict_probe_object("),
+                guarded,
+                "{source}"
+            );
+            if guarded {
+                assert!(llvm.contains("call ptr @imre_set_sorted_snapshot("));
+                assert!(!llvm.contains("call i64 @imre_dict_get("));
+            }
+        }
+    }
+
+    #[test]
+    fn combine_only_matching_pure_set_updates() {
+        let src = "def add(d: dict[int, set[int]], k: int, v: int) -> None:\n    if k not in d:\n        d[k] = set()\n    d[k].add(v)\n";
+        for (source, plain_native, combined) in [
+            (src.to_owned(), false, true),
+            (src.to_owned(), true, false),
+            (src.replace("d[k] =", "d[v] ="), false, false),
+            (src.replace("d[k].add", "d[v].add"), false, false),
+            (src.replace(".add(v)", ".add(1 // v)"), false, false),
+            (src.replace("set()", "{k}"), false, false),
+        ] {
+            let opts = crate::CompileOptions {
+                plain_native,
+                ..Default::default()
+            };
+            let llvm = crate::compile(&source, &opts).unwrap();
+            assert_eq!(
+                llvm.contains("call i32 @imre_dict_set_add("),
+                combined,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn reserve_distinct_range_keys_only() {
         for (store, hint) in [
             ("d[i] = i", true),
             ("d[i + 5] = 1", true),
+            ("k = i\n        d[k] = i", true),
+            ("k = i - 1\n        v = 2 * i\n        d[k - v] = v", true),
+            ("d[key(i)] = 2 * i", true),
+            ("k = key(1)\n        d[k] = i", false),
+            ("k = i\n        d[i - k] = i", false),
+            ("d[i] = effect(i)", false),
+            ("d = {}\n        d[i] = i", false),
+            ("if i > 4:\n            d[i] = i", false),
             ("d[i % 4] = i", false),
             ("d[i] = d.pop(i)", false),
         ] {
             let source = format!(
-                "def fill(d: dict[int, int], n: int) -> None:\n    for i in range(n, 0, -2):\n        {store}\n"
+                "def key(x: int) -> int:\n    return 2 * x - 1\n\
+                def effect(x: int) -> int:\n    print(x)\n    return x\n\
+                def fill(d: dict[int, int], n: int) -> None:\n    for i in range(n, 0, -2):\n        {store}\n"
             );
             let ir = crate::compile(&source, &crate::CompileOptions::default()).unwrap();
             assert_eq!(
@@ -209,6 +318,29 @@ mod tests {
             assert_eq!(
                 ir.contains("call void @imre_dict_reserve_range"),
                 !plain_native
+            );
+        }
+    }
+
+    #[test]
+    fn reserve_counted_loops_only_for_stable_bounds_and_distinct_steps() {
+        for (guard, update, hint) in [
+            ("i < n", "i += 1", true),
+            ("i > n", "i -= 3", true),
+            ("n > i", "i += 2", true),
+            ("-70 < i", "i -= 3", true),
+            ("i < n", "i -= 1", false),
+            ("i < n", "n -= 1\n        i += 1", false),
+            ("i < n", "i = n", false),
+        ] {
+            let source = format!(
+                "def fill(d: dict[int, int], i: int, n: int) -> None:\n    while {guard}:\n        d[i] = i\n        {update}\n"
+            );
+            let ir = crate::compile(&source, &crate::CompileOptions::default()).unwrap();
+            assert_eq!(
+                ir.contains("call void @imre_dict_reserve_range"),
+                hint,
+                "{guard} {update}"
             );
         }
     }

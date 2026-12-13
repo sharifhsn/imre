@@ -3,6 +3,28 @@
 use super::*;
 
 impl Checker<'_> {
+    pub(super) fn batched_cursor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let params = [
+            ParameterKind::PositionalOrKeyword.parameter("iterable", Type::Int, None),
+            ParameterKind::PositionalOrKeyword.parameter("n", Type::Int, None),
+            ParameterKind::KeywordOnly.parameter("strict", Type::Bool, Some(Expr::boolean(false))),
+        ];
+        let mut element = None;
+        let args =
+            self.arguments_with(call, &params, None, |checker, index, node| match index {
+                0 => {
+                    let (value, ty) = checker.cursor_source(node)?;
+                    element = Some(ty);
+                    Ok(value)
+                }
+                1 => checker.integer_index(node),
+                _ => checker.expr_expected(node, Type::Bool),
+            })?;
+        // Non-strict iteration can end with a short tuple even when n is literal.
+        let row = self.types.var_tuple(element.unwrap());
+        Ok(self.ordered_builtin(Builtin::Batched, self.types.cursor(row), args))
+    }
+
     pub(super) fn repeat_cursor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
         let mut args = ir::CallArgs::positional(Vec::new());
         let mut positions = [None; 2];

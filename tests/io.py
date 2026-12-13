@@ -244,9 +244,11 @@ def check_link_options(directory: Path, compiler: str, runtime: str) -> int:
     linux = ["--target", "x86_64-unknown-linux-gnu"]
     macos = ["--target", "aarch64-apple-darwin"]
     elf = link(*linux, "--opt-level", "0")
+    assert b"-Wl,--strip-debug" not in elf
     assert b"-Wl,--gc-sections" in elf and b"-Wl,-z,relro,-z,now" in elf
     assert b"-Wl,-dead_strip" not in elf and b"-liconv" not in elf
     macho = link(*macos)
+    assert b"-Wl,--strip-debug" not in macho
     assert b"-Wl,-dead_strip" in macho and b"-liconv" in macho
     assert not any(b"relro" in arg or b"gc-sections" in arg for arg in macho)
     assert b"-Wl,-dead_strip" not in link(*macos, IMREFLAGS="--no-gc-sections")

@@ -193,12 +193,14 @@ fn sort_runs<T: Copy, E>(
 }
 
 /// # Safety
-/// The saved list and the exact native callback context stay rooted throughout
+/// The saved list, equally long key list and native callback context stay rooted throughout
 /// sorting. The saved list is private: callbacks can see only the detached
 /// original list, or the input from which sorted() made its copy.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_sort_by_comparator(
+pub unsafe extern "C" fn imre_sort_keys_by_comparator(
     list: *const (),
+    value_kind: u32,
+    keys: *const (),
     kind: u32,
     target: *const (),
     context: *const (),
@@ -211,7 +213,7 @@ pub unsafe extern "C" fn imre_sort_by_comparator(
     // still rooted by the caller, continues to own every referenced object.
     let copied: Result<(), Error> = unsafe {
         if kind == 2 {
-            (&*list.cast::<List>()).0.with(|values| {
+            (&*keys.cast::<List>()).0.with(|values| {
                 words
                     .try_reserve_exact(values.len())
                     .map_err(|_| Error::allocation())?;
@@ -219,7 +221,7 @@ pub unsafe extern "C" fn imre_sort_by_comparator(
                 Ok(())
             })
         } else {
-            object(list.cast()).0.with(|storage| {
+            object(keys.cast()).0.with(|storage| {
                 let values = storage.sequence()?;
                 values.check_kind(kind);
                 words
@@ -261,7 +263,7 @@ pub unsafe extern "C" fn imre_sort_by_comparator(
         crate::objects::exceptions::sequence_allocation_failed,
     );
     // SAFETY: no storage borrow overlapped Python, including a failed comparison.
-    unsafe { apply_order(list, kind, &mut order) }
+    unsafe { apply_order(list, value_kind, &mut order) }
 }
 
 #[cfg(test)]

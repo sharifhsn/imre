@@ -71,5 +71,20 @@ def nested_tuple_keys() -> None:
     print(other)
 
 
+def number_pair(d: dict[str, int], a: str, b: str, n: int) -> tuple[int, int, int]:
+    if a not in d:
+        d[a] = n
+        n += 1
+    if b not in d:
+        d[b] = n
+        n += 1
+    return d[a], d[b], n
+
+
 main()
 nested_tuple_keys()
+numbers: dict[str, int] = {}
+print(number_pair(numbers, "a", "a", 0))
+print(number_pair(numbers, "a", "猫", 10**40))
+print(number_pair(numbers, "", "猫", -1))
+print(numbers)

@@ -61,7 +61,16 @@ struct Frame {
     ignored: Option<Ignored>,
 }
 
-fn makedirs(dst: &Name, existing: bool) -> Result<()> {
+/// # Safety
+/// Name and the integer mode are rooted for the entire recursive operation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_os_makedirs(path: *const (), tag: u32, mode: usize, existing: u32) {
+    // SAFETY: the compiler supplies the exact spelling and its tag.
+    let dst = unsafe { Name::from_handle(path, tag) };
+    finish(makedirs(&dst, Some(mode), existing != 0), ());
+}
+
+fn makedirs(dst: &Name, mode: Option<usize>, existing: bool) -> Result<()> {
     let spelling = dst.path().as_os_str().as_bytes();
     let mut path = spelling;
     let mut pending = smallvec::SmallVec::<[&[u8]; 4]>::new();
@@ -90,7 +99,14 @@ fn makedirs(dst: &Name, existing: bool) -> Result<()> {
             ));
         }
         let path = Path::new(OsStr::from_bytes(name));
-        if let Err(e) = fs::create_dir(path) {
+        let mut builder = fs::DirBuilder::new();
+        if name == spelling
+            && let Some(mode) = mode
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(crate::objects::c_int(mode)? as u32);
+        }
+        if let Err(e) = builder.create(path) {
             if (name != spelling && e.kind() == io::ErrorKind::AlreadyExists)
                 || (existing && path.is_dir())
             {
@@ -116,7 +132,7 @@ fn open(src: &Name, dst: &Name, existing: bool, ignore: Option<Ignore>) -> TreeR
         .and_then(|it| it.collect::<io::Result<Vec<_>>>())
         .map_err(|e| src.error(e))?;
     let ignored = ignore.map(|f| f.apply(src, &entries)).transpose()?;
-    makedirs(dst, existing)?;
+    makedirs(dst, None, existing)?;
     Ok(Frame {
         src: src.path().into(),
         dst: dst.path().into(),

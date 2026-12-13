@@ -436,52 +436,6 @@ pub unsafe extern "C" fn imre_string_io_newlines(
 }
 
 /// # Safety
-/// The caller roots a stream and an optional size hint; the result owns each line.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_string_io_readlines(
-    file: *const Object,
-    size: usize,
-) -> *const Object {
-    // SAFETY: the hint is checked before accessing the exact rooted stream.
-    let result = unsafe {
-        (if size == 0 {
-            Ok(None)
-        } else {
-            native_size(&Int::borrow(size)).map(Some)
-        })
-        .and_then(|hint| {
-            object(file).0.with_mut(|storage| {
-                let state = storage.file_mut();
-                state.stream()?;
-                let b = state.text_memory()?;
-                let mut lines = super::super::Words::new(3);
-                let mut read = 0;
-                loop {
-                    let before = b.pos;
-                    let line = b.read(None, true)?;
-                    if line.is_empty() {
-                        break;
-                    }
-                    read += b.pos - before;
-                    lines
-                        .values
-                        .try_reserve(1)
-                        .map_err(|_| Error::allocation())?;
-                    lines
-                        .values
-                        .push(StrOwner::into_raw(StrOwner::new(line)) as usize);
-                    if hint.is_some_and(|n| n > 0 && read > n as usize) {
-                        break;
-                    }
-                }
-                Ok(lines.into_object())
-            })
-        })
-    };
-    finish(result.map(crate::ObjectOwner::into_raw), std::ptr::null())
-}
-
-/// # Safety
 /// The caller roots an exact StringIO. All three capabilities are true while open.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_string_io_capable(file: *const Object) -> bool {

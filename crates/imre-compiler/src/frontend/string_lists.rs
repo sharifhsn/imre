@@ -8,6 +8,15 @@ fn same_name(expr: &ast::Expr, name: &str) -> bool {
     matches!(expr, ast::Expr::Name(variable) if variable.id.as_str() == name)
 }
 
+fn membership_keys<'a>(test: &'a ast::Expr, name: &str) -> Option<&'a ast::Expr> {
+    let test = test.as_compare_expr()?;
+    let [item, keys @ ast::Expr::Name(_)] = test.operands.as_ref() else {
+        return None;
+    };
+    (test.ops.as_ref() == [ast::CmpOp::In] && same_name(item, name) && !same_name(keys, name))
+        .then_some(keys)
+}
+
 /// The number of leading Unicode code points skipped by `item[n:]`.
 fn suffix(expr: &ast::Expr, name: &str) -> Option<u32> {
     if same_name(expr, name) {
@@ -58,6 +67,97 @@ fn filtered_item<'a>(plan: &Plan<'a>) -> Option<(&'a str, &'a ast::Expr)> {
 }
 
 impl Checker<'_> {
+    /// A validated list comprehension over an exact string's split words can
+    /// probe a string set without allocating a list or owning each word.
+    pub(super) fn join_set_words(
+        &mut self,
+        separator: &Expr,
+        comp: &ast::ExprListComp,
+    ) -> Option<Expr> {
+        fn method(expr: &ast::Expr) -> Option<(&str, &ast::Expr)> {
+            let call = expr.as_call_expr()?;
+            let method = call.func.as_attribute_expr()?;
+            (call.arguments.args.is_empty() && call.arguments.keywords.is_empty())
+                .then_some((method.attr.as_str(), &*method.value))
+        }
+        let [clause] = comp.generators.as_slice() else {
+            return None;
+        };
+        let name = clause.target.as_name_expr()?.id.as_str();
+        let ("split", mut text) = method(&clause.iter)? else {
+            return None;
+        };
+        // Default split already discards boundary whitespace.
+        if let Some(("strip" | "lstrip" | "rstrip", input)) = method(text) {
+            text = input;
+        }
+        if clause.is_async || !text.is_name_expr() {
+            return None;
+        }
+        let (test, replacement) = match (&*comp.elt, clause.ifs.as_slice()) {
+            (word, [test]) if same_name(word, name) => (test, None),
+            (ast::Expr::If(choice), [])
+                if same_name(&choice.body, name) && choice.orelse.is_string_literal_expr() =>
+            {
+                (&*choice.test, Some(&*choice.orelse))
+            }
+            _ => return None,
+        };
+        let keys = membership_keys(test, name)?;
+        let text = self.expr(text).ok()?;
+        let keys = self.expr(keys).ok()?;
+        // An empty split never reads the keys. Hoist only a bound local with
+        // no observable lookup, conversion, or unbound-variable check.
+        if text.ty != Type::Str
+            || !matches!(keys.kind, ExprKind::Local(_))
+            || self.types.set_element(keys.ty) != Some(Type::Str)
+        {
+            return None;
+        }
+        let mut args = vec![separator.clone(), text, keys];
+        if let Some(replacement) = replacement {
+            args.push(self.expr(replacement).ok()?);
+        }
+        Some(Expr {
+            ty: Type::Str,
+            kind: ExprKind::Builtin(Builtin::JoinSetWords, args),
+        })
+    }
+
+    /// In UTF-8, only the corresponding single-byte character can contain an
+    /// ASCII byte. Thus `sum(c in "..." for c in text)` can scan bytes when
+    /// the literal is ASCII, even if the input contains other code points.
+    pub(super) fn ascii_character_sum(
+        &mut self,
+        generator: &ast::ExprGenerator,
+    ) -> Result<Option<Expr>, String> {
+        let plan = Plan::generator(generator);
+        if let [clause] = plan.clauses
+            && !clause.is_async
+            && clause.ifs.is_empty()
+            && let ast::Expr::Name(target) = &clause.target
+            && let ast::Expr::Compare(test) = plan.output.value()
+            && test.ops.as_ref() == [ast::CmpOp::In]
+            && let [item, ast::Expr::StringLiteral(keys)] = test.operands.as_ref()
+            && same_name(item, target.id.as_str())
+            && keys.value.to_str().is_ascii()
+            && let ast::Expr::Name(source) = plan.outer
+            && let Some(&slot) = self.names.get(source.id.as_str())
+            && self.locals[slot] == Type::Str
+        {
+            let text = self.expr(plan.outer)?;
+            self.expect(Type::Str, text.ty, plan.outer)?;
+            return Ok(Some(Expr {
+                ty: Type::Int,
+                kind: ExprKind::Builtin(
+                    Builtin::CountAscii(keys.value.to_str().to_owned()),
+                    vec![text],
+                ),
+            }));
+        }
+        Ok(None)
+    }
+
     /// Recognize `{c for c in text if c in keys}`, optionally including `ord(c) < n`.
     pub(super) fn character_set_filter(
         &mut self,
@@ -158,17 +258,7 @@ impl Checker<'_> {
         } else {
             (condition, 0)
         };
-        let ast::Expr::Compare(test) = membership else {
-            return None;
-        };
-        let [item, keys @ ast::Expr::Name(_)] = test.operands.as_ref() else {
-            return None;
-        };
-        if test.ops.as_ref() != [ast::CmpOp::In] || !same_name(item, name) || same_name(keys, name)
-        {
-            return None;
-        }
-        Some((keys, below))
+        Some((membership_keys(membership, name)?, below))
     }
 
     /// Pure string expressions may depend on fixed scalar locals but never on
@@ -376,6 +466,28 @@ impl Checker<'_> {
 #[cfg(test)]
 mod tests {
     use crate::{CompileOptions, compile};
+
+    #[test]
+    fn joined_word_filter_requires_default_split_and_pure_membership() {
+        for (items, fused) in [
+            ("w if w in keys else '?' for w in s.strip().split()", true),
+            ("w for w in s.split() if w in keys", true),
+            ("w for w in s.split(' ') if w in keys", false),
+            ("w for w in s.strip('!').split() if w in keys", false),
+            ("w if w in keys else w.upper() for w in s.split()", false),
+            ("w for w in s.split() if w in w", false),
+        ] {
+            let source = format!(
+                "def select(s: str, keys: set[str]) -> str:\n    return ' '.join([{items}])\n"
+            );
+            let llvm = compile(&source, &CompileOptions::default()).unwrap();
+            assert_eq!(
+                llvm.contains("call ptr @imre_join_set_words("),
+                fused,
+                "{items}"
+            );
+        }
+    }
 
     #[test]
     fn character_set_filter_requires_exact_strings_and_a_pure_predicate() {

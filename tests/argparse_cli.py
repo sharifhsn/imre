@@ -9,6 +9,8 @@ from pathlib import Path
 
 FIXTURES = Path(__file__).parent / "fixtures" / "argparse"
 CASES = {
+    "entry": [[], ["--help"], ["-a", str(FIXTURES / "entry.py")],
+              ["--adjacency-list", str(FIXTURES / "entry.py")]],
     "class_constants": [[], ["--as-class"], ["--optional"], ["--as-class", "--optional"],
                         ["--help"], ["--as-class=value"], ["--text", "<class 'tuple'>"]],
     "boolean_options": [
@@ -295,6 +297,14 @@ def main():
             )
             if check.returncode != 1:
                 raise AssertionError(statement)
+        # An entry parser cannot escape the local declaration.
+        source.write_text(
+            "from argparse import ArgumentParser\np = ArgumentParser()\n"
+            "alias = p\nalias.add_argument('--out')\nprint(p.parse_args().out)\n"
+        )
+        checked = subprocess.run([args.compiler, "check", source], capture_output=True)
+        if checked.returncode != 1:
+            raise AssertionError("escaping entry parser")
         source = Path(directory) / "unchecked_command.py"
         source.write_text(
             "import argparse\nclass Target: pass\n"
@@ -340,7 +350,7 @@ def main():
         )
         subprocess.run([args.compiler, "check", source], check=True)
     print(
-        f"Validated {checks} argparse process comparisons and {len(invalid_field_reads) + 6} compile-time rejections"
+        f"Validated {checks} argparse process comparisons and {len(invalid_field_reads) + 7} compile-time rejections"
     )
 
 

@@ -8,6 +8,11 @@ impl Checker<'_> {
         self.collection_binding(func) == Some(Binding::Intrinsic(Intrinsic::DefaultDict))
     }
 
+    pub(super) fn default_list_factory(&self, call: &ast::ExprCall) -> bool {
+        matches!(call.arguments.args.as_slice(), [factory] if self.unshadowed_builtin(factory, "list"))
+            && call.arguments.keywords.is_empty()
+    }
+
     /// Construct even empty argument containers before raising. Their elements
     /// cannot be read by a constructor that rejects the factory.
     fn defaultdict_argument(&mut self, arg: &ast::Expr) -> Result<Expr, String> {

@@ -315,6 +315,22 @@ main()
 # Every rejected program must reach the checker. Cycle cases additionally require
 # the ownership-graph diagnostic, rather than an unsupported-annotation rejection.
 REJECTED = {
+    "set_intersection_mixed": 'print(len({1}.intersection(["1"])))\n',
+    "set_intersection_many": "print(len({1}.intersection([1], [2])))\n",
+    "heap_mismatched_item": 'import heapq\nheapq.heappush([1], "a")\n',
+    "heap_callback": 'import heapq\nprint(heapq.nsmallest(1, [1, 2], key=abs))\n',
+    "nested_list_incompatible_write": """
+def f(labels: list[str]) -> None:
+    groups = [[] for _ in range(2)]
+    for label in labels:
+        groups[0].append(label)
+    groups[1].append(42)
+
+f(["foo"])
+""",
+    "heap_float_select": 'import heapq\nprint(heapq.nsmallest(1, [(1.0, 2)]))\n',
+    "heap_float_merge": 'import heapq\nprint(list(heapq.merge([(1.0, 2)])))\n',
+    "heap_merge_mixed": 'import heapq\nprint(list(heapq.merge([1], ["a"])))\n',
     "mixed_elements": 'values = ["text", 1]\nprint(values)\n',
     "deque_ordering": (
         "from collections import deque\n"
@@ -422,6 +438,9 @@ print(point(), value("wrong"))
     "set_bool_int_membership": "values = {1}\nprint(True in values)\n",
     "set_add_arity": "values = {1}\nvalues.add(2, 3)\n",
     "set_discard_arity": "values = {1}\nvalues.discard()\n",
+    "set_update_mismatched": 'values = {1}\nvalues.update({"two"})\n',
+    "set_update_iterable": "values = {1}\nvalues.update([2])\n",
+    "set_update_arity": "values = {1}\nvalues.update({2}, {3})\n",
     "set_add_keyword": "values = {1}\nvalues.add(element=2)\n",
     "set_copy_wrong_return": """\
 def copy_names(values: set[int]) -> set[str]:
@@ -445,6 +464,8 @@ take({1})
     "dict_keys_union_mismatched": 'values = {"one": 1}.keys() | {2: "two"}.keys()\n',
     "defaultdict_requires_factory": "from collections import defaultdict\na: defaultdict[str, list[int]] = defaultdict()\n",
     "defaultdict_other_factory": "from collections import defaultdict\na: defaultdict[str, list[int]] = defaultdict(set)\n",
+    "defaultdict_ambiguous": "from collections import defaultdict\na = defaultdict(list)\nprint(len(a))\n",
+    "defaultdict_inferred_wrong_entry": 'from collections import defaultdict\na = defaultdict(list)\na[1].append("x")\na[2].append(3)\n',
     "defaultdict_wrong_value": "from collections import defaultdict\na: defaultdict[str, int] = defaultdict(list)\n",
     "defaultdict_plain_dict": "from collections import defaultdict\na: defaultdict[str, list[int]] = dict()\n",
     "defaultdict_wrong_entry": 'from collections import defaultdict\na: defaultdict[str, list[int]] = defaultdict(list)\na["a"].append("bad")\n',

@@ -155,6 +155,8 @@ pub(super) fn repr_supported(ty: Type, types: &Types) -> bool {
         | Type::JsonDecoder
         | Type::JsonEncoder
         | Type::CsvReader
+        | Type::CsvWriter
+        | Type::BinaryStruct(_)
         | Type::RegexBytesPattern
         | Type::RegexBytesMatch
         | Type::RegexPattern
@@ -308,6 +310,8 @@ fn contains_opaque(ty: Type, types: &Types) -> bool {
             | Type::RegexMatch
             | Type::StringKeys
             | Type::CsvReader
+            | Type::CsvWriter
+            | Type::BinaryStruct(_)
     ) || types
         .children(ty)
         .into_iter()

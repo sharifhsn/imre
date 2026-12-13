@@ -67,30 +67,30 @@ impl Sequence {
 }
 
 /// The compiler supplies a rooted value of the exact selected source form.
-pub(super) unsafe fn acquire(mode: u32, source: usize) -> crate::ObjectOwner {
+pub(super) unsafe fn acquire(mode: u32, source: usize) -> Result<crate::ObjectOwner, Error> {
     // SAFETY: all leaf constructors return one independent owner. A cursor
     // input is already an iterator, so its position and identity are shared.
     unsafe {
         let pointer = match mode {
-            0 => return crate::ObjectOwner::acquire_word(source),
+            0 => return Ok(crate::ObjectOwner::acquire_word(source)),
             1 => sequences::imre_str_iter(source as *const Str),
             2 => bytes::iter(source as *const Bytes),
             3..=5 => {
                 let owner = WordKind::new(mode + 1).acquire(source);
-                return adapter(Adapter::Sequence(Sequence::new(owner)));
+                return Ok(adapter(Adapter::Sequence(Sequence::new(owner))));
             }
             6 => mappings::imre_dict_iter(source as *const Object, 0),
-            7 => mappings::imre_set_iter(source as *const Object),
+            7 => mappings::set_iter(source as *const Object)?,
             _ => fail("SystemError", "invalid iterable representation"),
         };
-        crate::ObjectOwner::from_raw(pointer)
+        Ok(crate::ObjectOwner::from_raw(pointer))
     }
 }
 
 /// Collect one source without retaining its iterator past exhaustion or failure.
 pub(super) unsafe fn collect(mode: u32, word: usize) -> Result<Vec<OwnedWord>, Error> {
     // SAFETY: caller roots the source with this compiler-selected representation.
-    let cursor = unsafe { acquire(mode, word) };
+    let cursor = unsafe { acquire(mode, word)? };
     let mut items = Vec::new();
     while let Some(item) = next_item(&cursor)? {
         items.try_reserve(1).map_err(|_| Error::memory_error())?;

@@ -48,6 +48,7 @@ Build options:
   -v, --verbose            Show individual module decisions
   --target TRIPLE  --lto-linker PATH  --allocator system|jemalloc
   --gc-sections (default)  --no-gc-sections  --verbose-link
+  --keep-debug              Retain native debug sections in optimized Linux builds
   -C relro-level=full|partial|off (Linux, default full)
   -C link-arg=ARG (repeatable, passes one argument to Clang)
 
@@ -197,7 +198,15 @@ fn run() -> Result<ExitCode, String> {
         return Err("Imre supports 64-bit Linux and Apple Silicon macOS hosts".to_owned());
     }
     let run_directory = execute
-        .then(tempfile::tempdir)
+        .then(|| {
+            let mut builder = tempfile::Builder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(std::fs::Permissions::from_mode(0o700));
+            }
+            builder.tempdir()
+        })
         .transpose()
         .map_err(|error| error.to_string())?;
     let output = match &run_directory {
@@ -319,7 +328,7 @@ fn run() -> Result<ExitCode, String> {
                 native_lld,
                 bundled.as_ref().map(|tools| tools.clang.as_path()),
             )?;
-            build_cache::materialize(&file, &output).map_err(|e| e.to_string())?;
+            build_cache::materialize(&file, &output, execute).map_err(|e| e.to_string())?;
             build_cache::trace("hit");
             progress.cached(label);
             if let Some(directory) = run_directory {
@@ -498,6 +507,9 @@ fn run() -> Result<ExitCode, String> {
         }
         "linux" => {
             linker.args(["-ldl", "-lpthread", "-lm", "-lrt", "-lutil"]);
+            if !link.keep_debug && !options.address_sanitizer && optimization != "0" {
+                linker.arg("-Wl,--strip-debug");
+            }
             linker.arg(if link.keep_dead_code {
                 "-Wl,--no-gc-sections"
             } else {
@@ -573,7 +585,7 @@ fn run() -> Result<ExitCode, String> {
         return Err(format!("LLVM compilation/linking failed: {status}"));
     }
     if let (Some(cache), Some(stage), Some(file)) = (&cache, &stage, &staged_output) {
-        build_cache::materialize(file, &output).map_err(|e| e.to_string())?;
+        build_cache::materialize(file, &output, execute).map_err(|e| e.to_string())?;
         if cache
             .publish(sources, stage.path(), file, &output, &extension_archives)
             .is_some()

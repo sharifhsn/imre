@@ -61,12 +61,33 @@ def main():
         ok(cli("build"), MISS)
         assert cache.stat().st_mode & 0o777 == 0o700
         record, = cache.glob("*.json")
+        image = cache / json.loads(record.read_bytes())["executable"]
+        assert not image.samefile(root / "build-output")
         ok(cli("run"), HIT, expected("alpha"))
+        assert image.stat().st_nlink == 1
+        ok(cli("build"), HIT)
+        assert not image.samefile(root / "build-output")
         checks.append("A default build warmed run through XDG_CACHE_HOME")
         records = set(cache.glob("*.json"))
         alternate = project / "alternate.py"
         alternate.write_text('print("alternate")\n')
+        objects = cache / "objects"
+        keys = set(objects.glob("*.key"))
         ok(cli("run", source=alternate), MISS, "alternate\n")
+        first, = set(objects.glob("*.key")) - keys
+        stamp = alternate.stat()
+        alternate.write_text('print("different")\n')
+        os.utime(alternate, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        ok(cli("run", source=alternate), MISS, "different\n")
+        second, = set(objects.glob("*.key")) - keys - {first}
+        # Both objects are valid and linkable. Swapping their indexes must
+        # never publish a fresh executable with the previous version's code.
+        first.write_bytes(second.read_bytes())
+        alternate.write_text('print("alternate")\n')
+        ok(cli("run", source=alternate), MISS, "alternate\n")
+        ok(cli("run", source=alternate), HIT, "alternate\n")
+        assert first.read_bytes() != second.read_bytes()
+        checks.append("A same-size entry edit and a misfiled object index invalidated stale code")
         other_record, = set(cache.glob("*.json")) - records
         record.write_bytes(other_record.read_bytes())
         ok(cli("run"), MISS, expected("alpha"))
@@ -165,8 +186,14 @@ def main():
         checks.append("Missing and invalid imports did not execute stale code or poison a successful entry")
         pkg = project / "helper"
         pkg.mkdir()
-        (pkg / "__init__.py").write_text(a)
+        leaf = project / "leaf.py"
+        leaf.write_text(a.replace("message", "value"))
+        (pkg / "__init__.py").write_text("from leaf import value\ndef message() -> str:\n    return value()\n")
         ok(cli("run"), MISS, expected("alpha"))
+        leaf.write_text(b.replace("message", "value"))
+        ok(cli("run"), MISS, expected("bravo"))
+        ok(cli("run"), HIT, expected("bravo"))
+        checks.append("Changing a transitive import invalidated an unchanged entry and package")
         (pkg / "__init__.py").unlink()
         ok(cli("run"), MISS, expected("bravo"))
         (project / "sys.py").write_text("")

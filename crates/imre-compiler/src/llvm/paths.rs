@@ -18,6 +18,27 @@ impl Emitter<'_, '_> {
                 ));
                 none()
             }
+            PathOperation::Makedirs => {
+                let path = &args[0].value;
+                let bytes = u8::from(path.ty == Type::Bytes);
+                let exist_ok =
+                    self.instruction(format!("zext i1 {} to i32", args[2].value.operand));
+                self.checked_line(format!(
+                    "call void @imre_os_makedirs(ptr {}, i32 {bytes}, i64 {}, i32 {exist_ok})",
+                    path.operand, args[1].value.operand
+                ));
+                none()
+            }
+            PathOperation::DiskUsage => {
+                let tuple = self.record(returns);
+                let path = &args[0].value;
+                let bytes = u8::from(path.ty == Type::Bytes);
+                self.checked_line(format!(
+                    "call void @imre_disk_usage(ptr {}, i32 {bytes}, ptr {})",
+                    path.operand, tuple.operand
+                ));
+                tuple
+            }
             PathOperation::Stat { lstat } => {
                 let layout = self.output.record_layout(returns);
                 let follow = self.instruction(format!("zext i1 {} to i32", args[1].value.operand));

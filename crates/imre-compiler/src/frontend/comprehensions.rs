@@ -38,6 +38,7 @@ pub(super) struct Helpers {
     // Inference needs stable call edges even when it never emits a helper body.
     reserved: Cell<usize>,
     functions: RefCell<Vec<Option<Helper>>>,
+    pub(super) integer_power: RefCell<Option<Expr>>,
     /// Lifted functions normally leave scope after checking their enclosing body.
     pub(super) local_annotations:
         RefCell<HashMap<usize, (ModuleId, std::rc::Rc<ast::StmtFunctionDef>)>>,
@@ -49,6 +50,7 @@ impl Helpers {
             first,
             reserved: Cell::new(0),
             functions: RefCell::new(Vec::new()),
+            integer_power: RefCell::new(None),
             local_annotations: RefCell::default(),
         }
     }
@@ -70,6 +72,7 @@ impl Helpers {
     }
 
     pub fn take_functions(&self) -> impl Iterator<Item = Helper> {
+        self.integer_power.take();
         let functions = self.functions.take();
         assert_eq!(functions.len(), self.reserved.replace(0));
         functions
@@ -586,7 +589,7 @@ impl Checker<'_> {
                 self.enter_comprehension(display.collect_target_names::<Vec<_>>()),
             )
         };
-        let gather_input = if !self.graph.plain_native
+        let list_input = if !self.graph.plain_native
             && matches!(collector, Collector::Display(_))
             && matches!(display.output, Output::List(_))
             && matches!(display.clauses, [clause] if clause.ifs.is_empty())
@@ -594,7 +597,7 @@ impl Checker<'_> {
                 iterable,
                 items: false,
             } = &input
-            && iterable.ty == Type::Str
+            && (iterable.ty == Type::Str || iterable.byte_split().is_some())
         {
             Some(iterable.clone())
         } else {
@@ -603,6 +606,7 @@ impl Checker<'_> {
         let result = self.hidden(Type::None);
         self.before_pull(display, 0);
         let mut mapping = None;
+        let mut integers = None;
         let discarded = self.discarded_function_body();
         let emit = (self.inference.is_none()) && !discarded;
         let checked = self.comprehension_body(
@@ -611,15 +615,25 @@ impl Checker<'_> {
             collector,
             emit.then_some((result, &mut prefix)),
             |cx, item, ty| {
-                if emit && gather_input.is_some() && ty == Type::ListInt {
-                    mapping = cx.dictionary_gather_mapping(display, item);
+                if emit
+                    && ty == Type::ListInt
+                    && let Some(input) = &list_input
+                {
+                    if input.ty == Type::Str {
+                        mapping = cx.dictionary_gather_mapping(display, item);
+                    } else {
+                        integers = cx.split_int_list(display, input, item);
+                    }
                 }
-                mapping.is_some() || cx.unrepresented.borrow().is_some()
+                integers.is_some() || mapping.is_some() || cx.unrepresented.borrow().is_some()
             },
         );
         let exports = self.leave_comprehension(scope);
         self.locals[result] = checked?;
-        if let (Some(mut input), Some(mapping)) = (gather_input, mapping) {
+        if let Some(integers) = integers {
+            return Ok(integers);
+        }
+        if let (Some(mut input), Some(mapping)) = (list_input, mapping) {
             // Root the outer operand once, before the lazy mapping lookup. An
             // exact decode can validate the bytes here and gather from them directly.
             if let ExprKind::Builtin(operation @ Builtin::Decode, args) = &mut input.kind
@@ -657,6 +671,12 @@ impl Checker<'_> {
                 },
                 vec![result],
             ));
+        }
+        if !self.graph.plain_native
+            && exports.is_empty()
+            && matches!(display.output, Output::List(_))
+        {
+            self.fuse_dictionary_pairs(&mut prefix);
         }
         if matches!(collector, Collector::IntegerSum) && exports.is_empty() {
             slices::fuse(&mut prefix);
@@ -702,6 +722,99 @@ impl Checker<'_> {
             first_private..self.locals.len(),
             exports.into_values(),
         ))
+    }
+
+    /// Only replace the checked builtin conversion of the private iteration
+    /// variable. Its receiver still runs once, before the first conversion.
+    fn split_int_list(&self, display: &Plan<'_>, input: &Expr, item: &Expr) -> Option<Expr> {
+        let (text, sep) = input.byte_split()?;
+        let ExprKind::Builtin(Builtin::Int(origin), args) = &item.kind else {
+            return None;
+        };
+        let [
+            Expr {
+                kind: ExprKind::Local(key),
+                ..
+            },
+        ] = args.as_slice()
+        else {
+            return None;
+        };
+        let target = display.clauses[0].target.as_name_expr()?;
+        if self.names.get(target.id.as_str()) != Some(key) {
+            return None;
+        }
+        let (text, strip) =
+            if let ExprKind::Builtin(Builtin::Text(ir::TextOperation::Strip(0)), args) = &text.kind
+                && let [source, chars] = args.as_slice()
+                && let ExprKind::Present(chars) = &chars.kind
+                && let ExprKind::Str(chars) = &chars.kind
+                && let [byte] = *chars.as_bytes()
+            {
+                (source, Some(byte))
+            } else {
+                (text, None)
+            };
+        Some(Expr {
+            ty: Type::ListInt,
+            kind: ExprKind::Builtin(
+                Builtin::SplitIntList {
+                    sep,
+                    strip,
+                    origin: origin.clone(),
+                },
+                vec![text.clone()],
+            ),
+        })
+    }
+
+    /// Pull both fields of `(k, d[k])` from an exact local dict. Match the
+    /// entire loop to exclude intervening effects and keep the fresh tuple.
+    fn fuse_dictionary_pairs(&mut self, prefix: &mut [Statement]) {
+        if let [_, Statement::Scope { body, .. }] = prefix
+            && let [
+                Statement::Assign(cursor, input),
+                Statement::While(_, steps, _),
+            ] = body.as_mut_slice()
+            && let ExprKind::Builtin(Builtin::DictIter(items), args) = &mut input.kind
+            && !*items
+            && let [dict] = args.as_slice()
+            && let ExprKind::Local(source) = dict.kind
+            && let [
+                Statement::IterNext {
+                    iterator,
+                    key,
+                    value,
+                    ready,
+                    ..
+                },
+                Statement::If(test, yes, no),
+                Statement::Assign(target, pulled),
+                Statement::Clear(cleared),
+                Statement::Expr(append),
+            ] = steps.as_mut_slice()
+            && iterator == cursor
+            && value.is_none()
+            && matches!(test.kind, ExprKind::Local(i) if i == *ready)
+            && yes.is_empty()
+            && matches!(no.as_slice(), [Statement::Exhaust])
+            && matches!(pulled.kind, ExprKind::Local(i) if i == *key && i == *cleared)
+            && let ExprKind::Builtin(Builtin::Append, args) = &mut append.kind
+            && let [_, pair] = args.as_mut_slice()
+            && let ExprKind::Tuple(row) = &mut pair.kind
+            && let [first, lookup] = row.as_mut_slice()
+            && matches!(first.kind, ExprKind::Local(i) if i == *target)
+            && let ExprKind::Builtin(Builtin::DictGet, args) = &lookup.kind
+            && let [table, index] = args.as_slice()
+            && matches!(table.kind, ExprKind::Local(i) if i == source)
+            && matches!(index.kind, ExprKind::Local(i) if i == *target)
+            && dict.ty == self.types.dict(Type::Str, lookup.ty)
+        {
+            let slot = self.hidden(lookup.ty);
+            *items = true;
+            *value = Some(slot);
+            *lookup = self.local(slot);
+        }
     }
 
     /// The fused gather reads the same mapping as the accepted character lookup.
@@ -836,6 +949,31 @@ mod tests {
     use crate::{CompileOptions, check, compile};
 
     #[test]
+    fn local_dictionary_pairs_avoid_a_second_lookup() {
+        let source = "def rows(d: dict[str, int], other: dict[str, int]) -> list[tuple[str, int]]:\n    return [(k, d[k]) for k in d]\n";
+        let optimized = compile(source, &CompileOptions::default()).unwrap();
+        let lookup = "call i64 @imre_dict_get(";
+        assert!(!optimized.contains(lookup));
+        assert!(optimized.contains("call ptr @imre_tuple_batch_try_new("));
+        let plain = CompileOptions {
+            plain_native: true,
+            ..CompileOptions::default()
+        };
+        assert!(compile(source, &plain).unwrap().contains(lookup));
+        for changed in [
+            source.replace("d[k]", "other[k]"),
+            source.replace("in d]", "in d if k]"),
+            source.replace("d[k]", "d[k + '!']"),
+        ] {
+            assert!(
+                compile(&changed, &CompileOptions::default())
+                    .unwrap()
+                    .contains(lookup)
+            );
+        }
+    }
+
+    #[test]
     fn provisional_displays_check_their_types_without_emitting_loops_or_functions() {
         use super::{
             Checker, ClassInfo, Classes, HashMap, Helpers, ModuleValues, SourceGraph, Types, ast,
@@ -960,6 +1098,46 @@ async def invalid(values: list[int]) -> int:
         let contextual = "def gather(mapping: dict[str, int], text: str) -> list[int | None]:\n    return [mapping[c] for c in text]\n";
         let llvm = compile(contextual, &CompileOptions::default()).unwrap();
         assert!(!llvm.contains("call ptr @imre_dict_gather_str_int"));
+    }
+
+    #[test]
+    fn split_integer_conversion_requires_one_unfiltered_decimal_projection() {
+        for (rows, fused) in [
+            ("[int(x) for x in row.strip('\\n').split(' ')]", true),
+            ("[int(x) for x in row.split(',')]", true),
+            ("[int(x) for x in row.split(' ', 1)]", false),
+            ("[int(x) for x in row.split(' ') if x]", false),
+            ("[int(x) + 1 for x in row.split(' ')]", false),
+            ("[int(row) for x in row.split(' ')]", false),
+        ] {
+            let source =
+                format!("def edge(row: str) -> int:\n    i, j = {rows}\n    return i - j\n");
+            let llvm = compile(&source, &CompileOptions::default()).unwrap();
+            assert_eq!(
+                llvm.contains("call i64 @imre_str_unpack_split_ints("),
+                fused,
+                "{rows}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_integer_unpacks_consume_inline_file_lines_without_a_list() {
+        let source = "with open('data.txt') as f:\n    for line in f:\n        a, b, c = [int(x) for x in line.strip('\\n').split(' ')]\n        print(a, b, c)\n";
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        assert!(llvm.contains("call i64 @imre_span_unpack_split_ints("));
+        assert!(!llvm.contains("call ptr @imre_span_split_int_list("));
+        for target in ["items", "items = a, b, c", "a, *rest"] {
+            let source = format!(
+                "def f(row: str) -> None:\n    {target} = [int(x) for x in row.split(' ')]\n"
+            );
+            let llvm = compile(&source, &CompileOptions::default()).unwrap();
+            assert!(
+                llvm.contains("call ptr @imre_str_split_int_list("),
+                "{target}"
+            );
+            assert!(!llvm.contains("call i64 @imre_str_unpack_split_ints("));
+        }
     }
 
     #[test]

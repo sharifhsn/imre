@@ -3,25 +3,25 @@
 use super::*;
 use crate::frontend::phase::Result;
 
-/// Recognize an immediate list assignment that consumes the private grouper.
-fn materialization<'a>(statement: &'a ast::Stmt, group: &str) -> Option<&'a ast::ExprName> {
-    let ast::Stmt::Assign(assignment) = statement else {
-        return None;
+/// Find a list conversion on an unconditional evaluation path. The actual
+/// drain stays at this call site, after any earlier argument effects.
+fn materialization(checker: &Checker<'_>, expr: &ast::Expr, group: &str) -> Option<TextRange> {
+    let children = match expr {
+        ast::Expr::Call(call) => {
+            if checker.unshadowed_builtin(&call.func, "list")
+                && call.arguments.keywords.is_empty()
+                && matches!(call.arguments.args.as_ref(), [ast::Expr::Name(value)] if value.id == group)
+            {
+                return Some(call.range());
+            }
+            call.arguments.args.as_ref()
+        }
+        ast::Expr::Tuple(tuple) => tuple.elts.as_slice(),
+        _ => return None,
     };
-    let [ast::Expr::Name(name)] = assignment.targets.as_slice() else {
-        return None;
-    };
-    let ast::Expr::Call(call) = &*assignment.value else {
-        return None;
-    };
-    if matches!(&*call.func, ast::Expr::Name(f) if f.id == "list")
-        && call.arguments.keywords.is_empty()
-        && matches!(call.arguments.args.as_ref(), [ast::Expr::Name(value)] if value.id == group)
-    {
-        Some(name)
-    } else {
-        None
-    }
+    children
+        .iter()
+        .find_map(|e| materialization(checker, e, group))
 }
 
 impl Checker<'_> {
@@ -42,7 +42,11 @@ impl Checker<'_> {
         let Some((first, rest)) = loop_.body.split_first() else {
             unreachable!("a for body is nonempty")
         };
-        let members = materialization(first, group.id.as_str());
+        let members = match first {
+            ast::Stmt::Assign(a) => materialization(self, &a.value, group.id.as_str()),
+            ast::Stmt::Expr(e) => materialization(self, &e.value, group.id.as_str()),
+            _ => None,
+        };
         let nested = match first {
             ast::Stmt::For(inner)
                 if !inner.is_async
@@ -56,16 +60,14 @@ impl Checker<'_> {
             return Err(error(
                 self.source,
                 first,
-                "a groupby loop must first iterate over its group or assign list(group) to a name",
+                "a groupby loop must first iterate over its group or consume list(group)",
             ));
         }
-        if key.id == group.id
-            || members.is_some_and(|name| name.id == key.id || name.id == group.id)
-        {
+        if key.id == group.id {
             return Err(error(
                 self.source,
                 first,
-                "groupby requires distinct key, group and materialized list names",
+                "groupby requires distinct key and group names",
             ));
         }
 
@@ -253,9 +255,6 @@ impl Checker<'_> {
                 let members = members.expect("validated group consumer");
                 let list_type = checker.types.list(item_type);
                 let accumulating = checker.hidden(list_type);
-                let output = checker.declare(members.id.as_str(), list_type, members)?;
-                checker.assigned.insert(output);
-                checker.narrowed.remove_mut(&output);
                 let mut drain = vec![Statement::Expr(Expr {
                     ty: Type::None,
                     kind: ExprKind::Builtin(
@@ -265,21 +264,32 @@ impl Checker<'_> {
                 })];
                 drain.append(&mut pull);
                 drain.push(Statement::If(boundary, vec![Statement::Break], Vec::new()));
-                body.push(Statement::Scope {
-                    body: vec![
-                        Statement::Assign(
-                            accumulating,
-                            Expr {
-                                ty: list_type,
-                                kind: ExprKind::List(Vec::new()),
-                            },
-                        ),
-                        Statement::While(Expr::boolean(true), drain, Vec::new()),
-                        // If a pull raises, the old materialized list is still visible.
-                        Statement::Move(output, accumulating),
-                    ],
-                    clear: vec![accumulating],
-                });
+                let conversion = Expr {
+                    ty: list_type,
+                    kind: ExprKind::Scope {
+                        body: vec![
+                            Statement::Assign(
+                                accumulating,
+                                Expr {
+                                    ty: list_type,
+                                    kind: ExprKind::List(Vec::new()),
+                                },
+                            ),
+                            Statement::While(Expr::boolean(true), drain, Vec::new()),
+                        ],
+                        value: Box::new(checker.local(accumulating)),
+                        clear: vec![accumulating],
+                    },
+                };
+                checker.group_list = Some((members, Box::new(conversion)));
+                checker.lower_block(std::slice::from_ref(first), Some(body))?;
+                if checker.group_list.take().is_some() {
+                    return Err(error(
+                        checker.source,
+                        first,
+                        "groupby requires an immediate use of list(group)",
+                    ));
+                }
             }
             checker.lower_block(rest, Some(body))?;
             Ok(true)

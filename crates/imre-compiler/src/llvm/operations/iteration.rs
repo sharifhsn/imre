@@ -1,6 +1,6 @@
 //! Emit loops, scoped slots, and item updates.
 use super::{Expr, ExprKind, Statement, Value};
-use crate::ir::{Binary, Compare, ItemOrder, Type};
+use crate::ir::{self, Binary, Builtin, Compare, ItemOrder, Type};
 use crate::llvm::{Emitter, LoopTarget, NativeLoop, small};
 
 #[derive(Clone)]
@@ -77,7 +77,11 @@ impl Emitter<'_, '_> {
             self.label()
         };
         if !self.plain_native {
-            self.reserve_range_keys(body, target, &args);
+            if let Some(table) =
+                crate::ranges::distinct_range_keys(body, target, &self.module.functions)
+            {
+                self.reserve_range_keys(table, &args);
+            }
             self.uniform_append(body, &args, target, cursor, &exhausted);
             if unit_step {
                 self.uniform_indexed_sum(body, target, cursor, &args, &exhausted);
@@ -155,12 +159,142 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn scoped_suite(&mut self, statements: &[Statement], clear: &[usize]) {
+        if !self.plain_native && self.sorted_set_loop(statements, clear, None) {
+            return;
+        }
         self.push_slot_cleanup(clear);
         self.emit_block(statements);
+        self.finish_scope(clear);
+    }
+
+    fn finish_scope(&mut self, clear: &[usize]) {
         self.cleanups.pop();
         if !self.body.terminated {
             self.clear_slots(clear);
         }
+    }
+
+    /// A forward loop's private sorted list is observed only by its length
+    /// and element reads. Small keys fit on the stack. Otherwise the ordinary
+    /// list slot owns the snapshot through every normal and abrupt loop exit.
+    fn sorted_set_loop(
+        &mut self,
+        statements: &[Statement],
+        clear: &[usize],
+        guard: Option<&Expr>,
+    ) -> bool {
+        let [
+            Statement::Assign(slot, sorted),
+            Statement::Assign(index, zero),
+            Statement::While(test, body, otherwise),
+        ] = statements
+        else {
+            return false;
+        };
+        let ExprKind::Builtin(Builtin::SortedIntSet, inputs) = &sorted.kind else {
+            return false;
+        };
+        let [
+            Statement::Assign(target, item),
+            Statement::Assign(step, next),
+            tail @ ..,
+        ] = body.as_slice()
+        else {
+            return false;
+        };
+        let ExprKind::Builtin(Builtin::ListGet(None), args) = &item.kind else {
+            return false;
+        };
+        if clear != [*slot, *index]
+            || zero.tagged_integer_literal() != Some(0)
+            || !test.tests_index_before_len(*slot, *index)
+            || !matches!(args[0].kind, ExprKind::Local(s) if s == *slot)
+            || !matches!(args[1].kind, ExprKind::Local(s) if s == *index)
+            || step != index
+            || next.local_integer_offset() != Some((*index, 1))
+            || self.borrowed_locals[*target]
+            || clear.contains(target)
+        {
+            return false;
+        }
+        // Both slots belong to the scope. No other operation may access
+        // their contents, including an explicit transfer to a user local.
+        let mut private = true;
+        for suite in [tail, otherwise] {
+            ir::walk_expressions(suite, &mut |e| {
+                private &= !matches!(e.kind, ExprKind::Local(i) if clear.contains(&i));
+            });
+        }
+        ir::walk_writes(tail, |i, _| private &= !clear.contains(&i));
+        if !private {
+            return false;
+        }
+        let mut absent = None;
+        let probe = if let Some(guard) = guard {
+            let Some(value) = self.guarded_bucket(guard, &inputs[0]) else {
+                return false;
+            };
+            let hit = self.instruction(format!("icmp ne ptr {}, null", value.operand));
+            let present = self.label();
+            let end = self.label();
+            self.branch(&hit, &present, &end);
+            self.start(&present);
+            absent = Some(end);
+            Some(super::Operand {
+                value,
+                ownership: super::Ownership::Borrowed,
+            })
+        } else {
+            None
+        };
+        self.push_slot_cleanup(clear);
+        // Snapshot the bucket before the loop can replace or delete its owner.
+        let source = probe.unwrap_or_else(|| self.operand(&inputs[0]));
+        self.clear_slots(&[*slot]);
+        let pair = self.entry_alloca("[2 x i64]");
+        let length = self.entry_alloca("i64");
+        let data = self.checked_pointer(format!(
+            "call ptr @imre_set_sorted_snapshot(ptr {}, ptr {pair}, ptr {length}, ptr %local{slot})",
+            source.value.operand
+        ));
+        self.release_operand(&source);
+        let len = self.instruction(format!("load i64, ptr {length}"));
+        let cursor = self.entry_alloca("i64");
+        self.line(format!("store i64 0, ptr {cursor}"));
+        self.loop_region(
+            |this, edges| this.jump_open(&edges.step),
+            |this, yes, no| {
+                this.check_interrupt();
+                let at = this.instruction(format!("load i64, ptr {cursor}"));
+                let more = this.instruction(format!("icmp ult i64 {at}, {len}"));
+                this.branch(&more, yes, no);
+                at
+            },
+            |this, edges, at| {
+                let word = this.load_list_word(&data, &at);
+                let value = this.decode_word(word, Type::Int);
+                this.retain(&value);
+                this.store(*target, &value);
+                let next = this.instruction(format!("add nuw i64 {at}, 1"));
+                this.line(format!("store i64 {next}, ptr {cursor}"));
+                this.loops.push(NativeLoop {
+                    target: LoopTarget {
+                        edges: edges.clone(),
+                        cleanup_depth: this.cleanups.len(),
+                    },
+                    raw_subtotal: None,
+                });
+                this.emit_block(tail);
+                this.loops.pop();
+            },
+            (!otherwise.is_empty()).then_some(|this: &mut Self| this.emit_block(otherwise)),
+        );
+        self.finish_scope(clear);
+        if let Some(absent) = absent {
+            self.jump_open(&absent);
+            self.start(&absent);
+        }
+        true
     }
 
     pub(super) fn scoped_expression(
@@ -170,6 +304,11 @@ impl Emitter<'_, '_> {
         clear: &[usize],
     ) -> Value {
         self.push_slot_cleanup(clear);
+        if !self.plain_native && self.filtered_message(statements, value, clear) {
+            self.cleanups.pop();
+            self.clear_slots(clear);
+            return crate::llvm::none();
+        }
         self.emit_block(statements);
         if let ExprKind::Local(slot) = value.kind
             && let Some((&first, rest)) = clear.split_first()
@@ -197,6 +336,17 @@ impl Emitter<'_, '_> {
         if crate::ir::control::boolean_literal(test) == Some(false) {
             self.emit_block(otherwise);
             return;
+        }
+        if !self.plain_native
+            && let Some((table, start, stop, step)) =
+                crate::ranges::counted_while_keys(test, body, &self.module.functions)
+        {
+            let bound = match stop.kind {
+                ExprKind::Local(slot) => self.borrow_slot(slot),
+                _ => small(stop.tagged_integer_literal().unwrap()),
+            };
+            let args = [self.borrow_slot(start), bound, small(step)];
+            self.reserve_range_keys(table, &args);
         }
         let lengths = self.snapshot_loop_lengths(stmt);
         let buffers = self.int_buffer_loop(stmt);
@@ -358,6 +508,14 @@ impl Emitter<'_, '_> {
             self.line(format!("store i64 {next}, ptr %local{slot}"));
             self.jump(&done);
             self.start(&done);
+            return;
+        }
+        if !self.plain_native
+            && no.is_empty()
+            && matches!(test.kind, ExprKind::Builtin(Builtin::DictContains, _))
+            && let [Statement::Scope { body, clear }] = yes
+            && self.sorted_set_loop(body, clear, Some(test))
+        {
             return;
         }
         let facts = self.if_facts(test, yes);

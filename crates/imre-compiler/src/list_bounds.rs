@@ -199,6 +199,17 @@ impl Analysis<'_> {
                         }
                     }
                 }
+                Statement::UnpackSplitInts {
+                    input,
+                    length,
+                    items,
+                } => {
+                    self.expression(input, state);
+                    state[*length] = None;
+                    for &slot in items.iter() {
+                        state[slot] = None;
+                    }
+                }
                 Statement::IterNext {
                     key, value, ready, ..
                 } => {
@@ -491,6 +502,7 @@ pub(crate) fn block_readonly(body: &[Statement]) -> bool {
             readonly(value)
         }
         Statement::Scope { body, .. } => block_readonly(body),
+        Statement::UnpackSplitInts { input, .. } => readonly(input),
         Statement::If(test, yes, no) | Statement::While(test, yes, no) => {
             readonly(test) && block_readonly(yes) && block_readonly(no)
         }

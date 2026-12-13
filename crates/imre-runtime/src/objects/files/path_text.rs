@@ -142,6 +142,13 @@ pub(super) fn read(
     with_path_file(path, 0, true, |file| {
         let codec = options(encoding, newline)?;
         let data = file.input()?.read_bytes(None)?;
+        // Transfer the whole buffer for strict UTF-8. Validation and newline
+        // translation can use the same allocation as the original read.
+        if matches!(codec, Codec::Utf8 { signature: false })
+            && matches!(errors, None | Some("strict"))
+        {
+            return super::decode_text(data, newline.is_some(), false);
+        }
         Ok(Str::from(codec.decode_stream(
             &data,
             errors,

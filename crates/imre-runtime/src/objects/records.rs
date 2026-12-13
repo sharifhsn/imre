@@ -477,8 +477,18 @@ fn checked_record_allocation(record: *mut usize) -> *mut usize {
     record
 }
 
+// A loop producing nested tuples visits several descriptors per iteration.
+// A single cursor would leave a block pinned by each individual tuple.
+struct TupleBatches {
+    cursors: [Option<RecordBatch<'static>>; 4],
+    next: usize,
+}
+
 thread_local! {
-    static TUPLE_BATCH: RefCell<Option<RecordBatch<'static>>> = const { RefCell::new(None) };
+    static TUPLE_BATCHES: RefCell<TupleBatches> = const { RefCell::new(TupleBatches {
+        cursors: [const { None }; 4],
+        next: 0,
+    }) };
 }
 
 /// Allocate a distinct tuple from a bounded block of stable record slots.
@@ -493,18 +503,19 @@ pub unsafe extern "C" fn imre_tuple_batch_try_new(
 ) -> *mut usize {
     // SAFETY: compiler-owned literal descriptors remain live for the native module.
     let layout = unsafe { &*descriptor };
-    let result = TUPLE_BATCH.try_with(|cell| {
-        let mut current = cell.borrow_mut();
-        if !current
-            .as_ref()
-            .is_some_and(|batch| batch.accepts(descriptor))
-        {
-            *current = RecordBatch::new(layout);
+    let result = TUPLE_BATCHES.try_with(|cell| {
+        let TupleBatches { cursors, next } = &mut *cell.borrow_mut();
+        for batch in cursors.iter_mut().flatten() {
+            if batch.accepts(descriptor) {
+                // SAFETY: the matching static descriptor stays valid for every slot.
+                return Some(unsafe { batch.try_allocate() });
+            }
         }
-        current.as_mut().map(|batch| {
-            // SAFETY: the static descriptor and its kinds remain valid for each record.
-            unsafe { batch.try_allocate() }
-        })
+        // Admit a layout on reuse. Even a loop cycling through more layouts
+        // than fit here cannot waste a whole block on each cache miss.
+        cursors[*next] = RecordBatch::new(layout);
+        *next = (*next + 1) % cursors.len();
+        None
     });
     match result {
         Ok(Some(Ok(record))) => record,
@@ -513,7 +524,7 @@ pub unsafe extern "C" fn imre_tuple_batch_try_new(
             std::ptr::null_mut()
         }
         // SAFETY: the same live descriptor supports standalone allocation when
-        // the layout is too wide or the thread-local batch is unavailable.
+        // a layout is new, too wide or the thread-local cursors are unavailable.
         _ => unsafe { imre_record_try_new(descriptor) },
     }
 }
@@ -982,11 +993,21 @@ mod tests {
                 }
             }
         }
-        // SAFETY: both static layouts contain only string fields. Every
+        // SAFETY: the static layouts contain only string fields. Every
         // successfully allocated record is released exactly once.
         unsafe {
+            let standalone = imre_tuple_batch_try_new(layout::<2>());
+            assert!(!standalone.is_null());
+            assert!((*standalone.cast::<Header>().sub(1)).block().is_none());
+            imre_record_release(standalone);
             let first = imre_tuple_batch_try_new(layout::<2>());
             assert!(!first.is_null());
+            let block = (*first.cast::<Header>().sub(1)).block().unwrap();
+            imre_record_release(imre_tuple_batch_try_new(layout::<3>()));
+            let second = imre_tuple_batch_try_new(layout::<2>());
+            assert!(!second.is_null());
+            assert_eq!((*second.cast::<Header>().sub(1)).block(), Some(block));
+            imre_record_release(second);
             let text = StrOwner::new(Str::new("retained across blocks"));
             let weak = StrOwner::downgrade(&text);
             replace(first, 0, StrOwner::as_ptr(&text) as usize, 3);
@@ -1001,6 +1022,10 @@ mod tests {
             let other = imre_tuple_batch_try_new(layout::<3>());
             assert!(!other.is_null());
             assert_ne!(first, other);
+            // Evict the cursor with its first record still rooted.
+            for layout in [layout::<4>(), layout::<5>(), layout::<6>(), layout::<7>()] {
+                imre_record_release(imre_tuple_batch_try_new(layout));
+            }
             assert_eq!(weak.strong_count(), 1);
             imre_record_release(first);
             assert_eq!(weak.strong_count(), 0);

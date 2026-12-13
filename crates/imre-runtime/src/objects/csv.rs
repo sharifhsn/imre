@@ -510,3 +510,125 @@ pub unsafe extern "C" fn imre_csv_line_number(reader: *const Object) -> usize {
         })
     }
 }
+
+/// Own the live text sink, retaining its close state like a bound Python write method.
+pub(super) struct Writer {
+    file: crate::ObjectOwner,
+    delimiter: char,
+    quote: char,
+    terminator: StrOwner,
+}
+
+/// # Safety
+/// The arguments are a rooted text stream, Unicode scalars, and a rooted string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_csv_writer(
+    file: *const Object,
+    delimiter: u32,
+    quote: u32,
+    terminator: *const Str,
+) -> *const Object {
+    let dialect = Dialect::new(delimiter, quote, u32::MAX, 1);
+    // SAFETY: both arguments are rooted until the writer takes ownership.
+    let writer = unsafe {
+        Writer {
+            file: crate::ObjectOwner::acquire_word(file as usize),
+            delimiter: dialect.delimiter,
+            quote: dialect.quote.unwrap(),
+            terminator: StrOwner::acquire_word(terminator as usize),
+        }
+    };
+    if let Err(e) = dialect.validate(&writer.terminator) {
+        return e.returning(ptr::null());
+    }
+    crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
+        Storage::CsvWriter(Box::new(writer)),
+    ))))
+}
+
+impl Writer {
+    fn append_field(&self, output: &mut String, text: &str, single: bool) {
+        let quoted = (single && text.is_empty())
+            || text.chars().any(|c| {
+                c == self.delimiter
+                    || c == self.quote
+                    || matches!(c, '\r' | '\n')
+                    || self.terminator.contains(c)
+            });
+        if quoted {
+            output.push(self.quote);
+            for c in text.chars() {
+                if c == self.quote {
+                    output.push(c);
+                }
+                output.push(c);
+            }
+            output.push(self.quote);
+        } else {
+            output.push_str(text);
+        }
+    }
+
+    /// # Safety
+    /// The row is a rooted list of exact immutable strings.
+    unsafe fn write_row(&self, row: *const Object, output: &mut String) -> Result<()> {
+        output.clear();
+        // SAFETY: formatting these native strings cannot mutate the list or call Python.
+        unsafe {
+            object(row).0.with(|s| -> Result<()> {
+                let fields = &s.sequence()?.values;
+                for (index, &field) in fields.iter().enumerate() {
+                    if index != 0 {
+                        output.push(self.delimiter);
+                    }
+                    self.append_field(output, &*(field as *const Str), fields.len() == 1);
+                }
+                Ok(())
+            })?;
+            output.push_str(&self.terminator);
+            self.file.0.with_mut(|s| s.file_mut().write(output))
+        }
+    }
+}
+
+/// # Safety
+/// Both objects are rooted; row is a list of exact strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_csv_write_row(writer: *const Object, row: *const Object) -> usize {
+    let mut output = String::new();
+    // SAFETY: the list and file storage are disjoint from the writer.
+    let result = unsafe {
+        object(writer).0.with(|s| {
+            let Storage::CsvWriter(writer) = s else {
+                unreachable!()
+            };
+            writer.write_row(row, &mut output)
+        })
+    };
+    finish(
+        result.map(|()| Int::from_usize(output.chars().count()).into_raw()),
+        0,
+    )
+}
+
+/// # Safety
+/// Both objects are rooted; rows is a list of lists of exact strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_csv_write_rows(writer: *const Object, rows: *const Object) -> u32 {
+    let mut output = String::new();
+    // SAFETY: the checked element type rules out any alias with writer or its sink.
+    let result = unsafe {
+        object(writer).0.with(|s| {
+            let Storage::CsvWriter(writer) = s else {
+                unreachable!()
+            };
+            object(rows).0.with(|s| {
+                for &row in &s.sequence()?.values {
+                    writer.write_row(row as *const Object, &mut output)?;
+                }
+                Ok(1)
+            })
+        })
+    };
+    finish(result, 0)
+}

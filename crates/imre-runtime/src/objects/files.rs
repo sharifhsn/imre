@@ -284,6 +284,50 @@ impl FileState {
         self.input()?.text_line()
     }
 
+    pub(super) fn map_line<T>(
+        &mut self,
+        consume: impl FnOnce(std::borrow::Cow<'_, str>) -> T,
+    ) -> Result<T> {
+        if matches!(self.stream, Some(Stream::ProcessInput)) {
+            return crate::sys::map_input_line(|s| consume(std::borrow::Cow::Borrowed(s)));
+        }
+        if self.kind == FileKind::TextMemory {
+            return self
+                .readline()
+                .map(|line| consume(std::borrow::Cow::Borrowed(&line)));
+        }
+        self.input()?.map_text_line(consume)
+    }
+
+    fn readlines(&mut self, hint: isize) -> Result<crate::ObjectOwner> {
+        // IOBase checks for a closed stream even on StringIO, whose own
+        // readline() uses a slightly different diagnostic.
+        self.stream()?;
+        let mut lines = super::Words::new(3);
+        let mut read = 0;
+        loop {
+            let line = self.readline()?;
+            if line.is_empty() {
+                break;
+            }
+            // A positive hint stops after the first line that takes the
+            // character count strictly over the limit, including newlines.
+            if hint > 0 {
+                read += line.chars().count();
+            }
+            lines
+                .values
+                .try_reserve(1)
+                .map_err(|_| Error::allocation())?;
+            let line = StrOwner::try_new(line).map_err(|_| Error::allocation())?;
+            lines.values.push(StrOwner::into_raw(line) as usize);
+            if hint > 0 && read > hint as usize {
+                break;
+            }
+        }
+        Ok(lines.into_object())
+    }
+
     fn input(&mut self) -> Result<&mut Input> {
         if self.kind == FileKind::BinaryWrite {
             return Err(Error::new(Kind::UnsupportedOperation, "read"));
@@ -489,16 +533,20 @@ impl FileState {
 /// Decodes a complete text stream strictly before normalizing CRLF and lone CR.
 /// File reads and captured subprocess streams share these text-mode semantics.
 pub(super) fn decode_utf8_text(bytes: Vec<u8>) -> Result<Str> {
-    decode_text(bytes, false)
+    decode_text(bytes, false, false)
 }
 
-fn decode_text(bytes: Vec<u8>, preserve_newlines: bool) -> Result<Str> {
-    let text = String::from_utf8(bytes).map_err(|error| {
+fn decode_text(bytes: Vec<u8>, preserve_newlines: bool, backslash_replace: bool) -> Result<Str> {
+    let text = String::from_utf8(bytes).or_else(|error| {
+        if backslash_replace {
+            return super::codecs::Codec::Utf8 { signature: false }
+                .decode(error.as_bytes(), Some("backslashreplace"));
+        }
         let bounds = error.utf8_error();
-        match crate::BytesOwner::try_new(error.into_bytes()) {
+        Err(match crate::BytesOwner::try_new(error.into_bytes()) {
             Ok(bytes) => super::bytes::decode_owned_error(bytes, bounds),
             Err(_) => Error::memory_error(),
-        }
+        })
     })?;
     let text = if preserve_newlines {
         text
@@ -609,7 +657,7 @@ fn with_errno_description(error: io::Error, build: impl FnOnce(Kind, i32, &str) 
 /// Open a text wrapper and retain its codec spelling, including after close.
 ///
 /// # Safety
-/// Root the path and any non-null encoding. The frontend checks the codec and mode;
+/// Root the path and any non-null codec and policy. The frontend checks the codec and mode;
 /// mode 4 reads universal newlines without translating them.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_text_open(
@@ -617,14 +665,29 @@ pub unsafe extern "C" fn imre_text_open(
     mode: u32,
     encoding: *const Str,
 ) -> *const Object {
-    // SAFETY: the caller retains both native strings through construction.
+    // SAFETY: same rooted arguments, with the default strict policy.
+    unsafe { imre_text_open_errors(path, mode, encoding, std::ptr::null()) }
+}
+
+/// # Safety
+/// As for imre_text_open, with a rooted supported errors policy or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_text_open_errors(
+    path: *const Str,
+    mode: u32,
+    encoding: *const Str,
+    errors: *const Str,
+) -> *const Object {
+    // SAFETY: the caller retains these native strings through construction.
+    let errors = unsafe { errors.as_ref() }.map_or("strict", Str::as_str);
+    // SAFETY: path is rooted and encoding is either a rooted string or null.
     let (path, encoding) = unsafe { (StrOwner::acquire_word(path as usize), encoding.as_ref()) };
     let state = open_state_with_encoding(
         &path,
         mode,
         false,
         false,
-        Some((encoding.map_or("UTF-8", |name| name), "strict")),
+        Some((encoding.map_or("UTF-8", |name| name), errors)),
     );
     finish(
         state.map(|file| crate::ObjectOwner::into_raw(file.into_object())),
@@ -793,9 +856,7 @@ fn state_from_file(
             if !gzip && metadata.is_file() {
                 input.read_size_hint = metadata.len().min(1024 * 1024) as usize;
             }
-            if mode == 4 {
-                input.preserve_newlines();
-            }
+            input.set_decoding(mode == 4, matches!(encoding, Some((_, "backslashreplace"))));
             Stream::Read(input)
         }
         _ => Stream::Write(Output::new(file, capacity, binary)?),
@@ -1027,7 +1088,7 @@ pub unsafe extern "C" fn imre_text_enter(value: *const Object) -> u32 {
     finish(result, 0)
 }
 
-/// Reads to EOF with strict UTF-8 decoding and universal newline conversion.
+/// Reads to EOF using the wrapper's UTF-8 and newline policies.
 ///
 /// # Safety
 /// `value` must be rooted TextIO and pending state must be clear. Success returns
@@ -1062,6 +1123,22 @@ pub unsafe extern "C" fn imre_text_readline(value: *const Object) -> *const Str 
         result.map(|text| StrOwner::into_raw(StrOwner::new(text))),
         std::ptr::null(),
     )
+}
+
+/// # Safety
+/// Root the text stream and the optional integer hint (zero denotes None).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_text_readlines(file: *const Object, hint: usize) -> *const Object {
+    // SAFETY: Check the index-sized hint before accessing the rooted stream.
+    let result = unsafe {
+        let hint = if hint == 0 {
+            Ok(0)
+        } else {
+            super::bytes::native_size(&Int::borrow(hint))
+        };
+        hint.and_then(|n| object(file).0.with_mut(|s| s.file_mut().readlines(n)))
+    };
+    finish(result.map(crate::ObjectOwner::into_raw), std::ptr::null())
 }
 
 #[repr(C)]
@@ -1124,9 +1201,7 @@ pub unsafe extern "C" fn imre_text_readline_inline(
             if file.kind == FileKind::TextMemory
                 || matches!(file.stream, Some(Stream::ProcessInput))
             {
-                return file
-                    .readline()
-                    .map(|line| capture(Cow::Borrowed(&line), out));
+                return file.map_line(|line| capture(line, out));
             }
             let input = file.input()?;
             if let Some((len, window)) = input.short_line() {
@@ -1137,6 +1212,43 @@ pub unsafe extern "C" fn imre_text_readline_inline(
                 return Ok(std::ptr::null());
             }
             input.map_text_line(|text| capture(text, out))
+        })
+    };
+    finish(result, std::ptr::null())
+}
+
+/// Read a private line whose consumers only strip whitespace or test for EOF.
+///
+/// # Safety
+/// Root the text file and provide a writable length slot. Mode is the
+/// compiler's strip direction. A failed read leaves the slot untouched.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_text_readline_strip(
+    file: *const Object,
+    length: *mut usize,
+    mode: u32,
+) -> *const Str {
+    use std::borrow::Cow;
+    // SAFETY: copy the trimmed slice before releasing the input buffer.
+    let result = unsafe {
+        object(file).0.with_mut(|s| {
+            s.file_mut().map_line(|text| {
+                let trimmed =
+                    super::text::StripChars::Whitespace.strip(&text, mode != 2, mode != 1);
+                let original = text.len();
+                let len = trimmed.len();
+                let stripped = if trimmed.as_ptr() == text.as_ptr()
+                    && let Cow::Owned(mut owned) = text
+                {
+                    owned.truncate(len);
+                    Str::from(owned)
+                } else {
+                    Str::new(trimmed)
+                };
+                let owner = StrOwner::new(stripped);
+                length.write(original);
+                StrOwner::into_raw(owner)
+            })
         })
     };
     finish(result, std::ptr::null())

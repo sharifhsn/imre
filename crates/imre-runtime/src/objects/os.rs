@@ -157,6 +157,37 @@ unsafe fn syscall_path(
     Ok((terminated(text.as_bytes())?, Filename::Str(text)))
 }
 
+/// # Safety
+/// Root the str or bytes path and supply a fresh three-integer usage record.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_disk_usage(path: *const (), bytes: u32, result: *mut usize) {
+    let usage = || -> Result<()> {
+        // SAFETY: the caller supplies a rooted spelling matching the tag.
+        let (path, filename) = unsafe { syscall_path(path, bytes, "statvfs", "path") }?;
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: the path is terminated and the output has the native layout.
+        if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+            return Err(errno_with_filenames(
+                io::Error::last_os_error(),
+                Some(filename),
+                None,
+            ));
+        }
+        // SAFETY: statvfs initialized its output on success.
+        let stat = unsafe { stat.assume_init() };
+        let total = i128::from(stat.f_blocks);
+        let used = total - i128::from(stat.f_bfree);
+        let free = i128::from(stat.f_bavail);
+        for (i, count) in [total, used, free].into_iter().enumerate() {
+            let size = Int::new(num_bigint::BigInt::from(count) * stat.f_frsize);
+            // SAFETY: each fresh integer slot receives one owned word.
+            unsafe { result.add(i).write(size.into_raw()) };
+        }
+        Ok(())
+    };
+    finish(usage(), ())
+}
+
 /// Open relative to an optional directory fd. Set close-on-exec atomically.
 ///
 /// # Safety

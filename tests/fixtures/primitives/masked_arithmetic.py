@@ -62,7 +62,22 @@ def effects(x: int) -> None:
         print("division by zero")
 
 
+def split_product(x: int, n: int) -> int:
+    for i in range(n):
+        factor = x * 4 + 1
+        product = x * factor + i
+        x = (product ^ 7) & 0xFFFFFFFFFFFF
+    return x
+
+
+def visible_product(x: int) -> None:
+    product = x * x
+    x = product & 255
+    print(product, x)
+
+
 huge = (1 << 140) + 17
+visible_product(huge)
 for seed in [-huge, -1, 0, 0xFFFFFFFF, huge]:
     for count in [0, 1, 17]:
         print(advance(seed, count), sparse(seed, count), seed)
@@ -71,6 +86,7 @@ for seed in [-huge, -1, 0, 0xFFFFFFFF, huge]:
 # Check both sides of successive batch boundaries.
 for count in [0, 1, 255, 256, 257, 258, 512, 513, 514, 515]:
     print(advance(huge, count), mix(-huge, count), remainder(huge, count))
+    print(split_product(-huge, count))
 effects(0)
 effects(huge)
 below_zero(-huge)

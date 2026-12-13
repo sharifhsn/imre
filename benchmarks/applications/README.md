@@ -1,5 +1,98 @@
 # Application benchmarks
 
+## Native upstream programs
+
+On Linux with CPython 3.14.5, Clang 18 and the repository's Rust toolchain, run
+
+```sh
+cargo build --release --locked -p imre-compiler -p imre-runtime-jemalloc
+python3.14 benchmarks/applications/upstream.py \
+  --compiler target/release/imre --runtime target/release/libimre_runtime_jemalloc.a \
+  --clang clang-18 --output upstream.json
+```
+
+CI publishes the results in the `native-applications` artifact and links Imre
+with the jemalloc runtime. Imre and CPython use the same pinned upstream source. Every engine must pass
+the controls and produce the expected output on every run. A missing dependency,
+compilation error or output mismatch stops the benchmark.
+
+- **Ruff** runs the original `conformance.py` CLI. The runner reconstructs the
+  group list from the 146 archived filenames. Each engine reads the suite
+  and launches two identical replay scripts to read saved ty diagnostics.
+  It checks the unchanged report first, then times the changed GitHub report
+  including all 109,259 bytes on stdout. This excludes type checking.
+- **PyPA installer** calls `WheelFile.validate_record()` on the pip 26.1.1
+  wheel bundled with CPython 3.14.5. Use `--wheel` to specify another copy.
+  All engines must identify a damaged member before verifying the original.
+- **uv** runs the unchanged CPython download finder and renderer with an
+  offline client. All runs read the same uncompressed release index
+  of 58,721 artifacts. The runner checks an empty index first, then removes
+  the previous output and verifies the 3,440,812-byte JSON file after each
+  run. Network access, decompression and the other Python finders are outside
+  the measurement. The Rust reference streams rows, caches normalized target
+  information and discards lower-priority builds as it goes.
+
+For uv, the same Rust binary also runs with `--grouped`. Like the Python
+finder, it reads the entire index, normalizes each candidate independently
+and groups candidates by version before selecting winners. It formats the
+download keys passed to disabled debug calls. Both Rust modes use typed
+JSON records, compute priorities during normalization and share a renderer.
+The extra run shows how the selection algorithm and eager key formatting
+affect time and memory. The JSON records it as `rust_grouped`. Only the
+streaming Rust run counts toward the performance goal.
+
+The runner verifies source and fixture hashes, builds each Rust reference with
+`cargo build --locked --release`, and times one Imre build with `--no-cache
+--opt-level 3 --reachable-only`. Build time excludes compiling the toolchain
+and runtime. Binary sizes include any debug information left by the build.
+
+The runner pins the CLI processes to one CPU (`--cpu` to choose). A small
+Linux launcher records peak RSS with `wait4` on a discarded warmup, then
+measures wall time from spawn to exit on fresh processes. CPython can cache
+imported modules. Twelve samples per engine cover all six orders of the
+three primary engines twice. For uv, each of the four runs occupies each
+position three times. The JSON records raw times, medians, RSS in KiB and
+build identities.
+Each application meets the goal if its median is at least 5× faster than
+CPython and takes at most 1.5× the Rust time. Misses are reported individually.
+
+## Streaming reductions
+
+Add `--streams` to the command above to include two small Python programs
+written for this suite. CI includes them in the same artifact under `streams`.
+They use generator expressions on ordinary UTF-8 files. The runner repeats
+each pinned input to measure peak RSS at two sizes, then times the larger file.
+Input preparation is outside the measurement.
+
+- [Diagnostics](diagnostics.py) parses a JSON object per line and counts
+  major findings. The runner serializes all 1,201 complete ty records from
+  Ruff's archived `changed-github/new.json` as compact NDJSON. It uses
+  20 copies for the small file and 160 for the large one. Of 192,160
+  findings, 188,800 are major. [Rust](diagnostics.rs) reuses a line buffer
+  and deserializes just the severity with Serde.
+- [FASTQ](fastq.py) counts G and C bases in the sequence lines of four-line
+  records. The Python generator checks each character. Using `str.count`
+  can be substantially faster on CPython. [Rust](fastq.rs) checks the
+  bytes of each sequence in a reusable UTF-8 line buffer. The runner
+  uses one copy and eight copies of vg's `sim.fq`. The larger
+  file contains 160,000 reads and 10,875,520 G or C bases. The runner
+  uses the [OSS suite](../oss/workloads.toml) pin and cache and downloads
+  the file on a cache miss. Pass `--fastq /path/to/sim.fq` for offline use.
+  Both paths verify the same SHA-256.
+
+Each engine must return zero for empty input and reject malformed JSON
+in an unused field or invalid UTF-8 on a skipped FASTQ line. Every measured
+run checks the exact count. Each stream has four advisory goals.
+
+| Metric | Target |
+| --- | --- |
+| Median speedup over CPython | ≥10× |
+| Median time relative to Rust | ≤1.5× |
+| Peak RSS relative to Rust | ≤8 MiB extra |
+| Increase in Imre peak RSS on 8× the input | ≤2 MiB |
+
+## Historical workloads
+
 Each CLI starts a fresh process, reads its inputs and writes its result. Imre and CPython run the same Python source. The Rust references implement the same workloads.
 
 | Workload | Input and output checked on every timed run |
@@ -41,7 +134,7 @@ Across 36 paired wheel-verification rounds, sharing the ZIP read buffer cut Imre
 
 The compiler and runtime come from `d76cbc867`. Rust uses release builds. The catalog, router and conformance reporter use ThinLTO and one codegen unit. The Imre router links its runtime with ThinLTO. Imre parses integer fields directly from the input text and stores rows of up to four integer pairs inline.
 
-## Reproduce
+## Reproduce historical results
 
 From the repository root on Linux, use CPython 3.14.5, clang 18 and an available CPU. The published run used Rust 1.99.0-dev (Ohm). Set `CARGO_BUILD_BUILD_DIR` to a separate shared Ohm build directory.
 

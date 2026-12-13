@@ -10,20 +10,32 @@ use super::*;
 /// An element inserted into a local container and its direct iteration source, when known.
 struct Insertion<'a> {
     value: &'a ast::Expr,
+    index: Option<&'a ast::Expr>,
     for_loop: Option<&'a ast::StmtFor>,
     class: Option<usize>,
 }
 
-fn insertion_operand<'a>(stmt: &'a ast::Stmt, name: &str, method: &str) -> Option<&'a ast::Expr> {
+fn insertion_operand<'a>(
+    stmt: &'a ast::Stmt,
+    name: &str,
+    method: &str,
+    indexed: bool,
+) -> Option<(&'a ast::Expr, Option<&'a ast::Expr>)> {
     let call = stmt.as_expr_stmt()?.value.as_call_expr()?;
     let attr = call.func.as_attribute_expr()?;
     let [value] = call.arguments.args.as_ref() else {
         return None;
     };
+    let (owner, index) = if indexed {
+        let sub = attr.value.as_subscript_expr()?;
+        (&sub.value, Some(sub.slice.as_ref()))
+    } else {
+        (&attr.value, None)
+    };
     (attr.attr.as_str() == method
-        && attr.value.as_name_expr()?.id.as_str() == name
+        && owner.as_name_expr()?.id.as_str() == name
         && call.arguments.keywords.is_empty())
-    .then_some(value)
+    .then_some((value, index))
 }
 
 /// Direct class appends may share a declared base across ordinary if/for
@@ -32,12 +44,14 @@ fn first_insertion<'ast>(
     checker: &Checker<'_>,
     name: &str,
     method: &str,
+    indexed: bool,
     statements: &'ast [ast::Stmt],
 ) -> Option<Insertion<'ast>> {
     struct Appends<'checker, 'graph, 'name, 'ast> {
         checker: &'checker Checker<'graph>,
         name: &'name str,
         method: &'name str,
+        indexed: bool,
         insertion: Option<Insertion<'ast>>,
         original_class: Option<usize>,
         for_loop: Option<&'ast ast::StmtFor>,
@@ -63,7 +77,23 @@ fn first_insertion<'ast>(
                 self.visit_body(&loop_.orelse);
                 return;
             }
-            if let Some(value) = insertion_operand(stmt, self.name, self.method) {
+            let heap_item = || {
+                let call = stmt.as_expr_stmt()?.value.as_call_expr()?;
+                let [heap, item] = call.arguments.args.as_ref() else {
+                    return None;
+                };
+                (!self.indexed
+                    && self.method == "append"
+                    && heap.as_name_expr()?.id.as_str() == self.name
+                    && matches!(
+                        self.checker.resolve(&call.func),
+                        Some(Binding::Intrinsic(Intrinsic::Heap(ir::Heap::Push, _)))
+                    ))
+                .then_some((item, None))
+            };
+            if let Some((value, index)) =
+                insertion_operand(stmt, self.name, self.method, self.indexed).or_else(heap_item)
+            {
                 self.visit_expr(value);
                 if self.insertion.is_some() && !self.widen {
                     return;
@@ -84,6 +114,7 @@ fn first_insertion<'ast>(
                     self.original_class = class;
                     self.insertion = Some(Insertion {
                         value,
+                        index,
                         for_loop: self.for_loop,
                         class,
                     });
@@ -119,16 +150,148 @@ fn first_insertion<'ast>(
         checker,
         name,
         method,
+        indexed,
         insertion: None,
         original_class: None,
         for_loop: None,
-        widen: method == "append",
+        widen: !indexed && method == "append",
     };
     appends.visit_body(statements);
     appends.insertion
 }
 
 impl Checker<'_> {
+    pub(super) fn empty_constructor(&self, value: &ast::Expr, name: &str) -> bool {
+        value.as_call_expr().is_some_and(|call| {
+            call.arguments.is_empty() && self.unshadowed_builtin(&call.func, name)
+        })
+    }
+
+    /// Use the first indexed store as context for an unannotated dictionary.
+    /// A nested empty set also needs an element from an indexed `add`.
+    /// These are layout hints only: every key, value and later write still
+    /// passes through the normal checker before lowering.
+    pub(super) fn inserted_mapping(&self, name: &str, later: &[ast::Stmt]) -> Option<Type> {
+        struct Uses<'a, 'graph, 'ast> {
+            checker: &'a Checker<'graph>,
+            name: &'a str,
+            store: Option<(&'ast ast::Expr, &'ast ast::Expr)>,
+            added: Option<&'ast ast::Expr>,
+            done: bool,
+        }
+        impl<'ast> Visitor<'ast> for Uses<'_, '_, 'ast> {
+            fn visit_body(&mut self, body: &'ast [ast::Stmt]) {
+                for stmt in body {
+                    if self.done {
+                        break;
+                    }
+                    self.visit_stmt(stmt);
+                }
+            }
+            fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
+                let indexed = |expr: &'ast ast::Expr| {
+                    expr.as_subscript_expr()
+                        .filter(|sub| sub.value.as_name_expr().is_some_and(|n| n.id == self.name))
+                };
+                match stmt {
+                    ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {}
+                    ast::Stmt::Assign(a) => {
+                        if a.targets
+                            .iter()
+                            .any(|t| t.as_name_expr().is_some_and(|n| n.id == self.name))
+                        {
+                            self.done = true;
+                        } else if self.store.is_none()
+                            && let [target] = a.targets.as_slice()
+                            && let Some(sub) = indexed(target)
+                        {
+                            self.store = Some((&sub.slice, &a.value));
+                            self.done = !self.checker.empty_constructor(&a.value, "set");
+                        }
+                    }
+                    ast::Stmt::Expr(expr) if self.store.is_some() => {
+                        if let Some(call) = expr.value.as_call_expr()
+                            && let Some(attr) = call.func.as_attribute_expr()
+                            && attr.attr.as_str() == "add"
+                            && indexed(&attr.value).is_some()
+                            && let [item] = call.arguments.args.as_slice()
+                            && call.arguments.keywords.is_empty()
+                        {
+                            self.added = Some(item);
+                            self.done = true;
+                        }
+                    }
+                    _ => walk_stmt(self, stmt),
+                }
+            }
+            fn visit_expr(&mut self, _: &'ast ast::Expr) {}
+        }
+        let mut uses = Uses {
+            checker: self,
+            name,
+            store: None,
+            added: None,
+            done: false,
+        };
+        uses.visit_body(later);
+        let (key, value) = uses.store?;
+        let scalar = |expr| self.graph.session.scalar_type(self.module, expr);
+        let hashable = |expr| scalar(expr).filter(|&ty| self.types.hashable_key(ty));
+        let key = hashable(key)?;
+        let value = if self.empty_constructor(value, "set") {
+            self.types.set(hashable(uses.added?)?)
+        } else {
+            scalar(value)?
+        };
+        Some(self.types.dict(key, value))
+    }
+
+    /// Supply context for a list defaultdict or comprehension of empty lists from an indexed
+    /// append. Like other storage hints, the normal checker verifies all writes.
+    pub(super) fn inserted_nested_list(
+        &self,
+        name: &str,
+        default_list: bool,
+        later: &[ast::Stmt],
+    ) -> Option<Type> {
+        let insertion = first_insertion(self, name, "append", true, later)?;
+        let scalar = |value: &ast::Expr| {
+            self.graph
+                .session
+                .scalar_type(self.module, value)
+                .or_else(|| {
+                    let item = value.as_name_expr()?;
+                    if let Some(&slot) = self.names.get(item.id.as_str()) {
+                        return Some(self.locals[slot]);
+                    }
+                    let loop_ = insertion.for_loop?;
+                    let source = match loop_.target.as_ref() {
+                        ast::Expr::Name(target) if target.id == item.id => loop_.iter.as_ref(),
+                        ast::Expr::Tuple(targets) => {
+                            let zip = loop_.iter.as_call_expr()?;
+                            if !self.unshadowed_builtin(&zip.func, "zip") {
+                                return None;
+                            }
+                            let index = targets.elts.iter().position(|t| {
+                                t.as_name_expr().is_some_and(|name| name.id == item.id)
+                            })?;
+                            zip.arguments.args.get(index)?
+                        }
+                        _ => return None,
+                    };
+                    let &slot = self.names.get(source.as_name_expr()?.id.as_str())?;
+                    self.types.element(self.locals[slot])
+                })
+        };
+        let bucket = self.types.list(scalar(insertion.value)?);
+        if default_list {
+            let key = scalar(insertion.index?).filter(|&ty| self.types.hashable_key(ty))?;
+            Some(self.types.default_list_dict(key, bucket))
+        } else {
+            Some(self.types.list(bucket))
+        }
+    }
+
     /// A concrete insertion can determine the layout of a fresh list or set. A set
     /// filled from an exact text iterator can also use its inferred element type.
     pub(super) fn inserted_element(
@@ -137,12 +300,44 @@ impl Checker<'_> {
         set: bool,
         later: &[ast::Stmt],
     ) -> Option<Type> {
-        let insertion = first_insertion(self, name, if set { "add" } else { "append" }, later)?;
+        // A fresh list replaced by the result of a text read has no append
+        // sites. The subsequent checked assignment still validates the layout.
+        if !set
+            && let Some(ast::Stmt::With(block)) = later.first()
+            && let Some(ast::Stmt::Assign(store)) = block.body.first()
+            && matches!(&store.targets[..], [ast::Expr::Name(n)] if n.id == name)
+            && let Some(call) = store.value.as_call_expr()
+            && let Some(attr) = call.func.as_attribute_expr()
+            && attr.attr.as_str() == "readlines"
+            && let Some(stream) = attr.value.as_name_expr()
+            && block.items.iter().any(|item| {
+                item.optional_vars
+                    .as_deref()
+                    .and_then(ast::Expr::as_name_expr)
+                    .is_some_and(|v| v.id == stream.id)
+                    && item
+                        .context_expr
+                        .as_call_expr()
+                        .is_some_and(|ctor| self.unshadowed_builtin(&ctor.func, "open"))
+            })
+        {
+            return Some(Type::Str);
+        }
+        let insertion =
+            first_insertion(self, name, if set { "add" } else { "append" }, false, later)?;
         if let Some(class) = insertion.class {
             return Some(Type::Class(class));
         }
         if let Some(ty) = self.graph.session.scalar_type(self.module, insertion.value) {
             return Some(ty);
+        }
+        if !set && let ast::Expr::Tuple(fields) = insertion.value {
+            let fields = fields
+                .elts
+                .iter()
+                .map(|e| self.graph.session.scalar_type(self.module, e))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(self.types.tuple(fields));
         }
         if !set || self.returns == Type::Unrepresented {
             return None;

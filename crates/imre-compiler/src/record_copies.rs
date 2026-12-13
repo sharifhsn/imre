@@ -428,22 +428,7 @@ pub(crate) fn scalarize(module: &mut Module) -> Vec<usize> {
         origins: Vec::new(),
     };
     for function in module.functions.iter_mut().chain([&mut module.entry]) {
-        let mut reads = vec![0; function.locals.len()];
-        let mut writes = vec![0; reads.len()];
-        count_writes(&function.body, &mut writes);
-        for &p in &function.params {
-            writes[p] += 1;
-        }
-        ir::walk_expressions(&function.body, &mut |v| {
-            if let ExprKind::Local(s) = v.kind {
-                reads[s] += 1;
-            }
-        });
-        let private: Vec<_> = reads
-            .iter()
-            .zip(&writes)
-            .map(|(&r, &w)| r == 1 && w == 1)
-            .collect();
+        let private = function.single_use_locals();
         copies.block(&mut function.body, &private, &mut function.locals);
         ir::walk_expressions_mut(&mut function.body, &mut |expr| copies.direct(expr));
     }

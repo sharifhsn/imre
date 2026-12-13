@@ -208,6 +208,15 @@ def main() -> None:
             (path.stem, path.read_text(), integer_input() if path.stem == "integer_matrix" else "", None, modes)
             for path in sorted((ROOT / "programs").glob("*.py"))
         ]
+        # A private stdin line may borrow the incremental decoder's buffer.
+        # Split a UTF-8 character at the chunk boundary and omit the last LF.
+        cases.append((
+            "trimmed_stdin",
+            "import sys\nfor line in sys.stdin:\n    print(line.strip())\n",
+            "a\n\n \n" + "z" * 8186 + "é\n\u2003second\t\r\nlast",
+            None,
+            modes,
+        ))
         cases.extend((name, source, "", None, levels) for name, source in SOURCE_BOUNDARIES.items())
         cases.extend((name, source, "", error, modes) for name, (source, error) in ERRORS.items())
         if comparisons:

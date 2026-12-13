@@ -1,3 +1,28 @@
+def filtered_words(text: str, keys: set[str], sep: str) -> None:
+    print(sep.join([w for w in text.split() if w in keys]))
+    print(sep.join([w if w in keys else "" for w in text.strip().split()]))
+
+
+keys = {"a", "é"}
+filtered_words("  x\x1ca\x1dé\x1ex\x1fa\u3000x  ", keys, "🚀")
+filtered_words("  x\va\x1c\x1dx\x1ea\x1fa ", keys, "#")
+keys.add("x")
+filtered_words("é\t x  x\n", keys, "")
+filtered_words("  \u00a0 ", keys, ".")
+filtered_words("a", keys, "/")
+filtered_words(" x ", keys, "/")
+filtered_words("missing", keys, "/")
+filtered_words("  x é a missing é x\ta a x  é ", keys, " ")
+filtered_words("x\té\ta", keys, "\t")
+for j in range(1024):
+    keys.add(str(j))
+filtered_words("1 12 1 12 1\x00 é é", keys, " ")
+alias = keys
+alias.discard("1")
+alias.add("1\x00")
+filtered_words("1 12 1 12 1\x00 é é", keys, " ")
+
+
 def item(events: list[str], text: str) -> str:
     events.append(text)
     if text == "bad":
@@ -54,3 +79,27 @@ print(visible(True))
 print(visible(False))
 print(self_extend())
 print(read_before_join())
+
+events.clear()
+for number in [-3, 1 << 125]:
+    print("→".join([item(events, "α"), str(number), "🚀", "", "z"]))
+try:
+    print("/".join([item(events, "first"), item(events, "bad"), item(events, "last")]))
+except ValueError:
+    print(events)
+
+
+def repeat_quality(text: str, seq: str, seen: list[str]) -> None:
+    i = 71
+    print("".join([text for i in range(0, len(item(seen, seq)))]), i)
+    print("".join([item(seen, text) for i in range(len(seq))]))
+    print("".join([text for i in range(-(1 << 100))]))
+
+
+events.clear()
+repeat_quality("ś🚀", "λAB", events)
+repeat_quality("bad", "", events)
+try:
+    repeat_quality("ignored", "bad", events)
+except ValueError:
+    print(events)

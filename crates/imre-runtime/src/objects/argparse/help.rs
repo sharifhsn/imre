@@ -835,6 +835,17 @@ fn expand(template: &str, prog: &str, option: Option<&OptionSpec>) -> String {
                     .as_ref()
                     .map_or_else(|| "None".to_owned(), Metavar::help_value),
                 ("type", Some(option)) => option.converter.as_deref().unwrap_or("None").to_owned(),
+                ("default", Some(option)) if option.default_items.is_some() => {
+                    let mut text = String::from("[");
+                    for (i, item) in option.default_items.as_ref().unwrap().iter().enumerate() {
+                        if i > 0 {
+                            text.push_str(", ");
+                        }
+                        text.push_str(&super::string_repr(item));
+                    }
+                    text.push(']');
+                    text
+                }
                 ("default", Some(option)) if option.path_default => {
                     super::super::paths::normalize(option.default.as_deref().unwrap()).to_string()
                 }

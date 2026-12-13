@@ -25,8 +25,12 @@ pub(super) fn allocate(length: usize) -> Result<Bytes> {
 /// Creates an empty mutable byte sequence for native bytearray operations.
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_bytearray_new() -> *const Object {
+    bytearray(Vec::new())
+}
+
+fn bytearray(data: Vec<u8>) -> *const Object {
     crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
-        Storage::ByteArray(Vec::new()),
+        Storage::ByteArray(data),
     ))))
 }
 
@@ -144,6 +148,55 @@ pub unsafe extern "C" fn imre_bytearray_len(output: *const Object) -> Word {
     // SAFETY: this read cannot reenter Python or return a storage borrow.
     let length = unsafe { super::object(output).0.with(|s| s.bytearray().len()) };
     Int::from_usize(length).into_raw()
+}
+
+/// # Safety
+/// The caller roots an immutable bytes value through the copy.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytearray_copy(source: *const Bytes) -> *const Object {
+    // SAFETY: no callbacks run before the copy is complete.
+    let bytes = unsafe { &*source };
+    finish(
+        allocate(bytes.len()).map(|mut copy| {
+            copy.extend_from_slice(bytes);
+            bytearray(copy)
+        }),
+        std::ptr::null(),
+    )
+}
+
+/// # Safety
+/// Root the bytearray and integer bounds. Zero bounds represent None.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytearray_slice(
+    value: *const Object,
+    start: Word,
+    stop: Word,
+    step: Word,
+) -> *const Object {
+    // SAFETY: the bounds are exact integers and cannot mutate the receiver.
+    let result = unsafe {
+        super::object(value).0.with(|s| {
+            let bytes = s.bytearray();
+            let indices = SliceIndices::new(bytes.len(), start, stop, step)?;
+            let mut copy = allocate(indices.len())?;
+            copy.extend(indices.map(|at| bytes[at]));
+            Ok(bytearray(copy))
+        })
+    };
+    finish(result, std::ptr::null())
+}
+
+/// # Safety
+/// Root the bytearray and tagged integer. Zero signals a pending error.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytearray_get(value: *const Object, at: Word) -> Word {
+    // SAFETY: reacquire storage on each read, so a loop may mutate the receiver.
+    unsafe {
+        super::object(value)
+            .0
+            .with(|s| bytes_get(s.bytearray(), at, "bytearray index out of range"))
+    }
 }
 
 /// Copies the bytearray so that later mutations cannot change an existing bytes value.
@@ -607,6 +660,23 @@ pub unsafe extern "C" fn imre_bytes_compare(left: *const Bytes, right: *const By
     unsafe { (&*left).cmp(&*right) as i32 }
 }
 
+/// # Safety
+/// The caller roots the immutable byte strings throughout this comparison.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytes_affix(
+    bytes: *const Bytes,
+    affix: *const Bytes,
+    suffix: bool,
+) -> bool {
+    // SAFETY: the compiler checked both exact bytes operands.
+    let (bytes, affix) = unsafe { (&*bytes, &*affix) };
+    if suffix {
+        bytes.ends_with(affix)
+    } else {
+        bytes.starts_with(affix)
+    }
+}
+
 pub(crate) fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
     memchr::memmem::find(haystack, needle).is_some()
 }
@@ -645,7 +715,11 @@ pub unsafe extern "C" fn imre_bytes_contains_int(needle: Word, haystack: *const 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_bytes_get(value: *const Bytes, at: Word) -> Word {
     // SAFETY: the immutable bytes allocation remains rooted throughout the read.
-    let value = unsafe { &*value };
+    unsafe { bytes_get(&*value, at, "index out of range") }
+}
+
+#[inline]
+unsafe fn bytes_get(value: &[u8], at: Word, message: &str) -> Word {
     // The sign check matters even with bounds checking: an unsigned shift of a
     // negative tagged index could fit an exceptionally large bytes allocation.
     if at & 1 != 0
@@ -655,7 +729,7 @@ pub unsafe extern "C" fn imre_bytes_get(value: *const Bytes, at: Word) -> Word {
         return (Word::from(byte) << 1) | 1;
     }
     // SAFETY: the caller roots the exact canonical integer and bytes value.
-    unsafe { bytes_get_slow(value, at) }
+    unsafe { bytes_get_slow(value, at, message) }
 }
 
 /// # Safety
@@ -692,7 +766,7 @@ fn bytes_index_error(at: usize) -> Word {
 /// `at` is a rooted canonical integer handle and pending error state is clear.
 #[cold]
 #[inline(never)]
-unsafe fn bytes_get_slow(value: &Bytes, at: Word) -> Word {
+unsafe fn bytes_get_slow(value: &[u8], at: Word, message: &str) -> Word {
     // SAFETY: the exact integer remains rooted until the result has been copied.
     let at = unsafe { Int::borrow(at) };
     let result = (|| {
@@ -710,7 +784,7 @@ unsafe fn bytes_get_slow(value: &Bytes, at: Word) -> Word {
         let byte = usize::try_from(at)
             .ok()
             .and_then(|at| value.get(at))
-            .ok_or_else(|| Error::new(Kind::IndexError, "index out of range"))?;
+            .ok_or_else(|| Error::new(Kind::IndexError, message))?;
         Ok(Int::from_usize(usize::from(*byte)).into_raw())
     })();
     finish(result, 0)

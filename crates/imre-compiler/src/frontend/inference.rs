@@ -167,8 +167,47 @@ impl Checker<'_> {
         })
     }
 
+    fn known_storage(&self, name: &ast::Expr) -> Option<Type> {
+        if let Some(&slot) = self.names.get(name.as_name_expr()?.id.as_str()) {
+            return Some(self.locals[slot]);
+        }
+        let Binding::Value(definition) = self.resolve(name)? else {
+            return None;
+        };
+        Some(
+            self.globals
+                .slot_value(self.globals.slot(definition, 0)?)
+                .ty,
+        )
+    }
+
+    /// An unannotated helper's return can be unknown to ty even after Imre
+    /// has inferred its fields. Project a field from that native signature.
+    fn indexed_storage(&self, operand: &ast::Expr) -> Option<Type> {
+        let sub = operand.as_subscript_expr()?;
+        let owner = self.known_storage(&sub.value).or_else(|| {
+            let parsed = &self.graph.modules[self.module].parsed;
+            let call = self
+                .graph
+                .session
+                .assigned_call(self.module, &sub.value, parsed)?;
+            let Binding::Definition(id) = self.resolve(&call.func)? else {
+                return None;
+            };
+            Some(self.functions.get(&id)?.returns)
+        })?;
+        if let Some((_, value)) = self.types.mapping(owner) {
+            return Some(value);
+        }
+        let fields = self.types.fields(owner)?;
+        let ast::Number::Int(index) = &sub.slice.as_number_literal_expr()?.value else {
+            return None;
+        };
+        fields.get(usize::try_from(index.as_i64()?).ok()?).copied()
+    }
+
     /// Use the first indexed store as context for an unannotated dictionary.
-    /// A nested empty set also needs an element from an indexed `add`.
+    /// Nested empty sets or lists also need an indexed insertion.
     /// These are layout hints only: every key, value and later write still
     /// passes through the normal checker before lowering.
     pub(super) fn inserted_mapping(&self, name: &str, later: &[ast::Stmt]) -> Option<Type> {
@@ -206,17 +245,18 @@ impl Checker<'_> {
                             && let Some(sub) = indexed(target)
                         {
                             self.store = Some((&sub.slice, &a.value));
-                            self.done = !self.checker.empty_constructor(&a.value, "set");
+                            self.done = !self.checker.empty_constructor(&a.value, "set")
+                                && !matches!(a.value.as_ref(), ast::Expr::List(list) if list.elts.is_empty());
                         }
                     }
-                    ast::Stmt::Expr(expr) if self.store.is_some() => {
-                        if let Some(call) = expr.value.as_call_expr()
-                            && let Some(attr) = call.func.as_attribute_expr()
-                            && attr.attr.as_str() == "add"
-                            && indexed(&attr.value).is_some()
-                            && let [item] = call.arguments.args.as_slice()
-                            && call.arguments.keywords.is_empty()
-                        {
+                    ast::Stmt::Expr(_) => {
+                        let Some((_, value)) = self.store else { return };
+                        let method = if value.is_list_expr() {
+                            "append"
+                        } else {
+                            "add"
+                        };
+                        if let Some((item, _)) = insertion_operand(stmt, self.name, method, true) {
                             self.added = Some(item);
                             self.done = true;
                         }
@@ -235,13 +275,25 @@ impl Checker<'_> {
         };
         uses.visit_body(later);
         let (key, value) = uses.store?;
-        let scalar = |expr| self.graph.session.scalar_type(self.module, expr);
-        let hashable = |expr| scalar(expr).filter(|&ty| self.types.hashable_key(ty));
+        let item = |expr: &ast::Expr| {
+            let session = &self.graph.session;
+            session
+                .scalar_type(self.module, expr)
+                .or_else(|| {
+                    session
+                        .has_string_layout(self.module, expr)
+                        .then_some(Type::Str)
+                })
+                .or_else(|| self.indexed_storage(expr))
+        };
+        let hashable = |expr| item(expr).filter(|&ty| self.types.hashable_key(ty));
         let key = hashable(key)?;
         let value = if self.empty_constructor(value, "set") {
             self.types.set(hashable(uses.added?)?)
+        } else if value.is_list_expr() {
+            self.types.list(item(uses.added?)?)
         } else {
-            scalar(value)?
+            item(value)?
         };
         Some(self.types.dict(key, value))
     }
@@ -331,6 +383,19 @@ impl Checker<'_> {
         if let Some(ty) = self.graph.session.scalar_type(self.module, insertion.value) {
             return Some(ty);
         }
+        if set && let Some(element) = self.intersection_element(name, later) {
+            return Some(element);
+        }
+        if !set && let ast::Expr::List(items) = insertion.value {
+            let (first, rest) = items.elts.split_first()?;
+            let ty = self.graph.session.scalar_type(self.module, first)?;
+            if rest
+                .iter()
+                .all(|item| self.graph.session.scalar_type(self.module, item) == Some(ty))
+            {
+                return Some(self.types.list(ty));
+            }
+        }
         if !set && let ast::Expr::Tuple(fields) = insertion.value {
             let fields = fields
                 .elts
@@ -339,10 +404,13 @@ impl Checker<'_> {
                 .collect::<Option<Vec<_>>>()?;
             return Some(self.types.tuple(fields));
         }
-        if !set || self.returns == Type::Unrepresented {
+        let for_loop = insertion.for_loop?;
+        if !set {
+            return self.appended_groups(insertion.value, for_loop);
+        }
+        if self.returns == Type::Unrepresented {
             return None;
         }
-        let for_loop = insertion.for_loop?;
         let item = for_loop.target.as_name_expr()?;
         let source = for_loop.iter.as_name_expr()?;
         let element = match self.locals[*self.names.get(source.id.as_str())?] {
@@ -364,6 +432,39 @@ impl Checker<'_> {
                 .any(|builtin| assigned.contains(*builtin))
             && self.local_set_storage(name, element, for_loop, item.id.as_str(), later))
         .then_some(element)
+    }
+
+    /// Native set intersections require matching element layouts.
+    fn intersection_element(&self, name: &str, later: &[ast::Stmt]) -> Option<Type> {
+        let mut element = None;
+        for stmt in later {
+            let value = match stmt {
+                ast::Stmt::Assign(a) => a.value.as_ref(),
+                ast::Stmt::Expr(e) => e.value.as_ref(),
+                ast::Stmt::Return(r) => r.value.as_deref()?,
+                _ => continue,
+            };
+            if ast::helpers::any_over_expr(value, |expr| {
+                let ast::Expr::BinOp(op) = expr else {
+                    return false;
+                };
+                if op.op != ast::Operator::BitAnd {
+                    return false;
+                }
+                element = [(&op.left, &op.right), (&op.right, &op.left)]
+                    .into_iter()
+                    .find_map(|(set, other)| {
+                        if set.as_name_expr()?.id != name {
+                            return None;
+                        }
+                        self.types.set_element(self.known_storage(other)?)
+                    });
+                element.is_some()
+            }) {
+                return element;
+            }
+        }
+        None
     }
 
     /// Select iteration-derived native storage only when the fresh set cannot escape
@@ -2075,12 +2176,27 @@ impl Checker<'_> {
         function: &ast::StmtFunctionDef,
         falls: bool,
     ) -> bool {
-        !falls
-            && !self.explicit_return
-            && !self
-                .graph
-                .session
-                .call_may_return_implicitly(self.module, function)
+        if falls || self.explicit_return {
+            return false;
+        }
+        if !self
+            .graph
+            .session
+            .call_may_return_implicitly(self.module, function)
+        {
+            return true;
+        }
+        // The semantic index leaves reachability after a call conditional.
+        // An eager function ending in the resolved sys.exit cannot fall through.
+        let exit = function
+            .body
+            .last()
+            .and_then(ast::Stmt::as_expr_stmt)
+            .and_then(|stmt| stmt.value.as_call_expr())
+            .and_then(|call| self.resolve(&call.func));
+        exit == Some(Binding::Intrinsic(Intrinsic::SysExit))
+            && !function.is_async
+            && !imre_ast::code_flags::is_generator(&function.body)
     }
 
     pub(super) fn terminating_call(&self, value: &Expr) -> bool {

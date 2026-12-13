@@ -1,4 +1,4 @@
-//! Integer power has a fixed result type with a modulus or a known exponent sign.
+//! Native power with integer exponents and statically known result types.
 
 use super::*;
 use ruff_python_ast::UnaryOp;
@@ -65,20 +65,23 @@ impl Checker<'_> {
         Ok(callback)
     }
 
-    pub(super) fn integer_power(
+    pub(super) fn power_operation(
         &self,
         base: &Expr,
         exponent: &Expr,
         modular: bool,
         node: &impl Ranged,
     ) -> Result<(Builtin, Type), String> {
+        if !modular && base.ty == Type::Float && exponent.ty == Type::Int {
+            return Ok((Builtin::FloatIntegerPower, Type::Float));
+        }
         if !matches!(base.ty, Type::Int | Type::Bool)
             || !matches!(exponent.ty, Type::Int | Type::Bool)
         {
             return Err(error(
                 self.source,
                 node,
-                "native integer power requires integer operands",
+                "native power requires integer operands or a float base with an int exponent and no modulus",
             ));
         }
         if modular {
@@ -125,7 +128,7 @@ impl Checker<'_> {
                 "native integer power requires an integer modulus or None",
             ));
         }
-        let (operation, ty) = self.integer_power(
+        let (operation, ty) = self.power_operation(
             &args.values[args.order[0]],
             &args.values[args.order[1]],
             modulus.ty != Type::None,

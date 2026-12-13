@@ -3,9 +3,48 @@
 use super::*;
 
 impl Checker<'_> {
-    pub(super) fn csv_reader(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn csv_row_type(&self, reader: Type) -> Type {
+        match reader {
+            Type::CsvReader(ir::CsvRows::Lists) => self.types.list(Type::Str),
+            Type::CsvReader(ir::CsvRows::Dicts) => Type::CsvRow,
+            _ => unreachable!("expected a CSV reader"),
+        }
+    }
+
+    pub(super) fn csv_field(
+        &mut self,
+        row: Expr,
+        key: &ast::Expr,
+        required: bool,
+    ) -> Result<Expr, String> {
+        let index = self.expr(key)?;
+        let ty = match index.ty {
+            Type::Str | Type::StrLiteral(_) => self.types.optional(Type::Str),
+            Type::None if required => self.types.list(Type::Str),
+            Type::None => self.types.optional(self.types.list(Type::Str)),
+            _ => return Err(error(self.source, key, "CSV row keys must be str or None")),
+        };
+        Ok(Expr {
+            ty,
+            kind: ExprKind::Builtin(Builtin::CsvField { required }, vec![row, index]),
+        })
+    }
+
+    pub(super) fn csv_reader(
+        &mut self,
+        call: &ast::ExprCall,
+        rows: ir::CsvRows,
+    ) -> Result<Expr, String> {
+        let dictionary = rows == ir::CsvRows::Dicts;
         let (lines, mut dialect) = match call.arguments.args.as_ref() {
             [lines] => (lines, None),
+            _ if dictionary => {
+                return Err(error(
+                    self.source,
+                    call,
+                    "csv.DictReader requires one positional source and an implicit header",
+                ));
+            }
             [lines, dialect] => (lines, Some(dialect)),
             _ => {
                 return Err(error(
@@ -37,6 +76,13 @@ impl Checker<'_> {
             }
         }
         let (mut delimiter, mut quote, mut escape, mut flags) = (',', Some('"'), None, 1);
+        if dictionary {
+            flags |= 32;
+            // DictReader supplies the named "excel" dialect by default.
+            if dialect.is_none() {
+                flags |= 8;
+            }
+        }
         match dialect {
             None | Some(ast::Expr::NoneLiteral(_)) => {}
             Some(ast::Expr::StringLiteral(name)) => {
@@ -66,6 +112,15 @@ impl Checker<'_> {
             }
             match name {
                 "dialect" => {}
+                "fieldnames" | "restkey" | "restval" if dictionary => {
+                    if !matches!(&option.value, ast::Expr::NoneLiteral(_)) {
+                        return Err(error(
+                            self.source,
+                            option,
+                            "csv.DictReader requires the default fieldnames, restkey and restval",
+                        ));
+                    }
+                }
                 "lineterminator" => args.extend(self.csv_terminator(&option.value)?),
                 "delimiter" | "quotechar" | "escapechar" => {
                     let value = match &option.value {
@@ -133,7 +188,7 @@ impl Checker<'_> {
             }
         }
         Ok(Expr {
-            ty: Type::CsvReader,
+            ty: Type::CsvReader(rows),
             kind: ExprKind::Builtin(
                 Builtin::CsvReader {
                     delimiter,

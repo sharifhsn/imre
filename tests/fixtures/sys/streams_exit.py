@@ -35,6 +35,7 @@ def main() -> None:
         stdout.flush()
         stderr.write("-end\n")
         print(file=sys.stderr)
+        print("Usage:", "λ", 42, True, -1.25, b"raw", None, file=stderr)
         stderr.flush()
         return
     if sys.argv[1] == "catch":

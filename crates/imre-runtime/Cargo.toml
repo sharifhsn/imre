@@ -31,6 +31,7 @@ regex-syntax.workspace = true
 libc = { package = "imre-libc-compat", path = "../imre-libc-compat" }
 getrandom = { version = "=0.3.4", features = ["std"] }
 rustix = { version = "=1.1.5", features = ["fs"] }
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "cache"] }
 memchr = "=2.8.3"
 lz4_flex = { version = "=0.14.0", default-features = false, features = ["safe-encode", "safe-decode", "checked-decode"] }
 zstd-safe = { version = "=7.2.4", default-features = false, features = ["std"] }
@@ -40,7 +41,7 @@ ruff_python_literal = "=0.0.23"
 icu_properties = "=2.3.0"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["raw_value", "unbounded_depth"] }
-toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "preserve_order"] }
+toml.workspace = true
 toml_datetime = "=1.1.2"
 toml_parser = "=1.1.5"
 hashbrown = { version = "=0.17.1", default-features = false, features = ["inline-more", "default-hasher"] }

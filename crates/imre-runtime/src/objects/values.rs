@@ -89,6 +89,7 @@ pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Optio
                     2 if left & right & 1 != 0 => (left as i64).cmp(&(right as i64)),
                     2 => crate::imre_int_compare(left, right).cmp(&0),
                     3 => (&*(left as *const Str)).cmp(&*(right as *const Str)),
+                    5 => super::paths::compare(left, right),
                     6 if left == right => Ordering::Equal,
                     6 => {
                         // Resume the siblings only if this child compares equal.
@@ -639,6 +640,10 @@ unsafe fn write_repr_with(
                     object(owner).0.with(|storage| match storage {
                         Storage::RegexBytesMatch(matched) => {
                             matched.write_repr(output)?;
+                            Ok(None)
+                        }
+                        Storage::CsvRow(row) => {
+                            row.write_repr(output)?;
                             Ok(None)
                         }
                         Storage::RegexMatch(matched) => {

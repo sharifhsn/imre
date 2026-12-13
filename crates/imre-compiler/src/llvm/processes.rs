@@ -924,6 +924,18 @@ impl Emitter<'_, '_> {
                     tuple
                 }
             }
+            ProcessOperation::System => {
+                let kind = representation_kind(args[0].value.ty, &self.module.types);
+                let operand = self.checked_instruction(format!(
+                    "call i64 @imre_os_system(ptr {}, i32 {kind})",
+                    args[0].value.operand
+                ));
+                Value {
+                    ty: Type::Int,
+                    operand,
+                    small_integer: true,
+                }
+            }
             ProcessOperation::GetPid => self.call("imre_os_getpid", Type::Int, &[]),
             ProcessOperation::GetCwd { bytes: false } => self.call("imre_getcwd", Type::Str, &[]),
             ProcessOperation::GetCwd { bytes: true } => self.call("imre_getcwdb", Type::Bytes, &[]),

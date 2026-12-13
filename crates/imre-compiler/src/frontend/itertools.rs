@@ -117,9 +117,25 @@ impl Checker<'_> {
 
     /// Snapshot an iterable once before acquiring its independent, bounded cursor.
     pub(super) fn range_cursor(&mut self, value: Expr) -> Expr {
+        self.range_consumer(value, None)
+    }
+
+    pub(super) fn range_index(&mut self, value: Expr, index: Expr) -> Expr {
+        self.range_consumer(value, Some(index))
+    }
+
+    fn range_consumer(&mut self, value: Expr, index: Option<Expr>) -> Expr {
         let slot = self.hidden(Type::Range);
-        let fields = (0..3).map(|i| self.range_field(slot, i)).collect();
-        let ty = self.types.cursor(Type::Int);
+        let mut fields: Vec<_> = (0..3).map(|i| self.range_field(slot, i)).collect();
+        let (ty, op) = if let Some(index) = index {
+            fields.push(index);
+            (Type::Int, Builtin::RangeIndex)
+        } else {
+            (
+                self.types.cursor(Type::Int),
+                Builtin::Progression { bounded: true },
+            )
+        };
         Expr {
             ty,
             kind: ExprKind::Scope {
@@ -127,7 +143,7 @@ impl Checker<'_> {
                 clear: vec![slot],
                 value: Box::new(Expr {
                     ty,
-                    kind: ExprKind::Builtin(Builtin::Progression { bounded: true }, fields),
+                    kind: ExprKind::Builtin(op, fields),
                 }),
             },
         }
@@ -515,7 +531,9 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::DequeIter { reverse: false }, vec![cursor]),
             });
         }
-        if cursor.ty != Type::CsvReader && self.types.cursor_element(cursor.ty).is_none() {
+        if !matches!(cursor.ty, Type::CsvReader(_))
+            && self.types.cursor_element(cursor.ty).is_none()
+        {
             return Err(error(
                 self.source,
                 call,
@@ -532,6 +550,21 @@ impl Checker<'_> {
         };
         if rest.len() > 1 {
             return Err(error(self.source, call, "next takes at most one default"));
+        }
+        if let ast::Expr::Generator(generator) = source {
+            let input = self.generator_input(generator, None, None, None)?;
+            return self.next_prepared(input, rest, call);
+        }
+        if let ast::Expr::Call(inner) = source
+            && let Some(pipeline) = self.bound_callback_pipeline(inner)
+        {
+            let consumption = if rest.is_empty() {
+                pipelines::Consumption::RequiredNext
+            } else {
+                pipelines::Consumption::Normal
+            };
+            let input = self.callback_input(inner, None, pipeline, consumption)?;
+            return self.next_prepared(input, rest, call);
         }
         let source = self.expr(source)?;
         if source.ty == Type::Unrepresented {
@@ -550,10 +583,10 @@ impl Checker<'_> {
         rest: &[ast::Expr],
         call: &ast::ExprCall,
     ) -> Result<Expr, String> {
-        let prepared = if source.ty == Type::CsvReader {
+        let prepared = if matches!(source.ty, Type::CsvReader(_)) {
             if rest.is_empty() {
                 return Ok(Expr {
-                    ty: self.types.list(Type::Str),
+                    ty: self.csv_row_type(source.ty),
                     kind: ExprKind::Builtin(Builtin::CsvNext { required: true }, vec![source]),
                 });
             }
@@ -574,21 +607,30 @@ impl Checker<'_> {
                 .ok_or_else(|| error(self.source, call, "next requires a supported iterator"))?;
             self.prepare_cursor(source, element)
         };
+        self.next_prepared(prepared, rest, call)
+    }
+
+    fn next_prepared(
+        &mut self,
+        prepared: pipelines::Prepared,
+        rest: &[ast::Expr],
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
         let item = prepared.value;
         let element = self.locals[item];
         let ready = prepared.ready;
+        // The outer input is already prepared. Evaluate the default before
+        // pulling even when the iterator succeeds, then invalidate pull writes.
+        let default = rest.first().map(|expr| self.expr(expr)).transpose()?;
+        self.forget_pull_writes(&prepared);
         let mut body = prepared.evaluate;
         let mut clear = prepared.clear;
-        // The default is evaluated before pulling, including on success.
-        let default = if let [default] = rest {
-            let default = self.expr(default)?;
+        let default = default.map(|default| {
             let slot = self.hidden(default.ty);
             body.push(Statement::Assign(slot, default));
             clear.push(slot);
-            Some(self.local(slot))
-        } else {
-            None
-        };
+            self.local(slot)
+        });
         body.extend(prepared.acquire);
         body.extend(prepared.next);
         let value = if let Some(default) = default {

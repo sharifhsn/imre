@@ -54,7 +54,12 @@ scaled_stdout = "97e879673c3c5dd95f78e9b31f13b0a7cb7d6251f8f9e9d98025247cc1e20ea
 source = "vgteam/vg/14201518194a9e108a3329d1f2dae9ba62d66615/test/alignment/sample1.fa.fastq.sam"
 sha256 = "702f719bfddcb0cdfa7122f06b7c4595d8f07487eabc6e5a1520df5466c08db2"
 
-# Promoted workloads retain their original source pins in survey.toml.
+# Promoted workloads retain their original source pins in sample.toml or survey.toml.
+[[script]]
+name = "arrow-gearhash"
+# SHA-256 of the header committed alongside the pinned generator.
+files."chunker_internal_generated.h" = "5a92515b92f09dd702b5b599fb72d92882eb4f615f14b40ff910c476136f1ae4"
+
 [[script]]
 name = "binaryen"
 stdout = "5b25d36bd4cbcdf2758394dc5edf4f5f7204d3df5bf5518237f7ba14f7a79b3f"
@@ -190,3 +195,248 @@ name = "v8-asm"
 [[script.input]]
 source = "llvm/llvm-project/3623fe661ae35c6c80ac221f14d85be76aa870f1/llvm/test/MC/X86/x86-64.s"
 sha256 = "d949c186ba7e18fb91ad12f31d0bb486619727dc3d5519ba69f5b84da2c0e0eb"
+
+[[script]]
+name = "redis-fmtargs"
+stdout = "27236ef3898fa153d06c92ae8c4ba07e5f8f5ac6a92d5f14a1e8364d6a3bb6d5"
+
+[[script]]
+name = "bazel-sha256"
+[script.files]
+"digest" = "25f332ccb115c500b5051880de589140fd537c1a174007de37561af8ae0426ac"
+[[script.input]]
+source = "python/cpython/5607950ef232dad16d75c0cf53101d9649d89115/Lib/ensurepip/_bundled/pip-26.1.1-py3-none-any.whl"
+sha256 = "99cb1c2899893b075ff56e4ed0af55669a955b49ad7fb8d8603ecdaf4ed653fb"
+
+[[script]]
+name = "blender-tabs"
+stdout = "2319ac8ad33cf654216d45a8931e437433ae88cfdc7853a8e5dab33226793322"
+
+[[script]]
+name = "esp-libgcc"
+stdout = "3fa24f93fff47ff5737759ac5638e83195924810a3d9aecc527919df5be9e611"
+
+[[script]]
+name = "godot-ci"
+stdout = "1314cae8de043d7b51e208afce02b638889b3f7ac7d2f9effd29c727d57f3975"
+
+[[script]]
+name = "godot-copyright"
+[script.files]
+"node.h" = "80ceb6f7cb23dff9aafbc5c9ab1ea9938c553ba4131968d7930c0a4e86c18539"
+"sample.cpp" = "d63505c0281cca63c3c147c02358c5d0a682b24048fa2b98e65bc2c27aa085d0"
+
+[[script]]
+name = "godot-format"
+stdout = "d7ae318a71b7af10c08f6f026576ce1bab28c993eaa8105220253eda02185701"
+[script.files]
+"sample.csproj" = "86325ade315f343abef17f1eea0e21e608b8f51204a11fd073ef0460426c5443"
+"src.cpp" = "022569bc11e00ccf0244cda1aba76c4c5aeb55ee4b233111c9f882e2be79c725"
+
+[[script]]
+name = "godot-headers"
+stdout = "bc61a3fda6712c14827683df4f463d5ec896307eb3e2b5aa167d82806340ada0"
+[script.files]
+"legacy.h" = "aff96488fe3f0d562fd200923f2a46514b6ab71581712754db408d1af7b330b0"
+"missing.h" = "7bdcb0c148b07506b043b909d285e02dc08a9075fb9c68f91d0c37b35b698339"
+
+[[script]]
+name = "grpc-leaks"
+stdout = "84e60457b20381144a45a74874d1a6f26028bac48f774ce69992466859d23310"
+
+[[script]]
+name = "meson-clean"
+
+[[script]]
+name = "meson-tag"
+[script.files]
+"version.h" = "2ff45537e27991eb792540f3b9d643aa246c9cbab154b22b8110d92ef1f04cf1"
+
+[[script]]
+name = "meson-config"
+stdout = "76957bb4e8af12a0a0c0d43ba40a8ee739add12b8901cd12aff408494c935bc5"
+
+[[script]]
+name = "lwip-sarif"
+stdout = "1049ac44c8b8c95a24ed3c32b4dca21de470247b83e132f4d90d927ef6fd9cd6"
+
+[[script]]
+name = "zephyr-errno"
+stdout = "3f50992d5a46ead77327c6bae45e5575b222b6b2a757abf6e5e22c8f790cb0c2"
+
+[[script]]
+name = "autocycler-summary"
+args = ["wiki"]
+stdout = "746400243b27b38d634f877595c39e5cc8a36c7ddb96644748e28d7b74363cfd"
+
+[[script]]
+name = "blender-bytes"
+args = ["icon.c", "--strip-byte"]
+stdout = "4cd5133ea895a89430220fc783b18046c61bd11de1d686c4937d5888327be7ad"
+[script.files]
+"icon.c.ctodata" = "e11360251d1173650cdcd20f111d8f1ca2e412f572e8b36a4dc067121c1799b8"
+
+[[script]]
+name = "blender-cmake"
+args = ["CMakeLists.txt"]
+stdout = "efbc5c2ff3c57328cfcb8bb2d656dd12fdfc083baac1f3d7f5b851b61e1a43af"
+[[script.input]]
+source = "blender/blender/19b49268ac05cb5f3acdecb16927c0342a6836f8/CMakeLists.txt"
+sha256 = "b4b65120f782e3fbf14c8ae5e6af7b5d880d47de9d32a21fa3b1a12bd631c163"
+
+[[script]]
+name = "blender-comments"
+stdout = "bcec95b57bf22f2a5b0b3792c86d48bbdd60dcd2aa882fcc6c462ba834e1d54e"
+
+[[script]]
+name = "clang-scan"
+args = ["scan.log"]
+stdout = "71e274b2dd0cfd4aaee44c474e5c81a145655f488d9afc37c450f1f7cdad120b"
+
+[[script]]
+name = "duckdb-extensions"
+args = ["artifacts", "out"]
+stdout = "b112ce760bf4ed335b832f85ba068d9a9346f24f29206f10ae46ba1ecd33e99a"
+[script.files]
+"out/v1/j/δ" = "ea8e1cac923a0a63ce96400cdaaa3d3c476d282b0eaa44f9b6e3ea343c7d8211"
+"out/v1/j-long" = "ea8e1cac923a0a63ce96400cdaaa3d3c476d282b0eaa44f9b6e3ea343c7d8211"
+"out/v2/json" = "ea8e1cac923a0a63ce96400cdaaa3d3c476d282b0eaa44f9b6e3ea343c7d8211"
+"out/v2/icu" = "0d45f5fd462b8c70bffb10021ac1bcff3f58f29b1faf7568595095427d42812c"
+
+[[script]]
+name = "duckdb-html"
+in_tree = true
+stdout = "efd85f05149059e81913f8edf621e24f11d740df2f492f3943640d75e4d3f1ab"
+[script.files]
+"src/include/duckdb/common/tree_renderer/html_template.hpp" = "a0d8c2531fff552d9c6ced13c319457b6f3b3f5798d35c191c928a0982e4ca2e"
+[[script.input]]
+source = "duckdb/duckdb/bdceff3c1f15dae2dff269d4fb7fcc41e09ab206/src/common/tree_renderer/html_template.html"
+sha256 = "eeab226695db2f14254109ffa311a05e2c82a68c22cfa2ae3240e3ff07e47bfa"
+
+[[script]]
+name = "esp-softfloat"
+exit_status = 1
+stderr = "symbols: LP core app links soft-float helper symbols: __muldf3, __subsf3\n"
+args = ["symbols"]
+
+[[script]]
+name = "freetype-cordic"
+stdout = "d7dfe60031ddfb8ce682f61add672d7ce7b0bd5f972e51f1afbd834ecd87e1dc"
+
+[[script]]
+name = "galaxy-fasta"
+args = ["in", "6", "11", "out"]
+[script.files]
+"out" = "701a22062f8b5100b0c35e5c89cd2f0062804c600597ef6658041f82538dbcd1"
+
+[[script]]
+name = "galaxy-fastq"
+args = ["in", "out", "1", "2", "3"]
+stdout = "86113ac0a2cfb4fc93018849e7726d4672734c9c348ac98b42e9fff96e0499f8"
+[script.files]
+"out" = "5af008f9be12714417c024d4b35c91089ebee3388991a9ed4c4428d77c6f205c"
+
+[[script]]
+name = "galaxy-length"
+args = ["in", "out", "0", "id_only"]
+[script.files]
+"out" = "d223320ab609b5aa56b2726c2ad7a257457d07aaac0eccf33f8f909705c44118"
+
+[[script]]
+name = "gcc-param"
+exit_status = 1
+args = ["params.texi", "help"]
+stdout = "8850a8055300ed80ed55e98457c42b62ce0cbec805ee30541d7d9535a957d855"
+
+[[script]]
+name = "grpc-includes"
+exit_status = 1
+in_tree = true
+args = ["--fix"]
+stdout = "c06c2f7f43eba35e2c74d45cdaf433e5ef7054374479e5b364c67e056fb8aca8"
+[script.files]
+"src/core/sample.cc" = "aa643c53cc18aacf28f0c88fb1ff2476be0ca00545d1d7183b99e553fab15625"
+
+[[script]]
+name = "grpc-tracers"
+in_tree = true
+
+[[script]]
+name = "libadwaita-palette"
+in_tree = true
+stdout = "7ef9d104ab4ddc90fd3a7c794e0b49ba686619ed9ad696b315ea184c5c5cd960"
+[[script.input]]
+source = "GNOME/libadwaita/50e4639160e8fa82d10c9dfd9219171f8c90318d/src/stylesheet/_palette.scss"
+sha256 = "6111c85f92220d87d0e8ca9d105a11d6fcffca4cbb000b49bc5e9ebf36dc9da9"
+
+[[script]]
+name = "libvirt-merge"
+args = ["base", "extra"]
+stdout = "22567f32d3f66133a9a2d62493d7b1cb5e7f0e189699a848236232e1b051b211"
+
+[[script]]
+name = "llvm-ladder"
+args = ["2048"]
+stdout = "f3610e64cc571c2b885e6a54e8c66d1ae1846f03f6988ece41e9aa31ec8c3a1a"
+
+[[script]]
+name = "numpy-docs"
+args = ["tex", "doc.tex"]
+[script.files]
+"doc.tex" = "64b9671c5fe1dd6830c9611234acbb7ac5fe39669afd4aa2baaf0ac8ca6d32c4"
+
+[[script]]
+name = "pytorch-hsa"
+args = ["--hsa-dir", "hsa", "--output", "out/aiter.h"]
+stdout = "1939234d30278b8db8673ce2bf02223e3d35ed06fb2ab111d5de723ad57999ea"
+[script.files]
+"out/aiter.h" = "7d18478f911c93d8083e37b7a54b54eea2520fddf92a460677dcc62771850df0"
+
+[[script]]
+name = "pytorch-ref"
+stdout = "a2bd0a04a4a620a178c6ecd805d1b882a07f014442447d06cc81f517d9742f46"
+[script.files]
+"output" = "2b51548063918addf77fa400dcfb2f1cf2853107bf3d1064bf9118b104bbee61"
+
+[[script]]
+name = "pytorch-wrap"
+args = ["include"]
+[script.files]
+"include/torch/a.h" = "e1c4ac986cba3f7b89549533215106c5386319264e023793833bbf087f4b1006"
+"include/torch/data/π.hpp" = "e1c4ac986cba3f7b89549533215106c5386319264e023793833bbf087f4b1006"
+"include/torch/csrc/stable/a.h" = "6ef19cad1748b16763a805c64a1379d6c6b4d23bac7a68c6f968b5c7f4e8d945"
+"include/pybind11/q.h" = "6ef19cad1748b16763a805c64a1379d6c6b4d23bac7a68c6f968b5c7f4e8d945"
+
+[[script]]
+name = "tesseract-lut"
+stdout = "efa3c4e55b22fdabee41dc8a53191be929d93192ca5728a4268be898c3b44958"
+
+[[script]]
+name = "ucsc-bed12"
+stdout = "86bd149ab59025cda333603a92576549d8a2e2097b5d8e6e33edde230c303e7a"
+
+[[script]]
+name = "wireshark-ignore"
+args = ["pre-commit-ignore.conf"]
+stdout = "6ebce85ee20fc8ed3781fa0b68d39267363a8d6e884cac1c6fe5391c3fab7b37"
+[[script.input]]
+source = "wireshark/wireshark/009a163470b581c7d3ee66d89c819cef1f9e50fe/tools/pre-commit-ignore.conf"
+sha256 = "64b22af22fb4d966572c73e12e2ee169dcf9f408573c76d7769caab6cd01f835"
+
+[[script]]
+name = "zephyr-strerror"
+args = ["-i", "errno.h", "-o", "build/out.h"]
+[script.files]
+"build/out.h" = "dfef258cc8c2a2f6e58d6a5ed009fbbd56e2ecbad9b1fb4077c7dbfa3454729b"
+[[script.input]]
+source = "zephyrproject-rtos/zephyr/1b0463223f6dba7e7ad7ceffb3bc8070219b794e/lib/libc/minimal/include/errno.h"
+sha256 = "1dd089f889b77cd270c0df3240dae30c34e5a30bbb5266b6742b7e07386fda85"
+
+[[script]]
+name = "zephyr-strsignal"
+args = ["-i", "posix_signal.h", "-o", "build/out.h"]
+[script.files]
+"build/out.h" = "915fff2360abf9e86e4a3551b57a0603a3b2144d4924375477da7f0337ab13be"
+[[script.input]]
+source = "zephyrproject-rtos/zephyr/1b0463223f6dba7e7ad7ceffb3bc8070219b794e/include/zephyr/posix/posix_signal.h"
+sha256 = "6e6b002a06e9704d2f5d6023dd518494ae20c52abca1627981c39f93777b52d9"

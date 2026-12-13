@@ -1042,19 +1042,6 @@ mod doctest;
 mod sys;
 mod text_output;
 
-/// Writes a UTF-8 line through the native standard-error handle.
-///
-/// # Safety
-/// The caller roots the immutable string until the write returns.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_stderr_line(text: *const Str) {
-    // SAFETY: the caller owns the text for this call.
-    let text = unsafe { &*text };
-    if let Err(error) = sys::write_stderr(text, true) {
-        objects::errno_error(error).raise();
-    }
-}
-
 /// Raise encoding and descriptor errors after releasing the stdout lock.
 fn output_text(value: &str) {
     if let Err(error) = objects::stdio::write_line(value, || sys::error_text(value)) {
@@ -2593,6 +2580,39 @@ pub unsafe extern "C" fn imre_list_append(list: *const List, value: Word) -> i32
             .0
             .with_mut(|list| i32::from(try_append_int(list, &value, &owner.0.flags)))
     }
+}
+
+/// list.insert clamps a machine-sized index, but rejects a larger Python int.
+fn insert_index(index: &Int, len: usize) -> Result<usize> {
+    let at = signed_index(index).ok_or_else(|| {
+        Error::new(
+            Kind::OverflowError,
+            "Python int too large to convert to C ssize_t",
+        )
+    })?;
+    Ok(if at < 0 {
+        len.saturating_add_signed(at)
+    } else {
+        len.min(at as usize)
+    })
+}
+
+/// # Safety
+/// The caller roots an integer list and both integer arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_insert(list: *const List, index: Word, value: Word) {
+    // SAFETY: growth and moving the suffix cannot invoke user code.
+    let result = unsafe {
+        let owner = &*list;
+        owner.0.with_mut(|words| {
+            let at = insert_index(&Int::borrow(index), words.len())?;
+            if try_append_int(words, &Int::borrow(value), &owner.0.flags) {
+                words[at..].rotate_right(1);
+            }
+            Ok(())
+        })
+    };
+    finish(result, ());
 }
 
 /// Spare storage borrowed by a checked loop that appends immediate integers.

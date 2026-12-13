@@ -684,7 +684,7 @@ fn a_resolved_guarded_call_keeps_the_earlier_declaration_diagnostic() {
         ("main.py", "import child\nimport math\n"),
         (
             "child.py",
-            "from scalars import take\nheading = 'value'\nif 1 == 1: print(heading, end=take('wrong'))\n",
+            "from scalars import take\nheading = 'value'\nif 1 == 1: print(heading, sep=take('wrong'))\n",
         ),
         (
             "scalars.py",

@@ -634,7 +634,8 @@ impl Checker<'_> {
                     source
                 }
                 mapped => {
-                    let input = self.callback_input(call, element, mapped, true)?;
+                    let input =
+                        self.callback_input(call, element, mapped, pipelines::Consumption::Eager)?;
                     self.hint_empty_iteration(&input, element);
                     return Ok((ExpansionSource::Iteration(Iteration::Prepared(input)), None));
                 }

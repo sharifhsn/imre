@@ -65,3 +65,11 @@ print(formatter.format(logging.makeLogRecord({"()": "yes"})))
 
 literal_formats("a'π")
 literal_formats(operand())
+
+for x in [0.125, -0.0, 1.0e100, float("inf"), float("nan")]:
+    print("[%a]" % x)
+    print("%.3g" % x)
+    try:
+        print("%x" % x)
+    except TypeError as error:
+        print(error)

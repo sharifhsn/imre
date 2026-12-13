@@ -134,7 +134,7 @@ impl Pattern {
             .iter()
             // Translation uses impossible alternatives to preserve Python's branch
             // priority. They cannot produce a match, even on the empty string.
-            .filter(|branch| branch.properties().minimum_len().is_some())
+            .filter(|branch| !matches!(branch.kind(), HirKind::Class(class) if class.is_empty()))
             .enumerate()
             .map(|(index, branch)| {
                 if index == 4 {
@@ -178,20 +178,34 @@ impl Pattern {
         }
     }
 
+    /// Substitution and iteration require a consuming match. Check the
+    /// Python-visible endpoint after removing any synthetic final newline.
+    fn require_progress(&self) -> Result<(), Error> {
+        if self.slots[1].unwrap() <= self.slots[0].unwrap() {
+            return Err(Error::new(
+                Kind::RuntimeError,
+                "native regex iteration did not advance",
+            ));
+        }
+        Ok(())
+    }
+
     /// Expand literal runs and captures for each leftmost, nonempty match.
     /// Searching a range in the original text preserves start/end anchor semantics.
     fn substitute(
         &mut self,
         text: &str,
         template: &[u8],
-    ) -> Result<(Option<String>, usize), std::collections::TryReserveError> {
+    ) -> Result<(Option<String>, usize), Error> {
         let mut output = String::new();
         let mut consumed = 0;
         let mut count = 0;
         let mut append = |part: &str| {
-            output.try_reserve(part.len())?;
+            output
+                .try_reserve(part.len())
+                .map_err(|_| Error::allocation())?;
             output.push_str(part);
-            Ok::<_, std::collections::TryReserveError>(())
+            Ok::<_, Error>(())
         };
         loop {
             let input = Input::new(text).span(consumed..text.len());
@@ -208,6 +222,7 @@ impl Pattern {
             {
                 self.slots[1] = Some(nl);
             }
+            self.require_progress()?;
             append(&text[consumed..start])?;
             let mut program = template;
             while !program.is_empty() {
@@ -227,7 +242,6 @@ impl Pattern {
             }
             count += 1;
             consumed = self.slots[1].unwrap().get();
-            debug_assert!(consumed > start);
             if consumed == text.len() {
                 break;
             }
@@ -1019,31 +1033,29 @@ pub unsafe extern "C" fn imre_regex_replace(
     // neither the matching engine nor substitution can reenter the pattern.
     unsafe {
         let template = std::slice::from_raw_parts(template, crate::usize_of(len));
-        object(pattern).0.with_mut(|storage| {
+        let result = object(pattern).0.with_mut(|storage| {
             let Storage::RegexPattern(compiled) = storage else {
                 unreachable!()
             };
-            match compiled.substitute(&*text, template) {
-                Ok((output, count)) => {
-                    let result = output.map_or_else(
-                        || StrOwner::acquire_word(text as Word),
-                        |output| StrOwner::new(Str::from(output)),
-                    );
-                    if layout.is_null() {
-                        StrOwner::into_raw(result).cast()
-                    } else {
-                        let row = super::records::imre_record_new(layout);
-                        row.write(StrOwner::into_raw(result) as Word);
-                        row.add(1).write(Int::from_usize(count).into_raw());
-                        row.cast_const().cast()
-                    }
-                }
-                Err(_) => {
-                    super::exceptions::sequence_allocation_failed();
-                    ptr::null()
+            compiled.substitute(&*text, template)
+        });
+        match result {
+            Ok((output, count)) => {
+                let result = output.map_or_else(
+                    || StrOwner::acquire_word(text as Word),
+                    |output| StrOwner::new(Str::from(output)),
+                );
+                if layout.is_null() {
+                    StrOwner::into_raw(result).cast()
+                } else {
+                    let row = super::records::imre_record_new(layout);
+                    row.write(StrOwner::into_raw(result) as Word);
+                    row.add(1).write(Int::from_usize(count).into_raw());
+                    row.cast_const().cast()
                 }
             }
-        })
+            Err(error) => error.returning(ptr::null()),
+        }
     }
 }
 
@@ -1129,8 +1141,11 @@ impl FindIter {
     pub(super) fn next<const POSITIONED: bool>(
         &mut self,
         char_offset: &mut usize,
-    ) -> Option<(super::OwnedWord, Option<super::OwnedWord>)> {
-        let offset = self.offset.take()?.get();
+    ) -> Result<Option<(super::OwnedWord, Option<super::OwnedWord>)>, Error> {
+        let Some(offset) = self.offset.take() else {
+            return Ok(None);
+        };
+        let offset = offset.get();
         // SAFETY: this cursor owns a distinct pattern; a search cannot reenter or mutate the cursor.
         unsafe {
             self.pattern.0.with_mut(|storage| {
@@ -1138,11 +1153,13 @@ impl FindIter {
                     unreachable!()
                 };
                 let input = Input::new(self.text.as_str()).span(offset..self.text.len());
-                compiled.regex.search_slots_with(
-                    &mut compiled.cache,
-                    &input,
-                    &mut compiled.slots,
-                )?;
+                if compiled
+                    .regex
+                    .search_slots_with(&mut compiled.cache, &input, &mut compiled.slots)
+                    .is_none()
+                {
+                    return Ok(None);
+                }
                 let start = compiled.slots[0].unwrap().get();
                 let char_start = if POSITIONED {
                     *char_offset + self.text[offset..start].chars().count()
@@ -1151,7 +1168,7 @@ impl FindIter {
                 };
                 let spans = compiled.visible_spans::<POSITIONED>(self.text.len(), char_start);
                 let end = compiled.slots[1].unwrap();
-                debug_assert!(start < end.get());
+                compiled.require_progress()?;
                 if end.get() < self.text.len() {
                     self.offset = Some(end);
                     if POSITIONED {
@@ -1164,10 +1181,10 @@ impl FindIter {
                     spans,
                 }));
                 // SAFETY: the match transfers one object owner to the shared cursor ABI.
-                Some((
+                Ok(Some((
                     super::OwnedWord::from_owned(found as Word, super::words::WordKind::new(5)),
                     None,
-                ))
+                )))
             })
         }
     }
@@ -1523,6 +1540,25 @@ mod tests {
 
         let mut empty = Pattern::new(r"^(one.+)|\P{any}|()");
         assert!(empty.match_start(b"ordinary line"));
+
+        let mut nested = Pattern::new("one|(two+|[0&&1]|three)");
+        assert!(nested.match_start(b"three"));
+        assert!(nested.search(b"before twoo"));
+    }
+
+    #[test]
+    fn unexpected_zero_width_match_returns_an_error() {
+        let mut empty = Pattern::new("a?|[0&&1]|b");
+        assert!(empty.substitute("x", &[]).is_err());
+        let mut cursor = FindIter {
+            pattern: crate::ObjectOwner::new(Object(StorageCell::new(Storage::RegexPattern(
+                Box::new(empty),
+            )))),
+            text: StrOwner::new(Str::new("x")),
+            offset: NonMaxUsize::new(0),
+        };
+        assert!(cursor.next::<true>(&mut 0).is_err());
+        assert!(cursor.offset.is_none());
     }
 
     #[test]

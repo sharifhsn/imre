@@ -1,10 +1,14 @@
 # Upstream Python programs
 
-These benchmarks test Imre on unchanged tools from open-source projects. The
-[workload catalog](workloads.toml) and [compilation survey](survey.toml) pin
-each script by Git commit and SHA-256. Selection favored useful, standalone
-programs with standard library imports. The counts measure progress on this
-collection and say little about Python projects in general.
+These benchmarks test unchanged tools from open-source projects. We pin
+each script by Git commit and SHA-256 and track four separate measures.
+
+| Collection | What counts as a pass |
+|---|---|
+| [Independent sample](sample.toml) | Imre accepts the script in the indicated check mode. |
+| [Previously blocked scripts](survey.toml) | Imre accepts a script that failed both modes in Milestone 7. |
+| [Milestone 17 challenge](challenge.toml) | Imre accepts a script that failed both modes in Milestone 16. We count output verification separately. |
+| [Workload catalog](workloads.toml) | Both the standalone executable and CPython reproduce the expected outputs. |
 
 ## Run on Linux
 
@@ -19,7 +23,7 @@ python3.14 benchmarks/oss/run.py --workload odgi --output benchmarks/local/odgi.
 python3.14 benchmarks/oss/run.py --workload verkko --output benchmarks/local/verkko.json
 ```
 
-Use a new output path each time. The first full run needs curl and GitHub access
+The ESP-IDF job requires GNU `as` and `objdump`. Use a new output path each time. The first full run needs curl and GitHub access
 (about 130 MiB). The runner caches and verifies the downloads, including both
 GPU source archives, in `benchmarks/local/oss`. Use `--cache DIR` to share
 the files between revisions. A changed checksum stops the run, even offline.
@@ -45,6 +49,19 @@ revision and toolchain, and check the input pins and CPU.
 | systemd ACPI registry update | Process the two vendor CSV files from the systemd tree. |
 | NCBI SRA Tools quality counter | Read 10,126 alignments from vg's SAM fixture. Repeat the body 32 times with a single header for a second measurement. |
 | Binaryen name stripper | Process the 18,543-line WebAssembly text fixture for the MVP instruction optimizer, including its CHECK comments. |
+| Bazel SHA-256 wrapper | Hash the same pip wheel as the CPython installer job, using 65,536-byte reads. Check the digest file. |
+| Blender tab formatter | Read 2,048 generated functions with indentation, internal tabs and Unicode comments from stdin. |
+| ESP-IDF library placement | Assemble an ELF object with three required symbols and 4,096 helpers. Run GNU objdump to check their sections. The object is never executed. |
+| Godot CI log | Scan a generated build log for leaks. Check the warning for two suppressed reports. |
+| Godot copyright, file and header formatters | Restore two files per script before each run. Check rewritten copyright comments, BOMs, line endings and pragma guards byte for byte. |
+| gRPC reference leak detector | Read 8,192 simulated reference lifetimes on stdin. Each has a reallocation and all but three are released. |
+| Meson file cleanup | Walk a temporary build tree. Require all 16 object files to disappear and all 16 source files to remain unchanged. Restore the inputs for each run. |
+| Meson version tag | Run `printf` with a fixed version string, extract the tag and substitute it in a header. |
+| Meson configuration converter | Read a generated configuration with all 331 function names from the script, two header checks, two size checks and one unknown token. |
+| lwIP SARIF checker (U-Boot) | Scan two runs with 8,192 warnings. Check driver and extension metadata, both forms of rule index, a missing index and a diagnostic for an invalid index. |
+| Zephyr errno validation | Compare two generated headers with the host's errno definitions in opposite orders. |
+| Redis format macros | Generate the C preprocessor helpers for up to 160 arguments and check stdout. |
+| Apache Arrow Parquet table generator | Generate eight gearhash tables of 256 values each. Verify the 44,656-byte header against the [file committed alongside the script](https://github.com/apache/arrow/blob/d74964a344af7891ae101f756633555f161d4b42/cpp/src/parquet/chunker_internal_generated.h). |
 | LLVM symbol exporter | Format the 79 symbols in `lto.exports` for Linux, macOS and Windows. Run one process per format and verify all three files. |
 | CMake Qt Help generator | Rewrite `CMake.qhp` in place. The input is a proxy for the generated Qt Help project, with 893 keyword entries from CMake's command and variable manuals. Restore it before each run and verify the complete rewritten file. |
 | Kaldi vocabulary filter | Build a vocabulary from the first 128 TED talks. Replace unknown words from the following 512 talks with `<UNK>`. |
@@ -62,15 +79,18 @@ revision and toolchain, and check the input pins and CPU.
 | Verkko read selection | Filter generated graph alignments by selection, gap membership, cut nodes and mapping quality. Check two sizes and path distributions. |
 | MicroPython firmware embedding | Escape the generator's own source as a C string. |
 
+The [Milestone 17 challenge](#milestone-17-challenge) adds further catalog entries.
+
 The Kaldi inputs are proxies. The filter's Wall Street Journal recipe uses a
 licensed corpus. Here 44,430 of 1,174,282 held-out TED tokens are absent from
 the vocabulary. The Broadcast News recipe computes scores during training.
 We generate scores of both signs with one music utterance per three speech
 utterances.
 
-Both CPython and Imre must exit successfully with empty stderr and reproduce
-every expected digest, including stdout, even in warmup. The non-GPU digests
-come from CPython 3.14.5. Data preparation and hashing are outside the timer.
+Both CPython and Imre must return the expected exit status and stderr and reproduce
+every expected digest, including stdout, even in warmup. The digests outside
+the GPU and Arrow jobs come from CPython 3.14.5. Data preparation and output
+hashing are outside the timer.
 The compiler checks each unchanged script and produces a standalone native
 executable at O3. Only the CLI edit measurement below changes a temporary copy.
 
@@ -163,7 +183,84 @@ on the larger graphs, both Verkko jobs, ESPnet transcript cleanup, vg, the large
 SRA job, `glib-gunibreak` and both Kaldi jobs.
 It also flags either Verkko job or any larger ODGI job taking over 1.5× the Rust runtime.
 
-## Compilation survey
+## Independent compilation sample
+
+Milestone 15 froze 100 distinct scripts **before checking any of them with
+Imre**. Milestone 16 used the first diagnostics to choose compiler
+work. The sample now measures progress on a known set of programs.
+Its projects, paths, revisions and checksums are unchanged.
+
+| Revision | Default check | Reachable-only check | Verified in CI |
+|---|---:|---:|---:|
+| [Milestone 15](https://github.com/astral-experiments/imre/commit/4b90bc882f4a2983e306d8206725b7a589347723) | 3/100 | 3/100 | 1/100 |
+| Milestone 16 | 19/100 | 19/100 | 14/100 |
+| Milestone 17 | 19/100 | 19/100 | 14/100 |
+
+Five passes have no runtime checks in CI. They include two gRPC
+repository checks, NumPy's release script, a SciPy tool that lists
+submodule paths and a U-Boot installation stub. Even an output match
+establishes behavior only for the inputs exercised.
+
+We chose 20 projects new to the benchmark, covering build
+tools, databases, embedded systems, graphics, networking and scientific
+computing. Nineteen contributed scripts. The [pins](sample.toml) include
+curl, which had no eligible paths.
+
+| Scripts per project | Projects |
+|---:|---|
+| 6 | Arrow, Bazel, Blender, DuckDB, ESP-IDF, Godot, gRPC, Meson, NumPy, OpenCV, PyTorch, SciPy, U-Boot, Z3, Zephyr |
+| 4 | Zstandard |
+| 3 | Kubernetes |
+| 2 | OpenSSL |
+| 1 | Git |
+
+[The selector](select_sample.py) ranks regular `.py` files by the SHA-256 of
+their repository-relative path. In sorted project order it takes one eligible
+script per project each round, skipping duplicate contents. Scripts must
+compile on CPython 3.14.5, fit in 64 KiB, and have a main guard or a shebang
+with a top-level loop or call. Every explicit import must be absolute with a
+top-level name in `sys.stdlib_module_names`. The selector skips common test,
+example and vendor paths. It uses Git objects directly, without executing
+the scripts or consulting Imre.
+
+This samples small tools in the chosen projects. The import filter misses
+dynamic imports, external commands and required data. A file can be a
+wrapper or a stub. The pass rate cannot estimate coverage of all Python
+programs or of individual stdlib APIs.
+
+CI downloads just the 100 pinned files (764,278 bytes total) for this
+sample and runs `imre check` with and without `--reachable-only`.
+The `sample` array records the first diagnostic in each mode. A
+`stdlib/` prefix identifies a location in Imre's embedded modules. Fixing
+a first error may uncover further blockers. Add new passes in both modes to
+`accepted` in the manifest to catch regressions. When adding a reviewed
+script to the workload catalog, move it from `accepted` to `workloads`
+and assign the corresponding job name. To replay the selection
+itself, supply Git repositories containing the pinned commits under
+`DIR/OWNER/REPO` and run the following on Linux.
+
+```sh
+python3.14 benchmarks/oss/select_sample.py DIR
+```
+
+### Fork blocker report
+
+Run the fork's native checker on the same isolated, checksum-verified inputs.
+The command records both survey verdicts and the JSON from
+`imre check --all-blockers --blockers-json -` for every script. It never runs
+the downloaded programs. Add `--offline` to require a populated cache.
+
+```sh
+python3 benchmarks/oss/blockers.py target/debug/imre > blockers.json
+```
+
+Use `default` for the ordinary first error. The blocker list is sorted by
+source location. Count entries with `cascade: true` separately because they
+may result from an earlier edit to the in-memory copy. A scan with
+`complete: false` stopped early. Even a finished scan can hide diagnostics
+when removing a whole statement or definition.
+
+## Previously blocked scripts
 
 Thirty scripts from 23 projects failed both ordinary and
 `--reachable-only` checks on [Milestone 7](https://github.com/astral-experiments/imre/commit/1e014278fe56bce90f466d64e71263f2ef18d895).
@@ -174,6 +271,44 @@ set its `workload` name in `survey.toml` and add the corresponding job
 in `workloads.toml` with reviewed inputs and output checks. The runner
 reuses the original source pin for the timed job.
 
-The catalog runs 34 jobs from 24 distinct scripts. Seventeen of those
-scripts come from the survey, including CPython's installer checksum tool.
-The other seven are outside the survey.
+Both modes accept 18/30 survey scripts. The catalog runs 77 jobs from
+66 distinct scripts. Eighteen come from the survey, fourteen from the
+independent sample, 27 from the challenge and seven appear only in the catalog.
+
+## Milestone 17 challenge
+
+We picked [32 more tools](challenge.toml) from 18 projects because a small
+source edit let each run on the [Milestone 16 compiler](https://github.com/astral-experiments/imre/commit/1390c0e2eff76403d2361499b4a814ccb4552238).
+All 32 originals failed both checks. This deliberate selection measures
+progress on common blockers. It does not estimate general Python coverage.
+The pins do not overlap the earlier collections.
+
+The target was 16 unchanged scripts passing both checks and matching CPython
+in CI. Milestone 17 verifies 27/32. The challenge pins list the purpose of
+each script. The JSON report records the first error in each mode for the
+remaining scripts. A `workload` name requires acceptance in both modes and
+links the script to its timing and output checks.
+
+| Workloads | What we check |
+|---|---|
+| Blender build options, DuckDB HTML, libadwaita palette, Zephyr error and signal tables | Use CMake, HTML, SCSS and headers from the same upstream commits as the scripts. Check the complete generated files or stdout. |
+| Wireshark ignore filter | Filter 4,098 paths with the project's pinned configuration. |
+| Galaxy FASTA filtering, FASTA length and FASTQ conversion, UCSC BED12 conversion | Process 8,192 generated records per tool. Include empty sequence lines, a malformed tabular row and multiple BED blocks. |
+| PyTorch CI refs, header wrapping and GPU embedding, DuckDB artifact merging | Check append behavior, untouched and rewritten files, sorted binary inputs, Unicode names and overlapping output paths. |
+| Blender C assets and comment conversion, Autocycler navigation, NumPy documentation | Check binary contents, rewritten text and editor output. |
+| FreeType, Tesseract, LLVM | Generate trigonometric, activation and control-flow tables or code. |
+| Clang, ESP-IDF, GCC, gRPC, libvirt | Summarize a scan log, check symbols, compare parameter and tracer documentation, fix includes and merge service sections. |
+
+The ESP-IDF, GCC parameter and gRPC include jobs must exit with status 1.
+ESP-IDF must identify both forbidden helpers on stderr. gRPC must rewrite
+the include despite its failure status. All other jobs require empty stderr. Two upstream regex literals trigger a CPython syntax warning
+which the runner suppresses for those scripts. DuckDB and both Zephyr
+generators include an absolute path in the output. We verify the temporary
+directory prefix occurs exactly once and replace it with `./` before hashing.
+No source edits are used. Most inputs are synthetic and each job exercises
+specific paths through its tool.
+
+Five tools still fail compilation. The first blockers are gRPC's custom
+`defaultdict` factory, a possible empty match in libvirt's export generator,
+an untyped LLDB lambda, an integer passed to a float parameter in Zephyr's
+thermistor tool and the UART generator's `w+b` mode.

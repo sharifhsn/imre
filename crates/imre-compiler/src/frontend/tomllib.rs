@@ -1,0 +1,216 @@
+//! Infer ordinary native containers from TOML literals. A declared result
+//! type also lets a program project a field from a runtime configuration.
+
+use super::*;
+use toml::de::{DeTable, DeValue};
+
+const NEED_SCHEMA: &str = "cannot infer the tomllib result. Annotate the dictionary or a field selected with literal keys";
+
+/// Only schemas whose Python representations agree with tomllib. In
+/// particular, never turn a table into a record or a date into a string.
+fn supported(types: &Types, ty: Type) -> bool {
+    match ty {
+        Type::Bool | Type::Int | Type::Float | Type::Str | Type::ListInt => true,
+        Type::List(_) => supported(types, types.element(ty).unwrap()),
+        Type::Dict(_) => {
+            let (key, value) = types.mapping(ty).unwrap();
+            key == Type::Str && ty == types.dict(key, value) && supported(types, value)
+        }
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Layer {
+    List,
+    Dict,
+    Scalar(Type),
+}
+
+/// Siblings share one concrete element type at each level. This also
+/// resolves empty containers from nonempty siblings regardless of order.
+fn infer(
+    value: &DeValue<'_>,
+    layers: &mut Vec<Layer>,
+    depth: usize,
+) -> StdResult<(), &'static str> {
+    let layer = match value {
+        DeValue::String(_) => Layer::Scalar(Type::Str),
+        DeValue::Integer(_) => Layer::Scalar(Type::Int),
+        DeValue::Float(_) => Layer::Scalar(Type::Float),
+        DeValue::Boolean(_) => Layer::Scalar(Type::Bool),
+        DeValue::Datetime(_) => return Err("tomllib date and time values cannot be exposed"),
+        DeValue::Array(_) => Layer::List,
+        DeValue::Table(_) => Layer::Dict,
+    };
+    if layers.len() == depth {
+        layers.push(layer);
+    } else if layers[depth] != layer {
+        return Err("tomllib requires homogeneous containers. Select a field with literal keys");
+    }
+    match value {
+        DeValue::Array(values) => {
+            for value in values {
+                infer(value.get_ref(), layers, depth + 1)?;
+            }
+        }
+        DeValue::Table(values) => {
+            for value in values.values() {
+                infer(value.get_ref(), layers, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn literal_type(
+    types: &Types,
+    text: &str,
+    path: &[String],
+    hint: Option<Type>,
+) -> StdResult<Type, &'static str> {
+    // A malformed document or missing key raises at runtime. It has no
+    // successful result from which to infer a layout.
+    let Ok(table) = DeTable::parse(text) else {
+        return hint.ok_or(NEED_SCHEMA);
+    };
+    let root = DeValue::Table(table.into_inner());
+    let mut value = &root;
+    for key in path {
+        let DeValue::Table(table) = value else {
+            return Err("tomllib literal key paths require tables");
+        };
+        let Some(child) = table.get(key.as_str()) else {
+            return hint.ok_or(NEED_SCHEMA);
+        };
+        value = child.get_ref();
+    }
+    let mut layers = Vec::new();
+    infer(value, &mut layers, 0)?;
+    let Some(&Layer::Scalar(mut ty)) = layers.last() else {
+        // The deepest containers are all empty. Check that the declared
+        // schema agrees with every container we could observe.
+        let annotation = hint.ok_or(NEED_SCHEMA)?;
+        let mut ty = annotation;
+        for layer in layers {
+            ty = match layer {
+                Layer::List => types.element(ty),
+                Layer::Dict => types.mapping(ty).map(|(_, v)| v),
+                Layer::Scalar(_) => unreachable!(),
+            }
+            .ok_or("empty TOML container does not match annotation")?;
+        }
+        return Ok(annotation);
+    };
+    layers.pop();
+    for layer in layers.into_iter().rev() {
+        ty = match layer {
+            Layer::List => types.list(ty),
+            Layer::Dict => types.dict(Type::Str, ty),
+            Layer::Scalar(_) => unreachable!(),
+        }
+    }
+    Ok(ty)
+}
+
+impl Checker<'_> {
+    pub(super) fn tomllib_input(
+        &mut self,
+        call: &ast::ExprCall,
+        op: Intrinsic,
+    ) -> Result<Expr, String> {
+        self.reject_builtin_keywords(call)?;
+        let [input] = call.arguments.args.as_ref() else {
+            return Err(error(
+                self.source,
+                call,
+                "expected one positional TOML input",
+            ));
+        };
+        if op == Intrinsic::TomllibLoads {
+            return self.expr_expected(input, Type::Str);
+        }
+        let stream = self.expr_expected(input, Type::BinaryIO)?;
+        let bytes = Expr {
+            ty: Type::Bytes,
+            kind: ExprKind::Builtin(Builtin::BinaryRead, vec![stream]),
+        };
+        Ok(Expr {
+            ty: Type::Str,
+            kind: ExprKind::Builtin(Builtin::Decode, vec![bytes]),
+        })
+    }
+
+    pub(super) fn tomllib_expression(
+        &mut self,
+        expr: &ast::Expr,
+        hint: Option<Type>,
+    ) -> Result<Option<Expr>, String> {
+        let mut receiver = expr;
+        while let ast::Expr::Subscript(subscript) = receiver {
+            if !matches!(*subscript.slice, ast::Expr::StringLiteral(_)) {
+                return Ok(None);
+            }
+            receiver = &subscript.value;
+        }
+        let ast::Expr::Call(call) = receiver else {
+            return Ok(None);
+        };
+        let Some(Binding::Intrinsic(op @ (Intrinsic::TomllibLoad | Intrinsic::TomllibLoads))) =
+            self.resolve(&call.func)
+        else {
+            return Ok(None);
+        };
+        let mut path = Vec::new();
+        let mut next = expr;
+        while let ast::Expr::Subscript(subscript) = next {
+            let key = subscript.slice.as_string_literal_expr().unwrap();
+            check_string(key, self.source)?;
+            path.push(key.value.to_str().to_owned());
+            next = &subscript.value;
+        }
+        path.reverse();
+        self.tomllib_select(call, op, path, hint).map(Some)
+    }
+
+    pub(super) fn tomllib_select(
+        &mut self,
+        call: &ast::ExprCall,
+        op: Intrinsic,
+        path: Vec<String>,
+        hint: Option<Type>,
+    ) -> Result<Expr, String> {
+        let text = self.tomllib_input(call, op)?;
+        let literal = match (&call.arguments.args[0], op) {
+            (ast::Expr::StringLiteral(s), Intrinsic::TomllibLoads) => {
+                Some(Cow::Borrowed(s.value.to_str()))
+            }
+            (ast::Expr::Call(io), Intrinsic::TomllibLoad)
+                if self.resolve(&io.func) == Some(Binding::Intrinsic(Intrinsic::BytesIo))
+                    && let [ast::Expr::BytesLiteral(s)] = io.arguments.args.as_ref() =>
+            {
+                String::from_utf8(s.value.bytes().collect())
+                    .ok()
+                    .map(Cow::Owned)
+            }
+            _ => None,
+        };
+        let ty = match literal {
+            Some(s) => literal_type(self.types, &s, &path, hint),
+            None => hint.ok_or(NEED_SCHEMA),
+        }
+        .map_err(|msg| error(self.source, call, msg))?;
+        if !supported(self.types, ty) || (path.is_empty() && !matches!(ty, Type::Dict(_))) {
+            return Err(error(
+                self.source,
+                call,
+                "tomllib requires dict[str, T] tables with str, bool, int, float, list or nested table values",
+            ));
+        }
+        Ok(Expr {
+            ty,
+            kind: ExprKind::Builtin(Builtin::TomllibSelect(path), vec![text]),
+        })
+    }
+}

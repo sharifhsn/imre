@@ -95,6 +95,23 @@ pub(super) fn unary_float_builtin(op: Builtin, value: Expr) -> Option<Expr> {
 }
 
 impl Checker<'_> {
+    pub(super) fn round_call(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        self.reject_builtin_keywords(call)?;
+        let [value] = call.arguments.args.as_ref() else {
+            return Err(error(
+                self.source,
+                call,
+                "native round requires a single float without ndigits",
+            ));
+        };
+        let arg = self.expr(value)?;
+        if arg.ty != Type::Float {
+            return Err(error(self.source, value, "native round requires a float"));
+        }
+        let rounded = unary(Type::Float, Builtin::FloatUnary("llvm.roundeven.f64"), arg);
+        Ok(unary(Type::Int, Builtin::Int(None), rounded))
+    }
+
     pub(super) fn scalar_math(
         &mut self,
         call: &ast::ExprCall,

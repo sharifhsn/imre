@@ -128,50 +128,6 @@ impl Checker<'_> {
         Ok(Some(Expr::integer(i64::from(setting))))
     }
 
-    pub(super) fn fixed_stdin(&self, node: &ast::Expr) -> bool {
-        self.resolve(node) == Some(Binding::Intrinsic(Intrinsic::Stdin))
-    }
-
-    /// Lower a stream assignment, including a lazily selected input file.
-    /// Only the selected arm may acquire a file or read the stdin binding.
-    pub(super) fn stream_rhs(&mut self, node: &ast::Expr) -> Result<Option<Expr>, String> {
-        let stdin = || Expr {
-            ty: Type::TextIO,
-            kind: ExprKind::Builtin(Builtin::SysStdin, vec![]),
-        };
-        if self.fixed_stdin(node) {
-            return Ok(Some(stdin()));
-        }
-        let ast::Expr::If(choice) = node else {
-            return Ok(None);
-        };
-        let yes = self.fixed_stdin(&choice.body);
-        let no = self.fixed_stdin(&choice.orelse);
-        if !yes && !no {
-            return Ok(None);
-        }
-        let test = self.condition(&choice.test)?;
-        let mut flow = assignments::Flow::read(self);
-        self.apply_facts(&choice.test, true);
-        let body = if yes {
-            stdin()
-        } else {
-            self.expr_expected(&choice.body, Type::TextIO)?
-        };
-        flow.switch_arm(self);
-        self.apply_facts(&choice.test, false);
-        let other = if no {
-            stdin()
-        } else {
-            self.expr_expected(&choice.orelse, Type::TextIO)?
-        };
-        flow.join(self);
-        Ok(Some(Expr {
-            ty: Type::TextIO,
-            kind: ExprKind::Conditional(Box::new(test), Box::new(body), Box::new(other)),
-        }))
-    }
-
     pub(super) fn stdout_value(&self) -> Expr {
         Expr {
             ty: self.types.optional(Type::TextIO),

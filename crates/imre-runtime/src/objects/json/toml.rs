@@ -290,6 +290,61 @@ fn tomllib_parse_error(text: &str, error: ::toml::de::Error) -> String {
     format!("{message}{omitted} (at line {line}, column {column})")
 }
 
+/// Enforce CPython 3.14 syntax on the whole document even when only
+/// a subset of values will be materialized.
+fn parse_tomllib(text: &str) -> Result<DeValue<'_>, Error> {
+    let parse = || -> Result<_, String> {
+        let table = DeTable::parse(text).map_err(|err| tomllib_parse_error(text, err))?;
+        tomllib_syntax(text)?;
+        let root = DeValue::Table(table.into_inner());
+        validate(&root, 1, text)?;
+        Ok(root)
+    };
+    parse().map_err(|error| Error::new(Kind::TomlDecodeError, error))
+}
+
+fn select(text: &str, mut path: &[u8], schema: &Schema) -> Result<Word, Error> {
+    let root = parse_tomllib(text)?;
+    let mut value = &root;
+    while !path.is_empty() {
+        let (size, tail) = path.split_at(4);
+        let (key, tail) = tail.split_at(u32::from_le_bytes(size.try_into().unwrap()) as usize);
+        let key = std::str::from_utf8(key).expect("compiler emitted a UTF-8 key");
+        let DeValue::Table(table) = value else {
+            return Err(Error::new(
+                Kind::TypeError,
+                "TOML key path requires a table",
+            ));
+        };
+        value = table
+            .get(key)
+            .ok_or_else(|| Error::string_key(Str::new(key)))?
+            .get_ref();
+        path = tail;
+    }
+    let mut allocation = None;
+    convert(value, schema, &mut allocation)
+        .map(OwnedWord::into_word)
+        .map_err(|message| allocation.unwrap_or_else(|| Error::new(Kind::TypeError, message)))
+}
+
+/// Parse TOML 1.0 and return an owned value with the requested layout.
+///
+/// # Safety
+/// The caller roots the string, supplies a valid length-prefixed UTF-8 key
+/// path and keeps the exact ABI schema alive throughout the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_tomllib_select(
+    text: *const Str,
+    path: *const u8,
+    len: Word,
+    schema: *const Schema,
+) -> Word {
+    // SAFETY: all three inputs are rooted and immutable.
+    let result = unsafe { select(&*text, std::slice::from_raw_parts(path, crate::usize_of(len)), &*schema) };
+    finish(result, 0)
+}
+
 /// Parse all values, including those under keys that callers never inspect.
 /// The root dictionary cannot escape this projection, so its immutable view
 /// needs only an insertion-ordered native key table.
@@ -300,18 +355,10 @@ fn tomllib_parse_error(text: &str, error: ::toml::de::Error) -> String {
 pub unsafe extern "C" fn imre_toml_keys(text: *const Str) -> *const Object {
     // SAFETY: the compiler checked and rooted the input.
     let text = unsafe { &*text };
-    let table = (|| {
-        let table = DeTable::parse(text).map_err(|err| tomllib_parse_error(text, err))?;
-        tomllib_syntax(text)?;
-        let value = DeValue::Table(table.into_inner());
-        validate(&value, 1, text)?;
-        let DeValue::Table(table) = value else {
+    let result = parse_tomllib(text).and_then(|root| {
+        let DeValue::Table(table) = root else {
             unreachable!()
         };
-        Ok(table)
-    })()
-    .map_err(|error: String| Error::new(Kind::TomlDecodeError, error));
-    let result = table.and_then(|table| {
         // SAFETY: this is one fresh set owner.
         let keys = unsafe { crate::ObjectOwner::from_raw(super::super::mappings::imre_set_new(3)) };
         for (name, _) in table {
@@ -383,6 +430,32 @@ fn utc_instant(text: &str) -> Option<(i64, u8, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tomllib_checks_the_exact_runtime_layout() {
+        let integer = Schema {
+            kind: INTEGER,
+            word_kind: 2,
+            element: std::ptr::null(),
+            record: std::ptr::null(),
+            field_count: 0,
+            fields: std::ptr::null(),
+        };
+        let list = Schema {
+            kind: LIST,
+            word_kind: 4,
+            element: &integer,
+            ..integer
+        };
+        let field = b"\x01\0\0\0x";
+        for text in ["x = 0", "x = [99999999999999999999, true]", "x = [1.0]"] {
+            assert!(
+                select(text, field, &list)
+                    .unwrap_err()
+                    .is_kind(Kind::TypeError)
+            );
+        }
+    }
 
     #[test]
     fn parse_errors_omit_long_source_lines() {

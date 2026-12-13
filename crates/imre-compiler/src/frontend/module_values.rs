@@ -518,10 +518,22 @@ impl Checker<'_> {
                     Expr::none()
                 })
             }
-            ast::Stmt::Assign(assignment) => match self.stream_rhs(&assignment.value)? {
-                Some(value) => Ok(value),
-                None => self.expr(&assignment.value),
-            },
+            ast::Stmt::If(guard) => {
+                let (_, yes, no) = crate::modules::branch_initializer(statement)
+                    .expect("conditional module initializer");
+                self.conditional(
+                    &ast::ExprIf {
+                        node_index: ast::AtomicNodeIndex::NONE,
+                        range: guard.range,
+                        test: guard.test.clone(),
+                        body: Box::new(yes.clone()),
+                        orelse: Box::new(no.clone()),
+                    },
+                    None,
+                    None,
+                )
+            }
+            ast::Stmt::Assign(assignment) => self.expr(&assignment.value),
             ast::Stmt::AnnAssign(assignment) => {
                 let value = assignment.value.as_deref().ok_or_else(|| {
                     error(
@@ -1019,7 +1031,7 @@ impl Initialization {
             }
             let initialized = checker.globals.types.borrow().len();
             let start = body.len();
-            if module.snapshots.contains_key(&index) || module.value_name_at(index).is_some() {
+            if module.snapshots.contains_key(&index) || module.value_name_at(definition).is_some() {
                 let captured = match module.snapshots.get(&index) {
                     Some(crate::modules::ImportSnapshot::Values(sources)) => Some(sources),
                     _ => None,

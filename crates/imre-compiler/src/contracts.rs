@@ -155,6 +155,9 @@ impl Builtin {
                 ),
                 PreservesOwners,
             ),
+            Self::SqliteConnect | Self::SqliteExecute(_) | Self::SqliteControl(_) => {
+                Contract::new(true, PreservesLists)
+            }
             Self::Adler32 => Contract::new(false, PreservesLists),
             Self::HmacCompareDigest { text } => Contract::new(*text, PreservesLists),
             Self::ImportErrorReset => Contract::new(false, Unknown),
@@ -204,6 +207,7 @@ impl Builtin {
                     | TextOperation::CaseMap { .. }
                     | TextOperation::Capitalize
                     | TextOperation::Split { .. }
+                    | TextOperation::Index
                     | TextOperation::Partition
                     | TextOperation::Translate
                     | TextOperation::UrlQuote
@@ -226,6 +230,7 @@ impl Builtin {
                 },
                 PreservesLists,
             ),
+            Self::RangeIndex => Contract::new(true, PreservesLists),
             Self::SetSplitDisjoint { .. } => Contract::new(false, PreservesOwners),
             Self::PosixPath(_) => Contract::new(true, PreservesLists),
             Self::DictContains
@@ -397,6 +402,7 @@ impl Builtin {
                 | ProcessOperation::PopenDeletePoll
                 | ProcessOperation::PopenStatus { poll: true }
                 | ProcessOperation::PopenSignal
+                | ProcessOperation::System
                 | ProcessOperation::ShellOutput { .. }
                 | ProcessOperation::CheckOutput { .. }
                 | ProcessOperation::Run { .. }
@@ -491,7 +497,7 @@ impl Builtin {
             Self::RegexCapture { known, .. } => Contract::new(!known, PreservesLists),
             Self::Document(_) => Contract::new(true, Unknown),
             Self::ByteArrayReverse => Contract::new(false, PreservesLists),
-            Self::ByteArrayNew => Contract::new(false, PreservesOwners),
+            Self::ByteArrayNew => Contract::new(!args.is_empty(), PreservesOwners),
             Self::ByteArrayAppend | Self::ByteArrayExtend => Contract::new(true, PreservesLists),
             Self::Bytes => Contract::new(
                 args.first().is_none_or(|arg| arg.ty != Type::Bytes),
@@ -522,6 +528,7 @@ impl Builtin {
             | Self::IntegerPower
             | Self::ModularPower
             | Self::NegativeIntegerPower
+            | Self::FloatIntegerPower
             | Self::Decode
             | Self::DecodeAscii
             | Self::DecodeLatin1
@@ -591,6 +598,7 @@ impl Builtin {
             | Self::CsvWriteRows
             | Self::FormatCursor { .. }
             | Self::CsvNext { .. }
+            | Self::CsvField { .. }
             | Self::JsonEncode(_)
             | Self::JsonLoads
             | Self::JsonLoadsPredicate(..)
@@ -604,6 +612,7 @@ impl Builtin {
             | Self::JsonGetReceiver
             | Self::JsonAdd
             | Self::JsonEqual
+            | Self::JsonContains
             | Self::JsonAddFields(_, _)
             | Self::JsonDumps(_)
             | Self::JsonDump(_)
@@ -653,6 +662,7 @@ impl Builtin {
             | Self::MathFactorial
             | Self::EnumLookup(_)
             | Self::TomlDecode(_)
+            | Self::TomllibSelect(_)
             | Self::FloatFmod
             | Self::HexFormat { .. }
             | Self::FloatFormat { .. } => Contract::new(true, PreservesLists),
@@ -754,11 +764,13 @@ impl Builtin {
             | Self::DequeContains
             | Self::StringContains
             | Self::BytesContains
+            | Self::BytesAffix { .. }
             | Self::UnionInject
             | Self::TargetLittleEndian
             | Self::UnionProject => Contract::new(false, PreservesLists),
             Self::BisectIntSequenceBounds { .. } => Contract::new(true, PreservesLists),
             Self::Append
+            | Self::ListInsert
             | Self::AppendInWindow(_)
             | Self::BeginListAppends(_)
             | Self::FinishListAppends(_)
@@ -843,6 +855,8 @@ impl Builtin {
             | Self::DequeDelete { .. }
             | Self::Pop
             | Self::Print
+            | Self::PrintEnd
+            | Self::StrListRemove
             | Self::SortRestore
             | Self::StderrLine
             | Self::SysStdin
@@ -1473,6 +1487,7 @@ pub(crate) const LIST_COPY_INDEX: RuntimeCall<StatusOrError, 3> = RuntimeCall {
 pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
     (name.starts_with("imre_socket_")
         && !matches!(name, "imre_socket_fileno" | "imre_socket_getblocking"))
+        || name.starts_with("imre_sqlite_")
         || name.starts_with("fn_")
         || matches!(
             name,
@@ -1489,6 +1504,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_seq_len_fast"
                 | "imre_seq_len"
                 | "imre_str_list_nonempty"
+                | "imre_str_list_remove"
                 | "imre_union_truthy"
                 | "imre_seq_reverse"
                 | "imre_sort_detach"
@@ -1511,8 +1527,12 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_int_pow"
                 | "imre_int_modpow"
                 | "imre_int_negative_pow"
+                | "imre_float_integer_pow"
                 | "imre_patch_parse"
                 | "imre_json_index"
+                | "imre_json_key"
+                | "imre_json_subscript"
+                | "imre_json_text"
                 | "imre_json_slice"
                 | "imre_json_decoder_decode"
                 | "imre_exception_args"
@@ -1575,6 +1595,8 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_log_file_should_roll"
                 | "imre_log_file_roll"
                 | "imre_time_sleep"
+                | "imre_range_index"
+                | "imre_str_percent_float"
                 | "imre_str_percent_int"
                 | "imre_str_percent_text"
                 | "imre_str_percent_tuple"
@@ -1595,7 +1617,6 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_log_manager_new"
                 | "imre_log_manager"
                 | "imre_log_is_enabled"
-                | "imre_stderr_line"
                 | "imre_enum_lookup"
                 | "imre_enum_lookup_int"
                 | "imre_str_unquote"
@@ -1615,6 +1636,8 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_bytes_list"
                 | "imre_bytes_contains_int"
                 | "imre_hmac_compare_digest_str"
+                | "imre_bytearray_copy"
+                | "imre_bytearray_slice"
                 | "imre_bytearray_snapshot"
                 | "imre_byte_output_finish"
                 | "imre_bytes_get"

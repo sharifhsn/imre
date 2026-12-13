@@ -186,7 +186,7 @@ impl Checker<'_> {
                 })
             });
         }
-        if matches!(op, Open | Unlink | Remove) {
+        if matches!(op, Open | Chdir | Unlink | Remove) {
             return self.os_path_at(call, op);
         }
         let param = |name: &str| Parameter {
@@ -235,7 +235,7 @@ impl Checker<'_> {
             }
         })?;
         let returns = match op {
-            Close | SetBlocking | SetInheritable | Unlink | Remove => Type::None,
+            Close | SetBlocking | SetInheritable | Chdir | Unlink | Remove => Type::None,
             TransferFd | Write | Open | Seek | Dup | Dup2 => Type::Int,
             CopyFileRange | CheckCopyCount | CheckCopyOffset => {
                 unreachable!("copy_file_range has its own argument conversion")
@@ -258,7 +258,9 @@ impl Checker<'_> {
                 ("mode", Type::Int, Some(Expr::integer(511))),
             ]);
         }
-        params.push(("dir_fd", dir_fd, Some(Expr::none())));
+        if op != FdOperation::Chdir {
+            params.push(("dir_fd", dir_fd, Some(Expr::none())));
+        }
         let params: Vec<_> = params
             .into_iter()
             .map(|(name, ty, default)| Parameter {

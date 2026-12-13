@@ -149,12 +149,13 @@ pub(super) fn repr_supported(ty: Type, types: &Types) -> bool {
         | Type::CodecInfo
         | Type::Poll
         | Type::Socket
+        | Type::SqliteConnection
         | Type::CodecWriterClass
         | Type::CodecWriter
         | Type::TextOutput
         | Type::JsonDecoder
         | Type::JsonEncoder
-        | Type::CsvReader
+        | Type::CsvReader(_)
         | Type::CsvWriter
         | Type::BinaryStruct(_)
         | Type::RegexBytesPattern
@@ -310,7 +311,8 @@ fn contains_opaque(ty: Type, types: &Types) -> bool {
             | Type::RegexPattern
             | Type::RegexMatch
             | Type::StringKeys
-            | Type::CsvReader
+            | Type::CsvRow
+            | Type::CsvReader(_)
             | Type::CsvWriter
             | Type::BinaryStruct(_)
     ) || types

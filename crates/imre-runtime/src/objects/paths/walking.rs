@@ -25,15 +25,30 @@ struct Row {
     files: crate::ObjectOwner,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Root {
+    Text,
+    Path,
+    DotPath,
+}
+
 pub(in crate::objects) struct Walker {
     stack: RefCell<Vec<Work>>,
     top_down: bool,
     follow: bool,
-    dot_root: bool,
+    root: Root,
     layout: &'static records::RecordDescriptor,
 }
 
 impl Walker {
+    pub(in crate::objects) fn name(&self) -> &'static str {
+        if self.root == Root::Text {
+            "walk"
+        } else {
+            "Path.walk"
+        }
+    }
+
     pub(in crate::objects) fn next(&self) -> Result<Option<OwnedWord>> {
         let mut stack = self
             .stack
@@ -64,6 +79,11 @@ impl Walker {
                             let start = stack.len();
                             for (_, name) in names.strings() {
                                 let child = Path::new(path.as_str()).join(name.as_str());
+                                // os.walk includes symlinks to directories in dirs,
+                                // but rechecks the link after yielding before following it.
+                                if self.root == Root::Text && !self.follow && child.is_symlink() {
+                                    continue;
+                                }
                                 stack.push(Work::Scan(Str::from(child.to_str().unwrap())));
                             }
                             stack[start..].reverse();
@@ -76,7 +96,7 @@ impl Walker {
                     let entries = directory_entries(&path, |entry| {
                         let dir = entry.file_type().is_ok_and(|kind| {
                             kind.is_dir()
-                                || (self.follow
+                                || ((self.follow || self.root == Root::Text)
                                     && kind.is_symlink()
                                     && fs::metadata(entry.path()).is_ok_and(|m| m.is_dir()))
                         });
@@ -124,7 +144,7 @@ impl Walker {
     fn row(&self, row: Row) -> Result<OwnedWord> {
         // Path.walk strips the first two characters of os.walk's raw spelling for
         // a '.' root. Normally these are './'; callers can supply absolute names.
-        let path = if self.dot_root {
+        let path = if self.root == Root::DotPath {
             let start = row
                 .path
                 .char_indices()
@@ -136,13 +156,17 @@ impl Walker {
             row.path
         };
         // SAFETY: the generated static descriptor describes exactly
-        // (Path, list[str], list[str]), all three slots independently owned.
+        // (str or Path, list[str], list[str]), all three slots independently owned.
         unsafe {
             let fields = records::allocate_record(self.layout);
             if fields.is_null() {
                 return Err(Error::allocation());
             }
-            fields.write(path_with_text(PathText::from_parsed_string(path)) as Word);
+            fields.write(if self.root == Root::Text {
+                StrOwner::into_raw(StrOwner::new(path)) as Word
+            } else {
+                path_with_text(PathText::from_parsed_string(path)) as Word
+            });
             fields
                 .add(1)
                 .write(crate::ObjectOwner::into_raw(row.dirs) as Word);
@@ -166,12 +190,45 @@ pub unsafe extern "C" fn imre_path_walk(
 ) -> *const Object {
     // SAFETY: the borrowed spelling is copied while its owner is rooted.
     let path = unsafe { object(path).0.with(|storage| Str::from(storage.path())) };
-    let dot_root = path == ".";
+    let root = if path == "." {
+        Root::DotPath
+    } else {
+        Root::Path
+    };
+    walk(root, path, top_down, follow, layout)
+}
+
+/// # Safety
+/// The caller roots the spelling and supplies the immutable text walk descriptor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_os_walk(
+    path: *const Str,
+    top_down: u32,
+    follow: u32,
+    layout: &'static records::RecordDescriptor,
+) -> *const Object {
+    // SAFETY: copy the raw spelling from the rooted input, including trailing slashes.
+    walk(
+        Root::Text,
+        unsafe { (*path).clone() },
+        top_down,
+        follow,
+        layout,
+    )
+}
+
+fn walk(
+    root: Root,
+    path: Str,
+    top_down: u32,
+    follow: u32,
+    layout: &'static records::RecordDescriptor,
+) -> *const Object {
     crate::ObjectOwner::into_raw(itertools::adapter(itertools::Adapter::PathWalk(Walker {
         stack: RefCell::new(vec![Work::Scan(path)]),
         top_down: top_down != 0,
         follow: follow != 0,
-        dot_root,
+        root,
         layout,
     })))
 }

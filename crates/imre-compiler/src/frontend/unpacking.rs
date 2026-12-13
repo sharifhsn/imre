@@ -265,11 +265,6 @@ impl Checker<'_> {
         value: &ast::Expr,
         (expected, declaration): (Type, Option<TypeDeclaration>),
     ) -> Result<Expr, String> {
-        if expected == Type::TextIO
-            && let Some(stream) = self.stream_rhs(value)?
-        {
-            return Ok(stream);
-        }
         if self.inference.is_some() && expected == Type::JsonObject && target.is_attribute_expr() {
             // Keep a mutable owner until the resolved target decides its storage.
             self.document_annotation_value(value, expected, documents::MAP)
@@ -368,6 +363,55 @@ impl Checker<'_> {
                             && assign.value.range() == rhs.range())
                 })
             })
+    }
+
+    /// Split the storage of a string converted in place by int(). Require a
+    /// fresh binding in this suite or a direct, unannotated parameter store.
+    pub(super) fn convert_fresh_text(
+        &mut self,
+        statement: &ast::Stmt,
+        first_store: usize,
+    ) -> Result<Option<Vec<Statement>>, String> {
+        let ast::Stmt::Assign(assign) = statement else {
+            return Ok(None);
+        };
+        let ([target @ ast::Expr::Name(dest)], ast::Expr::Call(call)) =
+            (assign.targets.as_slice(), assign.value.as_ref())
+        else {
+            return Ok(None);
+        };
+        if !matches!(call.arguments.args.as_ref(), [ast::Expr::Name(src)] if src.id == dest.id)
+            || !call.arguments.keywords.is_empty()
+            || !self.unshadowed_builtin(&call.func, "int")
+        {
+            return Ok(None);
+        }
+        let name = dest.id.as_str();
+        let Some(old) = self.stored_name(name) else {
+            return Ok(None);
+        };
+        if self.locals[old] != Type::Str
+            || self.declared_slots.contains_key(&old)
+            || !self.assigned.contains(&old)
+            || !self.local_functions.is_empty()
+            || !self.named_generators.is_empty()
+            || self.in_try_body
+            || !self.graph.modules[self.module].is_program_source()
+        {
+            return Ok(None);
+        }
+        if old < first_store
+            && (self.module_scope
+                || self.block_depth != 1
+                || !self.direct_unannotated_parameter_store(name, target, &assign.value))
+        {
+            return Ok(None);
+        }
+        let mut value = self.expr(&assign.value)?;
+        if self.graph.session.assigned_none(self.module, target) {
+            value = self.coerce(value, self.types.optional(Type::Int), target)?;
+        }
+        Ok(Some(self.replace_local(name, old, value.ty, value)))
     }
 
     /// Keep this initial fresh-storage subset to two fixed, alias-safe shapes:
@@ -489,8 +533,8 @@ impl Checker<'_> {
                     && self.simple_parameter_conversion(name, slot, rhs)
                     && !narrowing::expression_assignments(rhs).contains(name)
             });
-            let previous = local
-                .filter(|(_, slot)| self.inferred_containers.contains(slot) || inferred_parameter);
+            let previous =
+                local.filter(|(_, slot)| self.inferred_owners.contains(slot) || inferred_parameter);
             let mut context = self.target_expectation(target, Some(rhs));
             if matches!(context, Some((Type::Callable(_), None)))
                 && let Some((_, slot)) = local
@@ -507,18 +551,14 @@ impl Checker<'_> {
             }
             let scalar_item = context
                 .filter(|(ty, _)| target.is_subscript_expr() && ty.builtin_scalar_name().is_some());
-            let value = if context.is_none()
-                && let Some(stream) = self.stream_rhs(rhs)?
-            {
-                stream
-            } else if inferred_parameter {
+            let value = if inferred_parameter {
                 // Both recognized conversions have a concrete RHS; the previous
                 // list element type must not constrain the new local's result.
                 self.typed_expr(rhs)?
             } else if let Some((_, old)) = previous {
-                // An empty literal still needs the old context. Other container
+                // An empty literal still needs the old context. Other path or container
                 // expressions can determine their own concrete result type.
-                self.expr_expected_if(rhs, self.locals[old], Self::rebindable_container)?
+                self.expr_expected_if(rhs, self.locals[old], Self::rebindable_owner)?
             } else if let Some((expected, _)) = scalar_item {
                 // Keep the scalar operand. Its RHS can change which container receives the store.
                 self.expr_expected_if(rhs, expected, |_, _| true)?
@@ -618,6 +658,13 @@ impl Checker<'_> {
                 }
                 let receiver = self.expr(&subscript.value)?;
                 self.keep_module_list_layout(&receiver);
+                if receiver.ty == Type::CsvRow {
+                    return Err(error(
+                        self.source,
+                        subscript,
+                        "csv.DictReader rows are read-only",
+                    ));
+                }
                 if receiver.ty == Type::Unrepresented {
                     return Err(self.classified_error(
                         Kind::UnsupportedRepresentation,

@@ -133,6 +133,7 @@ mod sign_parameters;
 pub(crate) use sign_parameters::only_compares_zero;
 mod single_dispatch;
 mod socket;
+mod sqlite;
 mod statements;
 mod stdlib;
 pub(crate) use stdlib::literal_replace_mismatch;
@@ -142,6 +143,7 @@ mod sys;
 mod text;
 mod time;
 mod timed_handlers;
+mod tomllib;
 mod truthiness;
 mod tuple_index;
 mod typing;
@@ -2887,6 +2889,7 @@ struct CaughtException {
 
 struct Checker<'a> {
     frame: LexicalFrame,
+    discarded_result: Option<TextRange>,
     unhighlighted_call: Option<TextRange>,
     wrapper_link: std::cell::Cell<bool>,
     // These reads exist only while validating a statically impossible isinstance arm.
@@ -2940,15 +2943,15 @@ struct Checker<'a> {
     present_fields: Vec<(usize, usize)>,
     caught_exceptions: Vec<CaughtException>,
     returns: Type,
-    /// Inferred containers can acquire a new storage layout at an outermost plain assignment.
-    inferred_containers: HashSet<usize>,
+    /// Inferred owners can acquire a new storage layout at an outermost plain assignment.
+    inferred_owners: HashSet<usize>,
     /// Targets whose old layout cannot be read on an empty loop exit.
     terminal_loop_targets: HashSet<TextRange>,
     /// Annotations constrain later assignments to the same lexical slot.
     declared_slots: HashMap<usize, TypeDeclaration>,
     /// Fixed formals without a source declaration, such as implicit receivers and stubs.
     fixed_formals: Vec<usize>,
-    /// Fresh bindings mentioned only as targets of a non-returning RHS have no stored layout.
+    /// Unstored RHS targets and cleared, handler-local bindings have no live layout.
     unstored_targets: HashSet<usize>,
     /// Fresh annotated lists whose inner lists may come from a document.
     document_list_sites: HashMap<usize, u32>,
@@ -3021,6 +3024,7 @@ impl<'a> Checker<'a> {
     ) -> Self {
         Self {
             frame: LexicalFrame::Named(ast::name::Name::new_static("<module>")),
+            discarded_result: None,
             unhighlighted_call: None,
             wrapper_link: Default::default(),
             unevaluated_views: Vec::new(),
@@ -3065,7 +3069,7 @@ impl<'a> Checker<'a> {
             present_fields: Vec::new(),
             caught_exceptions: Vec::new(),
             returns: Type::None,
-            inferred_containers: HashSet::new(),
+            inferred_owners: HashSet::new(),
             terminal_loop_targets: HashSet::new(),
             declared_slots: HashMap::new(),
             fixed_formals: Vec::new(),
@@ -4081,6 +4085,11 @@ impl<'a> Checker<'a> {
         };
         let mut concrete = self.types.payload(expected).unwrap_or(expected);
 
+        if declaration.is_some()
+            && let Some(value) = self.tomllib_expression(expression, Some(concrete))?
+        {
+            return coerce(self, value, expected, expression);
+        }
         if matches!(expected, Type::ContextVar(_))
             && let ast::Expr::Call(call) = expression
             && self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::ContextVar))
@@ -4779,7 +4788,7 @@ impl<'a> Checker<'a> {
         }
         if !matches!(
             receiver.ty,
-            Type::Str | Type::Bytes | Type::JsonRoot | Type::JsonValue
+            Type::Str | Type::Bytes | Type::ByteArray | Type::JsonRoot | Type::JsonValue
         ) && self.types.element(receiver.ty).is_none()
         {
             return Err(error(
@@ -5249,6 +5258,7 @@ impl<'a> Checker<'a> {
             }
             input => input,
         };
+        let item_layout = self.finditer_layout(&input, loop_);
         let mut item_strings = None;
         if let Iteration::Container {
             iterable,
@@ -5313,7 +5323,15 @@ impl<'a> Checker<'a> {
                         .set_value_source(slot, Some(ValueSource::LiteralStrings(domain)));
                 }
                 let keep = emit && !checker.discarded_function_body();
+                let depth = checker.regex_guards.len();
+                if let Some(layout) = item_layout
+                    && let Some(name) = target.as_name_expr()
+                    && let Some(&slot) = checker.names.get(name.id.as_str())
+                {
+                    checker.regex_guards.push((slot, layout));
+                }
                 checker.lower_block(&loop_.body, keep.then_some(body))?;
+                checker.regex_guards.truncate(depth);
                 Ok(keep && !checker.discarded_function_body())
             },
         )
@@ -5496,9 +5514,9 @@ impl<'a> Checker<'a> {
         };
         if matches!(
             iterable.ty,
-            Type::TextIO | Type::StringIO | Type::BinaryIO | Type::BytesIO | Type::CsvReader
+            Type::TextIO | Type::StringIO | Type::BinaryIO | Type::BytesIO | Type::CsvReader(_)
         ) {
-            let input = if iterable.ty == Type::CsvReader {
+            let input = if matches!(iterable.ty, Type::CsvReader(_)) {
                 self.prepare_csv_reader(iterable)
             } else {
                 self.prepare_file_lines(iterable)
@@ -5784,6 +5802,7 @@ impl<'a> Checker<'a> {
                 self.bound_flags.insert(name, flag);
             }
         }
+        let regex_depth = self.regex_guards.len();
         self.block_depth += 1;
         let mut falls_through = true;
         let reachable = self.reachable;
@@ -5793,6 +5812,9 @@ impl<'a> Checker<'a> {
         let mut fallthrough_field = None;
         // Checking an unplaced body still needs the current statement for narrowing.
         let mut discarded = Vec::new();
+        // Slots allocated by the current run of plain stores cannot be
+        // incoming loop values or bindings from a different branch.
+        let mut first_store = self.locals.len();
         for (index, statement) in statements.iter().enumerate() {
             let mut fresh = None;
             if let ast::Stmt::Assign(assignment) = statement
@@ -5814,7 +5836,7 @@ impl<'a> Checker<'a> {
                             self.inserted_element(name, false, &statements[index + 1..])
                     {
                         let slot = self.declare(name, self.types.list(element), target)?;
-                        self.remember_inferred_container(slot);
+                        self.remember_inferred_owner(slot);
                     }
                 }
             }
@@ -5862,7 +5884,7 @@ impl<'a> Checker<'a> {
                 if let Some(ty) = context {
                     let slot = self.declare(name.id.as_str(), ty, name)?;
                     if empty_list || empty_set {
-                        self.remember_inferred_container(slot);
+                        self.remember_inferred_owner(slot);
                     }
                 }
             }
@@ -5883,6 +5905,9 @@ impl<'a> Checker<'a> {
             let continues = if let Some((name, ast::Expr::Generator(generator))) = fresh
                 && self.name_generator(name, generator, body)?
             {
+                true
+            } else if let Some(stores) = self.convert_fresh_text(statement, first_store)? {
+                statements::append_block(body, stores);
                 true
             } else if !self.module_scope
                 && self.block_depth == 1
@@ -5908,6 +5933,9 @@ impl<'a> Checker<'a> {
                 self.present_fields.truncate(depth);
                 result?
             };
+            if !statement.is_assign_stmt() {
+                first_store = self.locals.len();
+            }
             let lowered = &mut body[ops..];
             fallthrough_field = records::fallthrough_field(lowered);
             self.fixed_tuple = enclosing_tuple;
@@ -5936,6 +5964,7 @@ impl<'a> Checker<'a> {
         }
         self.reachable = reachable;
         self.zip_sum_rhs = enclosing_sum;
+        self.regex_guards.truncate(regex_depth);
         self.block_depth -= 1;
         if self.block_depth == 0
             && let Some(site) = self.named_generators.unconsumed()
@@ -6190,7 +6219,7 @@ impl<'a> Checker<'a> {
                     )?
                 };
                 if let Some(slot) = self.names.get(name.id.as_str()) {
-                    self.inferred_containers.remove(slot);
+                    self.inferred_owners.remove(slot);
                 }
                 let document = if ty == Type::JsonObject {
                     Some(documents::MAP)
@@ -6439,11 +6468,31 @@ impl<'a> Checker<'a> {
                     }
                     if let ast::Expr::Name(name) = target
                         && let Some(&slot) = self.names.get(name.id.as_str())
-                        && matches!(
-                            self.locals[slot],
-                            Type::Cursor(_) | Type::SimpleNamespace(_)
-                        )
                     {
+                        match self.locals[slot] {
+                            Type::Cursor(_) | Type::SimpleNamespace(_) => {}
+                            Type::Str | Type::Bytes | Type::ListInt | Type::List(_) => {
+                                if self.module_scope
+                                    || self.block_depth != 1
+                                    || !self.local_functions.is_empty()
+                                    || !self.named_generators.is_empty()
+                                    || self.fixed_formals.contains(&slot)
+                                {
+                                    return Err(error(
+                                        self.source,
+                                        target,
+                                        "del here requires an uncaptured local in the outermost function body",
+                                    ));
+                                }
+                            }
+                            _ => {
+                                return Err(error(
+                                    self.source,
+                                    target,
+                                    "del cannot release a local of this type",
+                                ));
+                            }
+                        }
                         if !self.assigned.contains(&slot) {
                             return Err(error(
                                 self.source,
@@ -6796,13 +6845,13 @@ impl<'a> Checker<'a> {
         let captured = self.hidden(manager.ty);
         let mut protected = (keep_region || !file).then(Vec::new);
         if let Some(target) = &item.optional_vars {
-            if !matches!(&**target, ast::Expr::Name(_)) {
+            let ast::Expr::Name(name) = &**target else {
                 return Err(error(
                     self.source,
                     target.as_ref(),
                     "with targets must be local names",
                 ));
-            }
+            };
             let value = if let Some(ty) = stored {
                 paths::operation(
                     ir::PathOperation::ContextEnter,
@@ -6812,7 +6861,24 @@ impl<'a> Checker<'a> {
             } else {
                 self.local(captured)
             };
-            self.assign(target, value, protected.as_mut())?;
+            if matches!(manager.ty, Type::TextIO | Type::BinaryIO)
+                && let Some(slot) = self.stored_name(name.id.as_str())
+                && self.locals[slot] != manager.ty
+                && matches!(self.locals[slot], Type::TextIO | Type::BinaryIO)
+                && !self.declared_slots.contains_key(&slot)
+                && !self.fixed_formals.contains(&slot)
+                && contexts::independent_file_targets(
+                    &self.graph.modules[self.module].parsed.syntax().body,
+                    name.id.as_str(),
+                )
+            {
+                let stores = self.replace_local(name.id.as_str(), slot, value.ty, value);
+                if let Some(body) = protected.as_mut() {
+                    body.extend(stores);
+                }
+            } else {
+                self.assign(target, value, protected.as_mut())?;
+            }
         }
         // The binding is checked even when the sealed file's cleanup region is discarded.
         let Some(protected) = protected else {
@@ -7213,6 +7279,7 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::TomlDecodeError)) => Some(30),
             Some(Binding::Intrinsic(Intrinsic::JsonDecodeError)) => Some(31),
             Some(Binding::Intrinsic(Intrinsic::StatisticsError)) => Some(99),
+            Some(Binding::Intrinsic(Intrinsic::SqliteError(kind))) => Some(kind as u32),
             Some(Binding::Intrinsic(Intrinsic::StructError)) => Some(100),
             Some(Binding::Intrinsic(Intrinsic::UnidiffParseError)) => Some(52),
             Some(_) => None,
@@ -7352,6 +7419,12 @@ impl<'a> Checker<'a> {
                 }
                 ir::ExceptionMatcher::Any
             };
+            let fresh_target = !self.module_scope
+                && self.block_depth == 1
+                && handler
+                    .name
+                    .as_ref()
+                    .is_some_and(|n| self.stored_name(n.as_str()).is_none());
             let name = handler
                 .name
                 .as_ref()
@@ -7419,6 +7492,14 @@ impl<'a> Checker<'a> {
                     exits.narrowed.remove_mut(&name);
                 }
                 self.include_breaks(before_handler);
+                if fresh_target
+                    && !self.declared_slots.contains_key(&name)
+                    && self.local_functions.is_empty()
+                {
+                    // Every exit leaves this fresh exception target unbound.
+                    // A later store can choose an independent representation.
+                    self.unstored_targets.insert(name);
+                }
             }
             if falls {
                 self.merge_exit(&mut normal_exit);
@@ -7670,29 +7751,29 @@ impl<'a> Checker<'a> {
         Ok(falls)
     }
 
-    /// A call or expression can supply its own concrete collection layout.
-    fn rebindable_container(&self, ty: Type) -> bool {
-        ty == Type::Bytes
+    /// These values can provide a fresh storage layout at a direct local assignment.
+    fn rebindable_owner(&self, ty: Type) -> bool {
+        matches!(ty, Type::Bytes | Type::Path)
             || self.types.element(ty).is_some()
             || self.types.set_element(ty).is_some()
     }
 
     /// Record fresh, unannotated function locals, including tuple-unpacking targets.
-    fn remember_inferred_container(&mut self, slot: usize) {
+    fn remember_inferred_owner(&mut self, slot: usize) {
         if !self.module_scope
             && self.block_depth == 1
             && self.local_functions.is_empty()
-            && self.rebindable_container(self.locals[slot])
+            && self.rebindable_owner(self.locals[slot])
         {
-            self.inferred_containers.insert(slot);
+            self.inferred_owners.insert(slot);
         }
     }
 
     /// Bind following source reads to the replacement slot.
     fn replacement_slot(&mut self, name: &str, old: usize, ty: Type) -> usize {
         let slot = self.hidden(ty);
-        if self.inferred_containers.remove(&old) {
-            self.inferred_containers.insert(slot);
+        if self.inferred_owners.remove(&old) {
+            self.inferred_owners.insert(slot);
         }
         self.names.insert(name.to_owned(), slot);
         slot
@@ -7779,6 +7860,15 @@ impl<'a> Checker<'a> {
                 .inferred_optional_payload(self.module, target)
         {
             self.coerce(value, self.types.optional(payload), target)?
+        } else if value.ty == Type::Str
+            && self.graph.modules[self.module].is_program_source()
+            && self.graph.session.assigned_text_list(self.module, target)
+        {
+            let union = self
+                .types
+                .union(&[Type::Str, self.types.list(Type::Str)])
+                .unwrap();
+            self.coerce(value, union, target)?
         } else if let Some(signature) = self.types.method_signature(value.ty) {
             self.coerce(value, signature, target)?
         } else {
@@ -7787,7 +7877,7 @@ impl<'a> Checker<'a> {
         let slot =
             self.declare_binding(name.id.as_str(), value.ty, target, existing.is_some(), None)?;
         if existing.is_none() {
-            self.remember_inferred_container(slot);
+            self.remember_inferred_owner(slot);
         } else if let Some(&declaration) = self.declared_slots.get(&slot) {
             self.declare_container(&value, declaration, target);
         }
@@ -8012,7 +8102,7 @@ impl<'a> Checker<'a> {
         }
         if op == ast::Operator::Mod
             && left.ty == Type::Str
-            && (matches!(right.ty, Type::Int | Type::Str)
+            && (matches!(right.ty, Type::Int | Type::Str | Type::Float)
                 || self.types.percent_tuple(right.ty)
                 || (matches!(right.ty, Type::Dict(_))
                     && self.types.mapping(right.ty) == Some((Type::Str, Type::ObjectValue))))
@@ -8023,7 +8113,7 @@ impl<'a> Checker<'a> {
             });
         }
         if op == ast::Operator::Pow {
-            let (operation, ty) = self.integer_power(&left, &right, false, node)?;
+            let (operation, ty) = self.power_operation(&left, &right, false, node)?;
             return Ok(Expr {
                 ty,
                 kind: ExprKind::Builtin(
@@ -8397,11 +8487,11 @@ impl<'a> Checker<'a> {
             return Ok(self.builtin_len());
         }
         let binding = self.resolve(expression);
-        if binding == Some(Binding::Intrinsic(Intrinsic::FuturePrintFunction)) {
+        if binding == Some(Binding::Intrinsic(Intrinsic::FutureFeature)) {
             return Err(self.classified_error(
                 Kind::UnsupportedRepresentation,
                 expression,
-                "the __future__.print_function feature object has no native representation",
+                "the __future__ feature object has no native representation",
             ));
         }
         if binding == Some(Binding::Intrinsic(Intrinsic::AttrGetter)) {
@@ -8656,7 +8746,7 @@ impl<'a> Checker<'a> {
                 Intrinsic::SplitResult { .. } => {
                     return Err(self.unsupported_builtin("urllib.parse result class", expression));
                 }
-                Intrinsic::Chdir => {
+                Intrinsic::Fd(ir::FdOperation::Chdir) => {
                     return Err(self.unsupported_builtin("posix.chdir", expression));
                 }
                 Intrinsic::TracebackFormatter(name) => {
@@ -8770,7 +8860,12 @@ impl<'a> Checker<'a> {
                 Intrinsic::Environ | Intrinsic::EnvironBytes => {
                     return Err(self.unsupported_builtin("environment mapping", expression));
                 }
-                Intrinsic::Stdin => return Err(self.unsupported_builtin("sys.stdin", expression)),
+                Intrinsic::Stdin => {
+                    return Ok(Expr {
+                        ty: Type::TextIO,
+                        kind: ExprKind::Builtin(Builtin::SysStdin, vec![]),
+                    });
+                }
                 Intrinsic::Stdout => return Ok(self.stdout_value()),
                 Intrinsic::OriginalStdout | Intrinsic::Stderr => {
                     return Ok(Expr {
@@ -9211,6 +9306,21 @@ impl<'a> Checker<'a> {
                 {
                     let key = self.expr(&compare.operands[0])?;
                     let receiver = Self::string_value(self.expr(&compare.operands[1])?);
+                    if matches!(
+                        receiver.ty,
+                        Type::JsonRoot | Type::JsonValue | Type::JsonObject
+                    ) && matches!(key.ty, Type::Str | Type::StrLiteral(_))
+                    {
+                        let found = Expr {
+                            ty: Type::Bool,
+                            kind: ExprKind::Builtin(Builtin::JsonContains, vec![key, receiver]),
+                        };
+                        return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
+                            Expr::not(found)
+                        } else {
+                            found
+                        });
+                    }
                     if receiver.ty == Type::Context && !matches!(key.ty, Type::ContextVar(_)) {
                         return self.context_key_error(
                             receiver,
@@ -9441,7 +9551,14 @@ impl<'a> Checker<'a> {
                     });
                 }
                 if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
-                    && values.iter().all(|v| v.ty == Type::SourceModule)
+                    && (values.iter().all(|v| v.ty == Type::SourceModule)
+                        || values.iter().any(|v| v.ty == Type::None)
+                            && values.iter().any(|v| {
+                                matches!(
+                                    self.types.payload(v.ty).unwrap_or(v.ty),
+                                    Type::RegexMatch | Type::RegexBytesMatch
+                                )
+                            }))
                 {
                     return Ok(Self::identity_result(values, *op == ast::CmpOp::NotEq));
                 }
@@ -9733,6 +9850,7 @@ impl<'a> Checker<'a> {
                         && matches!(right, Type::Str | Type::StrLiteral(_));
                     let ordered = numeric
                         || strings
+                        || ty.is_posix_path() && right.is_posix_path()
                         || matches!(
                             ty,
                             Type::Bytes
@@ -9830,7 +9948,7 @@ impl<'a> Checker<'a> {
                         | Type::JsonEncoder
                         | Type::ZipFile
                         | Type::ZipInfo
-                        | Type::CsvReader
+                        | Type::CsvReader(_)
                         | Type::Exception
                         | Type::NamedException(_)
                         | Type::ObjectValue
@@ -9864,6 +9982,9 @@ impl<'a> Checker<'a> {
                 return Ok(result);
             }
             ast::Expr::Subscript(subscript) => {
+                if let Some(value) = self.tomllib_expression(expression, None)? {
+                    return Ok(value);
+                }
                 if let Some(ty) = self.environ_item_type(&subscript.value) {
                     let key = self.expr_expected(&subscript.slice, ty)?;
                     return Ok(Expr {
@@ -9910,6 +10031,10 @@ impl<'a> Checker<'a> {
                     let key = self.expr(&subscript.slice)?;
                     return self.record_primitive(list, "__getitem__", &[key], expression);
                 }
+                if list.ty == Type::Range && !matches!(*subscript.slice, ast::Expr::Slice(_)) {
+                    let index = self.integer_index(&subscript.slice)?;
+                    return Ok(self.range_index(list, index));
+                }
                 if let Some(element) = self.types.deque_element(list.ty) {
                     let index = self.integer_index(&subscript.slice)?;
                     return Ok(Expr {
@@ -9927,6 +10052,24 @@ impl<'a> Checker<'a> {
                     }
                     return Err(self.unsupported_builtin("a runtime generic alias", subscript));
                 }
+                if matches!(list.ty, Type::RegexMatch | Type::RegexBytesMatch) {
+                    return self.regex_capture(
+                        list,
+                        "group",
+                        std::slice::from_ref(&subscript.slice),
+                        subscript,
+                    );
+                }
+                if matches!(
+                    self.types.payload(list.ty),
+                    Some(Type::RegexMatch | Type::RegexBytesMatch)
+                ) {
+                    return Err(error(
+                        self.source,
+                        subscript,
+                        "guard the match subscript with `if match` or `if match is not None`",
+                    ));
+                }
                 if list.ty == Type::Context {
                     return self.context_subscript(list, &subscript.slice);
                 }
@@ -9937,6 +10080,9 @@ impl<'a> Checker<'a> {
                         Type::ObjectValue,
                         vec![list, key],
                     ));
+                }
+                if list.ty == Type::CsvRow {
+                    return self.csv_field(list, &subscript.slice, true);
                 }
                 if list.ty == Type::ReadOnlyObjectMapping {
                     let key = self.expr_expected(&subscript.slice, Type::Str)?;
@@ -9967,7 +10113,14 @@ impl<'a> Checker<'a> {
                 if matches!(list.ty, Type::JsonRoot | Type::JsonValue | Type::JsonObject) {
                     let ast::Expr::StringLiteral(key) = subscript.slice.as_ref() else {
                         let index = self.expr(&subscript.slice)?;
-                        if index.ty == Type::Int {
+                        if matches!(
+                            index.ty,
+                            Type::Int
+                                | Type::Str
+                                | Type::StrLiteral(_)
+                                | Type::JsonValue
+                                | Type::JsonRoot
+                        ) {
                             return Ok(Expr {
                                 ty: Type::JsonValue,
                                 kind: ExprKind::Builtin(Builtin::JsonIndex, vec![list, index]),
@@ -9976,7 +10129,7 @@ impl<'a> Checker<'a> {
                         return Err(error(
                             self.source,
                             expression,
-                            "readonly JSON lookups require a literal string key",
+                            "readonly JSON lookups require an integer, string or parsed JSON key",
                         ));
                     };
                     check_string(key, self.source)?;
@@ -9987,7 +10140,7 @@ impl<'a> Checker<'a> {
                         None,
                     ));
                 }
-                if matches!(list.ty, Type::Str | Type::Bytes) {
+                if matches!(list.ty, Type::Str | Type::Bytes | Type::ByteArray) {
                     let index = self.expr_expected(&subscript.slice, Type::Int)?;
                     let (ty, builtin) = if list.ty == Type::Str {
                         (Type::Str, Builtin::StringGet)
@@ -10571,7 +10724,9 @@ impl<'a> Checker<'a> {
                 if let Type::SimpleNamespace(id) = receiver.ty {
                     return self.namespace_attribute(receiver, id, attribute);
                 }
-                if receiver.ty == Type::CsvReader && attribute.attr.as_str() == "line_num" {
+                if matches!(receiver.ty, Type::CsvReader(_))
+                    && attribute.attr.as_str() == "line_num"
+                {
                     return Ok(Expr {
                         ty: Type::Int,
                         kind: ExprKind::Builtin(Builtin::CsvLineNumber, vec![receiver]),
@@ -11001,6 +11156,7 @@ impl<'a> Checker<'a> {
         // evaluated. Check such chains in that order without retaining a full
         // expression and call-dispatch frame for every intermediate receiver.
         // Every queued call has already been checked for a static binding.
+        let terminal = call;
         let mut chain = Vec::new();
         while binding.is_none()
             && let ast::Expr::Attribute(method) = &*call.func
@@ -11018,7 +11174,14 @@ impl<'a> Checker<'a> {
             if matches!(value.ty, Type::StrLiteral(_)) {
                 value = literals::view(value, Type::Str);
             }
+            if sqlite::cursor(&value) {
+                value = self.sqlite_fetch(value, call)?;
+                continue;
+            }
             value = self.call_with_binding(call, Some(value), None)?;
+        }
+        if sqlite::cursor(&value) && self.discarded_result != Some(terminal.range()) {
+            return Err(error(self.source, terminal, sqlite::CURSOR));
         }
         Ok(value)
     }
@@ -11705,29 +11868,14 @@ impl<'a> Checker<'a> {
         if let ast::Expr::Attribute(method) = &*call.func
             && method.attr.as_str() == "keys"
             && let ast::Expr::Call(load) = &*method.value
-            && self.resolve(&load.func) == Some(Binding::Intrinsic(Intrinsic::TomllibLoad))
+            && let Some(Binding::Intrinsic(op @ (Intrinsic::TomllibLoad | Intrinsic::TomllibLoads))) =
+                self.resolve(&load.func)
         {
             self.reject_builtin_keywords(call)?;
-            self.reject_builtin_keywords(load)?;
-            let [stream] = load.arguments.args.as_ref() else {
-                return Err(error(
-                    self.source,
-                    load,
-                    "tomllib.load requires one binary stream",
-                ));
-            };
             if !call.arguments.args.is_empty() {
                 return Err(error(self.source, call, "keys() takes no arguments"));
             }
-            let stream = self.expr_expected(stream, Type::BinaryIO)?;
-            let bytes = Expr {
-                ty: Type::Bytes,
-                kind: ExprKind::Builtin(Builtin::BinaryRead, vec![stream]),
-            };
-            let text = Expr {
-                ty: Type::Str,
-                kind: ExprKind::Builtin(Builtin::Decode, vec![bytes]),
-            };
+            let text = self.tomllib_input(load, op)?;
             return Ok(Expr {
                 ty: Type::StringKeys,
                 kind: ExprKind::Builtin(Builtin::TomlKeys, vec![text]),
@@ -11871,6 +12019,16 @@ impl<'a> Checker<'a> {
                 return Ok(self.ordered_builtin(
                     Builtin::Socket(ir::SocketOp::GetFqdn),
                     Type::Str,
+                    args,
+                ));
+            }
+            Some(Binding::Intrinsic(Intrinsic::Named(
+                "sqlite3.connect" | "sqlite3.Connection",
+            ))) => {
+                let args = self.arguments(call, &[parameter("database", Type::Str, None)], None)?;
+                return Ok(self.ordered_builtin(
+                    Builtin::SqliteConnect,
+                    Type::SqliteConnection,
                     args,
                 ));
             }
@@ -12256,6 +12414,19 @@ impl<'a> Checker<'a> {
                     .collect::<StdResult<_, _>>()?;
                 return Ok(calls::type_error(Type::None, values, message));
             }
+            Some(Binding::Intrinsic(Intrinsic::Named("posix.system"))) => {
+                let args = self.arguments_with(
+                    call,
+                    &[calls::parameter("command", Type::Str, None)],
+                    None,
+                    |checker, _, arg| checker.fspath_argument(arg),
+                )?;
+                return Ok(self.ordered_builtin(
+                    Builtin::process(ir::ProcessOperation::System),
+                    Type::Int,
+                    args,
+                ));
+            }
             Some(Binding::Intrinsic(Intrinsic::Named("posix.getpid")))
                 if call.arguments.is_empty()
                     && self.graph.session.is_stdlib_function(
@@ -12289,6 +12460,7 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(Builtin::AccumulateCursor, operands),
                 }));
             }
+            Some(Binding::Intrinsic(Intrinsic::Named("os.walk"))) => return self.os_walk(call),
             Some(Binding::Intrinsic(Intrinsic::Named(name))) => {
                 if let Some(member) = name.strip_prefix("math.")
                     && self.graph.session.is_stdlib_function(
@@ -12371,9 +12543,6 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::Fd(op))) => return self.fd_call(call, op),
             Some(Binding::Intrinsic(Intrinsic::Credential(name))) => {
                 return self.credential_call(call, name);
-            }
-            Some(Binding::Intrinsic(Intrinsic::Chdir)) => {
-                return Err(self.unsupported_builtin("posix.chdir", call));
             }
             Some(Binding::Intrinsic(Intrinsic::GetCwd { bytes })) => {
                 self.arguments(call, &[], None)?;
@@ -12527,7 +12696,9 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::InspectGetattrStatic)) => {
                 return self.static_attribute(call);
             }
-            Some(Binding::Intrinsic(Intrinsic::CsvReader)) => return self.csv_reader(call),
+            Some(Binding::Intrinsic(Intrinsic::CsvReader(rows))) => {
+                return self.csv_reader(call, rows);
+            }
             Some(Binding::Intrinsic(Intrinsic::CsvWriter)) => return self.csv_writer(call),
             Some(Binding::Intrinsic(Intrinsic::FormatterParser)) => {
                 return self.format_cursor(call, false);
@@ -12774,6 +12945,11 @@ impl<'a> Checker<'a> {
         {
             return self.json_loads(call, operation == Intrinsic::JsonLoad);
         }
+        if let Some(Binding::Intrinsic(op @ (Intrinsic::TomllibLoad | Intrinsic::TomllibLoads))) =
+            binding
+        {
+            return self.tomllib_select(call, op, vec![], None);
+        }
         if matches!(binding, Some(Binding::Intrinsic(Intrinsic::TomlDecode))) {
             return self.toml_decode(call);
         }
@@ -12849,7 +13025,7 @@ impl<'a> Checker<'a> {
                 Binding::Value(_)
                     | Binding::ImportedValue(..)
                     | Binding::ConditionalValue
-                    | Binding::Intrinsic(Intrinsic::DefaultDict | Intrinsic::FuturePrintFunction)
+                    | Binding::Intrinsic(Intrinsic::DefaultDict | Intrinsic::FutureFeature)
             ) {
                 let callable = self.expr(&call.func)?;
                 return self.invoke(call, callable);
@@ -13169,6 +13345,19 @@ impl<'a> Checker<'a> {
                     Some((receiver, id)),
                 );
             }
+            if receiver.ty == Type::CsvRow {
+                if attribute.attr.as_str() == "get"
+                    && let [key] = call.arguments.args.as_ref()
+                    && call.arguments.keywords.is_empty()
+                {
+                    return self.csv_field(receiver, key, false);
+                }
+                return Err(error(
+                    self.source,
+                    call,
+                    "CSV rows support subscripting and get(key) only",
+                ));
+            }
             if receiver.ty == Type::CsvWriter {
                 return self.csv_write(call, attribute.attr.as_str(), receiver);
             }
@@ -13280,6 +13469,9 @@ impl<'a> Checker<'a> {
                     .map_err(|_| self.unsupported_builtin("int.to_bytes", call))?;
                 return Ok(self.ordered_builtin(Builtin::IntToBytes, Type::Bytes, args));
             }
+            if receiver.ty == Type::SqliteConnection {
+                return self.sqlite_method(receiver, method, call);
+            }
             if receiver.ty == Type::Hash {
                 return self.hash_method(receiver, attribute, call);
             }
@@ -13364,7 +13556,7 @@ impl<'a> Checker<'a> {
             {
                 return Err(self.unsupported_call(call));
             }
-            if matches!(attribute.attr.as_str(), "lower" | "upper")
+            if matches!(attribute.attr.as_str(), "lower" | "upper" | "index")
                 && matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
             {
                 let value =
@@ -13590,6 +13782,21 @@ impl<'a> Checker<'a> {
                 return Ok(Expr {
                     ty,
                     kind: ExprKind::Builtin(builtin, args),
+                });
+            }
+            if receiver.ty == Type::Bytes
+                && matches!(attribute.attr.as_str(), "startswith" | "endswith")
+                && let [arg] = call.arguments.args.as_ref()
+            {
+                let affix = self.expr_expected(arg, Type::Bytes)?;
+                return Ok(Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Builtin(
+                        Builtin::BytesAffix {
+                            suffix: attribute.attr.as_str() == "endswith",
+                        },
+                        vec![receiver, affix],
+                    ),
                 });
             }
             if receiver.ty == Type::Bytes
@@ -13836,8 +14043,22 @@ impl<'a> Checker<'a> {
             }
             let mut args = Vec::new();
             let (builtin, ty) = match attribute.attr.as_str() {
-                "append" if call.arguments.args.len() == 1 => {
-                    let arg = &call.arguments.args[0];
+                "append" | "insert" => {
+                    let (operation, arg) =
+                        match (attribute.attr.as_str(), call.arguments.args.as_ref()) {
+                            ("append", [arg]) => (append, arg),
+                            ("insert", [index, arg]) => {
+                                args.push(self.expr_expected(index, Type::Int)?);
+                                (Builtin::ListInsert, arg)
+                            }
+                            _ => {
+                                return Err(error(
+                                    self.source,
+                                    call,
+                                    "expected append(value) or insert(index, value)",
+                                ));
+                            }
+                        };
                     let coerce_item = Self::coerce;
                     let value = if let Some(ValueSource::InferredListReturn(function)) = self.value_source(&receiver)
                         && let Some(inference) = self.inference
@@ -13914,11 +14135,15 @@ impl<'a> Checker<'a> {
                         }
                     };
                     args.push(value);
-                    (append, Type::None)
+                    (operation, Type::None)
                 }
                 "pop" if call.arguments.args.is_empty() => (Builtin::Pop, element),
                 "clear" if call.arguments.args.is_empty() => (Builtin::ListClear, Type::None),
                 "index" => return self.list_index(receiver, element, call),
+                "remove" if element == Type::Str && call.arguments.args.len() == 1 => {
+                    args.push(self.expr_expected(&call.arguments.args[0], Type::Str)?);
+                    (Builtin::StrListRemove, Type::None)
+                }
                 _ => {
                     return Err(error(
                         self.source,
@@ -13926,7 +14151,7 @@ impl<'a> Checker<'a> {
                         &format!(
                             "{}: {}",
                             attribute.attr,
-                            "supported list methods are append(value), extend(iterable), pop(), and clear()"
+                            "supported list methods are append(value), insert(index, value), extend(iterable), pop(), and clear()"
                         ),
                     ));
                 }
@@ -13952,6 +14177,44 @@ impl<'a> Checker<'a> {
     }
 
     fn named_builtin_call(&mut self, call: &ast::ExprCall, name: &str) -> Result<Expr, String> {
+        if name == "print"
+            && let [field] = call.arguments.keywords.as_slice()
+            && (field.arg.as_deref() == Some("end")
+                || (field.arg.as_deref() == Some("file")
+                    && self.resolve(&field.value) == Some(Binding::Intrinsic(Intrinsic::Stderr))))
+        {
+            let mut values = Vec::new();
+            for arg in &call.arguments.args {
+                let value = self.evaluated_argument(arg)?;
+                if !matches!(
+                    value.ty,
+                    Type::Str
+                        | Type::StrLiteral(_)
+                        | Type::Bytes
+                        | Type::Int
+                        | Type::Bool
+                        | Type::Float
+                        | Type::None
+                ) {
+                    return Err(error(
+                        self.source,
+                        arg,
+                        "print with end= or file=sys.stderr requires concrete scalar arguments",
+                    ));
+                }
+                values.push(value);
+            }
+            let builtin = if field.arg.as_deref() == Some("end") {
+                values.push(self.expr_expected(&field.value, Type::Str)?);
+                Builtin::PrintEnd
+            } else {
+                Builtin::StderrLine
+            };
+            return Ok(Expr {
+                ty: Type::None,
+                kind: ExprKind::Builtin(builtin, values),
+            });
+        }
         // Passing stderr as a positional value displays the open text stream.
         if matches!(name, "print" | "repr" | "str")
             && call.arguments.keywords.is_empty()
@@ -14014,29 +14277,23 @@ impl<'a> Checker<'a> {
                 Some(text) => self.expr_expected(text, Type::Str)?,
                 None => unpacking::string(""),
             };
-            if self.resolve(&field.value) != Some(Binding::Intrinsic(Intrinsic::Stderr)) {
-                let mut scope = calls::ArgumentScope::default();
-                let text = scope.hold(self, text);
-                let file = self.expr(&field.value)?;
-                if !matches!(file.ty, Type::TextIO | Type::StringIO) {
-                    return Err(
-                        self.unsupported_builtin("print(file=...) requires a text stream", field)
-                    );
-                }
-                let file = scope.hold(self, file);
-                // print writes its argument and terminator separately.
-                for value in [text, unpacking::string("\n")] {
-                    scope.body.push(Statement::Expr(Expr {
-                        ty: Type::Int,
-                        kind: ExprKind::Builtin(Builtin::TextWrite, vec![file.clone(), value]),
-                    }));
-                }
-                return Ok(scope.finish(Expr::none()));
+            let mut scope = calls::ArgumentScope::default();
+            let text = scope.hold(self, text);
+            let file = self.expr(&field.value)?;
+            if !matches!(file.ty, Type::TextIO | Type::StringIO) {
+                return Err(
+                    self.unsupported_builtin("print(file=...) requires a text stream", field)
+                );
             }
-            return Ok(Expr {
-                ty: Type::None,
-                kind: ExprKind::Builtin(Builtin::StderrLine, vec![text]),
-            });
+            let file = scope.hold(self, file);
+            // print writes its argument and terminator separately.
+            for value in [text, unpacking::string("\n")] {
+                scope.body.push(Statement::Expr(Expr {
+                    ty: Type::Int,
+                    kind: ExprKind::Builtin(Builtin::TextWrite, vec![file.clone(), value]),
+                }));
+            }
+            return Ok(scope.finish(Expr::none()));
         }
         if self.unshadowed_builtin(&call.func, "tuple")
             && call.arguments.keywords.is_empty()
@@ -14049,6 +14306,7 @@ impl<'a> Checker<'a> {
             "sorted" => return self.sorted_call(call, None),
             "abs" => return self.abs_call(call),
             "pow" => return self.pow_call(call),
+            "round" if self.unshadowed_builtin(&call.func, name) => return self.round_call(call),
             "next" => return self.next_cursor(call),
             "iter" if call.arguments.args.len() == 1 => return self.iter_cursor(call),
             "sum" => return self.sum_call(call),
@@ -14678,7 +14936,14 @@ impl<'a> Checker<'a> {
                 return self.literal_format_value(args.into_iter().next().unwrap(), spec, call);
             }
             "bytearray" if self.unshadowed_builtin(&call.func, "bytearray") => {
-                if !args.is_empty() || !call.arguments.keywords.is_empty() {
+                if !matches!(
+                    args.as_slice(),
+                    [] | [Expr {
+                        ty: Type::Bytes,
+                        ..
+                    }]
+                ) || !call.arguments.keywords.is_empty()
+                {
                     return Err(self.unsupported_builtin("bytearray", call));
                 }
                 (Builtin::ByteArrayNew, Type::ByteArray)
@@ -14840,6 +15105,7 @@ impl<'a> Checker<'a> {
                         Type::Str
                             | Type::Bytes
                             | Type::ByteArray
+                            | Type::CsvRow
                             | Type::StringIterable
                             | Type::ListInt
                             | Type::List(_)
@@ -14856,8 +15122,7 @@ impl<'a> Checker<'a> {
                 (Builtin::Len, Type::Int)
             }
             "print"
-                if !args.is_empty()
-                    && (args.len() == 1 || call.arguments.keywords.is_empty())
+                if (args.len() == 1 || call.arguments.keywords.is_empty())
                     && args.iter().all(|arg| {
                         let scalar = |ty| {
                             matches!(
@@ -14874,6 +15139,10 @@ impl<'a> Checker<'a> {
                             || matches!(
                                 arg.ty,
                                 Type::ObjectValue
+                                    | Type::JsonValue
+                                    | Type::JsonRoot
+                                    | Type::JsonObject
+                                    | Type::CsvRow
                                     | Type::Exception
                                     | Type::NamedException(_)
                                     | Type::ImportException
@@ -15048,7 +15317,7 @@ impl<'a> Checker<'a> {
                 error(
                     self.source,
                     call,
-                    "open supports literal 'r', 'w', 'rb', 'wb', 'ab', or 'xb' mode",
+                    "open supports literal 'r', 'rt', 'w', 'wt', 'a', 'at', 'rb', 'wb', 'ab', or 'xb' mode",
                 )
             })?,
         };
@@ -15118,8 +15387,8 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// POSIX writers already preserve newlines. Readers must retain CR and
-    /// CRLF while still recognizing each as a physical line terminator.
+    /// POSIX writers preserve LF. Readers distinguish universal newline
+    /// translation, untranslated universal newlines, and LF-only input.
     fn text_newline(&self, value: &ast::Expr, builtin: Builtin) -> Result<Builtin, String> {
         if !matches!(builtin, Builtin::TextOpen(_)) {
             return Err(error(
@@ -15130,9 +15399,9 @@ impl<'a> Checker<'a> {
         }
         match value {
             ast::Expr::NoneLiteral(_) => Ok(builtin),
-            ast::Expr::StringLiteral(s) if s.value.to_str().is_empty() => {
+            ast::Expr::StringLiteral(s) if matches!(s.value.to_str(), "" | "\n") => {
                 Ok(if matches!(builtin, Builtin::TextOpen(0)) {
-                    Builtin::TextOpen(4)
+                    Builtin::TextOpen(if s.value.to_str().is_empty() { 4 } else { 5 })
                 } else {
                     builtin
                 })
@@ -15140,7 +15409,7 @@ impl<'a> Checker<'a> {
             _ => Err(error(
                 self.source,
                 value,
-                "expected newline=None or an empty literal string",
+                "expected newline=None, '' or '\\n'",
             )),
         }
     }

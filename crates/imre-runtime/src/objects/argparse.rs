@@ -83,6 +83,7 @@ struct OptionSpec {
     float_constant: bool,
     converter: Option<String>,
     default: Option<String>,
+    default_items: Option<Vec<String>>,
     path_default: bool,
     help: Option<String>,
     optional: bool,

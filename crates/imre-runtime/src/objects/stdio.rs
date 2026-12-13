@@ -256,8 +256,15 @@ fn write_piece(
 ///
 /// # Safety
 /// Both arrays cover `count` elements. Each word is rooted and matches the non-nullable kind at its index.
+/// A non-null terminator is an exact string rooted for the duration of the print.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_print_scalars(kinds: *const u8, words: *const Word, count: Word) {
+pub unsafe extern "C" fn imre_print_values(
+    kinds: *const u8,
+    words: *const Word,
+    count: Word,
+    end: *const crate::Str,
+    stderr: u32,
+) {
     // SAFETY: the generated caller provides the checked kinds and words in argument order.
     let (kinds, words) = unsafe {
         (
@@ -265,36 +272,47 @@ pub unsafe extern "C" fn imre_print_scalars(kinds: *const u8, words: *const Word
             std::slice::from_raw_parts(words, crate::usize_of(count)),
         )
     };
-    let stream = match target() {
-        None if kinds.iter().all(|&k| k == 3) => {
-            // Exact strings have no conversion side effects. Batch only if
-            // no write can flush or fail to encode. Otherwise commit each
-            // value and separator at its original boundary.
-            // SAFETY: the caller roots every exact string through the print.
-            let bytes = |&word: &Word| unsafe { (&*(word as *const crate::Str)).as_bytes() };
-            let printed = if let [a, b] = words {
-                crate::sys::try_print_parts([bytes(a), b" ", bytes(b)].into_iter())
-            } else {
-                crate::sys::try_print_parts(
-                    words
-                        .iter()
-                        .flat_map(|word| [b" ".as_slice(), bytes(word)])
-                        .skip(1),
-                )
-            };
-            if printed {
-                return;
+    let stream = if stderr != 0 {
+        None
+    } else {
+        match target() {
+            None if end.is_null() && kinds.iter().all(|&k| k == 3) => {
+                // Exact strings have no conversion side effects. Batch only if
+                // no write can flush or fail to encode. Otherwise commit each
+                // value and separator at its original boundary.
+                // SAFETY: the caller roots every exact string through the print.
+                let bytes = |&word: &Word| unsafe { (&*(word as *const crate::Str)).as_bytes() };
+                let printed = if let [a, b] = words {
+                    crate::sys::try_print_parts([bytes(a), b" ", bytes(b)].into_iter())
+                } else {
+                    crate::sys::try_print_parts(
+                        words
+                            .iter()
+                            .flat_map(|word| [b" ".as_slice(), bytes(word)])
+                            .skip(1),
+                    )
+                };
+                if printed {
+                    return;
+                }
+                None
             }
-            None
+            None => Some(original(false)),
+            Some(Binding::File(stream)) => Some(stream),
+            Some(Binding::None) => return,
+            Some(Binding::Missing) => {
+                return Error::new(Kind::RuntimeError, "lost sys.stdout").raise();
+            }
+            Some(Binding::Original) => unreachable!(),
         }
-        None => Some(original(false)),
-        Some(Binding::File(stream)) => Some(stream),
-        Some(Binding::None) => return,
-        Some(Binding::Missing) => return Error::new(Kind::RuntimeError, "lost sys.stdout").raise(),
-        Some(Binding::Original) => unreachable!(),
     };
-    let write =
-        |text: &str, owner: Option<&crate::StrOwner>| write_piece(stream.as_ref(), text, owner);
+    let write = |text: &str, owner: Option<&crate::StrOwner>| {
+        if stderr != 0 {
+            crate::sys::write_standard_stream(true, text)
+        } else {
+            write_piece(stream.as_ref(), text, owner)
+        }
+    };
     let result = (|| {
         let mut wide_digits = String::new();
         for (i, (&kind, &word)) in kinds.iter().zip(words).enumerate() {
@@ -350,7 +368,13 @@ pub unsafe extern "C" fn imre_print_scalars(kinds: *const u8, words: *const Word
             };
             write(text, owner)?;
         }
-        write("\n", None)
+        if end.is_null() {
+            write("\n", None)
+        } else {
+            // SAFETY: compilation keeps this owner live through both writes.
+            let end = std::mem::ManuallyDrop::new(unsafe { crate::StrOwner::from_raw(end) });
+            write(&end, Some(&end))
+        }
     })();
     if let Err(error) = result {
         error.raise();

@@ -21,3 +21,10 @@ print(re.sub(r"(x)?y", r"\1!", "yxyy"))
 print(re.sub(r"(x)$", r"<\g<0>>", "xx\n"))
 print(re.sub(r"x", "", "xéxx"))
 print(re.sub(r"x", r"\\\101\040\0\n\!\t$", "x"))
+
+# A consuming alternative remains usable even if the translator inserts
+# an impossible branch to preserve match priority.
+print(re.sub("a+|b", "!", "éaaab c"))
+print(re.sub("^(a?|b)c", "D", "ac\nbc\nc", flags=re.M))
+print(re.subn(r"^\w+", "id", "a\nb\ncafé", flags=re.ASCII | re.MULTILINE))
+print(re.match("one|(two+|three)", "three").group())

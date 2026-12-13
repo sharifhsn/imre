@@ -723,7 +723,7 @@ impl Checker<'_> {
                         | Type::StringIO
                         | Type::BinaryIO
                         | Type::BytesIO
-                        | Type::CsvReader
+                        | Type::CsvReader(_)
                 ) =>
             {
                 vec![reserve]

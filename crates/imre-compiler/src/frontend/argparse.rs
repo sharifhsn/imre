@@ -24,6 +24,7 @@ pub(super) struct Parsers {
 
 enum Registration {
     ChoiceDigits(usize),
+    SharedDefault,
     /// Capture the evaluated keyword values on the ordinary Python action.
     EvaluatedArguments,
 }
@@ -574,6 +575,7 @@ fn option(
     } else {
         Vec::new()
     };
+    let mut default_items = None;
     let mut enum_default = None;
     let enum_default_text;
     let default_number;
@@ -588,6 +590,17 @@ fn option(
                 || !many && matches!(element, Type::Path | Type::Int | Type::Float) =>
         {
             Some(literal(expr, module)?)
+        }
+        Some(ast::Expr::List(list))
+            if many && !positional && action == "store" && element == Type::Str =>
+        {
+            default_items = Some(
+                list.elts
+                    .iter()
+                    .map(|item| literal(item, module))
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+            None
         }
         Some(value) if int_default || !many && matches!(element, Type::Int | Type::Float) => {
             default_number = stored_number(value).ok_or_else(|| {
@@ -690,10 +703,11 @@ fn option(
         kw.get(name)
             .is_some_and(|v| numeric_literal(v, ty).is_some())
     };
-    let has_default = evaluated_default || default.is_some();
+    let has_default = evaluated_default || default.is_some() || default_items.is_some();
     let optional = (!required && !has_default && !(positional && nargs == "zero_or_more"))
         || ((!positional && nargs == "optional" || action == "store_const") && constant.is_none());
-    let list_default = many && !required && has_default;
+    // Only scalar defaults need a tagged str | list[str] field.
+    let list_default = many && !required && has_default && default_items.is_none();
     let ty = if many {
         let list = types.list(element);
         if list_default {
@@ -741,7 +755,7 @@ fn option(
             "choices": choices, "metavar": metavar, "range":range, "has_choices": kw.contains_key("choices"), "int_default": int_default || element == Type::Int && numeric_kw("default", element),
             "int_constant": int_constant || element == Type::Int && numeric_kw("const", element),
             "float_default": element == Type::Float && numeric_kw("default", element),
-            "float_constant": element == Type::Float && numeric_kw("const", element), "converter": converter, "default": default, "path_default": path_default, "help": help, "optional": optional }),
+            "float_constant": element == Type::Float && numeric_kw("const", element), "converter": converter, "default": default, "default_items": default_items, "path_default": path_default, "help": help, "optional": optional }),
         },
         if evaluated_default || evaluated_help {
             Some(Registration::EvaluatedArguments)
@@ -1436,6 +1450,20 @@ impl Parsers {
                         }
                         operations.extend(uses.operations);
                     }
+                    // argparse shares a mutable default between parses on one builder.
+                    // A single direct parse makes a fresh native list equivalent.
+                    if options
+                        .iter()
+                        .chain(children.iter().flat_map(|child| &child.arguments.options))
+                        .any(|field| field.option["default_items"].is_array())
+                        && (operations.len() != 1
+                            || builder_call(body.get(index), builder, "parse_args").is_none())
+                    {
+                        parsers
+                            .registrations
+                            .insert((module_id, ctor.range()), Registration::SharedDefault);
+                        return Ok(());
+                    }
                     if operations.is_empty() && registration_errors.is_empty() {
                         return Err(module.error(
                             ctor,
@@ -1570,6 +1598,11 @@ impl Checker<'_> {
                     ty: Type::None,
                     kind: ExprKind::Builtin(Builtin::ArgparseChoiceDigits(*digits), Vec::new()),
                 })),
+                Registration::SharedDefault => Err(error(
+                    self.source,
+                    call,
+                    "argparse list defaults require a single direct parse_args after registration",
+                )),
                 Registration::EvaluatedArguments => {
                     Err(self.unsupported_builtin("argparse argument registration", call))
                 }

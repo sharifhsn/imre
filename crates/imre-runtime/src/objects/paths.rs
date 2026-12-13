@@ -5,6 +5,7 @@ use crate::Word;
 use crate::os_unix::ffi::OsStringExt;
 use crate::os_unix::fs::DirBuilderExt;
 use crate::{StrOwner, WeakStr};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
@@ -716,6 +717,32 @@ pub unsafe extern "C" fn imre_path_count_part(path: *const Object, part: *const 
         })
     };
     Int::from_usize(count).into_raw()
+}
+
+/// # Safety
+/// Both words root native POSIX paths. Comparison never invokes a callback.
+pub(super) unsafe fn compare(left: Word, right: Word) -> Ordering {
+    if left == right {
+        return Ordering::Equal;
+    }
+    // CPython splits the normalized spelling, retaining the empty components
+    // of '/' and '//'. Comparing path.parts or the whole string differs.
+    // SAFETY: the normalized strings stay rooted by the two path owners.
+    unsafe {
+        object(left as *const Object).0.with(|a| {
+            object(right as *const Object)
+                .0
+                .with(|b| a.path().split('/').cmp(b.path().split('/')))
+        })
+    }
+}
+
+/// # Safety
+/// Both inputs are rooted, immutable native POSIX paths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_path_compare(left: *const Object, right: *const Object) -> i32 {
+    // SAFETY: the caller proves POSIX path flavor on both sides.
+    unsafe { compare(left as Word, right as Word) as i32 }
 }
 
 /// # Safety

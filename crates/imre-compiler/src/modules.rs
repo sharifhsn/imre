@@ -12,8 +12,8 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use crate::analysis::{CheckedDiagnostic, Session};
 use crate::frontend::phase::Diagnostic;
 use crate::ir::{
-    Builtin, CopyOperation, FnmatchOperation, PosixPathOperation, SysEncoding, UnicodeProperty,
-    WrapperAttributes,
+    Builtin, CopyOperation, CsvRows, FnmatchOperation, PosixPathOperation, SysEncoding,
+    UnicodeProperty, WrapperAttributes,
 };
 use crate::watch::FileSystem;
 
@@ -311,6 +311,7 @@ pub(crate) enum IntrinsicModule {
     CodecsNative,
     Socket,
     SocketNative,
+    Sqlite,
     Hashlib,
     Blake2,
     Sha3,
@@ -372,7 +373,7 @@ pub(crate) enum Intrinsic {
     BooleanOptionalAction,
     RawDescriptionHelpFormatter,
     FutureAnnotations,
-    FuturePrintFunction,
+    FutureFeature,
     ShallowCopy,
     DeepCopy,
     TypeChecking,
@@ -601,6 +602,7 @@ pub(crate) enum Intrinsic {
     CodecGetWriter,
     CodecBom(&'static [u8]),
     CodecNativeBom(&'static [u8], &'static [u8]),
+    SqliteError(imre_ast::exceptions::Kind),
     HashNew,
     HashFileDigest,
     HmacCompareDigest,
@@ -615,7 +617,7 @@ pub(crate) enum Intrinsic {
     StringIo,
     BadZipFile,
     BadGzipFile,
-    CsvReader,
+    CsvReader(CsvRows),
     CsvWriter,
     FormatterParser,
     FormatterFieldNameSplit,
@@ -666,6 +668,7 @@ pub(crate) enum Intrinsic {
     Chain,
     AbstractSet,
     TomllibLoad,
+    TomllibLoads,
     TomlDecodeError,
     ZlibError,
     Adler32,
@@ -734,7 +737,6 @@ pub(crate) enum Intrinsic {
     GetCwd {
         bytes: bool,
     },
-    Chdir,
     Strerror,
     StatResult,
     Fd(crate::ir::FdOperation),
@@ -959,6 +961,7 @@ impl IntrinsicModule {
             "_codecs" => Some(Self::CodecsNative),
             "socket" => Some(Self::Socket),
             "_socket" => Some(Self::SocketNative),
+            "sqlite3" => Some(Self::Sqlite),
             "hashlib" => Some(Self::Hashlib),
             "_blake2" => Some(Self::Blake2),
             "_sha3" => Some(Self::Sha3),
@@ -1159,6 +1162,20 @@ impl IntrinsicModule {
             return Some(Binding::IntrinsicModule(Self::ImreToml));
         }
         let symbol = match (self, name) {
+            (Self::Sqlite, "Connection") => Intrinsic::Named("sqlite3.Connection"),
+            (Self::Sqlite, "connect") => Intrinsic::Named("sqlite3.connect"),
+            (Self::Sqlite, error) => {
+                use imre_ast::exceptions::Kind;
+                Intrinsic::SqliteError(match error {
+                    "Error" => Kind::SqliteError,
+                    "DatabaseError" => Kind::SqliteDatabaseError,
+                    "ProgrammingError" => Kind::SqliteProgrammingError,
+                    "OperationalError" => Kind::SqliteOperationalError,
+                    "IntegrityError" => Kind::SqliteIntegrityError,
+                    "DataError" => Kind::SqliteDataError,
+                    _ => return None,
+                })
+            }
             (Self::Array, "array") => Intrinsic::NominalClass("array.array"),
             (Self::Numbers, "Number") => Intrinsic::Number,
             (Self::Numbers, "Rational") => Intrinsic::Named("numbers.Rational"),
@@ -1252,9 +1269,13 @@ impl IntrinsicModule {
             (Self::ImportlibUtil, "cache_from_source") => Intrinsic::CachePath { reverse: false },
             (Self::ImportlibUtil, "source_from_cache") => Intrinsic::CachePath { reverse: true },
             (Self::Future, "annotations") => Intrinsic::FutureAnnotations,
-            // Python 3 already uses function-call semantics for print. Keep
-            // the name bound so it cannot resolve as a different symbol.
-            (Self::Future, "print_function") => Intrinsic::FuturePrintFunction,
+            // Mandatory in Python 3.14. Bind the names even though importing
+            // them no longer changes how the module is compiled.
+            (
+                Self::Future,
+                "absolute_import" | "division" | "generator_stop" | "generators" | "nested_scopes"
+                | "print_function" | "unicode_literals" | "with_statement",
+            ) => Intrinsic::FutureFeature,
             (Self::Logging, "Formatter") => Intrinsic::LogFormatter,
             (Self::Time, "strptime") => Intrinsic::Named("time.strptime"),
             (Self::Time, "_STRUCT_TM_ITEMS") => Intrinsic::Named("time._STRUCT_TM_ITEMS"),
@@ -1942,7 +1963,8 @@ impl IntrinsicModule {
             (Self::Io, "TextIOBase") => Intrinsic::TEXT_IO_BASE,
             (Self::Io, "StringIO") => Intrinsic::StringIo,
             (Self::Zipfile, "BadZipFile") => Intrinsic::BadZipFile,
-            (Self::Csv, "reader") => Intrinsic::CsvReader,
+            (Self::Csv, "reader") => Intrinsic::CsvReader(CsvRows::Lists),
+            (Self::Csv, "DictReader") => Intrinsic::CsvReader(CsvRows::Dicts),
             (Self::Csv, "writer") => Intrinsic::CsvWriter,
             (Self::StringFormatting, "formatter_parser") => Intrinsic::FormatterParser,
             (Self::StringFormatting, "formatter_field_name_split") => {
@@ -2111,6 +2133,7 @@ impl IntrinsicModule {
             (Self::Itertools, "starmap") => Intrinsic::LazyAdapter(Adapter::StarMap),
             (Self::Itertools, "chain") => Intrinsic::Chain,
             (Self::CollectionsAbc, "Set") => Intrinsic::AbstractSet,
+            (Self::Tomllib, "loads") => Intrinsic::TomllibLoads,
             (Self::Tomllib, "load") => Intrinsic::TomllibLoad,
             (Self::Tomllib, "TOMLDecodeError") => Intrinsic::TomlDecodeError,
             (Self::Zlib, "compressobj") => Intrinsic::Named("zlib.compressobj"),
@@ -2493,9 +2516,14 @@ impl SourceModule {
             .then_some("__doc__")
     }
 
-    pub(crate) fn value_name_at(&self, index: usize) -> Option<&str> {
+    pub(crate) fn value_name_at(&self, definition: DefinitionId) -> Option<&str> {
+        let index = definition.statement;
         self.implicit_value_name(index)
             .or_else(|| value_name(&self.parsed.syntax().body[index]))
+            .or_else(|| {
+                let (name, _, _) = branch_initializer(&self.parsed.syntax().body[index])?;
+                (self.bindings.get(name) == Some(&Binding::Value(definition))).then_some(name)
+            })
     }
 
     fn local_value(&self, id: ModuleId, statement: &ast::Stmt) -> Option<DefinitionId> {
@@ -2503,7 +2531,7 @@ impl SourceModule {
         let Binding::Value(first) = *self.bindings.get(name)? else {
             return None;
         };
-        (first.module == id && self.value_name_at(first.statement) == Some(name)).then_some(first)
+        (first.module == id && self.value_name_at(first) == Some(name)).then_some(first)
     }
 
     pub(crate) fn rebound_target(
@@ -3672,6 +3700,7 @@ fn function_imports(
                 match alias.name.as_str() {
                     "importlib.metadata" => (alias, "importlib.metadata", None, "importlib"),
                     "fnmatch" => (alias, "fnmatch", None, "fnmatch"),
+                    "argparse" => (alias, "argparse", None, "argparse"),
                     "re" => (alias, "re", None, "re"),
                     _ => continue,
                 }
@@ -4309,10 +4338,13 @@ impl<'a> Loader<'a> {
             );
             self.modules[id].local_static_imports = imports;
         }
-        let last_definition = suite.iter().rposition(|statement| {
+        let last_declaration = suite.iter().rposition(|statement| {
             matches!(
                 statement,
-                ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)
+                ast::Stmt::FunctionDef(_)
+                    | ast::Stmt::ClassDef(_)
+                    | ast::Stmt::Import(_)
+                    | ast::Stmt::ImportFrom(_)
             )
         });
         let mut executable = false;
@@ -4425,7 +4457,15 @@ impl<'a> Loader<'a> {
                     )?;
                 }
                 ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => {
-                    if executable || !self.modules[id].entry_globals.is_empty() {
+                    // A class initializer can call a function that reads an
+                    // import. Static resolution alone cannot prove it ran.
+                    self.ordered_imports |= is_entry && definition_prefix;
+                    if executable
+                        || self.modules[id]
+                            .entry_globals
+                            .last()
+                            .is_some_and(|&at| at >= segment)
+                    {
                         // Emit accepted prefixes before the dependency starts:
                         // a literal can fail to allocate, and a guard can raise.
                         let module = &self.modules[id];
@@ -4456,7 +4496,23 @@ impl<'a> Loader<'a> {
                                         })
                                     || self.partial_source(id) && matches!(stmt, ast::Stmt::Expr(_))
                             });
-                        if is_entry || !simple && !ordered {
+                        // Entry preludes use global slots, not the executable
+                        // list. Only split between imports and closed literals.
+                        let entry_prefix = !is_entry
+                            || !executable
+                                && module
+                                    .entry_globals
+                                    .iter()
+                                    .rev()
+                                    .take_while(|&&at| at >= segment)
+                                    .all(|&at| {
+                                        let stmt = &suite[at];
+                                        matches!(stmt, ast::Stmt::Assign(_))
+                                            && value_name(stmt).is_some()
+                                            && module_value(stmt).is_some_and(literal_export)
+                                            && module.rebound_target(id, stmt).is_none()
+                                    });
+                        if !entry_prefix || !simple && !ordered {
                             return Err(self.modules[id].error(
                                 statement,
                                 "imports must precede executable module statements",
@@ -4552,7 +4608,18 @@ impl<'a> Loader<'a> {
                             }
                         }
                     }
+                    let entry_global = is_entry
+                        && !executable
+                        && (last_declaration.is_some_and(|last| index < last)
+                            || matches!(
+                                module_value(statement),
+                                Some(ast::Expr::Call(call)) if resolve_binding(&self.modules, id, &call.func) == Some(Binding::Intrinsic(Intrinsic::RegexCompile))
+                            ));
+                    let initializer = branch_initializer(statement).filter(|(name, _, _)| {
+                        entry_global && !self.modules[id].bindings.contains_key(*name)
+                    });
                     if let ast::Stmt::If(guard) = statement
+                        && initializer.is_none()
                         && guard
                             .elif_else_clauses
                             .last()
@@ -4578,13 +4645,6 @@ impl<'a> Loader<'a> {
                             }
                         }
                     }
-                    let entry_global = is_entry
-                        && !executable
-                        && (last_definition.is_some_and(|last| index < last)
-                            || matches!(
-                                module_value(statement),
-                                Some(ast::Expr::Call(call)) if resolve_binding(&self.modules, id, &call.func) == Some(Binding::Intrinsic(Intrinsic::RegexCompile))
-                            ));
                     if entry_global
                         && let ast::Stmt::If(guard) = statement
                         && guard.elif_else_clauses.is_empty()
@@ -4600,7 +4660,8 @@ impl<'a> Loader<'a> {
                         continue;
                     }
                     self.scan_value_writes(id, statement)?;
-                    if let Some(name) = value_name(statement)
+                    if let Some(name) =
+                        value_name(statement).or(initializer.map(|(name, _, _)| name))
                         && (!is_entry || entry_global)
                         && self.modules[id].rebound_target(id, statement).is_none()
                     {
@@ -4626,7 +4687,7 @@ impl<'a> Loader<'a> {
                 }
             }
         }
-        if is_entry && let Some(last) = last_definition {
+        if is_entry && let Some(last) = last_declaration {
             let module = &mut self.modules[id];
             // Optional imports and type aliases keep their import-scan rules. Execute
             // their prefix in the same initializer as the intervening declarations.
@@ -5715,7 +5776,7 @@ impl<'a> Loader<'a> {
             }
         }
         Err(format!(
-            "standard-library imports and shadowing are unsupported: {first:?}"
+            "unsupported standard-library import {first:?} (local shadowing is disabled)"
         ))
     }
 
@@ -6284,6 +6345,27 @@ pub(crate) fn value_target(statement: &ast::Stmt) -> Option<&ast::Expr> {
 
 fn module_value(statement: &ast::Stmt) -> Option<&ast::Expr> {
     imre_ast::assignment_parts(statement).map(|(_, value)| value)
+}
+
+/// An exhaustive pair of simple stores can publish one initializer, exactly
+/// like a single assignment with a conditional expression on the right.
+pub(crate) fn branch_initializer(statement: &ast::Stmt) -> Option<(&str, &ast::Expr, &ast::Expr)> {
+    let ast::Stmt::If(guard) = statement else {
+        return None;
+    };
+    let [other] = guard.elif_else_clauses.as_slice() else {
+        return None;
+    };
+    let ([yes @ ast::Stmt::Assign(_)], [no @ ast::Stmt::Assign(_)]) =
+        (guard.body.as_slice(), other.body.as_slice())
+    else {
+        return None;
+    };
+    let name = value_name(yes)?;
+    if other.test.is_some() || value_name(no)? != name {
+        return None;
+    }
+    Some((name, module_value(yes)?, module_value(no)?))
 }
 
 /// A runtime binding introduced directly in a module-level conditional branch.

@@ -43,7 +43,7 @@
       "file": "main.py",
       "line": 20,
       "column": 9,
-      "message": "deletion requires a dictionary subscript",
+      "message": "del cannot release a local of this type",
       "module": "main",
       "definition": "label",
       "cascade": false

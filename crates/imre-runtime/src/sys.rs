@@ -18,7 +18,7 @@ pub(crate) use encoding::localeconv::numeric_locale;
 mod warnoptions;
 pub(crate) use encoding::{file_encoding, with_errno_message, with_process_locale};
 mod input;
-pub(super) use input::{map_input_line, read_input_line};
+pub(super) use input::{map_input_line, read_input, read_input_line};
 mod encoding_names;
 pub(crate) use encoding_names::{FILESYSTEM_ERRORS, filesystem_codec};
 

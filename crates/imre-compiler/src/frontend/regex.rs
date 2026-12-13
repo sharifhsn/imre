@@ -97,6 +97,113 @@ impl Checker<'_> {
         }
     }
 
+    /// The loop body receives matches from exactly this iterator.
+    pub(super) fn finditer_layout(
+        &self,
+        input: &Iteration,
+        target: &ast::StmtFor,
+    ) -> Option<CaptureLayout> {
+        let Iteration::Prepared(input) = input else {
+            return None;
+        };
+        let [Statement::Assign(cursor, iterable)] = input.evaluate.as_slice() else {
+            return None;
+        };
+        if !matches!(input.next.as_slice(), [Statement::Clear(_), Statement::IterNext { iterator, key, .. }]
+            if iterator == cursor && *key == input.value)
+        {
+            return None;
+        }
+        let ExprKind::Builtin(Builtin::RegexFindIter, args) = &iterable.kind else {
+            return None;
+        };
+        let name = target.target.as_name_expr()?;
+        if narrowing::assigned_names(&target.body).contains(name.id.as_str()) {
+            return None;
+        }
+        self.capture_layout(&args[0])
+    }
+
+    /// Infer an appended capture tuple or a field of a text findall row.
+    /// The receiver, row layout and append are checked again in source order.
+    pub(super) fn appended_groups(&self, value: &ast::Expr, loop_: &ast::StmtFor) -> Option<Type> {
+        if let Some(field) = value.as_subscript_expr() {
+            let item = loop_.target.as_name_expr()?;
+            if field.value.as_name_expr()?.id != item.id || !field.slice.is_number_literal_expr() {
+                return None;
+            }
+            let call = loop_.iter.as_call_expr()?;
+            let subject = if self.graph.regex_pattern_method(self.module, &call.func)
+                == Some("re.Pattern.findall")
+            {
+                call.arguments.args.first()?
+            } else if matches!(
+                self.resolve(&call.func),
+                Some(Binding::Intrinsic(Intrinsic::RegexRuns { split: false }))
+            ) {
+                call.arguments.args.get(1)?
+            } else {
+                return None;
+            };
+            // A text row is a string or a tuple of strings.
+            return (self.graph.session.scalar_type(self.module, subject) == Some(Type::Str))
+                .then_some(Type::Str);
+        }
+        let groups = value.as_call_expr()?.func.as_attribute_expr()?;
+        if groups.attr.as_str() != "groups" {
+            return None;
+        }
+        let search = if let Some(name) = groups.value.as_name_expr() {
+            let assignment = loop_.body.iter().rev()
+                .filter(|stmt| stmt.end() <= value.start())
+                .find_map(|stmt| {
+                    let assignment = stmt.as_assign_stmt()?;
+                    matches!(&assignment.targets[..], [ast::Expr::Name(target)] if name.id == target.id)
+                        .then_some(assignment)
+                })?;
+            &*assignment.value
+        } else {
+            &*groups.value
+        };
+        let call = search.as_call_expr()?;
+        let pattern = if matches!(
+            self.resolve(&call.func),
+            Some(Binding::Intrinsic(
+                Intrinsic::RegexSearch | Intrinsic::RegexMatchStart | Intrinsic::RegexFullMatch
+            ))
+        ) {
+            let flags = self.regex_flags(call, 2).ok()?;
+            self.fixed_regex(call.arguments.args.first()?, flags).ok()?
+        } else {
+            let method = call.func.as_attribute_expr()?;
+            if !matches!(method.attr.as_str(), "search" | "match" | "fullmatch") {
+                return None;
+            }
+            let pattern = method.value.as_name_expr()?;
+            self.local(*self.names.get(pattern.id.as_str())?)
+        };
+        let group_type = match pattern.ty {
+            Type::RegexPattern => Type::Str,
+            Type::RegexBytesPattern => Type::Bytes,
+            _ => return None,
+        };
+        let layout = self.capture_layout(&pattern)?;
+        Some(
+            self.types
+                .tuple(self.group_types(&layout, group_type).collect()),
+        )
+    }
+
+    fn group_types(&self, groups: &CaptureLayout, ty: Type) -> impl Iterator<Item = Type> {
+        groups.iter().skip(1).map(move |group| {
+            if group.required {
+                ty
+            } else {
+                self.types.optional(ty)
+            }
+        })
+    }
+
     pub(super) fn remember_regex_assignment(
         &mut self,
         stmt: &ast::Stmt,
@@ -104,13 +211,13 @@ impl Checker<'_> {
         start: usize,
         later: &[ast::Stmt],
     ) {
-        if self.block_depth != 1 || self.module_scope {
-            return;
-        }
         let [Statement::Assign(slot, value)] = &body[start..] else {
             return;
         };
         let dictionary = matches!(value.kind, ExprKind::Builtin(Builtin::RegexGroupDict, _));
+        if dictionary && (self.module_scope || self.block_depth != 1) {
+            return;
+        }
         if !dictionary
             && !matches!(value.ty, Type::RegexPattern | Type::RegexBytesPattern)
             && !matches!(
@@ -154,6 +261,12 @@ impl Checker<'_> {
             return;
         }
         let slot = *slot;
+        if self.module_scope || self.block_depth != 1 {
+            // This assignment dominates only the rest of the current
+            // block. A sibling arm or later iteration can use other groups.
+            self.regex_guards.push((slot, groups));
+            return;
+        }
         let reads = dictionary.then(|| groupdict_reads(later, name));
         if reads.as_ref().is_some_and(|reads| reads.escapes) {
             return;
@@ -438,56 +551,20 @@ impl Checker<'_> {
         ) else {
             return Err(self.unsupported_builtin(name, call));
         };
-        let (pattern, kind) = match pattern {
-            ast::Expr::StringLiteral(pattern) => {
-                check_string(pattern, self.source)?;
-                (
-                    crate::fixed_regex::translate(pattern.value.to_str(), false),
-                    Type::Str,
-                )
-            }
-            ast::Expr::BytesLiteral(pattern) => {
-                let bytes: Vec<_> = pattern.value.bytes().collect();
-                let source = crate::fixed_regex::byte_pattern(&bytes);
-                (
-                    crate::fixed_regex::translate_pattern(
-                        &source,
-                        false,
-                        crate::fixed_regex::Alphabet::Bytes,
-                        false,
-                        true,
-                    ),
-                    Type::Bytes,
-                )
-            }
-
-            _ => {
-                return Err(error(
-                    self.source,
-                    pattern,
-                    &format!("{name} requires a literal pattern to determine the result type"),
-                ));
-            }
-        };
-        let pattern = pattern.map_err(|message| error(self.source, call, &message))?;
-        let program = crate::fixed_regex::collection(&pattern, !split, kind == Type::Bytes)
-            .ok_or_else(|| {
-                error(
-                    self.source,
-                    call,
-                    &format!("{name} has no native collector for this pattern"),
-                )
-            })?;
-        let text = self.expr(text)?;
-        if text.ty != kind {
-            return Err(self.unsupported_builtin(name, call));
+        if !matches!(
+            pattern,
+            ast::Expr::StringLiteral(_) | ast::Expr::BytesLiteral(_)
+        ) {
+            return Err(error(
+                self.source,
+                pattern,
+                &format!("{name} requires a literal pattern to determine the result type"),
+            ));
         }
-        Ok(self.regex_collection_expr(program, split, kind, text))
+        let receiver = self.fixed_regex(pattern, 0)?;
+        self.collect_regex(call, receiver, text, split, name, false)
     }
 
-    /// A bound findall/split with a proven literal layout can use exactly the
-    /// collector already used by the corresponding module function. Evaluate
-    /// the receiver before the subject, even when the caller discards the list.
     pub(super) fn compiled_regex_collection(
         &mut self,
         call: &ast::ExprCall,
@@ -507,33 +584,60 @@ impl Checker<'_> {
         let receiver = self
             .expr(&attribute.value)
             .map_err(|_| self.unsupported_builtin(method, call))?;
+        self.collect_regex(call, receiver, subject, split, method, true)
+    }
+
+    fn collect_regex(
+        &mut self,
+        call: &ast::ExprCall,
+        receiver: Expr,
+        subject: &ast::Expr,
+        split: bool,
+        method: &'static str,
+        bound: bool,
+    ) -> Result<Expr, String> {
         let kind = match receiver.ty {
             Type::RegexPattern => Type::Str,
             Type::RegexBytesPattern => Type::Bytes,
             _ => return Err(self.unsupported_builtin(method, call)),
         };
-        let program = self
+        let layout = self
             .capture_layout(&receiver)
-            .and_then(|layout| {
-                crate::fixed_regex::collection(&layout.0, !split, kind == Type::Bytes)
-            })
             .ok_or_else(|| self.unsupported_builtin(method, call))?;
-        let text = Self::string_value(
-            self.expr(subject)
-                .map_err(|_| self.unsupported_builtin(method, call))?,
-        );
-        if text.ty != kind {
-            return Err(self.unsupported_builtin(method, call));
+        if let Some(program) =
+            crate::fixed_regex::collection(&layout.0, !split, kind == Type::Bytes)
+        {
+            let text = Self::string_value(self.expr(subject)?);
+            if text.ty != kind {
+                return Err(self.unsupported_builtin(method, call));
+            }
+            let value = self.regex_collection_expr(program, split, kind, text);
+            // Bound collectors must still evaluate the receiver before the subject.
+            return Ok(if bound {
+                Expr::scope(vec![Statement::Expr(receiver)], value, vec![])
+            } else {
+                value
+            });
         }
-        let value = self.regex_collection_expr(program, split, kind, text);
-        Ok(Expr {
-            ty: value.ty,
-            kind: ExprKind::Scope {
-                body: vec![Statement::Expr(receiver)],
-                value: Box::new(value),
-                clear: vec![],
-            },
-        })
+
+        // With multiple compulsory captures findall returns exactly groups()
+        // for each match. Optional captures would need empty strings instead.
+        if !split && kind == Type::Str && layout.len() > 2 && layout.iter().all(|g| g.required) {
+            let iterable = self.pattern_finditer(call, receiver, subject)?;
+            let input = Iteration::Prepared(self.prepare_cursor(iterable, Type::RegexMatch));
+            return self.collect_list_with(input, None, call, |checker, row| {
+                Ok(checker.capture_tuple(&layout, kind, row))
+            });
+        }
+        if bound {
+            Err(self.unsupported_builtin(method, call))
+        } else {
+            Err(error(
+                self.source,
+                call,
+                &format!("{method} has no native collector for this pattern"),
+            ))
+        }
     }
 
     fn regex_collection_expr(
@@ -577,17 +681,13 @@ impl Checker<'_> {
         call: &ast::ExprCall,
         counted: bool,
     ) -> Result<Expr, String> {
-        let (
-            [
-                pattern @ ast::Expr::StringLiteral(_),
-                ast::Expr::StringLiteral(replacement),
-                text,
-            ],
-            [],
-        ) = (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        )
+        // The fourth positional operand in Python is count. Accept flags
+        // only by keyword so an unsupported limit cannot become a flag.
+        let [
+            pattern @ ast::Expr::StringLiteral(_),
+            ast::Expr::StringLiteral(replacement),
+            text,
+        ] = call.arguments.args.as_ref()
         else {
             return Err(error(
                 self.source,
@@ -599,12 +699,13 @@ impl Checker<'_> {
                 },
             ));
         };
-        let pattern = self.fixed_regex(pattern, 0)?;
-        self.pattern_sub(pattern, replacement, text, counted)
+        let pattern = self.fixed_regex(pattern, self.regex_flags(call, 3)?)?;
+        self.pattern_sub(call, pattern, replacement, text, counted)
     }
 
     fn pattern_sub(
         &mut self,
+        call: &ast::ExprCall,
         pattern: Expr,
         replacement: &ast::ExprStringLiteral,
         text: &ast::Expr,
@@ -617,12 +718,8 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 error(
                     self.source,
-                    replacement,
-                    if counted {
-                        "re.subn requires a known nonempty match"
-                    } else {
-                        "re.sub requires a known nonempty match"
-                    },
+                    call,
+                    "regex substitution requires a fixed pattern that cannot match an empty string",
                 )
             })?;
         let template = crate::fixed_regex::replacement(replacement.value.to_str(), &groups)
@@ -654,7 +751,16 @@ impl Checker<'_> {
             self.fixed_regex(pattern, flags)?
         } else {
             let value = self.expr(pattern)?;
-            if value.ty == Type::Str {
+            if value.ty == Type::Str
+                && matches!(value.kind, ExprKind::Local(_))
+                && let Some(literal) = self
+                    .graph
+                    .session
+                    .bound_string_literal(self.module, pattern)
+                && let Ok(fixed) = self.fixed_regex(&literal, flags)
+            {
+                fixed
+            } else if value.ty == Type::Str {
                 let anchored = match operation {
                     Builtin::RegexMatchStart(_) => true,
                     Builtin::RegexSearch(_) => false,
@@ -691,18 +797,19 @@ impl Checker<'_> {
                         vec![value, text],
                     ),
                 });
+            } else {
+                if flags != 0 {
+                    return Err(error(
+                        self.source,
+                        pattern,
+                        "cannot apply flags to a compiled pattern",
+                    ));
+                }
+                if value.ty != Type::RegexBytesPattern {
+                    self.expect(Type::RegexPattern, value.ty, pattern)?;
+                }
+                value
             }
-            if flags != 0 {
-                return Err(error(
-                    self.source,
-                    pattern,
-                    "cannot apply flags to a compiled pattern",
-                ));
-            }
-            if value.ty != Type::RegexBytesPattern {
-                self.expect(Type::RegexPattern, value.ty, pattern)?;
-            }
-            value
         };
         let text = &call.arguments.args[1];
         if matches!(operation, Builtin::RegexFindIter) {
@@ -791,7 +898,7 @@ impl Checker<'_> {
                 ("sub" | "subn", [ast::Expr::StringLiteral(replacement), text])
                     if receiver.ty == Type::RegexPattern =>
                 {
-                    self.pattern_sub(receiver, replacement, text, method == "subn")
+                    self.pattern_sub(call, receiver, replacement, text, method == "subn")
                 }
                 ("search", [text]) => {
                     self.pattern_search(receiver, text, Builtin::RegexSearch(None))
@@ -806,6 +913,48 @@ impl Checker<'_> {
                 )),
             };
         }
+        self.regex_capture(receiver, method, args, call)
+    }
+
+    fn capture_tuple(&mut self, groups: &CaptureLayout, group_type: Type, receiver: Expr) -> Expr {
+        let slot = self.hidden(receiver.ty);
+        let fields: Vec<_> = self
+            .group_types(groups, group_type)
+            .enumerate()
+            .map(|(index, ty)| Expr {
+                ty,
+                kind: ExprKind::Builtin(
+                    Builtin::RegexCapture {
+                        operation: RegexCapture::Group,
+                        known: true,
+                    },
+                    vec![self.local(slot), Expr::integer(index + 1)],
+                ),
+            })
+            .collect();
+        let ty = self
+            .types
+            .tuple(fields.iter().map(|field| field.ty).collect());
+        Expr {
+            ty,
+            kind: ExprKind::Scope {
+                body: vec![Statement::Assign(slot, receiver)],
+                value: Box::new(Expr {
+                    ty,
+                    kind: ExprKind::Tuple(fields),
+                }),
+                clear: vec![slot],
+            },
+        }
+    }
+
+    pub(super) fn regex_capture(
+        &mut self,
+        receiver: Expr,
+        method: &str,
+        args: &[ast::Expr],
+        call: &impl Ranged,
+    ) -> Result<Expr, String> {
         // The implicit group zero exists for every match, independently of the pattern.
         let layout = match (method, args) {
             ("groups", []) | (_, [_]) => self.capture_layout(&receiver),
@@ -839,40 +988,7 @@ impl Checker<'_> {
                     "groups() requires a statically known fixed pattern",
                 )
             })?;
-            let slot = self.hidden(match_type);
-            let fields: Vec<_> = groups
-                .iter()
-                .enumerate()
-                .skip(1)
-                .map(|(index, group)| Expr {
-                    ty: if group.required {
-                        group_type
-                    } else {
-                        self.types.optional(group_type)
-                    },
-                    kind: ExprKind::Builtin(
-                        Builtin::RegexCapture {
-                            operation: RegexCapture::Group,
-                            known: true,
-                        },
-                        vec![self.local(slot), Expr::integer(index)],
-                    ),
-                })
-                .collect();
-            let ty = self
-                .types
-                .tuple(fields.iter().map(|field| field.ty).collect());
-            return Ok(Expr {
-                ty,
-                kind: ExprKind::Scope {
-                    body: vec![Statement::Assign(slot, require_receiver(receiver))],
-                    value: Box::new(Expr {
-                        ty,
-                        kind: ExprKind::Tuple(fields),
-                    }),
-                    clear: vec![slot],
-                },
-            });
+            return Ok(self.capture_tuple(&groups, group_type, require_receiver(receiver)));
         }
         if !matches!(method, "group" | "start" | "end" | "span") || args.len() > 1 {
             return Err(error(

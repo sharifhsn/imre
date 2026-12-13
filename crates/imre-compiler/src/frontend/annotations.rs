@@ -57,6 +57,7 @@ pub(super) fn fixed_instance_type(binding: Option<Binding>) -> Option<Type> {
         return None;
     };
     Some(match intrinsic {
+        Intrinsic::Named("sqlite3.Connection") => Type::SqliteConnection,
         Intrinsic::BytesIo => Type::BytesIO,
         Intrinsic::StringIo => Type::StringIO,
         Intrinsic::Context => Type::Context,

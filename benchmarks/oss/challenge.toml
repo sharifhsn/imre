@@ -1,0 +1,188 @@
+# All 32 failed both checks at 1390c0e2e. Workloads also require output checks.
+
+[[script]]
+workload = "autocycler-summary"
+source = "rrwick/Autocycler/dabc1a9c5bfb2ab089863ee50124e90438916ed5/docs/create_summary.py"
+sha256 = "85233be380e9ce6b9a81c9b9e3e7d2bc2aff0e8379c3f72443d35711608bb8a3"
+task = "Convert Autocycler wiki links to a Markdown navigation summary."
+
+[[script]]
+workload = "blender-bytes"
+source = "blender/blender/19b49268ac05cb5f3acdecb16927c0342a6836f8/release/datafiles/ctodata.py"
+sha256 = "3305ccfbeb70456c5ce794cf6d7d58f42041a356bb2249d7b4e4ad2c90449b8e"
+task = "Convert numeric C initializers back to binary assets."
+
+[[script]]
+workload = "blender-cmake"
+source = "blender/blender/19b49268ac05cb5f3acdecb16927c0342a6836f8/build_files/cmake/cmake_print_build_options.py"
+sha256 = "8902630b796f66ec131ed7b9da57c4211092eaed6d710c94b896ff6b2c87bfb6"
+task = "List WITH_* build flags and their descriptions for make help_features."
+
+[[script]]
+workload = "blender-comments"
+source = "blender/blender/19b49268ac05cb5f3acdecb16927c0342a6836f8/tools/utils_ide/qtcreator/externaltools/qtc_cpp_to_c_comments.py"
+sha256 = "b4ca7a113d6975710872d00806a81d7fafd39b6c40feff80f2cc3f790510455f"
+task = "Convert C++ comments into C block comments in the QtCreator editor."
+
+[[script]]
+workload = "clang-scan"
+source = "llvm/llvm-project/3623fe661ae35c6c80ac221f14d85be76aa870f1/clang/utils/analyzer/SumTimerInfo.py"
+sha256 = "7c03f5a5e48820c155366e78868383b20d6412b5308df5919c38155a5d1bd195"
+task = "Summarize Clang scan-build analysis times and warnings."
+
+[[script]]
+workload = "duckdb-extensions"
+source = "duckdb/duckdb/bdceff3c1f15dae2dff269d4fb7fcc41e09ab206/scripts/ci/merge_extension_artifacts.py"
+sha256 = "e689790fc283cf1d0aa534595a3cf7e73a519a40ed5a0b19b5ca73554ade0c34"
+task = "Merge release-core and separately built DuckDB extension artifacts."
+
+[[script]]
+workload = "duckdb-html"
+source = "duckdb/duckdb/bdceff3c1f15dae2dff269d4fb7fcc41e09ab206/scripts/generate_html_template.py"
+sha256 = "c96209e5be3acdac31be763dd7d563195cb3b6295c60c57a704cd8dd1013c986"
+task = "Embed the interactive query-plan viewer as an array in a C++ header."
+
+[[script]]
+workload = "esp-softfloat"
+source = "espressif/esp-idf/2ef4b3a9efb42740056f535aa2ff3312f8434c38/components/ulp/test_apps/lp_core/lp_core_basic_tests/check_lp_core_no_soft_float.py"
+sha256 = "11f3491a3cf70bb29ee5fc6aa8185f137eaf37f61bd3dca19149b1d9ec81f09b"
+task = "Fail an ESP-IDF low-power core firmware build if its symbol file contains software floating-point helpers."
+
+[[script]]
+workload = "freetype-cordic"
+source = "freetype/freetype/8b95290f30fea1c9d74d32f6182bfa5de93a0fc6/src/tools/cordic.py"
+sha256 = "2d784cdd216ed7b998228aee966ce993ff1ae3eef1028aca5f48b924c2d6d7c7"
+task = "Compute the FreeType CORDIC arctangent table and scaling factors."
+
+[[script]]
+workload = "galaxy-fasta"
+source = "galaxyproject/tools-devteam/ddbe2a1e6eded54877d786fbcfc18e594fb12932/tools/fasta_filter_by_length/fasta_filter_by_length.py"
+sha256 = "b4a40ecb64be3224decdb4668f43cae6dd3091bb3342330256c790676c42ecb9"
+task = "Filter multiline FASTA sequences by minimum and maximum length."
+
+[[script]]
+workload = "galaxy-fastq"
+source = "galaxyproject/tools-iuc/be7c2e339e7e8c1b107b732d5c2324a1ac7afd59/tool_collections/galaxy_sequence_utils/tabular_to_fastq/tabular_to_fastq.py"
+sha256 = "9467c9146d136cf54853253c898e7d29b23c1a236aa49e89f023c7b5ddaabb8b"
+task = "Convert tab-separated read names, sequences and qualities to FASTQ."
+
+[[script]]
+workload = "galaxy-length"
+source = "galaxyproject/tools-devteam/ddbe2a1e6eded54877d786fbcfc18e594fb12932/tools/fasta_compute_length/fasta_compute_length.py"
+sha256 = "94d99de8a6f058242143550ce6b17789b6858b1bb404cb721228c60575ea3643"
+task = "Write a table of FASTA record names and sequence lengths."
+
+[[script]]
+workload = "gcc-param"
+source = "gcc-mirror/gcc/1f5352f93ece9e10ce9f0dae58573e08295abed8/contrib/check-params-in-docs.py"
+sha256 = "6e8bddaf51665153eb370dab15286b08a23b4564a4d1be725dc18223a1a2df3c"
+task = "Find GCC compiler parameters missing from or added to the Texinfo manual."
+
+[[script]]
+workload = "grpc-includes"
+source = "grpc/grpc/a66f308f0be41af5a918cf8af24d31d46b2c12ef/tools/distrib/check_naked_includes.py"
+sha256 = "fecd5adc7e90bfb0c04619b6805eab2e2a75f5a557dba8a5ba7289ff5f28b80b"
+task = "Detect and repair unqualified includes in the gRPC tree."
+
+[[script]]
+source = "grpc/grpc/a66f308f0be41af5a918cf8af24d31d46b2c12ef/tools/debug/core/chttp2_ref_leak.py"
+sha256 = "7730576a11278f14177078849104951ecd5ccb4c0b297e77f80dbf5e80e254e3"
+task = "Detect leaked HTTP/2 reference counts in gRPC transport logs."
+
+[[script]]
+workload = "grpc-tracers"
+source = "grpc/grpc/a66f308f0be41af5a918cf8af24d31d46b2c12ef/tools/run_tests/sanity/check_tracer_sanity.py"
+sha256 = "30d297113a8163b123168d9be1a2b5bc772a3ef074b96e6fd67f813d04d06984"
+task = "Check that every declared gRPC tracer appears in its documentation."
+
+[[script]]
+workload = "libadwaita-palette"
+source = "GNOME/libadwaita/50e4639160e8fa82d10c9dfd9219171f8c90318d/doc/tools/gen-palette.py"
+sha256 = "70a9c9dad7f456aa2245434079be406aba3d3358a9bdbc7d51a1e624a758968a"
+task = "Generate the HTML palette table from GNOME libadwaita SCSS."
+
+[[script]]
+source = "libvirt/libvirt/1ee0aa4abda91f1d0f28be72c6a005552ffb031a/scripts/meson-gen-def.py"
+sha256 = "9d1bc656d8258a019da29c1c2888de65dbb2bd83c38fb38fc800e145cd9bc46a"
+task = "Generate Windows DEF exports from a symbol version script."
+
+[[script]]
+workload = "libvirt-merge"
+source = "libvirt/libvirt/1ee0aa4abda91f1d0f28be72c6a005552ffb031a/scripts/merge-systemd-units.py"
+sha256 = "659b2c8cbacf38627310dddcabc92fc191446c811c0a0e7798acc27c633fca50"
+task = "Merge systemd service or socket sections with optional build-time overrides."
+
+[[script]]
+source = "llvm/llvm-project/3623fe661ae35c6c80ac221f14d85be76aa870f1/lldb/bindings/python/createPythonInit.py"
+sha256 = "620a59b81c4a4bb9273c511e5e3e8953a9c2a97f4f2960c90572118cc5c51e86"
+task = "Write LLDB package initializers during the CMake build."
+
+[[script]]
+workload = "llvm-ladder"
+source = "llvm/llvm-project/3623fe661ae35c6c80ac221f14d85be76aa870f1/llvm/utils/create_ladder_graph.py"
+sha256 = "eb1b0459a1582a5242462a4d621bd2211376b923aece3f1eb1d5efd6a935297a"
+task = "Generate C control-flow graphs to stress LLVM dominance algorithms."
+
+[[script]]
+workload = "numpy-docs"
+source = "numpy/numpy/011664b7f10167a758cdb1f9a0ebc14af6bdd149/doc/postprocess.py"
+sha256 = "c00cf71922f5025c468004f890a4e9baaef234aa32bc6204fa5d2cd1905de816"
+task = "Postprocess Sphinx HTML and LaTeX files for NumPy's docs."
+
+[[script]]
+workload = "pytorch-hsa"
+source = "pytorch/pytorch/508f8cc04012948c0637956bb7ea7f994f1f0017/aten/src/ATen/native/transformers/hip/flash_attn/ck/fav_v3/generate_aiter_embedded_hsa.py"
+sha256 = "9b4ae214749a9e5c507cf62e71174187b4fa19a529b3171f0e947789d5d341be"
+task = "Embed binary AITER GPU code objects in a C++ header."
+
+[[script]]
+workload = "pytorch-ref"
+source = "pytorch/pytorch/508f8cc04012948c0637956bb7ea7f994f1f0017/.github/scripts/parse_ref.py"
+sha256 = "fb98d18de32171b53599b768d1964e33dc87354004b3f5d062a81a762418b09b"
+task = "Interpret GitHub branch, tag and pull request refs for CI outputs."
+
+[[script]]
+workload = "pytorch-wrap"
+source = "pytorch/pytorch/508f8cc04012948c0637956bb7ea7f994f1f0017/tools/wrap_headers.py"
+sha256 = "d30e294b64feb1eb054494a401ca7f01b92cce4e8257181d09d2171bf9d9a51e"
+task = "Wrap installed PyTorch headers with stable API guards."
+
+[[script]]
+workload = "tesseract-lut"
+source = "tesseract-ocr/tesseract/18ec4f3f241ac642625029d6120f12bf2e254ac9/src/lstm/generate_lut.py"
+sha256 = "03d692601185349756b9e783bde279b52c238be570f762367f1d44e046248f7d"
+task = "Generate C++ tanh and logistic lookup tables for OCR."
+
+[[script]]
+workload = "ucsc-bed12"
+source = "ucscGenomeBrowser/kent/2b109d3fbe51afb2c24790f77e2e21986d360151/src/hg/makeDb/scripts/bacEndPairsLift/toBed12.py"
+sha256 = "267d6386fdb6877566e301f08bee47ca558af332385135e5baddd139b1b78e07"
+task = "Prepare linked BAC-end pairs for the UCSC liftOver tool by converting absolute block starts to BED12 offsets."
+
+[[script]]
+workload = "wireshark-ignore"
+source = "wireshark/wireshark/009a163470b581c7d3ee66d89c819cef1f9e50fe/tools/pre-commit-ignore.py"
+sha256 = "df5f5e89eb0f34727af3e84e18ebcfd6658459fedfa89d527db7eca2557202fa"
+task = "Filter pre-commit paths against Wireshark's ignore patterns."
+
+[[script]]
+workload = "zephyr-strerror"
+source = "zephyrproject-rtos/zephyr/1b0463223f6dba7e7ad7ceffb3bc8070219b794e/scripts/build/gen_strerror_table.py"
+sha256 = "7a5751419974b8dee8392c7d1903a0c01933a2b6dc5357835ab972c3ad2062a9"
+task = "Generate C strerror lookup tables from Zephyr's errno definitions."
+
+[[script]]
+workload = "zephyr-strsignal"
+source = "zephyrproject-rtos/zephyr/1b0463223f6dba7e7ad7ceffb3bc8070219b794e/scripts/build/gen_strsignal_table.py"
+sha256 = "bf4fb292373159ea91b6a95d8c0e974e143c7938efd9edcf7e582a34d0c4f9e8"
+task = "Generate C strsignal lookup tables from Zephyr's POSIX signal definitions."
+
+[[script]]
+source = "zephyrproject-rtos/zephyr/1b0463223f6dba7e7ad7ceffb3bc8070219b794e/scripts/utils/ntc_thermistor_table.py"
+sha256 = "a8ecaef717f57df81f04402d016fa1dad5fd4c9f384649a1fb7440d417346d23"
+task = "Generate device-tree compensation tables using the thermistor beta equation."
+
+[[script]]
+source = "zephyrproject-rtos/zephyr/1b0463223f6dba7e7ad7ceffb3bc8070219b794e/soc/aspeed/ast10x0/tools/gen_uart_booting_image.py"
+sha256 = "2c47e858e399103b4e9aaa9143289256c4f202aee4c4672a2740cd972512471d"
+task = "Prefix a firmware image with a little-endian aligned size for ASPEED UART boot."

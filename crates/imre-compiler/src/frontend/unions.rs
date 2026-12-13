@@ -7,6 +7,35 @@ use ruff_python_ast::UnaryOp;
 use ty_python_semantic::types::KnownClass;
 
 impl Checker<'_> {
+    /// Only the string member needs a different rendering for str() and repr().
+    pub(super) fn scalar_union_text(&mut self, value: &Expr) -> Option<Expr> {
+        let members = self
+            .types
+            .members(self.types.payload(value.ty).unwrap_or(value.ty))?;
+        if !members.contains(&Type::Str)
+            || !members
+                .iter()
+                .all(|ty| matches!(ty, Type::Str | Type::Int | Type::Bytes | Type::Float))
+        {
+            return None;
+        }
+        let slot = self.hidden(value.ty);
+        let (test, text, _) = self.protocol_members(&self.local(slot), Type::Str, value.ty);
+        let repr = Expr {
+            ty: Type::Str,
+            kind: ExprKind::Builtin(Builtin::Repr, vec![self.local(slot)]),
+        };
+        let choice = Expr {
+            ty: Type::Str,
+            kind: ExprKind::Conditional(Box::new(test), Box::new(text), Box::new(repr)),
+        };
+        Some(Expr::scope(
+            vec![Statement::Assign(slot, value.clone())],
+            choice,
+            vec![slot],
+        ))
+    }
+
     /// int() on a closed string/integer value preserves the integer or parses the
     /// string. Keep the original value alive and evaluate it only once.
     pub(super) fn integer_from_text_or_int(&mut self, value: Expr, call: &ast::ExprCall) -> Expr {

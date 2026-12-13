@@ -383,8 +383,12 @@ impl Input {
         }
     }
 
-    pub(super) fn set_decoding(&mut self, preserve_newlines: bool, backslash_replace: bool) {
-        self.text.preserve_newlines = preserve_newlines;
+    pub(super) fn set_decoding(&mut self, mode: u32, backslash_replace: bool) {
+        self.text.newlines = match mode {
+            4 => Newlines::Preserve,
+            5 => Newlines::Lf,
+            _ => Newlines::Translate,
+        };
         self.text.backslash_replace = backslash_replace;
     }
 
@@ -535,7 +539,7 @@ impl Input {
         }
         let remaining = decode_text(
             bytes,
-            self.text.preserve_newlines,
+            self.text.newlines != Newlines::Translate,
             self.text.backslash_replace,
         )?;
         self.text.carry.clear();
@@ -555,7 +559,7 @@ impl Input {
     /// Bytes beyond the newline are padding; the caller exposes only its length.
     #[inline]
     pub(super) fn short_line(&mut self) -> Option<(usize, &[u8; 24])> {
-        if self.text.preserve_newlines {
+        if self.text.newlines == Newlines::Preserve {
             return None;
         }
         let window = self.text.decoded.as_bytes()[self.text.pos..].first_chunk::<24>()?;
@@ -600,7 +604,7 @@ impl Input {
         loop {
             let available = &self.text.decoded[self.text.pos..];
             let bytes = available.as_bytes();
-            let line_end = if self.text.preserve_newlines {
+            let line_end = if self.text.newlines == Newlines::Preserve {
                 // The decoder holds a trailing CR until the next chunk or EOF,
                 // so an available CRLF always belongs to this same line.
                 memchr::memchr2(b'\r', b'\n', bytes).map(|i| {
@@ -692,9 +696,17 @@ pub(in crate::objects) fn decode_text_lines(bytes: &[u8], codec: Codec) -> Resul
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum Newlines {
+    #[default]
+    Translate,
+    Preserve,
+    Lf,
+}
+
 #[derive(Default)]
 struct TextBuffer {
-    preserve_newlines: bool,
+    newlines: Newlines,
     backslash_replace: bool,
     decoded: String,
     line_scratch: String,
@@ -738,7 +750,10 @@ impl TextBuffer {
                 return Err(super::super::bytes::decode_error(source, error));
             }
         };
-        if !eof && let Some(prefix) = text.strip_suffix('\r') {
+        if !eof
+            && self.newlines != Newlines::Lf
+            && let Some(prefix) = text.strip_suffix('\r')
+        {
             consumed -= 1;
             text = prefix;
         }
@@ -746,7 +761,7 @@ impl TextBuffer {
         self.carry.extend_from_slice(&bytes[consumed..]);
         self.pos = 0;
         self.decoded.clear();
-        if self.preserve_newlines {
+        if self.newlines != Newlines::Translate {
             self.decoded.push_str(text);
             return Ok(());
         }

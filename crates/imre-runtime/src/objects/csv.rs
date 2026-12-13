@@ -1,6 +1,9 @@
 //! Lazy, string-valued CSV rows. A pull retains only the current field and row.
 use crate::Word;
 
+mod dict;
+pub(super) use dict::DictRow;
+
 use crate::StrOwner;
 use std::ptr;
 
@@ -107,6 +110,11 @@ impl Dialect {
 }
 
 pub(super) struct Reader {
+    input: Input,
+    dict: Option<dict::Dict>,
+}
+
+struct Input {
     lines: Lines,
     dialect: Dialect,
     line_num: usize,
@@ -321,8 +329,8 @@ impl<F: FnMut(Field, bool) -> Result<()>> Row<F> {
     }
 }
 
-impl Reader {
-    fn next(&mut self) -> Result<Option<crate::ObjectOwner>> {
+impl Input {
+    fn next(&mut self) -> Result<Option<Words>> {
         let mut fields = Words::new(3);
         let mut row = Row::new(|field, _| {
             let Field::Text(text) = field else {
@@ -355,7 +363,7 @@ impl Reader {
                 break;
             }
         }
-        Ok(Some(fields.into_object()))
+        Ok(Some(fields))
     }
 }
 
@@ -464,9 +472,12 @@ unsafe fn create(
             .map(|()| {
                 crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
                     Storage::CsvReader(Box::new(Reader {
-                        lines,
-                        dialect,
-                        line_num: 0,
+                        input: Input {
+                            lines,
+                            dialect,
+                            line_num: 0,
+                        },
+                        dict: (flags & 32 != 0).then(dict::Dict::default),
                     })),
                 ))))
             }),
@@ -486,7 +497,10 @@ pub unsafe extern "C" fn imre_csv_next(reader: *const Object, required: u32) -> 
             let Storage::CsvReader(r) = s else {
                 unreachable!()
             };
-            r.next()
+            match &mut r.dict {
+                Some(dict) => dict.next(&mut r.input),
+                None => r.input.next().map(|row| row.map(Words::into_object)),
+            }
         })
     };
     finish(
@@ -506,7 +520,12 @@ pub unsafe extern "C" fn imre_csv_line_number(reader: *const Object) -> Word {
     // SAFETY: reading the counter never mutates the reader or calls user code.
     unsafe {
         object(reader).0.with(|s| match s {
-            Storage::CsvReader(r) => Int::from_usize(r.line_num).into_raw(),
+            Storage::CsvReader(r) => Int::from_usize(
+                r.dict
+                    .as_ref()
+                    .map_or(r.input.line_num, |dict| dict.line_num),
+            )
+            .into_raw(),
             _ => unreachable!(),
         })
     }

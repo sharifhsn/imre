@@ -160,6 +160,7 @@ mod sockets;
 pub use sockets::*;
 
 enosys! {
+    fn system(command: *const c_char) -> c_int = -1;
     fn fork() -> pid_t = -1;
     fn execv(prog: *const c_char, argv: *const *const c_char) -> c_int = -1;
     fn execve(prog: *const c_char, argv: *const *const c_char, envp: *const *const c_char) -> c_int = -1;

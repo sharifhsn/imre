@@ -73,7 +73,7 @@ fn the_ordinary_check_still_stops_at_the_first_diagnostic() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         relative(&output.stderr),
-        "main.py:20:9: Imre: deletion requires a dictionary subscript\n"
+        "main.py:20:9: Imre: del cannot release a local of this type\n"
     );
 }
 

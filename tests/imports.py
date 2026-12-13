@@ -387,7 +387,7 @@ REJECTED = {
     }, "expected int, got str"),
     "posix_chdir_checks_path": ({
         "main.py": "from posix import chdir as cd\ndef path(n: int) -> int:\n    return n\ncd(path=path('wrong'))\n",
-    }, "invalid-argument-type"),
+    }, "main.py:4:14: Imre: expected int, got str"),
     "captured_chdir_keeps_callback_checks": ({
         "main.py": (
             "from os import chdir\ndef path(n: int) -> int:\n    return n\n"
@@ -462,7 +462,7 @@ REJECTED = {
     }, "cyclic import through \"pkg.parent\""),
     "private_textwrap_module": ({"main.py": "import __imre_textwrap_wrapper__\n"}, "private textwrap implementation"),
     "private_textwrap_helper": ({"main.py": "from textwrap import _chunk_text\n"}, "unsupported sealed standard-library export textwrap._chunk_text"),
-    "unsupported_stdlib": ({"main.py": "import turtle\n"}, 'standard-library imports and shadowing are unsupported: "turtle"'),
+    "unsupported_stdlib": ({"main.py": "import turtle\n"}, 'unsupported standard-library import "turtle"'),
     "missing": ({"main.py": "import missing_dependency\n"}, "cannot resolve first-party"),
     "dynamic": ({"main.py": '__import__("helper")\n', "helper.py": HELPER}, "__import__ has no fixed native implementation"),
     "unused_import_builtin_keeps_checked_import": ({
@@ -590,6 +590,19 @@ REJECTED = {
         "main.py": "import pkg.child\n", "pkg/__init__.py": "", "pkg/other.py": "",
         "pkg/child.py": "import pkg\n" + HELPER + "observed = pkg.child.f(1)\nfrom . import other\n",
     }, "import before its binding is available"),
+    "entry_reads_late_intrinsic": ({
+        "main.py": (
+            '__all__ = ("A",)\nimport sys\ndef read(): return math.pi\n'
+            'class A:\n    value = read()\nimport math\nprint(A.value)\n'
+        ),
+    }, "import before its binding is available"),
+    "computed_entry_prefix": ({"main.py": "label = str(7)\nimport sys\n"}, "imports must precede"),
+    "entry_import_overwrite": ({"main.py": "sys = 3\nimport sys\n"}, "cannot be rebound"),
+    "late_future": ({"main.py": "name = 'hi'\nfrom __future__ import division\n"}, "beginning of the file"),
+    "future_feature_value": ({"main.py": "from __future__ import division as feature\nprint(feature)\n"}, "feature object"),
+    "rebound_format_template": ({
+        "main.py": 'template = "{}"\nimport sys\ntemplate = "{0!r}"\nprint(template.format("x"))\n',
+    }, "literal template"),
     "imports_after_execution": ({"main.py": "print(1)\nimport helper\n", "helper.py": HELPER}, "imports must precede"),
     "guard_reads_later_import": ({"main.py": "import helper\n", "helper.py": 'if __name__ == "helper":\n    raise ValueError(message)\nfrom child import message\n', "child.py": 'message = "late"\n'}, "imports must precede"),
     "module_computed_before_import": ({
@@ -635,7 +648,7 @@ REJECTED = {
         "consumer.py": "from _operator import _compare_digest\n",
         "_operator.py": HELPER,
     }, 'shadowing is unsupported: "_operator"'),
-    "py_compile_shadow": ({"main.py": "import py_compile\n", "py_compile.py": HELPER}, "shadowing are unsupported: \"py_compile\""),
+    "py_compile_shadow": ({"main.py": "import py_compile\n", "py_compile.py": HELPER}, "unsupported standard-library import \"py_compile\""),
     "fractions_shadow": ({
         "main.py": "import fractions\n", "fractions.py": HELPER,
     }, 'shadowing is unsupported: "fractions"'),
@@ -647,7 +660,7 @@ REJECTED = {
         "helper.py": "import ntpath\ndef parts(): return ntpath.splitdrive('C:/a')\n",
         "ntpath.py": HELPER,
     }, 'shadowing is unsupported: "ntpath"'),
-    "token_shadow": ({"main.py": "import token\n", "token.py": HELPER}, "shadowing are unsupported: \"token\""),
+    "token_shadow": ({"main.py": "import token\n", "token.py": HELPER}, "unsupported standard-library import \"token\""),
     "email_address_parser_unknown_name": ({
         "main.py": "from email._header_value_parser import missing_parser\n",
     }, "unsupported sealed standard-library export"),
@@ -853,6 +866,22 @@ ACCEPTED = {
                          'def expose() -> list[str]:\n    return labels\nimport visitorlib\n'),
         "visitorlib.py": ('from parentlib import expose\nshared = expose()\n'
                           'shared.append("visited")\n'),
+    },
+    "literal_entry_prefix": {
+        "main.py": (
+            '"""A command-line tool."""\n'
+            'from __future__ import absolute_import, division, print_function, with_statement, unicode_literals\n'
+            '__all__ = ("main",)\nfrom helper import f\n'
+            'template = "{}: {}"\nimport math\n'
+            'def main():\n'
+            '    rows = []\n'
+            '    for key in ["a", "b"]:\n'
+            '        rows.append([key, __all__[0]])\n'
+            '    print(rows)\n'
+            '    print(template.format(f(2), math.sqrt(9.0)))\n'
+            'main()\n'
+        ),
+        "helper.py": 'print("initialized")\n' + HELPER,
     },
     "ordered_library_effects": {
         "main.py": "from pkg.parent import value\nprint(value)\n", "pkg/__init__.py": "",

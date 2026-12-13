@@ -1158,6 +1158,23 @@ pub unsafe extern "C" fn imre_str_find(value: *const Str, needle: *const Str, st
     find_text(source, needle, start.as_deref(), None, false).into_raw()
 }
 
+/// # Safety
+/// Inputs obey the rooting requirements of imre_str_find.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_index(
+    value: *const Str,
+    needle: *const Str,
+    start: Word,
+) -> Word {
+    // SAFETY: find returns an owned integer. Its only negative result is tagged -1.
+    let result = unsafe { imre_str_find(value, needle, start) };
+    if result == Int::small(-1).unwrap().into_raw() {
+        Error::new(Kind::ValueError, "substring not found").returning(0)
+    } else {
+        result
+    }
+}
+
 /// Resolve Python search bounds, preserving a start beyond the end even for an empty needle.
 pub(crate) fn search_window<'a>(
     source: &'a str,

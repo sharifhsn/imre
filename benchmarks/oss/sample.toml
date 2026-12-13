@@ -1,0 +1,167 @@
+# Pinned independently of compiler results. Reproduce with select_sample.py.
+
+# These scripts must continue to pass both checks.
+accepted = [
+    "grpc/grpc/tools/run_tests/sanity/banned_functions.py",
+    "grpc/grpc/tools/run_tests/sanity/check_deprecated_grpc++.py",
+    "numpy/numpy/tools/write_release.py",
+    "scipy/scipy/tools/linting/get_submodule_paths.py",
+    "u-boot/u-boot/tools/patman/__main__.py",
+]
+
+# Reviewed programs that must also match the workload catalog's expected output.
+[workloads]
+"apache/arrow/cpp/src/parquet/chunker_internal_codegen.py" = "arrow-gearhash"
+"bazelbuild/bazel/tools/build_defs/hash/sha256.py" = "bazel-sha256"
+"blender/blender/tools/utils_ide/qtcreator/externaltools/qtc_expand_tabmix.py" = "blender-tabs"
+"espressif/esp-idf/components/esp_libc/test_apps/libgcc_iram/check_libgcc_placement.py" = "esp-libgcc"
+"godotengine/godot/misc/scripts/check_ci_log.py" = "godot-ci"
+"godotengine/godot/misc/scripts/copyright_headers.py" = "godot-copyright"
+"godotengine/godot/misc/scripts/file_format.py" = "godot-format"
+"godotengine/godot/misc/scripts/header_guards.py" = "godot-headers"
+"grpc/grpc/tools/debug/core/error_ref_leak.py" = "grpc-leaks"
+"mesonbuild/meson/mesonbuild/scripts/delwithsuffix.py" = "meson-clean"
+"mesonbuild/meson/mesonbuild/scripts/vcstagger.py" = "meson-tag"
+"mesonbuild/meson/tools/ac_converter.py" = "meson-config"
+"u-boot/u-boot/lib/lwip/lwip/.github/workflows/fail_on_error.py" = "lwip-sarif"
+"zephyrproject-rtos/zephyr/scripts/ci/errno.py" = "zephyr-errno"
+
+[projects."Z3Prover/z3/67ab3505fd1c54cd2bdfae9f8aa3c93e6d5a3a11"]
+".github/skills/shared/z3db.py" = "96fb16b44fd09436bf3bdcb3ff79dd05d35b5ce4395cb8cf8b5163d8f883b3c9"
+".junco/Z3-pulse-loop/cohorts.py" = "e00a46084d442a503206c3cb483520573403886a453eeb36f80802eb237a210f"
+"scripts/clang-tidy/affected.py" = "57cad13df338c499c96ee7da2be3efd1a5104be3f6881e241b5e292a3d3148ee"
+"scripts/ff_certificate.py" = "f407434e934dd57abd7860cb41ed8f249a22d7ee1c561c34a3d5a30c6dc27c92"
+"scripts/find_non_defined_param_eval_patterns.py" = "3e898269cc6ebdfc1bccbef1d7ee803634729821bbd8f3e8779362b47e9f26ad"
+"scripts/run_string_extras.py" = "8812952a5579916b8a5ca9de98002171582aedd3e88a0282ae4a4b8f8215d585"
+
+[projects."apache/arrow/d74964a344af7891ae101f756633555f161d4b42"]
+"c_glib/tool/generate-version-header.py" = "d074ee472edb05f6566b5c8fe8f304ce5cf301f68652655372ea74a25e154156"
+"ci/scripts/python_wheel_validate_contents.py" = "c58d212fb528cfb60402599836138c9ae5402a850ac2f6bc50eb3dfc85206568"
+"cpp/build-support/asan_symbolize.py" = "55244acd702034f191a8bdac39698e1746a2154b3cc8747631f75b53930e10db"
+"cpp/build-support/fuzzing/pack_corpus.py" = "58fb5e7a5a41319b37cd61c91a709f9c4851f6c4f47e5a9bb8fba0a0bb12a107"
+"cpp/src/arrow/util/bpacking_scalar_codegen.py" = "1d6b6c421ae662a0a9af851a7b544e1ceb13ad68706bc3cdbcfddf13719a9583"
+"cpp/src/parquet/chunker_internal_codegen.py" = "0233bc410de9488cedd865a8672fbc1aecae71a664ca8d32d2974d0ccec6aa73"
+
+[projects."bazelbuild/bazel/241f456ccc8c3114e1459b4e915d8a2573e27221"]
+"scripts/merge_dist_lockfile.py" = "41d09ed8c63879cd49feee9b4d8d6dda4e713789b0baa602bb62f54eb0569f96"
+"scripts/packages/debian/generate_changelog.py" = "bffd25cef8de1b61d013c8e0a7ad9422df077c9f98658b2de90f1ac03c51ae7c"
+"src/tools/singlejar/data/log4j2_plugins_gen.py" = "e2866f715810ab4c2f7c40d4d5f57458edac2cfcceaa4964fb275c1b4a9206b0"
+"tools/build_defs/hash/sha256.py" = "0b93e182e2fc9386c93944949320feb0103b9f0611fadfc653ccd0f04676af0b"
+"tools/build_defs/proguard/wrapper.py" = "d5cc48d7666ff2eb9fa21cf061abd792a7fda9c27c75f2ac286b85f3df5717e6"
+"tools/mirror_external_deps.py" = "4f44d1246199c05f4fcebc793d0ccc0350d1339dbf4bed7cd4ec0f22bde121ac"
+
+[projects."blender/blender/19b49268ac05cb5f3acdecb16927c0342a6836f8"]
+"build_files/linux/install_linux_packages.py" = "bebb666b29f842532be241163ab8d13c49281c61ef249583aa36a46096160298"
+"doc/python_api/check_stubs.py" = "2a09b6439ffd023348d32bf1d657de7990b8f48a265936d9167fd50811803d6d"
+"tools/check_source/check_header_duplicate.py" = "c912b185d74f128fdbc14b32fb32e41980a5e2744f3449408fe122d2b9591e30"
+"tools/check_source/project_source_info.py" = "5bcc43d0e9909e79c26bf1290d9fb141219b8fcb7e00d5d6692b81a5cfc40f3f"
+"tools/utils/blender_merge_format_changes.py" = "2ce8383e3067890ab8bb65b4f85e715d084e5799da51379dd0d11d67b2f163bc"
+"tools/utils_ide/qtcreator/externaltools/qtc_expand_tabmix.py" = "44e0fb660c71676ad1bbbaa2097963795b48cce29ef7cfaab052781807a3a0d7"
+
+[projects."curl/curl/cd29c5322a3f0f8367a686296edc5386f771c194"]
+
+[projects."duckdb/duckdb/bdceff3c1f15dae2dff269d4fb7fcc41e09ab206"]
+"extension/icu/scripts/generate_tz_data.py" = "46c5d52bd4f6e2a0d27b70290da6759889b6410ed8f8186007f253fcf4d5b668"
+"scripts/ci/retry.py" = "f16792ebfa5b15ae345c66cbca99a7336b67de15c9e727a3e664cee79c6e1f5b"
+"scripts/fix_loop_iterators.py" = "e22e3c4ef341ae189b2d48956d88684591f9e61e9f2680a829405cec7be40bd2"
+"scripts/generate_storage_info.py" = "11e3e1e6f1861c685773d9638b1fbf7da02fbd4392181256e25c9db017ff4582"
+"scripts/samply_profile.py" = "92dfc368b1457c4ba3fc99a0583937365bfebbf885e4d979b8f7887b90a7d638"
+"scripts/sync_out_of_tree_extensions.py" = "f73ca9eda0cd0c8d5400442dd2f9132492d22b5ff8ca4014ecb0380a60338d0a"
+
+[projects."espressif/esp-idf/2ef4b3a9efb42740056f535aa2ff3312f8434c38"]
+"components/bt/common/ble_log/test_apps/ble_log_perf_test/tools/parse_perf_log.py" = "676c4189d91850ce1733dbc1d1329c7fb51ba06ed0c43e43e65c1af58c7c2036"
+"components/esp_libc/test_apps/libgcc_iram/check_libgcc_placement.py" = "620b08a2dbb7b207dca0bdb64413aa6b301ed833f984f08187430a9b16f1013a"
+"components/esp_rom/gen_gdbinit.py" = "ae9abc3a95dab37cb1d65e531e7403d9f70d3ec6be1b79176243201589ab225f"
+"components/esp_tee/test_apps/tee_cli_app/https_server.py" = "7d9c4f018ee80a98c3190076dc41b1316a0e97321a6ece83b5be1fe21fd96169"
+"tools/ci/checkout_project_ref.py" = "e67884c0f581c6e116baee6472aed26aa45f5ec36ade5c35dd49bbda9971a96d"
+"tools/idf_monitor.py" = "4471247667afdceee38c4d24338ae66825077784d70a51257e3503f792d68f64"
+
+[projects."facebook/zstd/2a704a1c0f13a427081651d3e0e1380adbab3999"]
+"build/meson/GetZstdLibraryVersion.py" = "5e95e7d3f2c688acab69516025e37de31edd80a8e01cc44f8894a5bba8413e68"
+"build/meson/InstallSymlink.py" = "12b3f1c37e97424085ecbb337a8058df6c1e7b2457643136ade33ca14d3ebfb0"
+"build/single_file_libs/combine.py" = "4fd5e30ab95f558cb46159abe81a620878b53c0aeba7ebd20f0c23d12ae8bff5"
+"contrib/freestanding_lib/freestanding.py" = "4beede0647a686b974c7f675ebd0b52647ca770c0b1ad5f52dad51efaf2eeabb"
+
+[projects."git/git/effcdde351a5f37d13f21ce6d2af9c61f156cfe6"]
+"t/unit-tests/clar/generate.py" = "07b2177b83aeeb10a4ffeda4c83ad5e68004aed433362167f01335ae2e863f40"
+
+[projects."godotengine/godot/f2547cfeeaad81e43a4537c58ee5b27f2eaa19d7"]
+"misc/scripts/check_ci_log.py" = "5ff45a7df1d15ba2e73204232024035aebd0323602e925fe777a76ff63825e93"
+"misc/scripts/copyright_headers.py" = "72880d6961c6fabc1edde7db57ce5e38d40aaa8792d84b35bcd54a82287fd7f9"
+"misc/scripts/dotnet_format.py" = "054c85c31ebc11c64c3df2328fd874b6eaf8688868886f3879b5a14db0389d1a"
+"misc/scripts/file_format.py" = "29a890753b9007285f2030b8194ea787d33d3973f73e0f21be7d5f089b4efa25"
+"misc/scripts/header_guards.py" = "1d589afad0d32f5a6c163e206644746f427e88471d178b4a5d50b8f05cac0aec"
+"misc/scripts/install_accesskit.py" = "06b5fb765e39caf594260dae3c2dc6a2a22c4f29db2b4337858ef52f504e657d"
+
+[projects."grpc/grpc/a66f308f0be41af5a918cf8af24d31d46b2c12ef"]
+"bazel/_single_module_tester.py" = "aa54e33ffd2a47c084b3fb4deacf6ef6bd0d5a72b5fec0e4f314a4399bf2998b"
+"tools/codegen/core/gen_server_registered_method_bad_client_test_body.py" = "95d57dfcd245733fd1524fb338f17023b0a515a9024cd79624c09e093b0f94bf"
+"tools/debug/core/error_ref_leak.py" = "80bb7e4014311973bfa3bc5ad130f5e56a7176f365af12e146972de46d46193e"
+"tools/distrib/check_namespace_qualification.py" = "a8f9b1006d61b2ba00820c5d765a6d134b3f9b87173d2656208a9a079744116a"
+"tools/run_tests/sanity/banned_functions.py" = "ac285b4300aa0f7b36733523a5b2d0f1234be4f19645ea6f57978a2fbfffd9cf"
+"tools/run_tests/sanity/check_deprecated_grpc++.py" = "8c49029a401f5e04ddbca306e517489d2c264655975cfaca590723b08a6c27dc"
+
+[projects."kubernetes/kubernetes/b63bb470f728d1215ebf2aa9c11c91ca3cdcd210"]
+"hack/boilerplate/boilerplate.py" = "e45c6b241a6cffaf8b7af633cb8690e47663f6ab7fb1522eb5bf602cce94319f"
+"hack/verify-flags-underscore.py" = "7ba0909dc596cc192a0a713c6aa94202593cd0a46ac1d1eb57a5490399899d9b"
+"staging/src/k8s.io/kubectl/pkg/util/i18n/translations/extract.py" = "e5ea991740c8e343ade332d12ca6fcdddc74dbff45e797bb8828621926cbdcd4"
+
+[projects."mesonbuild/meson/c1440ae37da34f69c4b13671c25fc99dc71aee38"]
+"docs/jsonvalidator.py" = "b92e56f0c7b986f0ea5f17fac52d1c76bc9b05e5586fa556218492d70b4c7f1a"
+"mesonbuild/scripts/cmake_run_ctgt.py" = "3542101379f4f04e723930ee5eb5f40ebda25da0cffb516026d84cd5b6f8ec37"
+"mesonbuild/scripts/delwithsuffix.py" = "589f78c7192f5911b9012e24fc167fd7c3a2638067dbf5cdd931a65fa4e3035a"
+"mesonbuild/scripts/vcstagger.py" = "3a2c63308e7ba8ef595194a75f29960acf007b989f51fcdbdab2960c4d1259df"
+"tools/ac_converter.py" = "6e0a865520a4252ad66f2681759b588cb52375abca49ead4dcd4416a6503b175"
+"tools/copy_files.py" = "3001b13819595df6ff77f445bb82a73e0ea3ea490c3d582d49ac25c31ddb08bf"
+
+[projects."numpy/numpy/011664b7f10167a758cdb1f9a0ebc14af6bdd149"]
+"numpy/_build_utils/process_src_template.py" = "c7c02e9cdf0f928ca82f910a85285f1638dbc1ccf62e10eda0def57ae6682de5"
+"numpy/_build_utils/trim_submodules.py" = "17fd89892a44d0cf8b462349096f9fd33c4c87c58bc0877209303fb84b317d9b"
+"tools/ci/check_c_api_usage.py" = "352e99ef52ce854c57b357a7142f84d71684b0f7d07435807d171e96c3607eb2"
+"tools/ci/push_docs_to_repo.py" = "8c67ba6dc3b2896f7da87edaf547b1c4d7b6b29f223ddadd03d7dbcd23006d66"
+"tools/functions_missing_types.py" = "54dab549eee6e4eff3913e4e33280cc32480bb5fc4cb277f27ede07c1b618ab2"
+"tools/write_release.py" = "1fd9fa0c7016d740e099f1c76446c87f7ba6568f21e4805bb6d3fd27dce68286"
+
+[projects."opencv/opencv/5dacd5ee3415439d7b0975b038c897f12e53a344"]
+"doc/tools/scan_tutorials.py" = "198abb34061a5e8fe15799335ab3647b35057f8be8e40e53301cab12c1fcd051"
+"modules/ts/misc/run_long.py" = "6acc51e34e80456fc853505ee65f5f925e0b9c9eb19dbf92af1b96677feb411b"
+"platforms/android/build_java_shared_aar.py" = "dc8004322a2f0e6fdcd86913cd2cb7333a9975cf7a0dd1b212cb936a38d684b4"
+"platforms/ios/run_tests.py" = "07147483d10db7cdafc3fcf8c0ed908bea806552744f89d9fe6f3c76e66ef799"
+"platforms/js/build_js.py" = "f2a4eb6c4d228f37ee553a53fcb34e12eddd2ce35f413f8dc6eae45bd8aa2c3a"
+"platforms/winpack_dldt/build_package.py" = "8023754d756135634770e44e86b0efa1a9dad31424dadc914d6cbd97573c13fa"
+
+[projects."openssl/openssl/84f4b459b43fd870f304a3b5b678da50790f372d"]
+"fuzz/helper.py" = "281e37bec2fd1afcfb643d2b427996e3a23f18b728b37415f125493e983f9228"
+"util/curve25519-fe51-tables.py" = "1ee6e8cccd646b99736e78b7d7c142f63e2abf8604d7d19981b201b290edd3f8"
+
+[projects."pytorch/pytorch/508f8cc04012948c0637956bb7ea7f994f1f0017"]
+".ci/pytorch/check_wheel_soabi.py" = "4428e47f5ffef77020274c2b072702259e0e81dfe7a5cec672ed39a49f631beb"
+"aten/src/ATen/native/transformers/cuda/mem_eff_attention/kernels/generate_kernels.py" = "a3c327d576648a74726771b26a9d956271b6cb7396c8146884f44c8fea7f2d93"
+"benchmarks/operator_benchmark/compare_with_baseline.py" = "f0f0c95a46b6da77b9e84c029d21ef7850c7acf33fd910e2b75721b24dcdfa3b"
+"tools/create_worktree.py" = "95b3c46be5668662d5d0db90907db855fe7cd1291782672e6112e44a0967bdea"
+"tools/linter/adapters/raw_throw_linter.py" = "e28263094fad6eb3a0c5fab5787b1c1e55647b77df1b80fd9fc17c7ea5659412"
+"tools/linter/adapters/unspecified_backend_linter.py" = "a700304f6bef66c237115ba5e1deb2cc941fd02f4682ee6c1d94809479ea16cd"
+
+[projects."scipy/scipy/7eb5bd728c158c40aaec4dbece59ba65fc7545d2"]
+"scipy/linalg/_generate_pyx.py" = "1cfb402dca4ec972f0c68ceba3c2f0fdbfab77b612895b54e9f8a222ce4099b3"
+"scipy/sparse/_generate_sparsetools.py" = "2963df312c6485b7844b2a6232ca29338b78a7abaf02f4468eeeb11d833e9d21"
+"scipy/special/utils/convert.py" = "aee6cff4eb6186f0b2cb25c4cdeb16b02cbac7c799913bf3044f5da6e978dc02"
+"tools/linting/get_submodule_paths.py" = "a6d9343c1cbba9f6f65738ffdf262555cd4502e25db417e78c89f72ce8172938"
+"tools/release/write_release_and_log.py" = "1f70e3da820374ee105bc5b801b1fac82de58686dfa711dfb206e15d444e9a6f"
+"tools/wheels/check_msvc_runtime.py" = "9f8f124c2bc5fd23bd880fcc73ed20137496f16106b06ed22739c9142365cd27"
+
+[projects."u-boot/u-boot/496cb67596cf83a0c75a9ccf138c6fb4069c730f"]
+"lib/lwip/lwip/.github/workflows/fail_on_error.py" = "bcb005731ddd3dd087ef9151246f2288b9a7031464119796fc88c0bd062bec55"
+"scripts/checkkconfigsymbols.py" = "9e22f1e9389cf589c7a9b1cee9da487c75b9c6be3a5ffa31c8be65a0fd1737a3"
+"scripts/gen_compile_commands.py" = "83e4e6d603e491722a32288edd0b239f8d60e322df1c48a822f0899200f478e8"
+"tools/endian-swap.py" = "bc20853a4679d14f3a485895a9cf61a3b9339af8888a5b721175852776c11a61"
+"tools/microcode-tool.py" = "20d724151adf0f21dfbed910a9a0f04c340eeaedce933392c4a4a37bed1fad8e"
+"tools/patman/__main__.py" = "9a61594e7f456eb1a29c92a009f1c93bdbb13a64627be3d6215a213a1583ccc4"
+
+[projects."zephyrproject-rtos/zephyr/1b0463223f6dba7e7ad7ceffb3bc8070219b794e"]
+"scripts/build/gen_iter_sections.py" = "d815f85135eb5c0ff98ca0343c4ac01e1547ec92a8f14ea1a1e2d541e7acf574"
+"scripts/build/uf2conv.py" = "6d90d9645d5372f14d46ad1cf90763d3d986423f4b5c555f55bb615ede12bdbf"
+"scripts/ci/errno.py" = "479f42a3e009c24c8f419aa20ddc9db732662e61e288dc6cf9678f532be90344"
+"scripts/dts/gen_dts_cmake.py" = "c88a18dbd9de8a9af4243e67dcb4db34dce4ce93479e6ed05bcd0c7dd1f08537"
+"soc/mediatek/mt8xxx/common/adsp/mtk_adsp_load.py" = "a505db3bfa279afabec218c33b2ef33b98babbd389d919811df7dd4106378427"
+"soc/microchip/mec/common/spigen/mec_spi_gen.py" = "fece60e67c9c76dbe02942a4e70bcfbfde71f8417892b4a3c04367e9ab304857"

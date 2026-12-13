@@ -678,6 +678,18 @@ ERRORS = {
 }
 
 REJECTED = {
+    "csv_explicit_header": "import csv\ncsv.DictReader(['a'], ['name'])",
+    "csv_custom_restkey": "import csv\ncsv.DictReader(['a'], restkey='other')",
+    "csv_row_mutation": "import csv\nnext(csv.DictReader(['a','b']))['a'] = 'x'",
+    "csv_row_key": "import csv\nprint(next(csv.DictReader(['a','b']))[1])",
+    "sqlite_unicode_sql": "import sqlite3\ndb = sqlite3.connect(':memory:')\ndb.execute('\\u00a0select 1')",
+    "sqlite_returning_batch": "import sqlite3\ndb = sqlite3.connect(':memory:')\ndb.executemany('insert into t values (?) returning n', [(1,), (2,)])",
+    "sqlite_multiple_statements": "import sqlite3\ndb = sqlite3.connect(':memory:')\ndb.execute('select 1; select 2')\n",
+    "sqlite_dynamic_sql": "import sqlite3\ndef run(sql: str):\n    db = sqlite3.connect(':memory:')\n    db.execute(sql)\nrun('select 1')\n",
+    "sqlite_cursor_escapes": "import sqlite3\ndb = sqlite3.connect(':memory:')\ncursor = db.execute('select 1')\n",
+    "sqlite_named_parameters": "import sqlite3\ndb = sqlite3.connect(':memory:')\ndb.execute('select :n', {'n': 1})\n",
+    "sqlite_nested_parameter": "import sqlite3\ndb = sqlite3.connect(':memory:')\ndb.execute('select ?', ([1],))\n",
+    "sqlite_connection_options": "import sqlite3\nsqlite3.connect(':memory:', autocommit=True)\n",
     "csv_writer_binary": "import csv, io\ncsv.writer(io.BytesIO())",
     "csv_writer_numeric": "import csv, io\ncsv.writer(io.StringIO()).writerow([123])",
     "csv_writer_option": "import csv, io\ncsv.writer(io.StringIO(), doublequote=False)",
@@ -689,9 +701,13 @@ REJECTED = {
     """,
     "dynamic_mode": 'mode = "r"\nopen("input.txt", mode, encoding="utf-8")',
     "binary_mode": 'open("input.txt", "rb", encoding="utf-8")',
-    "append_mode": 'open("input.txt", "a", encoding="utf-8")',
+    "append_update": 'open("input.txt", "a+", encoding="utf-8")',
     "encoding": 'open("input.txt", "r", encoding="latin1")',
     "dynamic_encoding": 'encoding = "utf-8"\nopen("input.txt", "r", encoding=encoding)',
+    "escaped_file_target": (
+        'with open("input.txt", "rt") as f:\n    print(f.read())\n'
+        'with open("input.txt", "rb") as f:\n    print(f.read())\nprint(f.closed)'
+    ),
     "unsupported_newline": 'open("input.txt", "r", encoding="utf-8", newline="other")',
     "read_size": 'with open("input.txt", "r", encoding="utf-8") as stream:\n    stream.read(1)',
     "readline_size": 'with open("input.txt", "r", encoding="utf-8") as stream:\n    stream.readline(2)',

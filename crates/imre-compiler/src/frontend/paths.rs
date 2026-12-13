@@ -67,8 +67,9 @@ pub(super) fn has_open_arguments(args: &ast::Arguments) -> bool {
 
 pub(super) fn file_open_mode(mode: &str) -> Option<(Type, Builtin)> {
     Some(match mode {
-        "r" => (Type::TextIO, Builtin::TextOpen(0)),
-        "w" => (Type::TextIO, Builtin::TextOpen(1)),
+        "r" | "rt" | "tr" => (Type::TextIO, Builtin::TextOpen(0)),
+        "w" | "wt" | "tw" => (Type::TextIO, Builtin::TextOpen(1)),
+        "a" | "at" | "ta" => (Type::TextIO, Builtin::TextOpen(2)),
         "rb" => (Type::BinaryIO, Builtin::BinaryOpen(0)),
         "wb" => (Type::BinaryIO, Builtin::BinaryOpen(1)),
         "ab" => (Type::BinaryIO, Builtin::BinaryOpen(2)),
@@ -782,13 +783,10 @@ impl Checker<'_> {
         };
         // A read/write stream needs the buffered update implementation used by io.open.
         let (ty, mut builtin) = match mode {
-            "rt" | "tr" => file_open_mode("r"),
-            "wt" | "tw" => file_open_mode("w"),
             "br" => file_open_mode("rb"),
             "bw" => file_open_mode("wb"),
             "ba" => file_open_mode("ab"),
             "bx" => file_open_mode("xb"),
-            "a" | "at" | "ta" => Some((Type::TextIO, Builtin::TextOpen(2))),
             "x" | "xt" | "tx" => Some((Type::TextIO, Builtin::TextOpen(3))),
             _ => file_open_mode(mode),
         }
@@ -1035,6 +1033,27 @@ impl Checker<'_> {
         arguments: ir::CallArgs,
     ) -> Expr {
         self.ordered_builtin(Builtin::Path(kind), returns, arguments)
+    }
+
+    pub(super) fn os_walk(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let params = [
+            parameter("top", Type::Str, None),
+            parameter("topdown", Type::Bool, Some(Expr::boolean(true))),
+            parameter("onerror", Type::None, Some(Expr::none())),
+            parameter("followlinks", Type::Bool, Some(Expr::boolean(false))),
+        ];
+        let args = self.arguments_with(call, &params, None, |checker, index, arg| {
+            if index == 0 {
+                checker.path_argument(arg)
+            } else if index == 2 && !matches!(arg, ast::Expr::NoneLiteral(_)) {
+                Err(error(checker.source, arg, "os.walk requires onerror=None"))
+            } else {
+                checker.expr_expected(arg, params[index].ty)
+            }
+        })?;
+        let names = self.types.list(Type::Str);
+        let row = self.types.tuple(vec![Type::Str, names, names]);
+        Ok(self.ordered_path_operation(PathOperation::Walk, self.types.cursor(row), args))
     }
 
     /// Construct the iterator at the call site. Globs bind and validate their pattern

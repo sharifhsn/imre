@@ -234,6 +234,22 @@ fn cstring(bytes: &[u8]) -> Result<CString> {
         .map_err(|_| Error::new(Kind::ValueError, "embedded null byte"))
 }
 
+/// # Safety
+/// The caller roots an exact string or bytes command identified by kind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_os_system(command: *const (), kind: u32) -> Word {
+    // SAFETY: copy the rooted command to owned, NUL-terminated storage.
+    let command = unsafe { argv::with_bytes(command as Word, WordKind::new(kind), cstring) };
+    let status = command.map(|command| {
+        // POSIX system() handles masking/restoring signals and returns the raw
+        // wait status, including -1 if the child cannot be created.
+        // SAFETY: the C string is live until the shell exits.
+        let status = unsafe { libc::system(command.as_ptr()) };
+        Int::from(i64::from(status)).into_raw()
+    });
+    finish(status, 0)
+}
+
 /// Self-contained immutable C arrays: moving the owner never moves CString data.
 pub(crate) struct CStrings {
     strings: Vec<CString>,

@@ -255,6 +255,7 @@ pub(super) unsafe fn compare_key(kind: u32, left: Word, right: Word) -> Ordering
         match kind {
             1 => left.cmp(&right),
             2 => compare_int(left, right),
+            5 => super::paths::compare(left, right),
             10 => super::string_enums::compare(left, right),
             3 => (&*(left as *const Str)).cmp(&*(right as *const Str)),
             8 => (&*(left as *const Bytes)).cmp(&*(right as *const Bytes)),
@@ -504,7 +505,7 @@ pub unsafe extern "C" fn imre_sort_restore(
 /// Both pointers are rooted exact lists of equal length with the supplied kinds;
 /// Kind 2 denotes List, all others a Sequence Object. Keys are ordered scalars or
 /// immutable tuples whose fields have a compiler-proved total order. Object
-/// keys are exact JSON views whose scalar domain is checked here.
+/// keys are either exact POSIX paths or JSON views with a checked scalar domain.
 /// Values own each element independently and cannot be accessed reentrantly.
 /// When both pointers name one list, element_kind describes its storage. An
 /// object list may supply exact string keys through its rooted element boxes.
@@ -577,11 +578,22 @@ pub unsafe extern "C" fn imre_sort_by_keys(
         }
     }
     let mut order = if key_kind == WordKind::OBJECT.raw() {
-        // SAFETY: the list roots every JSON view. Only the permutation escapes.
+        // SAFETY: the list holds a single checked key type and roots every element.
+        // Distinguish paths from JSON only once, before comparing any pair.
         let order = unsafe {
             object(keys.cast()).0.with(|storage| {
                 let keys = storage.sequence()?;
                 keys.check_kind(key_kind);
+                if keys.values.first().is_some_and(|&key| {
+                    object(key as *const Object)
+                        .0
+                        .with(|s| matches!(s, Storage::Path { .. } | Storage::PurePath(_)))
+                }) {
+                    return ordered_indices(keys.values.len(), reverse != 0, |i, j| {
+                        super::paths::compare(keys.values[i], keys.values[j])
+                    })
+                    .ok_or_else(Error::allocation);
+                }
                 super::json::readonly::key_order(&keys.values, reverse != 0)
             })
         };

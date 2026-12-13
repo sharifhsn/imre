@@ -374,6 +374,12 @@ impl Exception {
             Kind::TomlDecodeError => "tomllib.TOMLDecodeError",
             Kind::JsonDecodeError => "json.decoder.JSONDecodeError",
             Kind::StatisticsError => "statistics.StatisticsError",
+            Kind::SqliteError => "sqlite3.Error",
+            Kind::SqliteDatabaseError => "sqlite3.DatabaseError",
+            Kind::SqliteProgrammingError => "sqlite3.ProgrammingError",
+            Kind::SqliteOperationalError => "sqlite3.OperationalError",
+            Kind::SqliteIntegrityError => "sqlite3.IntegrityError",
+            Kind::SqliteDataError => "sqlite3.DataError",
             Kind::StructError => "struct.error",
             Kind::CancelledError => "asyncio.exceptions.CancelledError",
             Kind::BadZipFile => "zipfile.BadZipFile",
@@ -483,6 +489,14 @@ impl Error {
             })
         });
         Self::errno_arguments(kind, errno, description, message, os_paths, None)
+    }
+
+    /// Float power reports the platform range error as two OverflowError arguments.
+    pub(crate) fn range_overflow() -> Self {
+        let code = libc::ERANGE;
+        let description = errno::Errno(code).to_string();
+        let message = format!("({code}, {})", string_repr(&description).as_str());
+        Self::errno_arguments(Kind::OverflowError, code, &description, message, None, None)
     }
 
     pub(super) fn blocked_write(errno: i32, accepted: usize) -> Self {

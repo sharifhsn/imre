@@ -220,6 +220,12 @@ impl OptionSpec {
             return Ok(value.map_or(Bound::Absent, Bound::Bool));
         }
         if self.nargs.list() {
+            if missing && let Some(items) = &self.default_items {
+                let mut values = Vec::new();
+                values.try_reserve_exact(items.len())?;
+                values.extend(items.iter().map(|item| Scalar::Text(item)));
+                return Ok(Bound::List(values));
+            }
             if missing && self.list_default {
                 return Ok(Bound::Scalar(Scalar::Text(
                     self.default.as_deref().unwrap(),

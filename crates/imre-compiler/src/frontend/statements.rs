@@ -93,7 +93,7 @@ impl Checker<'_> {
             ast::Stmt::Expr(expr) => self.effect(&expr.value)?,
             ast::Stmt::Return(ret) if !self.module_scope => (Some(self.returned(ret)?), false),
             ast::Stmt::For(loop_) => {
-                let (statements, continues) = self.for_loop(loop_)?;
+                let (statements, continues) = self.iteration(loop_, true)?;
                 append_block(body, statements);
                 (None, continues)
             }
@@ -168,7 +168,10 @@ impl Checker<'_> {
                 _ => {}
             }
         }
-        let mut value = self.expr(expr)?;
+        let enclosing = self.discarded_result.replace(expr.range());
+        let result = self.expr(expr);
+        self.discarded_result = enclosing;
+        let mut value = result?;
         // Only a direct call selects one implementation; a dispatched override may return.
         let continues = !self.terminating_call(&value);
         if self.inference.is_some() && self.discarded_function_body() {
@@ -313,46 +316,6 @@ impl Checker<'_> {
             return Ok(Statement::Expr(value));
         }
         Ok(Statement::Return(value))
-    }
-
-    fn for_loop(&mut self, loop_: &ast::StmtFor) -> Result<Block, String> {
-        if !self.fixed_stdin(&loop_.iter) {
-            return self.iteration(loop_, true);
-        }
-        // A source-inexpressible local lets the ordinary file loop own the
-        // stream across break, continue, return, and exceptions.
-        let input = self.hidden(Type::TextIO);
-        let name = format!("@stdin{input}");
-        let mut lowered = loop_.clone();
-        *lowered.iter = ast::Expr::Name(ast::ExprName {
-            node_index: ast::AtomicNodeIndex::NONE,
-            range: loop_.iter.range(),
-            id: name.clone().into(),
-            ctx: ast::ExprContext::Load,
-        });
-        self.names.insert(name.clone(), input);
-        self.assigned.insert(input);
-        let result = self.iteration(&lowered, true);
-        self.names.remove(&name);
-        self.assigned.remove(&input);
-        let (mut body, continues) = result?;
-        body.insert(
-            0,
-            Statement::Assign(
-                input,
-                Expr {
-                    ty: Type::TextIO,
-                    kind: ExprKind::Builtin(Builtin::SysStdin, vec![]),
-                },
-            ),
-        );
-        Ok((
-            vec![Statement::Scope {
-                body,
-                clear: vec![input],
-            }],
-            continues,
-        ))
     }
 
     fn raised_value(

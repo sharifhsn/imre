@@ -121,6 +121,12 @@ pub(super) fn write_string_value(
             // SAFETY: the object and its path text live throughout this borrow.
             return unsafe {
                 object(word as *const Object).0.with(|s| {
+                    if let Storage::Json(view) = s
+                        && let Some(text) = view.as_string()
+                    {
+                        out.write_str(text)?;
+                        return Ok(true);
+                    }
                     if matches!(s, Storage::Path { .. } | Storage::PurePath(_)) {
                         out.write_str(s.path())?;
                         Ok(true)

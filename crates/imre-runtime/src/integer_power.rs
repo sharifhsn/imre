@@ -1,4 +1,4 @@
-//! Python integer exponentiation, including modular inverses for negative powers.
+//! Python exponentiation with integer exponents, including modular inverses for negative powers.
 use crate::Word;
 
 use super::*;
@@ -39,20 +39,43 @@ pub(super) fn power(base: &Int, exponent: &Int) -> Result<Int> {
 pub unsafe extern "C" fn imre_int_negative_pow(base: Word, exponent: Word) -> f64 {
     // SAFETY: both arguments remain live across the conversion.
     let (base, exponent) = unsafe { (Int::borrow(base), Int::borrow(exponent)) };
-    finish(negative_power(&base, &exponent), 0.0)
+    finish(
+        floats::int_to_float(&base).and_then(|base| float_power(base, &exponent)),
+        0.0,
+    )
 }
 
-/// Converts integer operands to binary64 for a negative exponent.
-pub(super) fn negative_power(base: &Int, exponent: &Int) -> Result<f64> {
-    let base = floats::int_to_float(base)?;
+/// # Safety
+/// The exponent borrows a live integer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_float_integer_pow(base: f64, exponent: Word) -> f64 {
+    // SAFETY: the generated caller roots the integer across conversion.
+    let exponent = unsafe { Int::borrow(exponent) };
+    finish(float_power(base, &exponent), 0.0)
+}
+
+fn float_power(base: f64, exponent: &Int) -> Result<f64> {
+    // Python converts even for trivial bases, and determines parity after
+    // rounding the exponent to binary64. Odd integers above 2**53 round to even.
     let exponent = floats::int_to_float(exponent)?;
-    if base == 0.0 {
+    if base.is_nan() && exponent != 0.0 {
+        return Ok(base);
+    }
+    if base == 0.0 && exponent < 0.0 {
         return Err(Error::new(
             Kind::ZeroDivisionError,
             "zero to a negative power",
         ));
     }
-    Ok(base.powf(exponent))
+    let magnitude = base.abs().powf(exponent);
+    if magnitude.is_infinite() && base.is_finite() {
+        return Err(Error::range_overflow());
+    }
+    Ok(if base.is_sign_negative() && exponent % 2.0 != 0.0 {
+        -magnitude
+    } else {
+        magnitude
+    })
 }
 
 /// # Safety

@@ -142,7 +142,7 @@ pub(super) fn collection_length(source: Expr) -> Expr {
 pub(super) fn indexed_item(source: Expr, index: Expr, element: Type, take: bool) -> Expr {
     let get = match source.ty {
         Type::VarTuple(_) => Builtin::TupleIndex,
-        Type::Bytes => Builtin::BytesGet,
+        Type::Bytes | Type::ByteArray => Builtin::BytesGet,
         _ if take => Builtin::SequenceTakeInBounds,
         Type::List(_) | Type::Tuple(_) => Builtin::SequenceGetInBounds,
         _ => Builtin::ListGet(None),
@@ -379,6 +379,13 @@ pub(super) struct AccumulateArgs {
     pub(super) function: Expr,
     pub(super) initial: Option<Expr>,
     pub(super) element: Type,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Consumption {
+    Eager,
+    Normal,
+    RequiredNext,
 }
 
 pub(super) enum CallbackPipeline<'e> {
@@ -1015,7 +1022,12 @@ impl<'s> Checker<'s> {
             let input = match op {
                 Adapter::Pairwise => self.pairwise_input(call, element)?,
                 Adapter::Compress => self.compress_input(call, element)?,
-                _ => self.callback_input(call, element, CallbackPipeline::Adapter(op), false)?,
+                _ => self.callback_input(
+                    call,
+                    element,
+                    CallbackPipeline::Adapter(op),
+                    Consumption::Normal,
+                )?,
             };
             return Ok(Some(Iteration::Prepared(input)));
         }
@@ -1140,7 +1152,7 @@ impl<'s> Checker<'s> {
                 input
             }
             "map" | "filter" if let Some(pipeline) = self.bound_callback_pipeline(call) => {
-                self.callback_input(call, element, pipeline, false)?
+                self.callback_input(call, element, pipeline, Consumption::Normal)?
             }
             "enumerate" => {
                 if !call.arguments.keywords.is_empty()
@@ -1598,11 +1610,8 @@ impl<'s> Checker<'s> {
     }
 
     pub(super) fn prepare_csv_reader(&mut self, reader: Expr) -> Prepared {
-        self.prepare_pull_iterator(
-            reader,
-            self.types.list(Type::Str),
-            Builtin::CsvNext { required: false },
-        )
+        let row = self.csv_row_type(reader.ty);
+        self.prepare_pull_iterator(reader, row, Builtin::CsvNext { required: false })
     }
 
     fn prepare_pull_iterator(
@@ -2124,7 +2133,7 @@ impl<'s> Checker<'s> {
         } else {
             self.json_iteration(iterable)
         };
-        if !reverse && iterable.ty == Type::CsvReader {
+        if !reverse && matches!(iterable.ty, Type::CsvReader(_)) {
             return Ok(self.prepare_csv_reader(iterable));
         }
         if !reverse
@@ -2195,7 +2204,7 @@ impl<'s> Checker<'s> {
             || self.types.element(ty).is_some()
             || self.types.var_tuple_element(ty).is_some()
             || fields.is_some()
-            || ty == Type::Bytes;
+            || matches!(ty, Type::Bytes | Type::ByteArray);
         if indexed {
             let index = self.indexed_pull(source, reverse, &mut acquire, &mut clear);
             let cursor = index.slot;
@@ -2927,6 +2936,38 @@ impl<'s> Checker<'s> {
         catch_stop_iteration(self.types, body, vec![converted])
     }
 
+    /// A direct map/filter chain propagates the original StopIteration to
+    /// next() without a default. Iteration inside a generator still consumes it.
+    fn callback_source(
+        &mut self,
+        source: &ast::Expr,
+        element: Option<Type>,
+        consumption: Consumption,
+    ) -> Result<Iteration, String> {
+        if consumption == Consumption::RequiredNext
+            && let ast::Expr::Call(call) = source
+            && let Some(pipeline) = self.bound_callback_pipeline(call)
+        {
+            let input = self.callback_input(call, element, pipeline, consumption)?;
+            self.hint_empty_iteration(&input, element);
+            return Ok(Iteration::Prepared(input));
+        }
+        let input = self.expansion_input(source, element)?;
+        if consumption == Consumption::RequiredNext
+            && matches!(input, Iteration::Prepared(_))
+            && !matches!(source, ast::Expr::Generator(_))
+        {
+            // Other fused adapters may consume StopIteration and discard its
+            // payload. A required next must be able to propagate it intact.
+            return Err(error(
+                self.source,
+                source,
+                "next without a default cannot preserve StopIteration through this adapter. Use a direct map/filter chain or pass a default",
+            ));
+        }
+        Ok(input)
+    }
+
     /// Captures the callable before its source, then invokes it only after each
     /// pull has independently rooted an item and released runtime storage access.
     pub(super) fn callback_input(
@@ -2934,7 +2975,7 @@ impl<'s> Checker<'s> {
         call: &ast::ExprCall,
         element: Option<Type>,
         pipeline: CallbackPipeline<'_>,
-        eager: bool,
+        consumption: Consumption,
     ) -> Result<Prepared, String> {
         let filter = matches!(
             pipeline,
@@ -2961,7 +3002,7 @@ impl<'s> Checker<'s> {
             self.reject_builtin_keywords(call)?;
             (
                 Callback::Builtin(converter),
-                self.expansion_input(source, None)?,
+                self.callback_source(source, None, consumption)?,
             )
         } else {
             let [operand, source] = call.arguments.args.as_ref() else {
@@ -3017,7 +3058,7 @@ impl<'s> Checker<'s> {
             // Carry the parameter's declaration to those coercions only. A mutable
             // source, short-circuiting consumer or inner adapter can change which
             // items reach the callback. A filter destination describes its output.
-            let source = if eager
+            let source = if consumption == Consumption::Eager
                 && let Some(item) = callback_input
                 && self.literal_callback_items(source)
                 && let Some(ty) = self.expansion_hint(source, item)
@@ -3031,7 +3072,7 @@ impl<'s> Checker<'s> {
                 let value = self.expr_expected_from(source, ty, Some(declaration))?;
                 self.iteration_value(value, false, source)?
             } else {
-                self.expansion_input(source, input_hint)
+                self.callback_source(source, input_hint, consumption)
                     .map_err(|failure| {
                         // A layout hint for a fresh literal cannot impose the
                         // parameter contract of an inferred or unpulled callback.
@@ -3088,6 +3129,12 @@ impl<'s> Checker<'s> {
                 };
                 (operation, false)
             }
+            Callback::Written(ItemCallback::Lambda(lambda)) if filter => (
+                // The predicate cannot escape. Read captured slots on each
+                // pull, after input advancement and evaluation of any default.
+                self.immediate_lambda(lambda, vec![self.local(input.value)])?,
+                false,
+            ),
             Callback::Written(callback) if starmap => (
                 self.starmap_callback(&mut input, callback, element, call)?,
                 false,
@@ -3143,11 +3190,14 @@ impl<'s> Checker<'s> {
                 }
                 _ => {}
             }
-            let predicate = catch_stop_iteration(
-                self.types,
-                vec![Statement::If(test, keep, discard)],
-                vec![Statement::Clear(input.value), Statement::Break],
-            );
+            let mut predicate = vec![Statement::If(test, keep, discard)];
+            if consumption != Consumption::RequiredNext {
+                predicate = catch_stop_iteration(
+                    self.types,
+                    predicate,
+                    vec![Statement::Clear(input.value), Statement::Break],
+                );
+            }
             step.push(Statement::If(
                 self.local(input.ready),
                 predicate,
@@ -3199,7 +3249,7 @@ impl<'s> Checker<'s> {
             };
             let value = self.hidden(operation.ty);
             let mut store = vec![Statement::Assign(value, operation)];
-            let ready = catches_stop.then(|| {
+            let ready = (catches_stop && consumption != Consumption::RequiredNext).then(|| {
                 let ready = self.hidden(Type::Bool);
                 input
                     .next

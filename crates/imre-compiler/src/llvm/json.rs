@@ -114,7 +114,7 @@ impl Emitter<'_, '_> {
         self.decode_word(word, result)
     }
 
-    pub(super) fn json_select(&mut self, path: &[String], result: Type, args: &[Operand]) -> Value {
+    fn key_path(&mut self, path: &[String]) -> (String, usize) {
         // Each literal has its UTF-8 byte length followed by its bytes, so
         // empty names and embedded NULs need no escaping or runtime allocation.
         let mut bytes = Vec::new();
@@ -127,7 +127,26 @@ impl Emitter<'_, '_> {
             bytes.extend(name.as_bytes());
         }
         let size = bytes.len();
-        let name = self.byte_array(bytes);
+        (self.byte_array(bytes), size)
+    }
+
+    pub(super) fn tomllib_select(
+        &mut self,
+        path: &[String],
+        result: Type,
+        args: &[Operand],
+    ) -> Value {
+        let (name, size) = self.key_path(path);
+        let schema = self.json_schema(result);
+        let word = self.checked_instruction(format!(
+            "call i64 @imre_tomllib_select(ptr {}, ptr @{name}, i64 {size}, ptr @{schema})",
+            args[0].value.operand,
+        ));
+        self.decode_word(word, result)
+    }
+
+    pub(super) fn json_select(&mut self, path: &[String], result: Type, args: &[Operand]) -> Value {
+        let (name, size) = self.key_path(path);
         let mode = self.json_mode(result, args.len() > 1);
         let literal = args.get(1).map_or("null", |arg| arg.value.operand.as_str());
         let word = self.checked_instruction(format!("call i64 @imre_json_select(ptr {}, ptr @{name}, i64 {size}, i32 {mode}, ptr {literal})", args[0].value.operand));

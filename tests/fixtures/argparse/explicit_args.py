@@ -9,7 +9,9 @@ def read(words: list[str]):
 
 
 def empty():
-    parser = ArgumentParser()
+    import argparse as ap
+
+    parser = ap.ArgumentParser()
     parser.add_argument("--verbose", action="store_true")
     return parser.parse_args(args=[])
 

@@ -534,7 +534,9 @@ impl Checker<'_> {
             Type::LogFormatter | Type::HandlerLock => {
                 return require_object_receiver(receiver, payload, attr.attr.as_str());
             }
-            Type::Str if attr.attr.as_str() == "encode" => {}
+            // None shares special methods with strings, but has none of
+            // their public operations. Lookup precedes argument evaluation.
+            Type::Str | Type::Bytes if !attr.attr.as_str().starts_with('_') => {}
             Type::Class(_)
                 if matches!(&*attr.value, ast::Expr::Attribute(_))
                     && self

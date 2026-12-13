@@ -9,6 +9,8 @@ from pathlib import Path
 
 FIXTURES = Path(__file__).parent / "fixtures" / "argparse"
 CASES = {
+    "list_defaults": [[], ["--help"], ["--items"], ["--items", "a", "b", "--extra", "c"]],
+
     "entry": [[], ["--help"], ["-a", str(FIXTURES / "entry.py")],
               ["--adjacency-list", str(FIXTURES / "entry.py")]],
     "class_constants": [[], ["--as-class"], ["--optional"], ["--as-class", "--optional"],
@@ -297,6 +299,15 @@ def main():
             )
             if check.returncode != 1:
                 raise AssertionError(statement)
+        # A repeated parse must share the same mutable list until overridden.
+        source.write_text(
+            "import argparse\np = argparse.ArgumentParser()\n"
+            "p.add_argument('--items', nargs='+', default=['first'])\n"
+            "args = p.parse_args()\nargs.items.append('last')\nprint(p.parse_args().items)\n"
+        )
+        checked = subprocess.run([args.compiler, "check", source], capture_output=True)
+        if checked.returncode != 1 or b"require a single direct parse_args" not in checked.stderr:
+            raise AssertionError(checked.stderr)
         # An entry parser cannot escape the local declaration.
         source.write_text(
             "from argparse import ArgumentParser\np = ArgumentParser()\n"

@@ -83,6 +83,7 @@ use sorted_split_fields::SortedSplitFields;
 mod stdlib;
 pub(crate) use stdlib::format_fixed_float;
 mod math_reductions;
+mod sqlite;
 mod statistics;
 mod string_enums;
 mod structs;
@@ -169,6 +170,8 @@ enum Storage {
     ContextVar(Rc<contextvars::Variable>),
     ContextToken(Rc<contextvars::Token>),
     TokenMissing,
+    // Erase the destructor so programs without a connection do not link SQLite.
+    Sqlite(Option<Box<dyn std::any::Any>>),
     Socket(allocator_api2::boxed::Box<socket::Socket>),
     StrDescriptor(u32),
     Sequence(Words),
@@ -205,6 +208,7 @@ enum Storage {
     ModuleNamespace(Rc<errno::Registry>),
     ModuleMember(errno::Member),
     CsvReader(Box<csv::Reader>),
+    CsvRow(Box<csv::DictRow>),
     CsvWriter(Box<csv::Writer>),
     CodecInfo(codecs::Codec),
     CodecWriterClass(codecs::writer::WriterClass),
@@ -381,6 +385,28 @@ pub unsafe extern "C" fn imre_str_list_contains(needle: *const Str, list: *const
             )
         })
     }
+}
+
+/// # Safety
+/// Both inputs are rooted. The list contains only exact native string owners.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_list_remove(list: *const Object, needle: *const Str) {
+    // SAFETY: string equality cannot reenter the list. Remove its first match
+    // and publish the new length before dropping the transferred owner.
+    let result = unsafe {
+        object(list).0.with_mut(|storage| {
+            let words = storage.sequence_mut()?;
+            let index = words
+                .values
+                .iter()
+                .position(|&word| *(word as *const Str) == *needle)
+                .ok_or_else(|| Error::new(Kind::ValueError, "list.remove(x): x not in list"))?;
+            let word = words.values.remove(index);
+            words.update_header();
+            Ok(StrOwner::from_raw(word as *const Str))
+        })
+    };
+    finish(result.map(drop), ());
 }
 
 /// # Safety
@@ -640,6 +666,29 @@ pub unsafe extern "C" fn imre_seq_append(value: *const Object, word: Word, kind:
         })
     };
     finish(appended.map(|()| 1), 0)
+}
+
+/// # Safety
+/// The caller roots the receiver, integer index and element of the checked kind.
+/// The element preserves acyclicity, as for imre_seq_append.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_seq_insert(
+    value: *const Object,
+    index: Word,
+    word: Word,
+    kind: u32,
+) {
+    // SAFETY: materializing private storage and moving rooted slots cannot invoke user code.
+    let result = unsafe {
+        object(value).0.with_mut(|storage| {
+            let words = storage.sequence_mut()?;
+            let at = crate::insert_index(&Int::borrow(index), words.values.len())?;
+            append_sequence_word::<false>(words, word, kind).map_err(|_| Error::allocation())?;
+            words.values[at..].rotate_right(1);
+            Ok(())
+        })
+    };
+    finish(result, ());
 }
 
 /// Publish an empty typed list before releasing the elements of the old buffer.

@@ -1,4 +1,4 @@
-"""Compare native typed TOML with CPython's maintained TOML 1.1 parser."""
+"""Compare native TOML with tomllib and CPython's maintained TOML 1.1 parser."""
 
 import sys
 from pathlib import Path
@@ -19,6 +19,12 @@ IMPORT = "from imre.toml import decode\n"
 ITEM = "class Item:\n    value: int\n    def __init__(self, value: int) -> None:\n        self.value = value\n"
 
 REJECTED = {
+    "tomllib_callback": 'import tomllib\ntomllib.loads("v=1.5", parse_float=str)\n',
+    "tomllib_untyped": 'import tomllib\ndef run(text: str) -> None:\n    print(tomllib.loads(text)["x"])\nrun("x=1")\n',
+    "tomllib_mixed_values": 'import tomllib\nprint(tomllib.loads("x=[true, 1]"))\n',
+    "tomllib_datetime": 'import tomllib\nprint(tomllib.loads("v=2020-01-01")["v"])\n',
+    "tomllib_schema": 'import tomllib\ndef read(s: str) -> dict[str, bytes]:\n    return tomllib.loads(s)\nprint(read(""))\n',
+    "tomllib_text_stream": 'import tomllib\nfrom io import StringIO\nx: dict[str, int] = tomllib.load(StringIO("x=1"))\n',
     "unknown_intrinsic": "from imre.toml import loads\n",
     "encoding_unavailable": "from imre.toml import encode\n",
     "bytes_input": IMPORT + ITEM + 'decode(b"value=1", Item)\n',

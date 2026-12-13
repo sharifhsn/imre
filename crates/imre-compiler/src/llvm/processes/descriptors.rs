@@ -37,6 +37,14 @@ impl Emitter<'_, '_> {
                     small_integer: true,
                 };
             }
+            FdOperation::Chdir => {
+                let bytes = u32::from(args[0].value.ty == Type::Bytes);
+                self.checked_line(format!(
+                    "call void @imre_os_chdir(ptr {}, i32 {bytes})",
+                    args[0].value.operand
+                ));
+                return none();
+            }
             FdOperation::Unlink | FdOperation::Remove => {
                 let [path, fd] = args else { unreachable!() };
                 let bytes = u32::from(path.value.ty == Type::Bytes);

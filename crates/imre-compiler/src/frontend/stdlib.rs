@@ -890,7 +890,7 @@ impl Checker<'_> {
             Err(error(
                 self.source,
                 node,
-                "sorted keys require int, bool, str, bytes, or fixed tuples of ordered scalar fields. Float fields are supported only in flat tuples",
+                "sorted keys require int, bool, str, bytes, POSIX paths, or fixed tuples of ordered scalar fields. Float fields are supported only in flat tuples",
             ))
         }
     }
@@ -1030,6 +1030,18 @@ impl Checker<'_> {
             return self.literal_format(template.value.to_str(), call);
         }
         if !call.arguments.args.is_empty() {
+            // Specialize only an immutable module slot. Keep its evaluation
+            // before arguments so initialization-order checks still apply.
+            if let ExprKind::Builtin(Builtin::GlobalGet(slot), _) = &receiver.kind
+                && let Some(Binding::Value(definition)) = self.resolve(&method.value)
+                && self.globals.slot(definition, 0) == Some(*slot)
+                && let ast::Stmt::Assign(store) =
+                    &self.graph.modules[definition.module].parsed.suite()[definition.statement]
+                && let ast::Expr::StringLiteral(template) = &*store.value
+            {
+                let result = self.literal_format(template.value.to_str(), call)?;
+                return Ok(Expr::scope(vec![Statement::Expr(receiver)], result, vec![]));
+            }
             return Err(error(
                 self.source,
                 call,
@@ -1193,7 +1205,10 @@ impl Checker<'_> {
             | Type::Exception
             | Type::NamedException(_)
             | Type::ImportException
-            | Type::TimeoutExpired => Builtin::Str,
+            | Type::TimeoutExpired
+            | Type::JsonRoot
+            | Type::JsonObject
+            | Type::JsonValue => Builtin::Str,
             _ => {
                 return match self.structured_display("str", &value, at)? {
                     Some(text) => Ok(text),
@@ -1241,8 +1256,8 @@ impl Checker<'_> {
         if !dataclass_values::repr_supported(ty, self.types) {
             return Ok(None);
         }
-        let list = self.types.element(ty).is_some();
-        if name == "repr" || (matches!(name, "str" | "print") && list) {
+        let container = self.types.element(ty).is_some() || matches!(ty, Type::Set(_));
+        if name == "repr" || (matches!(name, "str" | "print") && container) {
             let diagnostic = if name == "print" {
                 "generated repr cannot format resource, callable, or custom-repr fields"
             } else {
@@ -1260,6 +1275,7 @@ impl Checker<'_> {
             ty,
             Type::Class(_)
                 | Type::Hash
+                | Type::CsvRow
                 | Type::SysImplementation
                 | Type::CompletedProcess(..)
                 | Type::Context
@@ -1273,11 +1289,11 @@ impl Checker<'_> {
                 | Type::Tuple(_)
                 | Type::VarTuple(_)
                 | Type::StringIterable
-        ) || self.types.payload(ty) == Some(Type::Int)
+        ) || matches!(self.types.payload(ty), Some(Type::Int | Type::VarTuple(_)))
         {
             return self.record_text(value.clone(), at).map(Some);
         }
-        Ok(None)
+        Ok(self.scalar_union_text(value))
     }
 
     /// A checked literal uses the same numeric lowering and native scalar

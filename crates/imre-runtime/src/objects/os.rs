@@ -272,6 +272,26 @@ pub(crate) fn unlink_at(path: &CStr, dir_fd: i32, directory: bool) -> io::Result
     Ok(())
 }
 
+/// # Safety
+/// The caller roots the native str or bytes identified by tag.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_os_chdir(value: *const (), tag: u32) {
+    // SAFETY: the path owner lives through conversion and error reporting.
+    let result = unsafe { syscall_path(value, tag, "chdir", "path") }.and_then(|(path, name)| {
+        // SAFETY: path is NUL-terminated.
+        if unsafe { libc::chdir(path.as_ptr()) } == -1 {
+            Err(errno_with_filenames(
+                io::Error::last_os_error(),
+                Some(name),
+                None,
+            ))
+        } else {
+            Ok(())
+        }
+    });
+    finish(result, ());
+}
+
 /// Remove the entry itself, using the raw spelling even for trailing slashes.
 /// Validate the path before converting the optional directory descriptor.
 ///

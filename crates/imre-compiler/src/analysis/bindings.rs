@@ -147,6 +147,26 @@ pub(super) fn assigned_value<'a>(
 }
 
 impl Session {
+    /// Return the string literal from the single assignment reaching this read.
+    pub(crate) fn bound_string_literal(&self, module: usize, name: &Expr) -> Option<Expr> {
+        let id = name.as_name_expr()?.id.as_str();
+        let file = self.files[module];
+        let index = ty_python_core::semantic_index(&self.db, self.db.program_file(file));
+        let scope = index.try_expression_scope_id(name)?;
+        let table = index.place_table(scope);
+        let symbol = table.symbol(table.symbol_id(id)?);
+        if !symbol.is_local() || symbol.is_reassigned() {
+            return None;
+        }
+        let def = binding_at_use(&self.db, file, name)?;
+        let DefinitionKind::Assignment(assignment) = def.kind(&self.db) else {
+            return None;
+        };
+        let parsed = self.parsed(file);
+        let value = assignment.value(&parsed);
+        (assignment.unpack().is_none() && value.is_string_literal_expr()).then(|| value.clone())
+    }
+
     pub(super) fn parameter_read(
         &self,
         owner: File,

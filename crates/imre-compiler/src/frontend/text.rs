@@ -799,7 +799,7 @@ impl Checker<'_> {
                     None,
                 )],
             ),
-            "find" => {
+            "find" | "index" => {
                 let mut parameters = vec![PositionalOnly.parameter("sub", Type::Str, None)];
                 if !matches!(call.arguments.args.as_ref(), [sub] if !sub.is_starred_expr())
                     || !call.arguments.keywords.is_empty()
@@ -811,7 +811,12 @@ impl Checker<'_> {
                         Some(Expr::absent(start)),
                     ));
                 }
-                (TextOperation::Find, Type::Int, parameters)
+                let op = if name == "index" {
+                    TextOperation::Index
+                } else {
+                    TextOperation::Find
+                };
+                (op, Type::Int, parameters)
             }
             "partition" => (
                 TextOperation::Partition,
@@ -823,7 +828,7 @@ impl Checker<'_> {
         let arguments =
             self.arguments_with(call, &parameters, Some(receiver), |checker, i, arg| {
                 let parameter = &parameters[i];
-                if name == "find" && parameter.name == "start" {
+                if matches!(name, "find" | "index") && parameter.name == "start" {
                     let bound = checker.optional_scalar_argument(arg, parameter.ty)?;
                     // An Int is already the nonzero word accepted by the search ABI.
                     Ok(match bound.kind {

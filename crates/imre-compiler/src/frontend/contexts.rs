@@ -4,6 +4,60 @@
 use super::*;
 use crate::ir::ProcessOperation as Op;
 
+/// Distinct file handles can reuse a name if every access is dominated by
+/// its own enter. Never split a binding observed between or after suites,
+/// rebound inside a suite, or captured for a deferred read.
+pub(super) fn independent_file_targets(stmts: &[ast::Stmt], name: &str) -> bool {
+    use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
+
+    struct Uses<'a> {
+        name: &'a str,
+        inside: bool,
+        valid: bool,
+    }
+    impl<'a> Visitor<'a> for Uses<'_> {
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            match expr {
+                ast::Expr::Name(n) if n.id.as_str() == self.name => {
+                    self.valid &= self.inside && n.ctx == ast::ExprContext::Load;
+                }
+                ast::Expr::Generator(_) | ast::Expr::Lambda(_) if self.inside => {
+                    self.valid = false;
+                }
+                _ => walk_expr(self, expr),
+            }
+        }
+
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            if !self.valid {
+                return;
+            }
+            if self.inside && matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+                self.valid = false;
+            } else if let ast::Stmt::With(block) = stmt
+                && let [item] = block.items.as_slice()
+                && let Some(ast::Expr::Name(n)) = item.optional_vars.as_deref()
+                && n.id.as_str() == self.name
+            {
+                self.valid &= !self.inside;
+                self.visit_expr(&item.context_expr);
+                self.inside = true;
+                self.visit_body(&block.body);
+                self.inside = false;
+            } else {
+                walk_stmt(self, stmt);
+            }
+        }
+    }
+    let mut uses = Uses {
+        name,
+        inside: false,
+        valid: true,
+    };
+    uses.visit_body(stmts);
+    uses.valid
+}
+
 pub(super) fn decorated(method: &ast::StmtFunctionDef, graph: &SourceGraph, module: usize) -> bool {
     matches!(method.decorator_list.as_slice(), [decorator]
         if graph.resolve(module, &decorator.expression) == Some(Binding::Intrinsic(Intrinsic::ContextManager)))

@@ -217,6 +217,20 @@ def main() -> None:
             None,
             modes,
         ))
+        # Mixed consumers share the decoded tail and any split UTF-8 prefix.
+        cases.append((
+            "remaining_stdin",
+            "import sys\n"
+            "from sys import stdin as stream\n"
+            "print(repr(stream.readlines(1)))\n"
+            "print(repr(sys.__stdin__.readline()))\n"
+            "print(repr(input()))\n"
+            "print(repr(sys.stdin.read()), end='!*')\n"
+            "print(repr(stream.read()), repr(sys.stdin.readlines()))\n",
+            "a\n\nb\n" + "z" * 8186 + "é\r\nlast\r",
+            None,
+            modes,
+        ))
         cases.extend((name, source, "", None, levels) for name, source in SOURCE_BOUNDARIES.items())
         cases.extend((name, source, "", error, modes) for name, (source, error) in ERRORS.items())
         if comparisons:

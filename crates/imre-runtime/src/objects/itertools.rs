@@ -188,9 +188,8 @@ impl Adapter {
             Self::Slice(_) => "itertools.islice",
             Self::Cycle(_) => "itertools.cycle",
             Self::Format(cursor) => cursor.name(),
-            Self::PathWalk(_) => {
-                write!(output, "<generator object Path.walk at {owner:p}>")?;
-                return Ok(());
+            Self::PathWalk(walk) => {
+                return write!(output, "<generator object {} at {owner:p}>", walk.name());
             }
         };
         write!(output, "<{name} object at {owner:p}>")

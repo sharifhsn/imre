@@ -66,6 +66,7 @@ pub mod posixpath;
 pub mod providers;
 pub mod source_arguments;
 pub mod source_encoding;
+pub mod sqlite;
 pub mod startup;
 pub mod statistics;
 pub mod strings;

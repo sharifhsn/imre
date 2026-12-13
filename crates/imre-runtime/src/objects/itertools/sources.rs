@@ -145,22 +145,7 @@ impl Progression {
     }
 
     pub(super) fn remaining(&self) -> Int {
-        let stop = &self.stop;
-        let current = self.current.borrow();
-        let step = self.step.big();
-        let (distance, stride) = if self.ascending {
-            (
-                stop.big().as_ref() - current.big().as_ref(),
-                step.into_owned(),
-            )
-        } else {
-            (current.big().as_ref() - stop.big().as_ref(), -step.as_ref())
-        };
-        if distance.sign() != num_bigint::Sign::Plus {
-            Int::from_usize(0)
-        } else {
-            Int::new((distance - 1u8) / stride + 1u8)
-        }
+        range_length(&self.current.borrow(), &self.stop, &self.step)
     }
 
     pub(super) fn next(&self) -> Option<OwnedWord> {
@@ -176,6 +161,63 @@ impl Progression {
             let old = std::mem::replace(&mut *current, next);
             Some(OwnedWord::from_owned(old.into_raw(), WordKind::new(2)))
         }
+    }
+}
+
+fn range_length(current: &Int, stop: &Int, step: &Int) -> Int {
+    // SAFETY: all three components are rooted for the duration of the calculation.
+    if let Some(count) = unsafe { crate::small_range_trips(current.0, stop.0, step.0) } {
+        return Int::from_usize(count);
+    }
+    let step = step.big();
+    let (distance, stride) = if step.sign() == num_bigint::Sign::Plus {
+        (
+            stop.big().as_ref() - current.big().as_ref(),
+            step.into_owned(),
+        )
+    } else {
+        (current.big().as_ref() - stop.big().as_ref(), -step.as_ref())
+    };
+    if distance.sign() != num_bigint::Sign::Plus {
+        Int::from_usize(0)
+    } else {
+        Int::new((distance - 1u8) / stride + 1u8)
+    }
+}
+
+/// # Safety
+/// The four integer operands are rooted and range construction checked the step.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_range_index(
+    start: Word,
+    stop: Word,
+    step: Word,
+    index: Word,
+) -> Word {
+    // SAFETY: borrow the caller's owners without retaining or transferring them.
+    let (start, stop, step, index) = unsafe {
+        (
+            Int::borrow(start),
+            Int::borrow(stop),
+            Int::borrow(step),
+            Int::borrow(index),
+        )
+    };
+    let len = range_length(&start, &stop, &step);
+    let zero = Int::from_usize(0);
+    let adjusted;
+    let index = if index.cmp(&zero).is_lt() {
+        adjusted = len.add(&index);
+        &adjusted
+    } else {
+        &*index
+    };
+    if index.cmp(&zero).is_lt() || !index.cmp(&len).is_lt() {
+        return Error::new(Kind::IndexError, "range object index out of range").returning(0);
+    }
+    match crate::integer_binary(index, &step, 2) {
+        Ok(offset) => start.add(&offset).into_raw(),
+        Err(error) => error.returning(0),
     }
 }
 

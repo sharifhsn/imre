@@ -12,12 +12,20 @@ python3.14 benchmarks/stdlib/run.py --output stdlib.json
 
 ## What counts
 
-| Sample | Total | [Milestone 11](https://github.com/astral-experiments/imre/commit/552b7be6baeaa320dea2409d1b52ce096cdf5995) | [Milestone 12](https://github.com/astral-experiments/imre/commit/f99d5351870b344349a562ce8065ec7b1180148e) | Milestone 13 |
-|---|---:|---:|---:|---:|
-| Bare imports | 194 | 96 | 98 | 98 |
-| [Calls](calls.toml) | 125 | 46 | 117 | 122 |
-| [Examples](examples.toml) at module scope | 60 | 31 | 38 | 50 |
-| The same examples in functions | 60 | 31 | 38 | 50 |
+| Sample | Total | [Milestone 11](https://github.com/astral-experiments/imre/commit/552b7be6baeaa320dea2409d1b52ce096cdf5995) | [Milestone 12](https://github.com/astral-experiments/imre/commit/f99d5351870b344349a562ce8065ec7b1180148e) | Milestones 13–14 | Milestones 15–17 |
+|---|---:|---:|---:|---:|---:|
+| Bare imports | 194 | 96 | 98 | 98 | 99 |
+| [Calls](calls.toml) | 125 | 46 | 117 | 122 | 122 |
+| [Examples](examples.toml) at module scope | 60 | 31 | 38 | 50 | 57 |
+| The same examples in functions | 60 | 31 | 38 | 50 | 57 |
+
+The 54/60 target for everyday examples applies separately at each scope.
+Milestone 15 adds three TOML cases, three SQLite cases and CSV dictionary
+reading. The remaining refusals are writing through `gzip.open`, BLAKE2
+digest size and the JSON `parse_int` callback. See the
+[subset reference](../../docs/subset.md) for restrictions and the
+[sales import fixture](../../tests/fixtures/files/import_sales.py) for
+a program combining all three libraries.
 
 The import survey runs only `imre check`. It covers names without a leading
 underscore in `sys.stdlib_module_names`, including platform-specific modules.

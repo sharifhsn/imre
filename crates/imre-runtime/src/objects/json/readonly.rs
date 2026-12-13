@@ -193,6 +193,14 @@ pub(in crate::objects) struct View {
 }
 
 impl View {
+    pub(in crate::objects) fn as_string(&self) -> Option<&str> {
+        if let Node::String(s) = &self.nodes[self.index] {
+            Some(s.as_str())
+        } else {
+            None
+        }
+    }
+
     fn single(node: Node) -> Self {
         Self {
             nodes: Nodes::Single(node),
@@ -1456,47 +1464,159 @@ pub unsafe extern "C" fn imre_json_slice(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_json_index(value: *const Object, key: Word) -> *const Object {
     // SAFETY: child handles are acquired before their parent borrow ends.
+    let result = unsafe { with_view(value, |view| integer_index(view, &Int::borrow(key))) };
+    finish(result, std::ptr::null())
+}
+
+fn integer_index(view: &View, key: &Int) -> Result<*const Object, Error> {
+    // SAFETY: both borrows root the input until the selected child or error has its own owner.
+    unsafe {
+        let view = view.try_resolved(view.index)?.0;
+
+        let at = || {
+            crate::decode_index(key).map_err(|_| {
+                Error::new(
+                    Kind::IndexError,
+                    "cannot fit 'int' into an index-sized integer",
+                )
+            })
+        };
+        if let Some(items) = view.nodes.root_items() {
+            return items.0.with(|storage| {
+                let items = storage.sequence_storage();
+                let index = crate::index(at()?, items.values.len())?;
+                Ok(items.kind.acquire(items.values[index]).into_word() as *const Object)
+            });
+        }
+        match &view.nodes[view.index] {
+            Node::Array(children) => {
+                let index = crate::index(at()?, children.len())?;
+                Ok(View::handle(&view.nodes, children[index]))
+            }
+            Node::String(text) => {
+                let index = crate::index(at()?, text.chars().count())
+                    .map_err(|_| Error::new(Kind::IndexError, "string index out of range"))?;
+                Ok(View::single(Node::String(StrOwner::new(Str::new(
+                    text.chars().nth(index).unwrap().encode_utf8(&mut [0; 4]),
+                ))))
+                .into_handle())
+            }
+            Node::Object(_) => Err(Error::key(super::WordKind::new(2).acquire(key.0))),
+            node => Err(Error::new(
+                Kind::TypeError,
+                format!("'{}' object is not subscriptable", node.kind()),
+            )),
+        }
+    }
+}
+
+fn field(view: &View, name: &str) -> Result<*const Object, Error> {
+    let index = view.nodes[view.index].field(name)?;
+    Ok(View::handle(&view.nodes, index))
+}
+
+/// # Safety
+/// The caller roots a JSON view and a native string through this lookup.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_json_key(value: *const Object, key: *const Str) -> *const Object {
+    // SAFETY: field acquires its result before the borrow ends.
+    finish(
+        unsafe { with_view(value, |view| field(view, &*key)) },
+        std::ptr::null(),
+    )
+}
+
+/// # Safety
+/// The caller roots both JSON views. The selected child owns a document reference.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_json_subscript(
+    value: *const Object,
+    key: *const Object,
+) -> *const Object {
+    // SAFETY: read-only borrows may alias. No Python callbacks can run here.
+    let result = unsafe {
+        with_view(value, |view| {
+            with_view(key, |index| {
+                let key_node = &index.nodes[index.index];
+                match key_node {
+                    Node::String(s) => return field(view, s),
+                    Node::Integer(i) => return integer_index(view, i),
+                    Node::Bool(b) if !matches!(view.nodes[view.index], Node::Object(_)) => {
+                        return integer_index(view, &Int::from(i64::from(*b)));
+                    }
+                    _ => {}
+                }
+                let kind = key_node.kind();
+                let message = match &view.nodes[view.index] {
+                    Node::Object(_)
+                        if matches!(
+                            key_node,
+                            Node::Array(_) | Node::Deferred(_) | Node::Object(_)
+                        ) =>
+                    {
+                        format!("cannot use '{kind}' as a dict key (unhashable type: '{kind}')")
+                    }
+                    Node::Object(_) => {
+                        return Err(Error::key(super::WordKind::OBJECT.acquire(key as Word)));
+                    }
+                    Node::Array(_) | Node::Deferred(_) => {
+                        format!("list indices must be integers or slices, not {kind}")
+                    }
+                    Node::String(_) => format!("string indices must be integers, not '{kind}'"),
+                    node => format!("'{}' object is not subscriptable", node.kind()),
+                };
+                Err(Error::new(Kind::TypeError, message))
+            })
+        })
+    };
+    finish(result, std::ptr::null())
+}
+
+/// # Safety
+/// The caller roots a string needle and a JSON view for a read-only test.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_json_contains(key: *const Str, value: *const Object) -> u32 {
+    // SAFETY: even if a projected root list has changed, it holds JSON views.
+    // Each child stays rooted while we inspect its scalar type.
     let result = unsafe {
         with_view(value, |view| {
             let view = view.try_resolved(view.index)?.0;
-            let key = Int::borrow(key);
-            let at = || {
-                crate::decode_index(&key).map_err(|_| {
-                    Error::new(
-                        Kind::IndexError,
-                        "cannot fit 'int' into an index-sized integer",
-                    )
-                })
-            };
+            let key = (*key).as_str();
+            let matches = |node: &Node| matches!(node, Node::String(s) if s.as_str() == key);
             if let Some(items) = view.nodes.root_items() {
-                return items.0.with(|storage| {
-                    let items = storage.sequence_storage();
-                    let index = crate::index(at()?, items.values.len())?;
-                    Ok(items.kind.acquire(items.values[index]).into_word() as *const Object)
-                });
+                return Ok(items.0.with(|s| {
+                    s.sequence_storage().values.iter().any(|&word| {
+                        with_view(word as *const Object, |item| {
+                            matches(&item.nodes[item.index])
+                        })
+                    })
+                }));
             }
             match &view.nodes[view.index] {
-                Node::Array(children) => {
-                    let index = crate::index(at()?, children.len())?;
-                    Ok(View::handle(&view.nodes, children[index]))
-                }
-                Node::String(text) => {
-                    let index = crate::index(at()?, text.chars().count())
-                        .map_err(|_| Error::new(Kind::IndexError, "string index out of range"))?;
-                    Ok(View::single(Node::String(StrOwner::new(Str::new(
-                        text.chars().nth(index).unwrap().encode_utf8(&mut [0; 4]),
-                    ))))
-                    .into_handle())
-                }
-                Node::Object(_) => Err(Error::key(super::WordKind::new(2).acquire(key.0))),
+                node @ Node::Object(_) => Ok(node.lookup(key).is_some()),
+                Node::Array(items) => Ok(items.iter().any(|&index| matches(&view.nodes[index]))),
+                Node::String(s) => Ok(s.contains(key)),
                 node => Err(Error::new(
                     Kind::TypeError,
-                    format!("'{}' object is not subscriptable", node.kind()),
+                    format!(
+                        "argument of type '{}' is not a container or iterable",
+                        node.kind()
+                    ),
                 )),
             }
         })
     };
-    finish(result, std::ptr::null())
+    u32::from(finish(result, false))
+}
+
+/// # Safety
+/// The caller roots a JSON view. Top-level strings display without quotes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_json_text(value: *const Object) -> *const Str {
+    // SAFETY: the caller roots an object. Share the printer's checked scalar display.
+    unsafe {
+        crate::objects::boxed_values::checked_text(super::WordKind::OBJECT, value as Word, false)
+    }
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ mod named;
 
 use std::fmt::Write;
 
-use regex_syntax::hir::HirKind;
+use regex_syntax::hir::{Hir, HirKind};
 
 // Python str.isspace(), also used by Unicode `re`, includes four C0 separators
 // omitted from the Unicode White_Space property used by the Rust engine.
@@ -930,6 +930,23 @@ impl TokenizedPattern {
     }
 }
 
+/// An impossible branch can make the entire HIR's minimum length unknown.
+/// In that case check each reachable alternative structurally. An empty
+/// character class never matches, while a look assertion can succeed in place.
+fn may_match_empty(hir: &Hir) -> bool {
+    if let Some(width) = hir.properties().minimum_len() {
+        return width == 0;
+    }
+    match hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => true,
+        HirKind::Class(_) | HirKind::Literal(_) => false,
+        HirKind::Capture(group) => may_match_empty(&group.sub),
+        HirKind::Repetition(repeat) => repeat.min == 0 || may_match_empty(&repeat.sub),
+        HirKind::Concat(parts) => parts.iter().all(may_match_empty),
+        HirKind::Alternation(branches) => branches.iter().any(may_match_empty),
+    }
+}
+
 /// Check capture participation and the repetition restrictions of a fixed matcher.
 fn fixed_pattern(
     parsed: TokenizedPattern,
@@ -943,7 +960,7 @@ fn fixed_pattern(
     while let Some((node, always)) = nodes.pop() {
         if let HirKind::Repetition(repeat) = node.kind()
             && repeat.max != Some(1)
-            && (repeat.sub.properties().minimum_len() == Some(0)
+            && (may_match_empty(&repeat.sub)
                 || repeat.sub.properties().explicit_captures_len() != 0
                     && !matches!(repeat.sub.kind(), HirKind::Capture(c) if c.sub.properties().explicit_captures_len() == 0))
         {
@@ -974,7 +991,7 @@ fn fixed_pattern(
     Ok(FixedPattern {
         verbose: parsed.verbose,
         source: parsed.source,
-        may_match_empty: hir.properties().minimum_len() == Some(0),
+        may_match_empty: may_match_empty(&hir),
         groups: parsed
             .groups
             .into_iter()
@@ -1398,6 +1415,22 @@ fn parse_class(
 mod tests {
     use super::translate;
     use regex::Regex;
+
+    #[test]
+    fn nullability_survives_impossible_alternatives() {
+        for (source, nullable) in [
+            ("a?|b", true),
+            ("^(a+|b)?$", true),
+            (r"^(|.*[#:}*].*|LIBVIRT_.*)\n?", true),
+            ("a+|b", false),
+            ("(a?|b)c", false),
+            ("(?:a+|b)+", false),
+        ] {
+            let pattern = translate(source, false).unwrap();
+            assert_eq!(pattern.may_match_empty, nullable, "{source}");
+        }
+        assert!(translate("(?:a?|b)+", false).is_err());
+    }
 
     #[test]
     fn packed_match_bits_preserve_lane_order() {

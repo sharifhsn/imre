@@ -11,6 +11,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "iterator_pipelines"
 REQUIRE_INT = "def require_int(value: int) -> int:\n    return value\n"
 
 REJECTED = {
+    "required_next_adapter": "print(next(filter(None, enumerate(map(int, ['1'])))))\n",
     "invalid_call_inside_invalid_range": REQUIRE_INT + "range(1, 2, 3, require_int('x'))\n",
     "producer_escape": "from collections.abc import Iterator\ndef values() -> Iterator[int]:\n    for i in range(2):\n        yield i\nsaved = values()\n",
     "producer_two_yields": "from collections.abc import Iterator\ndef values() -> Iterator[int]:\n    for i in range(2):\n        if i:\n            yield i\n            yield i + 1\nprint(sum(values()))\n",

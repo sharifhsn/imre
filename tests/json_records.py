@@ -32,7 +32,6 @@ REJECTED = {
     ),
     "json_tuple_ordering": 'import json\nsorted(json.loads("[]"), key=lambda row: (row["name"], 1))\n',
     "json_ordering": 'import json\nrows = json.loads("[]")\nprint(rows[0] < rows[1])\n',
-    "dynamic_json_key": 'import json\nrow = json.loads("{}")\nkey = "absent"\nprint(row[key])\n',
     "unhashable_json_key": 'import json\nrow = json.loads("{}")\nprint(row[["field"]])\n',
     "nested_json_item_mutation": (
         "import json\nfrom typing import Any\n"

@@ -190,6 +190,7 @@ impl Type {
             | Self::CodecWriterClass
             | Self::CodecWriter
             | Self::TextOutput
+            | Self::SqliteConnection
             | Self::Hash
             | Self::Thread
             | Self::ThreadLock
@@ -205,7 +206,8 @@ impl Type {
             | Self::WeakProxy(_)
             | Self::ContextVar(_)
             | Self::ContextToken(_)
-            | Self::CsvReader
+            | Self::CsvRow
+            | Self::CsvReader(_)
             | Self::CsvWriter
             | Self::Patch(_)
             | Self::RegexPattern
@@ -1917,6 +1919,7 @@ impl Emitter<'_, '_> {
             Type::List(_) => self.sequence_helper("imre_seq_len_fast"),
             Type::VarTuple(_) => "imre_tuple_len",
             Type::Dict(_) | Type::ReadOnlyObjectMapping => "imre_dict_len",
+            Type::CsvRow => "imre_csv_row_len",
             Type::Deque(_) => "imre_deque_len",
             Type::Set(_) | Type::StringKeys | Type::FrozenStrings => "imre_set_len",
             _ => unreachable!("a word-sized container has a known length helper"),
@@ -3943,11 +3946,12 @@ impl Emitter<'_, '_> {
                     "icmp {predicate} i64 {}, {}",
                     left.operand, right.operand
                 )),
-                Type::Str | Type::StrLiteral(_)
+                Type::Str | Type::StrLiteral(_) | Type::Path | Type::PurePath(_)
                     if !matches!(op, Compare::Equal | Compare::NotEqual) =>
                 {
+                    let domain = if left.ty.is_path() { "path" } else { "str" };
                     let order = self.instruction(format!(
-                        "call i32 @imre_str_compare(ptr {}, ptr {})",
+                        "call i32 @imre_{domain}_compare(ptr {}, ptr {})",
                         left.operand, right.operand
                     ));
                     self.instruction(format!("icmp {predicate} i32 {order}, 0"))
@@ -4111,6 +4115,7 @@ impl Emitter<'_, '_> {
                 | Type::CodecWriterClass
                 | Type::CodecWriter
                 | Type::TextOutput
+                | Type::SqliteConnection
                 | Type::Hash
                 | Type::Thread
                 | Type::ThreadLock
@@ -4126,7 +4131,7 @@ impl Emitter<'_, '_> {
                 | Type::WeakProxy(_)
                 | Type::ContextVar(_)
                 | Type::ContextToken(_)
-                | Type::CsvReader
+                | Type::CsvReader(_)
                 | Type::CsvWriter
                 | Type::Exception
                 | Type::NamedException(_)
@@ -4176,6 +4181,7 @@ impl Emitter<'_, '_> {
                 | Type::Patch(_)
                 | Type::LogManager
                 | Type::RegexPattern
+                | Type::CsvRow
                 | Type::BinaryStruct(_)
                 | Type::RegexBytesPattern
                 | Type::RegexBytesMatch
@@ -5593,6 +5599,7 @@ impl Emitter<'_, '_> {
                     }
                     Type::Str => "imre_str_percent_text",
                     Type::Int => "imre_str_percent_int",
+                    Type::Float => "imre_str_percent_float",
                     Type::Tuple(_) => "imre_str_percent_tuple",
                     _ => unreachable!("checked percent operand"),
                 };
@@ -5861,7 +5868,12 @@ impl Emitter<'_, '_> {
                 }
             }
             Builtin::JsonIndex => self.call(
-                "imre_json_index",
+                match args[1].value.ty {
+                    Type::Int => "imre_json_index",
+                    Type::Str | Type::StrLiteral(_) => "imre_json_key",
+                    Type::JsonValue | Type::JsonRoot => "imre_json_subscript",
+                    _ => unreachable!("checked JSON subscript"),
+                },
                 returns,
                 &[&args[0].value, &args[1].value],
             ),
@@ -5882,9 +5894,14 @@ impl Emitter<'_, '_> {
             Builtin::JsonGetReceiver => {
                 self.call("imre_json_get_receiver", returns, &[&args[0].value])
             }
-            Builtin::JsonEqual => {
+            Builtin::JsonEqual | Builtin::JsonContains => {
+                let function = if matches!(builtin, Builtin::JsonEqual) {
+                    "imre_json_equal"
+                } else {
+                    "imre_json_contains"
+                };
                 let equal = self.checked_instruction(format!(
-                    "call i32 @imre_json_equal(ptr {}, ptr {})",
+                    "call i32 @{function}(ptr {}, ptr {})",
                     args[0].value.operand, args[1].value.operand
                 ));
                 Value {
@@ -5904,6 +5921,7 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 }
             }
+            Builtin::TomllibSelect(path) => self.tomllib_select(path, returns, &args),
             Builtin::TomlKeys => self.call("imre_toml_keys", Type::StringKeys, &[&args[0].value]),
             Builtin::JsonDecode(schema) | Builtin::TomlDecode(schema) => {
                 let format = if matches!(builtin, Builtin::TomlDecode(_)) {
@@ -6260,6 +6278,11 @@ impl Emitter<'_, '_> {
             Builtin::IntegerPower => {
                 self.call("imre_int_pow", Type::Int, &[&args[0].value, &args[1].value])
             }
+            Builtin::FloatIntegerPower => self.call(
+                "imre_float_integer_pow",
+                Type::Float,
+                &[&args[0].value, &args[1].value],
+            ),
             Builtin::NegativeIntegerPower => self.call(
                 "imre_int_negative_pow",
                 Type::Float,
@@ -6749,7 +6772,10 @@ impl Emitter<'_, '_> {
             Builtin::UrlsafeB64encode => {
                 self.call("imre_urlsafe_b64encode", Type::Bytes, &[&args[0].value])
             }
-            Builtin::ByteArrayNew => self.call("imre_bytearray_new", Type::ByteArray, &[]),
+            Builtin::ByteArrayNew => match args.first() {
+                None => self.call("imre_bytearray_new", Type::ByteArray, &[]),
+                Some(source) => self.call("imre_bytearray_copy", Type::ByteArray, &[&source.value]),
+            },
             Builtin::ByteArrayReverse => {
                 self.line(format!(
                     "call void @imre_bytearray_reverse(ptr {})",
@@ -6815,6 +6841,14 @@ impl Emitter<'_, '_> {
                 Type::Bytes,
                 &[&args[0].value, &args[1].value, &args[2].value],
             ),
+            Builtin::BytesAffix { suffix } => Value {
+                ty: Type::Bool,
+                operand: self.instruction(format!(
+                    "call i1 @imre_bytes_affix(ptr {}, ptr {}, i1 {suffix})",
+                    args[0].value.operand, args[1].value.operand
+                )),
+                small_integer: false,
+            },
             Builtin::BytesHex => self.call("imre_bytes_hex", Type::Str, &[&args[0].value]),
             Builtin::Decode => self.call("imre_bytes_decode", Type::Str, &[&args[0].value]),
             Builtin::CsvWriter { delimiter, quote } => Value {
@@ -6894,6 +6928,20 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 }
             }
+            Builtin::CsvField { required } => {
+                let index = &args[1].value;
+                let key = if index.ty == Type::None {
+                    "null"
+                } else {
+                    &index.operand
+                };
+                let word = self.checked_instruction(format!(
+                    "call i64 @imre_csv_field(ptr {}, ptr {key}, i32 {})",
+                    args[0].value.operand,
+                    u32::from(*required),
+                ));
+                self.decode_word(word, returns)
+            }
             Builtin::CsvLineNumber => {
                 self.call("imre_csv_line_number", Type::Int, &[&args[0].value])
             }
@@ -6952,6 +7000,22 @@ impl Emitter<'_, '_> {
                 returns,
                 &[&args[0].value, &args[1].value, &args[2].value],
             ),
+            Builtin::SqliteConnect => self.call("imre_sqlite_connect", returns, &[&args[0].value]),
+            Builtin::SqliteExecute(mode) => {
+                let params = args.get(2).map_or("null", |p| p.value.operand.as_str());
+                let result = self.checked_instruction(format!(
+                    "call i64 @imre_sqlite_execute(ptr {}, ptr {}, ptr {params}, i32 {})",
+                    args[0].value.operand, args[1].value.operand, *mode as u32
+                ));
+                self.decode_word(result, returns)
+            }
+            Builtin::SqliteControl(op) => {
+                self.checked_line(format!(
+                    "call void @imre_sqlite_control(ptr {}, i32 {})",
+                    args[0].value.operand, *op as u32
+                ));
+                none()
+            }
             Builtin::Socket(op) => self.socket_operation(*op, &args, returns),
             Builtin::HmacCompareDigest { text } => self.call(
                 if *text {
@@ -7678,6 +7742,9 @@ impl Emitter<'_, '_> {
                 self.call("imre_decimal_int_text", Type::Str, &[&args[0].value])
             }
             Builtin::Str => match args[0].value.ty {
+                Type::JsonRoot | Type::JsonObject | Type::JsonValue => {
+                    self.call("imre_json_text", Type::Str, &[&args[0].value])
+                }
                 Type::Path | Type::PurePath(_) => {
                     self.call("imre_path_text", Type::Str, &[&args[0].value])
                 }
@@ -8246,6 +8313,16 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 }
             }
+            Builtin::RangeIndex => self.call(
+                "imre_range_index",
+                Type::Int,
+                &[
+                    &args[0].value,
+                    &args[1].value,
+                    &args[2].value,
+                    &args[3].value,
+                ],
+            ),
             Builtin::Progression { bounded } => {
                 let (stop, step) = if *bounded {
                     (
@@ -8569,6 +8646,7 @@ impl Emitter<'_, '_> {
                         Type::JsonRoot | Type::JsonValue => "imre_json_slice",
                         Type::Str => "imre_str_slice",
                         Type::Bytes => "imre_bytes_slice",
+                        Type::ByteArray => "imre_bytearray_slice",
                         Type::ListInt => "imre_list_slice",
                         Type::List(_) => "imre_seq_slice",
                         _ => unreachable!("slice receiver was checked"),
@@ -9299,6 +9377,29 @@ impl Emitter<'_, '_> {
                 self.release_operand(&args[0]);
                 return none();
             }
+            Builtin::ListInsert => {
+                let list = &args[0].value;
+                let index = &args[1].value.operand;
+                let item = &args[2].value;
+                if list.ty == Type::ListInt {
+                    self.checked_line(format!(
+                        "call void @imre_list_insert(ptr {}, i64 {index}, i64 {})",
+                        list.operand, item.operand
+                    ));
+                } else {
+                    let word = self.word(item);
+                    self.checked_line(format!(
+                        "call void @imre_seq_insert(ptr {}, i64 {index}, i64 {word}, i32 {})",
+                        list.operand,
+                        representation_kind(item.ty, &self.module.types)
+                    ));
+                }
+                none()
+            }
+            Builtin::StrListRemove => {
+                self.void_call("imre_str_list_remove", &[&args[0].value, &args[1].value]);
+                none()
+            }
             Builtin::ListClear | Builtin::ListReverse => {
                 let symbol = match (builtin, args[0].value.ty) {
                     (Builtin::ListClear, Type::ListInt) => "imre_list_clear",
@@ -9550,29 +9651,22 @@ impl Emitter<'_, '_> {
                 small_integer: false,
             },
             Builtin::StderrLine => {
-                self.void_call("imre_stderr_line", &[&args[0].value]);
+                self.print_scalars(&args, None, true);
                 none()
             }
             Builtin::Print
-                if args.len() > 1
+                if args.len() != 1
                     || matches!(
                         args[0].value.ty.word_kind(),
                         WordKind::Object | WordKind::Union
                     ) =>
             {
-                let kinds = self.byte_array(
-                    args.iter()
-                        .map(|arg| {
-                            u8::try_from(representation_kind(arg.value.ty, &self.module.types))
-                                .expect("checked print operands have non-nullable word kinds")
-                        })
-                        .collect(),
-                );
-                let words = self.argument_words(&args);
-                self.checked_line(format!(
-                    "call void @imre_print_scalars(ptr @{kinds}, ptr {words}, i64 {})",
-                    args.len()
-                ));
+                self.print_scalars(&args, None, false);
+                none()
+            }
+            Builtin::PrintEnd => {
+                let (end, values) = args.split_last().unwrap();
+                self.print_scalars(values, Some(&end.value.operand), false);
                 none()
             }
             Builtin::Print => {
@@ -9601,6 +9695,24 @@ impl Emitter<'_, '_> {
             self.release(field);
         }
         result
+    }
+
+    fn print_scalars(&mut self, args: &[Operand], end: Option<&str>, stderr: bool) {
+        let kinds = self.byte_array(
+            args.iter()
+                .map(|arg| {
+                    u8::try_from(representation_kind(arg.value.ty, &self.module.types))
+                        .expect("checked print operands have non-nullable word kinds")
+                })
+                .collect(),
+        );
+        let words = self.argument_words(args);
+        let size = args.len();
+        self.checked_line(format!(
+            "call void @imre_print_values(ptr @{kinds}, ptr {words}, i64 {size}, ptr {}, i32 {})",
+            end.unwrap_or("null"),
+            u8::from(stderr)
+        ));
     }
 
     /// Store evaluated operands in their native word representations for a borrowed ABI call.
@@ -10530,11 +10642,13 @@ impl Emitter<'_, '_> {
                 small_integer: true,
             },
             Type::Str => self.call("imre_str_get", Type::Str, &[table, index]),
-            Type::Bytes => {
+            Type::Bytes | Type::ByteArray => {
                 // Successful bytes are canonical tagged integers in 1..=511;
                 // zero uniquely signals failure, so no pending-state poll is needed.
-                let index = self.index_word(index, nonnegative);
-                let function = if nonnegative {
+                let index = self.index_word(index, nonnegative && table.ty == Type::Bytes);
+                let function = if table.ty == Type::ByteArray {
+                    "imre_bytearray_get"
+                } else if nonnegative {
                     "imre_bytes_get_index"
                 } else {
                     "imre_bytes_get"
@@ -11009,6 +11123,7 @@ declare void @imre_warning_write(ptr, ptr, i32)
 declare void @imre_time_sleep(double)
 declare void @imre_signal_pause()
 declare ptr @imre_str_percent_int(ptr,i64)
+declare ptr @imre_str_percent_float(ptr,double)
 declare ptr @imre_str_percent_pack(ptr,ptr)
 declare ptr @imre_str_percent_dict(ptr,ptr)
 declare ptr @imre_str_percent_text(ptr,ptr)
@@ -11074,6 +11189,7 @@ declare ptr @imre_environ_index(ptr)
 declare void @imre_environ_delete(ptr, i32)
 declare void @imre_environ_set(ptr, ptr)
 declare void @imre_environ_set_bytes(ptr, ptr)
+declare i64 @imre_os_system(ptr, i32)
 declare i64 @imre_os_getpid()
 declare ptr @imre_getcwd()
 declare ptr @imre_getcwdb()
@@ -11159,6 +11275,7 @@ declare i32 @imre_shutil_destinsrc(ptr, i32, ptr, i32)
 declare i8 @imre_shutil_noncallable(ptr, ptr, ptr)
 declare ptr @imre_shutil_tree_error_args(ptr, ptr)
 declare ptr @imre_shutil_ignore_patterns_call(ptr, ptr, ptr)
+declare void @imre_os_chdir(ptr, i32)
 declare void @imre_os_unlink(ptr, i32, i64, i32)
 declare void @imre_subprocess_check(ptr)
 declare i64 @imre_subprocess_error_field(ptr, i32)
@@ -11220,6 +11337,7 @@ declare ptr @imre_path_join_object(ptr, ptr)
 declare ptr @imre_path_prefix(ptr, i32)
 declare ptr @imre_path_as_posix(ptr)
 declare i32 @imre_path_equal(ptr, ptr)
+declare i32 @imre_path_compare(ptr, ptr)
 declare ptr @imre_path_read_bytes(ptr)
 declare ptr @imre_path_read_text(ptr)
 declare i64 @imre_path_write_text(ptr, ptr)
@@ -11240,6 +11358,7 @@ declare ptr @imre_tempdir_new(ptr, ptr, ptr)
 declare void @imre_tempdir_cleanup(ptr)
 declare ptr @imre_path_iterdir(ptr)
 declare ptr @imre_path_glob(ptr, ptr, i64, i32, i32)
+declare ptr @imre_os_walk(ptr, i32, i32, ptr)
 declare ptr @imre_path_walk(ptr, i32, i32, ptr)
 declare ptr @imre_path_next(ptr)
 declare i64 @imre_float_box(double)
@@ -11293,6 +11412,7 @@ declare double @imre_math_next_steps(double, double, i64)
 declare double @imre_math_pow(double, double)
 declare double @imre_math_remainder(double, double)
 declare double @llvm.floor.f64(double)
+declare double @llvm.roundeven.f64(double)
 declare double @llvm.ceil.f64(double)
 declare { double, i32 } @llvm.frexp.f64.i32(double)
 declare double @imre_float_asin(double)
@@ -11325,6 +11445,7 @@ declare ptr @imre_bytes_str(ptr)
 declare void @imre_print_bytes(ptr)
 declare i64 @imre_bytes_len(ptr)
 declare i32 @imre_bytes_compare(ptr, ptr)
+declare i1 @imre_bytes_affix(ptr, ptr, i1)
 declare i32 @imre_bytes_contains(ptr, ptr)
 declare i32 @imre_bytes_contains_int(i64, ptr)
 declare i64 @imre_bytes_get(ptr, i64)
@@ -11338,6 +11459,9 @@ declare i32 @imre_bytearray_extend(ptr, ptr)
 declare i32 @imre_bytearray_extend_bytes(ptr, ptr)
 declare void @imre_bytearray_reverse(ptr)
 declare i64 @imre_bytearray_len(ptr)
+declare ptr @imre_bytearray_copy(ptr)
+declare ptr @imre_bytearray_slice(ptr, i64, i64, i64)
+declare i64 @imre_bytearray_get(ptr, i64)
 declare ptr @imre_bytearray_snapshot(ptr)
 declare ptr @imre_byte_output_new()
 declare void @imre_byte_output_reserve_range(ptr, i64, i64, i64, i64)
@@ -11367,6 +11491,8 @@ declare ptr @imre_sha1_hex(ptr)
 declare i1 @imre_hmac_compare_digest_bytes(ptr, ptr)
 declare i1 @imre_hmac_compare_digest_str(ptr, ptr)
 declare ptr @imre_sha256_hex(ptr)
+declare i64 @imre_csv_row_len(ptr)
+declare i64 @imre_csv_field(ptr, ptr, i32)
 declare ptr @imre_csv_reader(ptr, i32, i32, i32, i32, i32)
 declare ptr @imre_csv_writer(ptr, i32, i32, ptr)
 declare i64 @imre_csv_write_row(ptr, ptr)
@@ -11484,6 +11610,9 @@ declare void @imre_codec_writer_set_encoding(ptr, ptr)
 declare ptr @imre_codec_writer_stream(ptr)
 declare ptr @imre_codec_writer_errors(ptr)
 declare void @imre_codec_writer_set_errors(ptr, ptr)
+declare ptr @imre_sqlite_connect(ptr)
+declare i64 @imre_sqlite_execute(ptr, ptr, ptr, i32)
+declare void @imre_sqlite_control(ptr, i32)
 declare ptr @imre_hash_new(ptr, ptr, i1)
 declare ptr @imre_hash_algorithms_available()
 declare ptr @imre_hash_algorithms_guaranteed()
@@ -11644,6 +11773,10 @@ declare ptr @imre_json_decoder_decode(ptr, ptr)
 declare ptr @imre_json_loads_bytes(ptr)
 declare i64 @imre_json_error_field(ptr, i32)
 declare ptr @imre_json_index(ptr, i64)
+declare ptr @imre_json_key(ptr, ptr)
+declare ptr @imre_json_subscript(ptr, ptr)
+declare i32 @imre_json_contains(ptr, ptr)
+declare ptr @imre_json_text(ptr)
 declare ptr @imre_json_slice(ptr, i64, i64, i64)
 declare ptr @imre_json_iter(ptr)
 declare ptr @imre_json_sorted_field(ptr, ptr, i64, i32)
@@ -11661,6 +11794,7 @@ declare i64 @imre_json_project_index(ptr, i64, i32, ptr)
 declare i32 @imre_json_truth(ptr)
 declare i32 @imre_json_null(ptr)
 declare ptr @imre_toml_decode(ptr, ptr)
+declare i64 @imre_tomllib_select(ptr, ptr, i64, ptr)
 declare ptr @imre_toml_keys(ptr)
 declare ptr @imre_json_encode(i64, ptr, i64, i32)
 declare ptr @imre_json_dumps(i64, ptr, i64, i32, i32, i32, i32, i64, ptr)
@@ -11708,6 +11842,8 @@ declare i64 @imre_seq_get_index(ptr, i64)
 declare i64 @imre_seq_take_index_proven(ptr, i64) nounwind
 declare ptr @imre_seq_data_readonly(ptr) nounwind
 declare void @imre_seq_set_index(ptr, i64, i64, i32)
+declare void @imre_seq_insert(ptr, i64, i64, i32)
+declare void @imre_list_insert(ptr, i64, i64)
 declare i32 @imre_seq_append(ptr, i64, i32)
 declare i32 @imre_seq_append_owned(ptr, i64, i32)
 declare ptr @imre_pair_table_new()
@@ -11873,6 +12009,7 @@ declare i32 @imre_str_affix(ptr, ptr, i32)
 declare i32 @imre_str_affix_ascii(ptr, i64, i64, i32)
 declare i32 @imre_str_excludes_ascii_prefix3(ptr, i64)
 declare i64 @imre_str_find(ptr, ptr, i64)
+declare i64 @imre_str_index(ptr, ptr, i64)
 declare void @imre_str_partition(ptr, ptr, ptr)
 declare ptr @imre_str_translate(ptr, ptr)
 declare ptr @imre_str_unquote(ptr)
@@ -12033,7 +12170,7 @@ declare i64 @imre_length_result(i64)
 declare i64 @imre_int_binary(i64, i64, i32)
 declare i32 @imre_int_compare(i64, i64)
 declare void @imre_print_int(i64)
-declare void @imre_print_scalars(ptr, ptr, i64)
+declare void @imre_print_values(ptr, ptr, i64, ptr, i32)
 declare void @imre_print_bool(i32)
 declare void @imre_print_none()
 declare ptr @imre_str_static_literal(ptr, i64)
@@ -12219,6 +12356,7 @@ declare void @imre_cache_debug_validate(i32, i32)
 declare ptr @imre_str_slice(ptr, i64, i64, i64)
 declare ptr @imre_float_count(double, i32, i64)
 declare ptr @imre_progression(i64, i64, i64)
+declare i64 @imre_range_index(i64, i64, i64, i64)
 declare ptr @imre_tee(i32, i64, ptr)
 declare ptr @imre_islice(i32, i64, i64, i64, i64)
 declare i64 @imre_tuple_len(ptr)
@@ -12243,12 +12381,12 @@ declare void @imre_str_retain(ptr)
 declare void @imre_str_release(ptr)
 declare void @imre_print_str(ptr)
 declare i32 @imre_print_parts(ptr, i64)
-declare void @imre_stderr_line(ptr)
 declare i64 @imre_str_len(ptr)
 declare i32 @imre_str_truthy(ptr)
 declare i32 @imre_bytes_truthy(ptr)
 declare i32 @imre_str_contains(ptr, ptr)
 declare i32 @imre_str_list_contains(ptr, ptr)
+declare void @imre_str_list_remove(ptr, ptr)
 declare i32 @imre_int_list_contains(i64, ptr)
 declare void @imre_enum_display_table(ptr, i64, ptr)
 declare i64 @imre_enum_lookup(ptr, i64, i64)
@@ -12282,6 +12420,7 @@ declare i64 @imre_random_progression(i64, i64, i64, i32)
 declare i64 @imre_ord(i64, i32)
 declare i64 @imre_int_pow(i64, i64)
 declare double @imre_int_negative_pow(i64, i64)
+declare double @imre_float_integer_pow(double, i64)
 declare i64 @imre_int_modpow(i64, i64, i64)
 declare nonnull ptr @imre_list_new()
 declare ptr @imre_list_accumulate(ptr, i64)

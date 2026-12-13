@@ -101,6 +101,39 @@ impl Input {
     }
 }
 
+/// Consume the rest of stdin with one final decode. A previous readline may
+/// have retained both decoded characters and a partial multibyte character.
+pub(crate) fn read_input() -> Result<Str> {
+    let mut input = INPUT.lock().unwrap_or_else(|poison| poison.into_inner());
+    let settings = encoding::settings(false, None);
+    let mut bytes = input.pending.clone();
+    io::stdin()
+        .lock()
+        .read_to_end(&mut bytes)
+        .map_err(errno_error)?;
+    let codec = match settings.codec {
+        Codec::Utf8 { signature: true } if input.started => Codec::Utf8 { signature: false },
+        codec => codec,
+    };
+    input.started |= !bytes.is_empty();
+    let text = if matches!(codec, Codec::Utf8 { signature: false }) {
+        String::from_utf8(bytes)
+            .or_else(|error| codec.decode(error.as_bytes(), Some(&settings.errors)))?
+    } else {
+        codec.decode(&bytes, Some(&settings.errors))?
+    };
+    input.pending.clear();
+    let tail = &input.text[input.offset..];
+    if tail.is_empty() {
+        return Ok(Str::from(text));
+    }
+    let mut all = String::with_capacity(tail.len() + text.len());
+    all.push_str(tail);
+    all.push_str(&text);
+    input.offset = input.text.len();
+    Ok(Str::from(all))
+}
+
 pub(crate) fn read_input_line() -> Result<Str> {
     let mut input = INPUT.lock().unwrap_or_else(|poison| poison.into_inner());
     input.line()

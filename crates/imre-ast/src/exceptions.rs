@@ -136,6 +136,12 @@ exception_kinds! {
         ZstdError = 98 => "ZstdError",
         StatisticsError = 99 => "StatisticsError",
         StructError = 100 => "error",
+        SqliteError = 101 => "Error",
+        SqliteDatabaseError = 102 => "DatabaseError",
+        SqliteProgrammingError = 103 => "ProgrammingError",
+        SqliteOperationalError = 104 => "OperationalError",
+        SqliteIntegrityError = 105 => "IntegrityError",
+        SqliteDataError = 106 => "DataError",
         LzmaError = 94 => "LZMAError",
         IllegalMonthError = 96 => "IllegalMonthError",
         IllegalWeekdayError = 97 => "IllegalWeekdayError",
@@ -189,6 +195,15 @@ impl Kind {
                     | Self::GeneratorExit
                     | Self::KeyboardInterrupt
                     | Self::CancelledError
+            ),
+            Self::SqliteError => self == expected || self.matches(Self::SqliteDatabaseError),
+            Self::SqliteDatabaseError => matches!(
+                self,
+                Self::SqliteDatabaseError
+                    | Self::SqliteProgrammingError
+                    | Self::SqliteOperationalError
+                    | Self::SqliteIntegrityError
+                    | Self::SqliteDataError
             ),
             Self::ArithmeticError => matches!(
                 self,

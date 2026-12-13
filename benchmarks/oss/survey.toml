@@ -129,6 +129,7 @@ task = "Pad and checksum an option ROM."
 blocker = "bytes methods"
 
 [[script]]
+workload = "redis-fmtargs"
 source = "redis/redis/cd0b12938b6c99978440c6f7e44e34d7ff0aa537/utils/generate-fmtargs.py"
 sha256 = "0d5b1a9d26489c02395f2632420f03add00d5d4e08cfcb391f38d208e889887a"
 task = "Generate C preprocessor helpers for formatting arguments."

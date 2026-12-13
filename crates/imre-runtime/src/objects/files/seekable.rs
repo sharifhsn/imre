@@ -1,4 +1,5 @@
 //! Positioned binary I/O on ordinary files, in-memory files, and ZIP members.
+use crate::Word;
 
 use super::super::{c_int, zipfile::Member};
 use super::*;
@@ -43,7 +44,9 @@ impl Memory {
     }
 
     fn remaining(&self) -> &[u8] {
-        self.bytes().get(self.position as usize..).unwrap_or(&[])
+        // A position past the address space is past the end of any buffer.
+        let start = usize::try_from(self.position).unwrap_or(usize::MAX);
+        self.bytes().get(start..).unwrap_or(&[])
     }
 
     pub(crate) fn read(&mut self, size: Option<usize>) -> Result<Bytes> {
@@ -58,7 +61,7 @@ impl Memory {
         if bytes.is_empty() {
             return Ok(());
         }
-        let start = self.position as usize;
+        let start = usize::try_from(self.position).map_err(|_| Error::allocation())?;
         let end = start
             .checked_add(bytes.len())
             .ok_or_else(Error::allocation)?;
@@ -372,7 +375,7 @@ pub unsafe extern "C" fn imre_bytes_io(initial: *const Bytes) -> *const Object {
         crate::BytesOwner::new(Vec::new())
     } else {
         // SAFETY: the caller keeps the bytes owner live throughout construction.
-        unsafe { crate::acquire_bytes(initial as usize) }
+        unsafe { crate::acquire_bytes(initial as Word) }
     };
     crate::ObjectOwner::into_raw(FileState::memory(data))
 }
@@ -382,11 +385,7 @@ pub unsafe extern "C" fn imre_bytes_io(initial: *const Bytes) -> *const Object {
 /// # Safety
 /// The file and canonical integer arguments must remain rooted until return.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_binary_seek(
-    file: *const Object,
-    offset: usize,
-    whence: usize,
-) -> usize {
+pub unsafe extern "C" fn imre_binary_seek(file: *const Object, offset: Word, whence: Word) -> Word {
     // SAFETY: no callbacks can invalidate any of the three borrowed values.
     let result = unsafe {
         let offset = Int::borrow(offset);
@@ -413,7 +412,7 @@ pub unsafe extern "C" fn imre_binary_seek(
             }
         })
     };
-    finish(result.map(|n| Int::from_usize(n as usize).into_raw()), 0)
+    finish(result.map(|n| Int::from_u64(n).into_raw()), 0)
 }
 
 /// Returns the logical byte position, accounting for any buffered bytes.
@@ -421,10 +420,10 @@ pub unsafe extern "C" fn imre_binary_seek(
 /// # Safety
 /// The file is a rooted binary stream with no pending error.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_binary_tell(file: *const Object) -> usize {
+pub unsafe extern "C" fn imre_binary_tell(file: *const Object) -> Word {
     // SAFETY: the position query cannot invoke Python code.
     let result = unsafe { object(file).0.with_mut(|s| s.file_mut().tell()) };
-    finish(result.map(|n| Int::from_usize(n as usize).into_raw()), 0)
+    finish(result.map(|n| Int::from_u64(n).into_raw()), 0)
 }
 
 /// Override a ZipExtFile's minimum decompression/read-ahead block.
@@ -432,7 +431,7 @@ pub unsafe extern "C" fn imre_binary_tell(file: *const Object) -> usize {
 /// # Safety
 /// The stream is an exact rooted ZipExtFile; size is a canonical integer word.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_zip_min_read_size(file: *const Object, size: usize) {
+pub unsafe extern "C" fn imre_zip_min_read_size(file: *const Object, size: Word) {
     // SAFETY: the integer and object remain live for the assignment.
     let result = unsafe {
         object(file).0.with_mut(|s| {

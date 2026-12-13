@@ -627,7 +627,7 @@ pub(super) fn is_pipeline_expression(checker: &Checker<'_>, expression: &ast::Ex
 fn binary(operation: Binary, left: Expr, right: Expr) -> Expr {
     Expr {
         ty: Type::Int,
-        kind: ExprKind::Binary(operation, Box::new(left), Box::new(right)),
+        kind: ExprKind::Binary(operation, Box::new(left), Box::new(right), None),
     }
 }
 
@@ -906,6 +906,7 @@ impl<'s> Checker<'s> {
                     Binary::Add,
                     Box::new(self.local(total)),
                     Box::new(self.local(input.value)),
+                    None,
                 )
             },
         };

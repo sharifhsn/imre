@@ -2,6 +2,7 @@
 //! destination. The writer catches OSError only; formatting failures propagate.
 use super::super::{Kind, Object, Str, linecache, object, python_whitespace, records};
 use crate::StrOwner;
+use crate::Word;
 
 /// # Safety
 /// All strings, the tagged int and cache layout are live. A null line requests
@@ -12,7 +13,7 @@ pub unsafe extern "C" fn imre_warning_format(
     category: *const Str,
     filename: *const Str,
     number: *const Str,
-    index: usize,
+    index: Word,
     supplied: *const Str,
     root: *const Str,
     newline: *const Str,

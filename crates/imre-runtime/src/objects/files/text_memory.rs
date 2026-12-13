@@ -1,5 +1,6 @@
 //! StringIO positions count Unicode characters, including when a write overwrites
 //! existing data or pads a gap after seeking past the end.
+use crate::Word;
 
 use super::super::records::{RecordDescriptor, allocate_record};
 use super::*;
@@ -264,7 +265,7 @@ impl FileState {
 /// # Safety
 /// Each nonzero word points to a rooted native string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_string_io(initial: usize, newline: usize) -> *const Object {
+pub unsafe extern "C" fn imre_string_io(initial: Word, newline: Word) -> *const Object {
     // SAFETY: the caller retains both optional strings through construction.
     let (initial, newline) = unsafe {
         (
@@ -298,7 +299,7 @@ pub unsafe extern "C" fn imre_string_io_value(file: *const Object) -> *const Str
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_string_io_read(
     file: *const Object,
-    size: usize,
+    size: Word,
     line: bool,
 ) -> *const Str {
     let result = (|| {
@@ -327,11 +328,7 @@ pub unsafe extern "C" fn imre_string_io_read(
 /// # Safety
 /// The caller roots the StringIO and both canonical integer words.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_string_io_seek(
-    file: *const Object,
-    pos: usize,
-    whence: usize,
-) -> usize {
+pub unsafe extern "C" fn imre_string_io_seek(file: *const Object, pos: Word, whence: Word) -> Word {
     let result = (|| {
         // SAFETY: this position is a rooted exact integer.
         let p = unsafe { Int::borrow(pos) };
@@ -361,9 +358,9 @@ pub unsafe extern "C" fn imre_string_io_seek(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_string_io_position(
     file: *const Object,
-    size: usize,
+    size: Word,
     truncate: bool,
-) -> usize {
+) -> Word {
     let result = (|| {
         let size = if size == 0 {
             None
@@ -399,7 +396,7 @@ pub unsafe extern "C" fn imre_string_io_newlines(
     file: *const Object,
     pair: *const RecordDescriptor,
     triple: *const RecordDescriptor,
-) -> usize {
+) -> Word {
     // SAFETY: read just the integer mask from this live stream.
     let seen = unsafe {
         object(file)
@@ -417,7 +414,7 @@ pub unsafe extern "C" fn imre_string_io_newlines(
                 .filter(|(bit, _)| seen & bit != 0)
                 .map(|(_, s)| StrOwner::into_raw(StrOwner::new(Str::from(s))));
             if count == 1 {
-                return Ok(spellings.next().unwrap() as usize);
+                return Ok(spellings.next().unwrap() as Word);
             }
             // SAFETY: the caller provides an immutable descriptor with exactly
             // count owned-string fields. Populate them before exposing the tuple.
@@ -429,7 +426,7 @@ pub unsafe extern "C" fn imre_string_io_newlines(
                 // SAFETY: i is within the freshly allocated zeroed payload.
                 unsafe { record.add(i).cast::<*const Str>().write(word) };
             }
-            Ok(record as usize | 4)
+            Ok(record as Word | 4)
         }),
         0,
     )

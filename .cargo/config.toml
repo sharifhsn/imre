@@ -1,0 +1,5 @@
+# ty_python_core embeds this pre-built semantic index of the vendored stubs Imre reads,
+# so a build loads them instead of indexing them. Regenerate with tools/preindex-blob.sh
+# after moving the ruff pin. ty checks each entry and indexes from source on a mismatch.
+[env]
+TY_PREINDEX_BLOB = { value = "crates/imre-compiler/preindex/ty-py314-linux.blob", relative = true }

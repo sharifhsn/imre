@@ -166,3 +166,28 @@ fn builtin_aliases_are_rejected_and_local_definitions_remain_callable() {
     let ir = imre_compiler::compile(source, &CompileOptions::default()).unwrap();
     assert_fixed([ir.as_str()]);
 }
+
+#[test]
+fn optional_backends_refuse_the_same_untaken_eval_as_check() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("cold.py");
+    std::fs::write(&path, format!("{COLD}\nprint(inc(41))\n")).unwrap();
+    let options = CompileOptions::default();
+    let expected = imre_compiler::check_file(&path, None).unwrap_err();
+    assert!(expected.contains("eval"), "{expected}");
+    assert_eq!(imre_compiler::explain_file(&path).unwrap_err(), expected);
+    #[cfg(feature = "cranelift")]
+    assert_eq!(
+        imre_compiler::compile_cranelift(&path, None, &options, true)
+            .err()
+            .expect("Cranelift accepted eval"),
+        expected
+    );
+    #[cfg(feature = "managed-dotnet")]
+    assert_eq!(
+        imre_compiler::managed_graph::compile_application(&path, None, "cold", &options)
+            .unwrap_err(),
+        expected
+    );
+    assert!(imre_compiler::compile_file(&path, None, &options).is_err());
+}

@@ -410,7 +410,7 @@ impl Analysis<'_> {
                 join_states(state, &skipped);
                 join(left, right)
             }
-            ExprKind::Binary(_, left, right) => {
+            ExprKind::Binary(_, left, right, ..) => {
                 self.expression(left, state);
                 self.expression(right, state);
                 None
@@ -486,7 +486,7 @@ fn readonly(expression: &Expr) -> bool {
                 && predicate.as_ref().is_none_or(|p| readonly(&p.condition))
                 && readonly(right)
         }
-        ExprKind::Binary(_, left, right) => readonly(left) && readonly(right),
+        ExprKind::Binary(_, left, right, ..) => readonly(left) && readonly(right),
         ExprKind::Conditional(test, yes, no) => readonly(test) && readonly(yes) && readonly(no),
         ExprKind::Exception { message, .. } => message.as_deref().is_none_or(readonly),
         _ => true,

@@ -1,11 +1,12 @@
 //! Copy file contents without copying permissions or truncating an alias of the source.
+use crate::Word;
 
 use crate::StrOwner;
+use crate::os_unix::ffi::{OsStrExt, OsStringExt};
+use crate::os_unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::path::Path;
 
 use super::super::exceptions::{Error, Filename, Kind, finish, push_string_repr};
@@ -26,8 +27,8 @@ impl Name {
         // SAFETY: the compiler supplies the tag for the exact live allocation.
         unsafe {
             match tag {
-                0 => Self::Text(crate::StrOwner::acquire_word(value as usize)),
-                1 => Self::Bytes(crate::acquire_bytes(value as usize)),
+                0 => Self::Text(crate::StrOwner::acquire_word(value as Word)),
+                1 => Self::Bytes(crate::acquire_bytes(value as Word)),
                 2 => Self::Path(StrOwner::from_raw(paths::imre_path_text(value.cast()))),
                 _ => unreachable!(),
             }
@@ -230,7 +231,7 @@ mod moving;
 mod tree;
 
 /// Transfer one reference of the original path's concrete type to the caller.
-unsafe fn retain_handle(value: *const (), tag: u32) -> usize {
+unsafe fn retain_handle(value: *const (), tag: u32) -> Word {
     // SAFETY: the compiler roots the live str, bytes, or Path with this tag.
     unsafe {
         match tag {
@@ -240,7 +241,7 @@ unsafe fn retain_handle(value: *const (), tag: u32) -> usize {
             _ => unreachable!(),
         }
     }
-    value as usize
+    value as Word
 }
 
 /// # Safety
@@ -255,7 +256,7 @@ pub unsafe extern "C" fn imre_shutil_copy(
     dst: *const (),
     dst_tag: u32,
     follow: u32,
-) -> usize {
+) -> Word {
     // SAFETY: both handle tags describe their exact, live compiler operands.
     let result = unsafe {
         run(
@@ -273,10 +274,10 @@ pub unsafe extern "C" fn imre_shutil_copy(
             if let Some(joined) = joined {
                 let value = joined.into_os_string();
                 return Ok(if dst_tag == 1 {
-                    crate::BytesOwner::into_raw(crate::BytesOwner::new(value.into_vec())) as usize
+                    crate::BytesOwner::into_raw(crate::BytesOwner::new(value.into_vec())) as Word
                 } else {
                     StrOwner::into_raw(StrOwner::new(super::super::paths::path_utf8(value)?))
-                        as usize
+                        as Word
                 });
             }
             // SAFETY: return exactly one new reference of the original destination's type.

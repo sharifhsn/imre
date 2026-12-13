@@ -560,7 +560,10 @@ fn native_storage_does_not_prove_a_new_type_contract() {
     for prefix in ["", "import math\n"] {
         for (body, rule) in [
             ("def f(n: UserId): return n\nf(1)", "invalid-argument-type"),
-            ("def f() -> UserId: return 1\nf()", "invalid-return-type"),
+            (
+                "def f() -> UserId: return 1\nf()",
+                "invalid-explicit-return",
+            ),
             ("n: UserId = 1", "invalid-assignment"),
         ] {
             let source = format!(

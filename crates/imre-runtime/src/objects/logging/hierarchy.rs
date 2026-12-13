@@ -1,6 +1,7 @@
 //! Operations on the immediate children in the process-wide logger registry.
 
 use super::{LOGGERS, Object, state};
+use crate::Word;
 use crate::objects::mappings::{imre_set_new, set_add};
 
 /// Returns a fresh set. A logger attached across missing ancestors is not an
@@ -32,7 +33,7 @@ pub unsafe extern "C" fn imre_log_children(logger: *const Object) -> *const Obje
                 unsafe {
                     set_add(
                         crate::ObjectOwner::as_ptr(&children),
-                        crate::ObjectOwner::as_ptr(&entry.handle) as usize,
+                        crate::ObjectOwner::as_ptr(&entry.handle) as Word,
                     )
                 }?;
             }

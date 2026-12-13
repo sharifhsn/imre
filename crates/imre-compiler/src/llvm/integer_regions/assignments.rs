@@ -53,7 +53,7 @@ impl Assignments {
                 break;
             }
             let accumulating = matches!(&value.kind,
-                ExprKind::Binary(Binary::Add, left, _) if matches!(left.kind, ExprKind::Local(slot) if slot == *target));
+                ExprKind::Binary(Binary::Add, left, _, ..) if matches!(left.kind, ExprKind::Local(slot) if slot == *target));
             let (old_nodes, old_inputs) = (summary.nodes.len(), inputs.len());
             let result = summary.expression(value, &mut |slot, graph| {
                 if let Some(&(_, node)) = writes.iter().rev().find(|&&(target, _)| target == slot) {

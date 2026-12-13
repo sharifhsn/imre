@@ -1,4 +1,5 @@
 use super::{Error, Object, OwnedWord, Storage, StorageCell, Str, StrOwner, owned_split_field};
+use crate::Word;
 use std::ops::Range;
 
 /// The first unconsumed field and final byte offset of an ascending run.
@@ -122,7 +123,7 @@ pub unsafe extern "C" fn imre_str_sorted_split_byte_iter(
     separator: u8,
 ) -> *const Object {
     // SAFETY: the string remains rooted until the cursor acquires its reference.
-    let source = unsafe { StrOwner::acquire_word(value as usize) };
+    let source = unsafe { StrOwner::acquire_word(value as Word) };
     crate::finish(
         FieldOrder::new(source.as_bytes(), separator).map(|order| {
             let cursor = SortedSplitFields {

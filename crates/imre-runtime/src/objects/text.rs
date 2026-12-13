@@ -1,4 +1,5 @@
 //! Native text operations preserve Python's Unicode-scalar and error semantics.
+use crate::Word;
 
 use crate::StrOwner;
 mod expandtabs;
@@ -7,6 +8,17 @@ mod labels;
 pub(crate) mod legacy;
 mod lowercase;
 mod normalization;
+
+/// The optional normalization tables, or the error a WebAssembly build
+/// without them raises (`crate::optional`).
+fn normalization_tables() -> Result<&'static imre_opt_normalization::Normalization> {
+    crate::optional::normalization().ok_or_else(|| {
+        Error::new(
+            Kind::NotImplementedError,
+            "Unicode normalization tables are not linked into this WebAssembly build",
+        )
+    })
+}
 pub(crate) mod translate;
 pub(crate) mod urlquote;
 pub(crate) mod urlsplit;
@@ -124,7 +136,7 @@ fn chr_codepoint(value: &Int) -> Result<u32> {
 /// # Safety
 /// The integer is rooted. Success transfers an immutable one-character string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_chr(value: usize) -> *const Str {
+pub unsafe extern "C" fn imre_chr(value: Word) -> *const Str {
     // SAFETY: the caller retains the integer through this conversion.
     let value = unsafe { Int::borrow(value) };
     let result =
@@ -223,7 +235,7 @@ pub unsafe extern "C" fn imre_unicode_category(text: *const Str) -> *const Str {
 /// # Safety
 /// The integer operand of the checked chr call is rooted.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_unicode_category_of_ordinal(value: usize) -> *const Str {
+pub unsafe extern "C" fn imre_unicode_category_of_ordinal(value: Word) -> *const Str {
     // SAFETY: the generated caller retains the integer.
     let value = unsafe { Int::borrow(value) };
     unicode_property_of_ordinal(&value, general_category)
@@ -232,7 +244,7 @@ pub unsafe extern "C" fn imre_unicode_category_of_ordinal(value: usize) -> *cons
 /// # Safety
 /// The integer operand of the checked chr call is rooted.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_unicode_bidirectional_of_ordinal(value: usize) -> *const Str {
+pub unsafe extern "C" fn imre_unicode_bidirectional_of_ordinal(value: Word) -> *const Str {
     // SAFETY: the generated caller retains the integer.
     let value = unsafe { Int::borrow(value) };
     unicode_property_of_ordinal(&value, bidirectional)
@@ -280,7 +292,7 @@ pub(crate) fn ord_byte(bytes: &[u8]) -> Result<u32> {
 /// # Safety
 /// The caller roots a string, bytes, bytearray, or a checked nullable union of them.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_ord(mut word: usize, mut kind: u32) -> usize {
+pub unsafe extern "C" fn imre_ord(mut word: Word, mut kind: u32) -> Word {
     let result = (|| {
         if word == 0 {
             return Err(Error::new(
@@ -581,7 +593,7 @@ pub(super) fn push_part(parts: &mut Words, source: &StrOwner, value: &str) {
     } else {
         owned_string(value)
     };
-    parts.values.push(StrOwner::into_raw(value) as usize);
+    parts.values.push(StrOwner::into_raw(value) as Word);
 }
 
 /// Whitespace runs count as one split; a zero limit only strips the starting end.
@@ -726,7 +738,7 @@ pub(crate) fn split_parts<'a>(
 pub unsafe extern "C" fn imre_str_split(
     value: *const Str,
     separator: *const Str,
-    maxsplit: usize,
+    maxsplit: Word,
     reverse: u32,
 ) -> *const Object {
     // SAFETY: inputs remain immutable and rooted. ManuallyDrop borrows the Rc
@@ -765,7 +777,7 @@ fn shell_words(source: &str, comments: bool, posix: bool) -> Result<Words> {
                     word.push(c);
                     parts
                         .values
-                        .push(StrOwner::into_raw(StrOwner::new(std::mem::take(&mut word))) as usize);
+                        .push(StrOwner::into_raw(StrOwner::new(std::mem::take(&mut word))) as Word);
                     started = false;
                 }
             }
@@ -797,7 +809,7 @@ fn shell_words(source: &str, comments: bool, posix: bool) -> Result<Words> {
                 if posix && started {
                     parts
                         .values
-                        .push(StrOwner::into_raw(StrOwner::new(std::mem::take(&mut word))) as usize);
+                        .push(StrOwner::into_raw(StrOwner::new(std::mem::take(&mut word))) as Word);
                     started = false;
                 }
             }
@@ -805,7 +817,7 @@ fn shell_words(source: &str, comments: bool, posix: bool) -> Result<Words> {
                 if started {
                     parts
                         .values
-                        .push(StrOwner::into_raw(StrOwner::new(std::mem::take(&mut word))) as usize);
+                        .push(StrOwner::into_raw(StrOwner::new(std::mem::take(&mut word))) as Word);
                     started = false;
                 }
             }
@@ -821,7 +833,7 @@ fn shell_words(source: &str, comments: bool, posix: bool) -> Result<Words> {
     if started {
         parts
             .values
-            .push(StrOwner::into_raw(StrOwner::new(word)) as usize);
+            .push(StrOwner::into_raw(StrOwner::new(word)) as Word);
     }
     Ok(parts)
 }
@@ -1127,11 +1139,7 @@ fn search_start(source: &str, start: Option<&Int>) -> Option<(usize, usize)> {
 /// Both strings are rooted native string owners. A nonzero start is a rooted Int.
 /// The returned canonical Int is owned and reports Unicode-scalar offsets.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_find(
-    value: *const Str,
-    needle: *const Str,
-    start: usize,
-) -> usize {
+pub unsafe extern "C" fn imre_str_find(value: *const Str, needle: *const Str, start: Word) -> Word {
     // SAFETY: strings and a nonzero optional integer are rooted ABI arguments.
     let (source, needle) = unsafe { (&*value, &*needle) };
     // SAFETY: a nonzero start is an exact canonical integer handle.
@@ -1206,7 +1214,7 @@ pub(crate) fn partition_text<'a>(
 pub unsafe extern "C" fn imre_str_partition(
     value: *const Str,
     separator: *const Str,
-    output: *mut *const Str,
+    output: *mut crate::Word,
 ) {
     // SAFETY: immutable input strings remain rooted through every output write.
     let (source, separator_value) = unsafe { (&*value, &*separator) };
@@ -1235,8 +1243,9 @@ pub unsafe extern "C" fn imre_str_partition(
         }
     };
     for (index, part) in parts.into_iter().enumerate() {
-        // SAFETY: output has three fresh pointer-typed slots, owned by the caller.
-        unsafe { output.add(index).write(part) };
+        // SAFETY: output has three fresh zeroed word slots, owned by the caller.
+        // Each pointer goes in its own 64-bit word, including on wasm32.
+        unsafe { output.add(index).cast::<*const Str>().write(part) };
     }
 }
 

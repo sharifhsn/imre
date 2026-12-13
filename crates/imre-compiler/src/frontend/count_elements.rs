@@ -174,7 +174,12 @@ impl Checker<'_> {
                 checker.expect(Type::Int, get.ty, target)?;
                 let count = Expr {
                     ty: Type::Int,
-                    kind: ExprKind::Binary(Binary::Add, Box::new(get), Box::new(Expr::integer(1))),
+                    kind: ExprKind::Binary(
+                        Binary::Add,
+                        Box::new(get),
+                        Box::new(Expr::integer(1)),
+                        None,
+                    ),
                 };
                 Ok(vec![if class.is_some() {
                     Statement::Expr(checker.record_primitive(

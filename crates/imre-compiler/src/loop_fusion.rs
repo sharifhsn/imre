@@ -100,7 +100,7 @@ fn producer_value(expr: &Expr, inputs: &mut HashSet<usize>) -> bool {
         ExprKind::Compare(values, _) => values.iter().all(|value| {
             matches!(value.ty, Type::Int | Type::Bool) && producer_value(value, inputs)
         }),
-        ExprKind::Binary(op, a, b) if a.ty == Type::Int && b.ty == Type::Int => {
+        ExprKind::Binary(op, a, b, ..) if a.ty == Type::Int && b.ty == Type::Int => {
             let total = match op {
                 Binary::Add
                 | Binary::Subtract
@@ -294,6 +294,7 @@ fn loop_prefix(
                 Binary::Subtract,
                 Box::new(bound.clone()),
                 Box::new(Expr::integer(1)),
+                None,
             ),
         };
         replacement.push(Statement::If(

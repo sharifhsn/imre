@@ -1,7 +1,7 @@
 //! Owned values from the C library's numeric and monetary conventions.
 use super::{decode_locale, with_ctype_locale, with_process_locale};
+use crate::os_unix::ffi::OsStrExt;
 use std::ffi::{CStr, CString, OsStr};
-use std::os::unix::ffi::OsStrExt;
 
 pub(crate) struct NumericLocale {
     pub(crate) decimal_point: String,

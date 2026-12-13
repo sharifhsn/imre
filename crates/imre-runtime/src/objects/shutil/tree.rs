@@ -1,5 +1,6 @@
 //! Snapshot each source directory before creating its destination. Finish siblings
 //! after a filesystem failure and retain each (source, destination, message) tuple.
+use crate::Word;
 
 use crate::StrOwner;
 use std::ffi::OsString;
@@ -34,7 +35,7 @@ pub(super) type TreeResult<T> = std::result::Result<T, Failure>;
 
 impl Failure {
     /// Publish the original raised object, including when a custom copier raised it.
-    pub(super) fn finish(result: TreeResult<usize>, sentinel: usize) -> usize {
+    pub(super) fn finish(result: TreeResult<Word>, sentinel: Word) -> Word {
         match result {
             Ok(word) => word,
             Err(Self::Native(error)) => error.returning(sentinel),
@@ -64,13 +65,13 @@ struct Frame {
 /// # Safety
 /// Name and the integer mode are rooted for the entire recursive operation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_os_makedirs(path: *const (), tag: u32, mode: usize, existing: u32) {
+pub unsafe extern "C" fn imre_os_makedirs(path: *const (), tag: u32, mode: Word, existing: u32) {
     // SAFETY: the compiler supplies the exact spelling and its tag.
     let dst = unsafe { Name::from_handle(path, tag) };
     finish(makedirs(&dst, Some(mode), existing != 0), ());
 }
 
-fn makedirs(dst: &Name, mode: Option<usize>, existing: bool) -> Result<()> {
+fn makedirs(dst: &Name, mode: Option<Word>, existing: bool) -> Result<()> {
     let spelling = dst.path().as_os_str().as_bytes();
     let mut path = spelling;
     let mut pending = smallvec::SmallVec::<[&[u8]; 4]>::new();
@@ -103,7 +104,7 @@ fn makedirs(dst: &Name, mode: Option<usize>, existing: bool) -> Result<()> {
         if name == spelling
             && let Some(mode) = mode
         {
-            use std::os::unix::fs::DirBuilderExt;
+            use crate::os_unix::fs::DirBuilderExt;
             builder.mode(crate::objects::c_int(mode)? as u32);
         }
         if let Err(e) = builder.create(path) {
@@ -181,10 +182,10 @@ fn entry(
     Ok(None)
 }
 
-fn path_word(name: &Name) -> usize {
+fn path_word(name: &Name) -> Word {
     match name {
-        Name::Bytes(b) => crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as usize | 1,
-        Name::Text(s) | Name::Path(s) => StrOwner::into_raw(StrOwner::clone(s)) as usize,
+        Name::Bytes(b) => crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as Word | 1,
+        Name::Text(s) | Name::Path(s) => StrOwner::into_raw(StrOwner::clone(s)) as Word,
     }
 }
 
@@ -228,11 +229,8 @@ fn record(
         }
         tuple.write(path_word(src));
         tuple.add(1).write(path_word(dst));
-        tuple
-            .add(2)
-            .cast::<*const Str>()
-            .write(StrOwner::into_raw(message));
-        errors.values.push(tuple as usize);
+        tuple.add(2).write(StrOwner::into_raw(message) as Word);
+        errors.values.push(tuple as Word);
     }
     Ok(())
 }
@@ -318,7 +316,7 @@ pub unsafe extern "C" fn imre_shutil_copytree(
     ignore: Option<ignore::Function>,
     ignore_context: *const (),
     ignore_set: u32,
-) -> usize {
+) -> Word {
     // SAFETY: the caller roots both handles and owns the static compiler layout.
     let result = unsafe {
         let src = Name::from_handle(src, src_tag);

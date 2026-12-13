@@ -214,7 +214,7 @@ fn forward_formats(region: &mut [Statement]) {
         return;
     }
     let text = match &mut args[1].kind {
-        ExprKind::Binary(crate::ir::Binary::Add, left, right)
+        ExprKind::Binary(crate::ir::Binary::Add, left, right, ..)
             if matches!(right.kind, ExprKind::Str(_)) =>
         {
             &mut left.kind

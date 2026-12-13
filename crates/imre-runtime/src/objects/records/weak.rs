@@ -1,5 +1,6 @@
 //! Weak observers of fixed records. Unobserved records keep their two-word header.
 use super::{Header, RecordDescriptor, imre_record_retain};
+use crate::Word;
 use crate::objects::{Object, Storage, object};
 use crate::{Error, Kind, ObjectOwner, StorageCell, finish};
 use std::cell::RefCell;
@@ -10,7 +11,7 @@ const ANCHOR: usize = 2;
 
 struct Anchor {
     layout: *const RecordDescriptor,
-    payload: *const usize,
+    payload: *const Word,
     observers: RefCell<Vec<Weak<dyn Fn()>>>,
     proxy: RefCell<crate::shared::Weak<Object>>,
 }
@@ -36,7 +37,7 @@ impl WeakRecord {
     ///
     /// # Safety
     /// `payload` is an owned live record, not a borrowed scratch tuple probe.
-    pub(in crate::objects) unsafe fn new(payload: *const usize) -> Self {
+    pub(in crate::objects) unsafe fn new(payload: *const Word) -> Self {
         // SAFETY: the caller's owner keeps this header live for the operation.
         let header = unsafe { &*payload.cast::<Header>().sub(1) };
         let layout = header.descriptor.get();
@@ -61,7 +62,7 @@ impl WeakRecord {
     }
 
     /// Acquire one record owner, or return None once the last owner has dropped.
-    pub(in crate::objects) fn upgrade(&self) -> Option<*const usize> {
+    pub(in crate::objects) fn upgrade(&self) -> Option<*const Word> {
         let anchor = self.0.upgrade()?;
         // SAFETY: only the live header owns this anchor; records stay on their execution thread.
         unsafe { imre_record_retain(anchor.payload) };
@@ -90,7 +91,7 @@ impl WeakRecord {
 /// `payload` points to a rooted Python class record throughout this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_weak_proxy_new(
-    payload: *const usize,
+    payload: *const Word,
     callable: bool,
 ) -> *const Object {
     // SAFETY: the caller roots the referent while its weak anchor is installed.
@@ -117,7 +118,7 @@ pub unsafe extern "C" fn imre_weak_proxy_new(
 /// # Safety
 /// `proxy` is a rooted weak proxy created by `imre_weak_proxy_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_weak_proxy_target(proxy: *const Object) -> *const usize {
+pub unsafe extern "C" fn imre_weak_proxy_target(proxy: *const Object) -> *const Word {
     // SAFETY: the borrow only upgrades the weak record; it cannot invoke Python.
     let target = unsafe {
         object(proxy).0.with(|storage| match storage {

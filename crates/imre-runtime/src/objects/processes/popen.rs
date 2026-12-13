@@ -1,5 +1,6 @@
 //! Synchronous child handles. Reading returncode does not poll; wait and poll
 //! cache an observed status so a later signal cannot target a recycled PID.
+use crate::Word;
 
 use super::*;
 use crate::StorageCell;
@@ -10,6 +11,8 @@ mod active;
 
 mod communicate;
 mod control;
+#[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
+mod hosted;
 mod poll;
 mod selector;
 
@@ -44,6 +47,9 @@ pub(super) struct ForkLaunch<'a> {
 pub(super) enum LaunchedChild {
     Process(Child),
     Forked(libc::pid_t),
+    /// Launched by the WASI host over imre:host/process.
+    #[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
+    Hosted(hosted::Child),
 }
 
 impl LaunchedChild {
@@ -51,6 +57,8 @@ impl LaunchedChild {
         match self {
             Self::Process(child) => child.id() as libc::pid_t,
             Self::Forked(pid) => *pid,
+            #[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
+            Self::Hosted(child) => child.pid() as libc::pid_t,
         }
     }
 }
@@ -106,7 +114,7 @@ impl ChildPipes {
                 let (parent, other) = if i == 0 { (write, read) } else { (read, write) };
                 parents[i] = Some(parent);
                 child_fds[i] = other.as_raw_fd();
-                child.ends[i] = Some(Stdio::from(other));
+                child.ends[i] = Some(crate::os_unix::process::stdio_from_fd(other));
             } else if mode == 2 {
                 let file = match &mut child.devnull {
                     Some(file) => file,
@@ -247,7 +255,7 @@ pub struct LaunchConfig {
     pub(super) cwd: *const (),
     pub(super) env: *const Object,
     pub(super) executable: *const (),
-    bufsize: usize,
+    bufsize: Word,
     arg_kind: u32,
     pub(super) cwd_kind: u32,
     pub(super) executable_kind: u32,
@@ -261,15 +269,15 @@ pub struct LaunchConfig {
 #[repr(C)]
 struct RedirectConfig {
     launch: LaunchConfig,
-    words: [usize; 3],
+    words: [Word; 3],
 }
 
 /// Callers setting bit 18 supply this extension of both earlier layouts.
 #[repr(C)]
 struct ChildConfig {
     redirect: RedirectConfig,
-    group: usize,
-    mask: usize,
+    group: Word,
+    mask: Word,
     new_session: bool,
 }
 
@@ -277,7 +285,7 @@ struct ChildConfig {
 #[repr(C)]
 struct PassFdsConfig {
     child: ChildConfig,
-    keep: usize,
+    keep: Word,
     kind: u32,
 }
 
@@ -285,7 +293,7 @@ struct PassFdsConfig {
 #[repr(C)]
 struct SizedPipeConfig {
     pass: PassFdsConfig,
-    size: usize,
+    size: Word,
     kind: u32,
 }
 
@@ -293,11 +301,11 @@ struct SizedPipeConfig {
 struct LaunchExtras<'a, 'hook> {
     fork_exec: Option<ForkExec<'hook>>,
     prepared: Option<PreparedHandles>,
-    redirects: [usize; 3],
-    child: Option<(usize, usize, bool)>,
-    keep: Option<(usize, u32)>,
+    redirects: [Word; 3],
+    child: Option<(Word, Word, bool)>,
+    keep: Option<(Word, u32)>,
     boxed_child: Option<ChildAttributes>,
-    pipe_size: Option<(usize, u32)>,
+    pipe_size: Option<(Word, u32)>,
     environment: Option<ByteEnvironment>,
     failure_site: Option<&'a mut Option<(launch_error::Site, bool)>>,
     direct: Option<bool>,
@@ -353,7 +361,7 @@ impl LaunchConfig {
         cwd: *const Str,
         env: *const Object,
         streams: u32,
-        bufsize: usize,
+        bufsize: Word,
     ) -> Self {
         if Self::has_redirects(streams) || streams & (1 << 18) != 0 {
             fail(
@@ -438,10 +446,13 @@ fn redirect_number(fd: &Int) -> (i32, bool) {
 /// # Safety
 /// The caller roots the argv, optional directory/environment and buffer size.
 unsafe fn spawn(config: &LaunchConfig, mut extras: LaunchExtras<'_, '_>) -> Result<Popen> {
+    #[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
+    // SAFETY: the caller's guarantees carry over.
+    return unsafe { hosted::spawn(config, extras) };
     // CPython runs _cleanup before validating the new Popen's arguments.
     cleanup();
     // SAFETY: settings describe the rooted command, path and integer representations.
-    let args = unsafe { WordKind::new(config.arg_kind).acquire(config.args as usize) };
+    let args = unsafe { WordKind::new(config.arg_kind).acquire(config.args as Word) };
     let mut streams = config.streams | (u32::from(!config.close_fds) << 17);
     let modes = [12, 0, 4].map(|shift| (streams >> shift) & 15);
     if modes[1] == 5 {
@@ -620,9 +631,9 @@ unsafe fn spawn(config: &LaunchConfig, mut extras: LaunchExtras<'_, '_>) -> Resu
 pub unsafe extern "C" fn imre_call_config(
     config: *const LaunchConfig,
     kind: u32,
-    word: usize,
+    word: Word,
     check: bool,
-) -> usize {
+) -> Word {
     // SAFETY: the settings and the values to which they point are rooted.
     let result = unsafe { spawn(&*config, LaunchConfig::extras(config)) }.and_then(|mut p| {
         // SAFETY: the deadline kind was selected for this rooted word by the compiler.
@@ -688,7 +699,7 @@ pub unsafe extern "C" fn imre_popen_pipe(handle: *const Object, index: u32) -> *
 /// # Safety
 /// The caller roots this exact Popen until the PID is read.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_popen_pid(handle: *const Object) -> usize {
+pub unsafe extern "C" fn imre_popen_pid(handle: *const Object) -> Word {
     // SAFETY: no language code runs while reading the child ID.
     unsafe { with_process(handle, |p| exit_word(p.control.pid)) }
 }
@@ -716,7 +727,7 @@ pub unsafe extern "C" fn imre_popen_control(handle: *const Object) -> *const Chi
 /// # Safety
 /// The caller roots the Popen that owns control. Zero denotes an unobserved status.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_child_status(control: *const ChildControl, poll: bool) -> usize {
+pub unsafe extern "C" fn imre_child_status(control: *const ChildControl, poll: bool) -> Word {
     // SAFETY: only synchronized child state is accessed, on any caller thread.
     let control = unsafe { &*control };
     // Public poll leaves returncode unset on an inconclusive waitpid error.
@@ -731,7 +742,7 @@ pub unsafe extern "C" fn imre_child_status(control: *const ChildControl, poll: b
 /// # Safety
 /// The caller roots the Popen's control and the optional Python integer through the store.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_child_set_status(control: *const ChildControl, word: usize) {
+pub unsafe extern "C" fn imre_child_set_status(control: *const ChildControl, word: Word) {
     let value = (word != 0).then(|| {
         // SAFETY: a nonzero word is a rooted integer on the calling thread.
         let value = unsafe { Int::borrow(word) };
@@ -749,9 +760,9 @@ pub unsafe extern "C" fn imre_child_set_status(control: *const ChildControl, wor
 pub unsafe extern "C" fn imre_child_wait(
     control: *const ChildControl,
     kind: u32,
-    word: usize,
+    word: Word,
     owner: *const Object,
-) -> usize {
+) -> Word {
     // SAFETY: the timeout and control have the lifetimes described above. The
     // language object is touched only on an actual timeout, after releasing the lock.
     unsafe {
@@ -776,7 +787,7 @@ pub unsafe extern "C" fn imre_child_wait(
 
 /// # Safety
 /// The caller roots the integer until conversion; conversion can raise OverflowError.
-unsafe fn signal_number(signal: usize) -> Result<i32> {
+unsafe fn signal_number(signal: Word) -> Result<i32> {
     // SAFETY: the caller supplied a rooted Python integer.
     unsafe { Int::borrow(signal) }
         .as_small()
@@ -792,7 +803,7 @@ unsafe fn signal_number(signal: usize) -> Result<i32> {
 /// # Safety
 /// The control stays rooted, and the signal integer belongs to the caller thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_child_signal(control: *const ChildControl, signal: usize) {
+pub unsafe extern "C" fn imre_child_signal(control: *const ChildControl, signal: Word) {
     // SAFETY: no language state from the Popen owner is accessed while signaling.
     let result = unsafe { (*control).signal(|| signal_number(signal)) };
     finish(result, ());
@@ -801,7 +812,7 @@ pub unsafe extern "C" fn imre_child_signal(control: *const ChildControl, signal:
 /// # Safety
 /// The caller roots this Popen on its owner thread while polling.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_popen_poll(handle: *const Object) -> usize {
+pub unsafe extern "C" fn imre_popen_poll(handle: *const Object) -> Word {
     // SAFETY: clone the callable under the borrow, then invoke it after releasing the borrow.
     unsafe {
         if let Some(callback) = with_process(handle, |p| p.poll_override.clone()) {

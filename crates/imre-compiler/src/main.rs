@@ -11,9 +11,13 @@ mod build_output;
 mod cli;
 #[cfg(all(target_os = "linux", not(test)))]
 mod closed_stdio;
+#[cfg(feature = "managed-dotnet")]
+mod dotnet_target;
 mod python_command;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod run_program;
+mod wasi_support;
+mod wasm_parts;
 mod wheel;
 
 use build_output::BuildOutput;
@@ -31,6 +35,9 @@ const PYTHON_HEADER: &str = include_str!("../../imre-runtime/include/Python.h");
 
 const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--extension-path DIRECTORY] [--site-packages DIRECTORY] [--reachable-only] [--entry-profile FILE] [--watch | -w]
        imre [-I] [-E] [-P] [-s] [-S] [-B] [-O] [-u] [-W OPTION] [-X frozen_modules[=on|off]] [-X utf8[=0|1]] [-X warn_default_encoding] [-X context_aware_warnings=0|1] (-c CODE | SCRIPT) [PROGRAM_ARGUMENTS...]
+       imre explain SOURCE.py [--target cranelift]
+       imre build SOURCE.py --target cranelift [-o OUTPUT] [--emit-clif FILE.clif]
+       imre build SOURCE.py --target dotnet|dotnet-aot -o DIRECTORY
        imre extension-header
        imre build-target [--output-dir DIRECTORY]
        imre wheel PROJECT [--out-dir DIR] [--overlay DIR] [--python PYTHON]
@@ -50,9 +57,11 @@ Build options:
   --gc-sections (default)  --no-gc-sections  --verbose-link
   --keep-debug              Retain native debug sections in optimized Linux builds
   -C relro-level=full|partial|off (Linux, default full)
+  -C strip=debuginfo|none (WebAssembly, default debuginfo: ship modules without DWARF)
   -C link-arg=ARG (repeatable, passes one argument to Clang)
 
 Build writes the executable to the current directory using the source filename without its extension.
+Check --all-blockers lists native compilation failures. Use --blockers-json FILE for JSON.
 Check --watch reports each revision to stderr until interrupted.
 Build and run share cached module objects and executables on supported native Linux toolchains.
 Use --whole-program to optimize all modules together.
@@ -64,7 +73,55 @@ ThinLTO (--lto-linker) requires explicit --runtime and --target.
 Build and run read IMREFLAGS (whitespace-separated) before command-line options.
 IMRE_ENCODED_FLAGS (ASCII 0x1f-separated) takes precedence over IMREFLAGS.";
 
+/// Print one line per blocker, or the JSON report, and fail when there is any.
+fn report_blockers(
+    report: &imre_compiler::BlockerReport,
+    json: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let to_stdout = json.is_some_and(|path| path == Path::new("-"));
+    if to_stdout {
+        let mut out = std::io::stdout().lock();
+        serde_json::to_writer_pretty(&mut out, report)
+            .map_err(|e| e.to_string())
+            .and_then(|()| writeln!(out).map_err(|e| e.to_string()))?;
+    } else {
+        if let Some(path) = json {
+            let mut text = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
+            text.push('\n');
+            std::fs::write(path, text)
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        }
+        let mut out = std::io::stdout().lock();
+        for blocker in &report.blockers {
+            writeln!(out, "{blocker}").map_err(|e| e.to_string())?;
+        }
+    }
+    let counted = |count: usize, noun: &str| {
+        let plural = if count == 1 { "" } else { "s" };
+        format!("{count} {noun}{plural}")
+    };
+    let compiled = report.modules.iter().filter(|m| m.compiled).count();
+    eprintln!(
+        "imre: {}, {}; no blocker in {compiled} of {}",
+        counted(report.count(), "blocker"),
+        counted(report.blockers.len() - report.count(), "cascade"),
+        counted(report.modules.len(), "module"),
+    );
+    if !report.complete {
+        eprintln!(
+            "imre: the search stopped at a diagnostic it could not take out; later blockers are not listed"
+        );
+    }
+    Ok(if report.blockers.is_empty() && report.complete {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
 fn main() -> ExitCode {
+    imre_compiler::STAGE_START.get_or_init(std::time::Instant::now);
+    imre_compiler::stage_mark("start");
     match run() {
         Ok(code) => code,
         Err(error) => {
@@ -83,6 +140,24 @@ fn run() -> Result<ExitCode, String> {
     let command = args.next().ok_or(USAGE)?;
     if command == "--help" || command == "-h" {
         println!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if command == "explain" {
+        const USAGE_EXPLAIN: &str = "usage: imre explain SOURCE.py [--target cranelift]";
+        let path = args.next().ok_or(USAGE_EXPLAIN)?;
+        let report = match args.collect::<Vec<_>>().as_slice() {
+            [] => imre_compiler::explain_file(Path::new(&path))?,
+            [flag, name] if flag == "--target" && name == "cranelift" => {
+                #[cfg(not(feature = "cranelift"))]
+                return Err("rebuild imre-compiler with --features cranelift".into());
+                #[cfg(feature = "cranelift")]
+                imre_compiler::explain_cranelift(Path::new(&path))?
+            }
+            _ => return Err(USAGE_EXPLAIN.into()),
+        };
+        serde_json::to_writer_pretty(std::io::stdout().lock(), &report)
+            .map_err(|e| e.to_string())?;
+        println!();
         return Ok(ExitCode::SUCCESS);
     }
     if command == "--version" {
@@ -140,12 +215,15 @@ fn run() -> Result<ExitCode, String> {
         source_path,
         help,
         watch,
+        all_blockers,
+        blockers_json,
         no_cache,
         whole_program,
         verbosity,
         output,
         runtime,
         llvm_path,
+        clif_path,
         module_root,
         lto_linker,
         target,
@@ -173,9 +251,69 @@ fn run() -> Result<ExitCode, String> {
             return Err("Python bytecode is unsupported. Compile the .py source instead.".into());
         }
     }
+    let cranelift = target.as_deref() == Some(OsStr::new("cranelift"));
+    if clif_path.is_some() && !cranelift {
+        return Err("--emit-clif requires --target cranelift".into());
+    }
+    if cranelift {
+        #[cfg(not(feature = "cranelift"))]
+        return Err("rebuild imre-compiler with --features cranelift".into());
+        #[cfg(feature = "cranelift")]
+        if !matches!(command.to_str(), Some("build" | "run"))
+            || options.command.is_some()
+            || llvm_path.is_some()
+            || lto_linker.is_some()
+            || options.address_sanitizer
+        {
+            return Err("Cranelift requires build or run with a source file and does not support LLVM output, ThinLTO or sanitizers".into());
+        }
+    }
+    // Cranelift emits a host object. Never pass its backend name as a target triple.
+    let target = target.filter(|_| !cranelift);
+    let native_aot = target.as_deref() == Some(OsStr::new("dotnet-aot"));
+    if native_aot || target.as_deref() == Some(OsStr::new("dotnet")) {
+        if command != "build" || options.command.is_some() {
+            return Err("the experimental .NET target requires imre build SOURCE.py".to_owned());
+        }
+        #[cfg(not(feature = "managed-dotnet"))]
+        return Err("the .NET target requires the managed-dotnet Cargo feature".to_owned());
+        #[cfg(feature = "managed-dotnet")]
+        {
+            if runtime.is_some()
+                || llvm_path.is_some()
+                || lto_linker.is_some()
+                || allocator.is_some()
+                || options.address_sanitizer
+                || !link.args.is_empty()
+                || link.keep_dead_code
+            {
+                return Err(
+                    "native code generation and linker options are unavailable for .NET".to_owned(),
+                );
+            }
+            let output = output.ok_or("the .NET target requires -o DIRECTORY")?;
+            dotnet_target::package(
+                &source_path,
+                module_root.as_deref(),
+                &output,
+                &options,
+                native_aot,
+            )?;
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
     let target_os = target_os(target.as_deref());
     options.target_os = Some(target_os);
     if command == "check" {
+        if all_blockers {
+            if watch {
+                return Err("--all-blockers cannot be combined with --watch".to_owned());
+            }
+            return report_blockers(
+                &imre_compiler::all_blockers(&source_path, module_root.as_deref(), &options),
+                blockers_json.as_deref(),
+            );
+        }
         if watch {
             imre_compiler::IncrementalCompiler::default().watch_file_with_options(
                 &source_path,
@@ -254,7 +392,8 @@ fn run() -> Result<ExitCode, String> {
         .as_ref()
         .filter(|_| target.as_deref().is_none_or(native_linux_gnu_target));
     let native_link = target.is_none() && lto_linker.is_none() && link.args.is_empty();
-    let native_objects = target.is_none() && lto_linker.is_none() && llvm_path.is_none();
+    let native_objects =
+        !cranelift && target.is_none() && lto_linker.is_none() && llvm_path.is_none();
     let native = if runtime_is_file
         && native_link
         && native_objects
@@ -297,6 +436,7 @@ fn run() -> Result<ExitCode, String> {
     let cache = native
         .as_ref()
         .filter(|_| !no_cache && !options.reachable_only)
+        .filter(|_| std::env::var_os("IMRE_STAGES").is_none())
         .and_then(|native| {
             build_cache::Cache::open(
                 (&source_path, &options),
@@ -357,26 +497,45 @@ fn run() -> Result<ExitCode, String> {
     } else {
         imre_compiler::CodegenLayout::Whole
     };
-    let (
-        imre_compiler::UnitCompilation {
-            units,
-            input_paths,
-            source_inputs: mut sources,
-            extension_archives,
-        },
-        whole_ir_dump,
-    ) = imre_compiler::compile_file_with_layout(
-        &source_path,
-        module_root.as_deref(),
-        &options,
-        layout,
-    )?;
+    let (compilation, whole_ir_dump, host_object): (_, _, Option<Vec<u8>>) = if cranelift {
+        #[cfg(feature = "cranelift")]
+        {
+            let (compilation, object, clif) = imre_compiler::compile_cranelift(
+                &source_path,
+                module_root.as_deref(),
+                &options,
+                optimization != "0",
+            )?;
+            (compilation, Some(clif), Some(object))
+        }
+        #[cfg(not(feature = "cranelift"))]
+        unreachable!("feature checked before build")
+    } else {
+        let (compilation, dump) = imre_compiler::compile_file_with_layout(
+            &source_path,
+            module_root.as_deref(),
+            &options,
+            layout,
+        )?;
+        (compilation, dump, None)
+    };
+    let imre_compiler::UnitCompilation {
+        units,
+        input_paths,
+        source_inputs: mut sources,
+        extension_archives,
+    } = compilation;
+    let dump_path = clif_path.as_deref().or(llvm_path.as_deref());
     if !runtime_is_file {
         return Err(format!(
             "Runtime not found: {}. Build the workspace or pass --runtime.",
             runtime.display()
         ));
     }
+    if target_os == "wasi" && !extension_archives.is_empty() {
+        return Err("CPython-style extension modules are not supported on WASI".into());
+    }
+    warn_unsupported(target_os, target.as_deref(), &sources, &options);
     let (library_manifests, native_libraries) =
         extension_libraries(&extension_archives, &mut sources)?;
     // A wheel's -l flags may use implicit linker search directories beyond the
@@ -391,11 +550,11 @@ fn run() -> Result<ExitCode, String> {
         &sources,
         &runtime,
         &output,
-        llvm_path.as_deref(),
+        dump_path,
         lto_linker.as_deref().or(native_lld),
         bundled.as_ref().map(|tools| tools.clang.as_path()),
     )?;
-    if let (Some(path), Some(ir)) = (&llvm_path, whole_ir_dump) {
+    if let (Some(path), Some(ir)) = (dump_path, whole_ir_dump) {
         std::fs::write(path, ir).map_err(|e| e.to_string())?;
     }
     let stage = executable_cache
@@ -408,9 +567,21 @@ fn run() -> Result<ExitCode, String> {
         Some(tools) => tools.driver(),
         None => Command::new(clang.as_deref().unwrap_or(OsStr::new("clang-18"))),
     };
-    let native_inputs = match units {
-        units if !split && units.len() == 1 => {
-            let ir = &units[0].llvm_ir;
+    let native_inputs = match (host_object, units) {
+        (Some(bytes), _) => {
+            let mut file = tempfile::Builder::new()
+                .prefix("imre-")
+                .suffix(".o")
+                .tempfile()
+                .map_err(|e| e.to_string())?;
+            file.write_all(&bytes).map_err(|e| e.to_string())?;
+            let input = file.path().to_owned();
+            temporary = Some(file);
+            vec![input]
+        }
+        (None, units) if !split && units.len() == 1 => {
+            let ir = wasi_entry(&units[0].llvm_ir, target_os);
+            let ir: &str = &ir;
             let mut file = tempfile::Builder::new()
                 .prefix("imre-")
                 .suffix(".ll")
@@ -424,7 +595,7 @@ fn run() -> Result<ExitCode, String> {
             temporary = Some(file);
             vec![input]
         }
-        units if thin_units => {
+        (None, units) if thin_units => {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let mut inputs = Vec::with_capacity(units.len());
             for (i, unit) in units.into_iter().enumerate() {
@@ -433,14 +604,14 @@ fn run() -> Result<ExitCode, String> {
                 // LLVM uses source_filename in its internal symbol identities and module hash.
                 let id = blake3::hash(unit.llvm_ir.as_bytes());
                 writeln!(file, "source_filename = \"imre-{id}\"")
-                    .and_then(|()| file.write_all(unit.llvm_ir.as_bytes()))
+                    .and_then(|()| file.write_all(wasi_entry(&unit.llvm_ir, target_os).as_bytes()))
                     .map_err(|e| e.to_string())?;
                 inputs.push(path);
             }
             scratch = Some(dir);
             inputs
         }
-        units => {
+        (None, units) => {
             if stage.is_none() {
                 scratch = Some(tempfile::tempdir().map_err(|e| e.to_string())?);
             }
@@ -476,6 +647,18 @@ fn run() -> Result<ExitCode, String> {
     if let Some(lld) = native_lld {
         let mut argument = OsString::from("--ld-path=");
         argument.push(lld);
+        linker.arg(argument);
+    } else if target_os == "linux"
+        && target.is_none()
+        && lto_linker.is_none()
+        && !link.args.iter().any(|arg| {
+            let arg = arg.as_encoded_bytes();
+            arg.starts_with(b"-fuse-ld=") || arg.starts_with(b"--ld-path=")
+        })
+        && let Some(fast) = fast_linker()
+    {
+        let mut argument = OsString::from("--ld-path=");
+        argument.push(fast);
         linker.arg(argument);
     }
     linker
@@ -521,6 +704,46 @@ fn run() -> Result<ExitCode, String> {
                 Relro::Off => "-Wl,-z,norelro",
             });
         }
+        "wasi" => {
+            // Fibers switch C/Rust shadow stacks through __stack_pointer
+            // (wasm/fiber/README.md); the imre_fiber imports are merged in
+            // after linking. With cooperative threads (wasm/coop) there is no
+            // such global: the stack pointer lives in a thread context slot,
+            // reached through env.__wasm_{get,set}_stack_pointer.
+            linker.args([
+                "-Wl,--export-if-defined=__stack_pointer",
+                "-Wl,--export-if-defined=imre_fiber_entry",
+                "-Wl,-z,stack-size=1048576",
+            ]);
+            // wasm32-wasip2's linker (wasm-component-ld) would wrap the module
+            // in a component now; the fiber backend must be merged into the
+            // core module first, so the component is made after that
+            // (wasm/component.sh).
+            // Optional runtime parts (large tables, the parser) are linked
+            // only for programs whose sources need them (wasm_parts).
+            let texts: Vec<String> = sources
+                .files
+                .iter()
+                .filter_map(|(path, _, _)| std::fs::read_to_string(path).ok())
+                .collect();
+            linker.args(wasm_parts::link_args(texts.iter().map(String::as_str)));
+            // A shipped module does not carry the runtime's DWARF (tens of MB).
+            if !link.keep_debug_info {
+                linker.arg("-Wl,--strip-debug");
+            }
+            if link_target_is_component(target.as_deref()) {
+                // The component's canonical ABI allocates through cabi_realloc.
+                linker.args([
+                    "-Wl,--skip-wit-component",
+                    "-Wl,--export-if-defined=cabi_realloc",
+                ]);
+            }
+            linker.arg(if link.keep_dead_code {
+                "-Wl,--no-gc-sections"
+            } else {
+                "-Wl,--gc-sections"
+            });
+        }
         _ => {}
     }
     if options.address_sanitizer {
@@ -561,7 +784,10 @@ fn run() -> Result<ExitCode, String> {
         if link.verbose {
             eprintln!("{driver:?}");
         }
-        driver.status()
+        imre_compiler::stage_mark("link:start");
+        let s = driver.status();
+        imre_compiler::stage_mark("link:done");
+        s
     };
     let status = match invoke(&mut linker) {
         Err(error)
@@ -582,7 +808,12 @@ fn run() -> Result<ExitCode, String> {
         })?,
     };
     if !status.success() {
-        return Err(format!("LLVM compilation/linking failed: {status}"));
+        let step = if cranelift {
+            "Cranelift object linking"
+        } else {
+            "LLVM compilation/linking"
+        };
+        return Err(format!("{step} failed: {status}"));
     }
     if let (Some(cache), Some(stage), Some(file)) = (&cache, &stage, &staged_output) {
         build_cache::materialize(file, &output, execute).map_err(|e| e.to_string())?;
@@ -666,7 +897,7 @@ fn validate_paths<'a>(
     clang: Option<&'a Path>,
 ) -> Result<(), String> {
     let collision =
-        "All source modules, runtime, linker, executable, and LLVM output must have distinct paths";
+        "All source modules, runtime, linker, executable, and IR output must have distinct paths";
     let mut declarations: std::collections::HashSet<_> = inputs
         .declaration_files
         .iter()
@@ -794,6 +1025,60 @@ fn linux_target(target: &OsStr) -> bool {
     }
 }
 
+/// wasi-libc's startup calls `__main_void`, or `__main_argc_argv` when the
+/// program takes arguments. Clang's C frontend gives `main` those names; IR
+/// bypasses it, so a WASI build renames the entry definition here.
+fn wasi_entry<'a>(ir: &'a str, target_os: &str) -> std::borrow::Cow<'a, str> {
+    if target_os != "wasi" {
+        return ir.into();
+    }
+    ir.replacen("define i32 @main()", "define i32 @__main_void()", 1)
+        .replacen(
+            "define i32 @main(i32 %argc, ptr %argv)",
+            "define i32 @__main_argc_argv(i32 %argc, ptr %argv)",
+            1,
+        )
+        .into()
+}
+
+/// On WASI, warns about each use the program's own sources make of an API
+/// that cannot work there (`wasi_support::UNSUPPORTED`). The build goes on.
+fn warn_unsupported(
+    target_os: &str,
+    target: Option<&OsStr>,
+    sources: &imre_compiler::SourceInputs,
+    options: &imre_compiler::CompileOptions,
+) {
+    if target_os != "wasi" {
+        return;
+    }
+    let target = target.map_or("WASI".into(), OsStr::to_string_lossy);
+    for (path, identity, _) in &sources.files {
+        // Bundled stdlib sources are the runtime's own concern.
+        if options
+            .stdlib_dir
+            .as_ref()
+            .is_some_and(|dir| identity.starts_with(dir) || path.starts_with(dir))
+        {
+            continue;
+        }
+        let Ok(source) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for warning in wasi_support::warnings(path, &source, &target) {
+            eprintln!("{warning}");
+        }
+    }
+}
+
+/// wasm32-wasip2 and later link through wasm-component-ld, which makes a
+/// component unless told otherwise.
+fn link_target_is_component(target: Option<&OsStr>) -> bool {
+    target.and_then(OsStr::to_str).is_some_and(|triple| {
+        triple.starts_with("wasm32-wasip") && !triple.starts_with("wasm32-wasip1")
+    })
+}
+
 fn target_os(target: Option<&OsStr>) -> &'static str {
     let Some(target) = target else {
         return std::env::consts::OS;
@@ -807,6 +1092,10 @@ fn target_os(target: Option<&OsStr>) -> &'static str {
             .any(|part| part.starts_with("darwin") || part.starts_with("macos"))
     }) {
         "macos"
+    } else if target.to_str().is_some_and(|triple| {
+        triple.starts_with("wasm32-") && triple.split('-').any(|part| part.starts_with("wasi"))
+    }) {
+        "wasi"
     } else {
         "unknown"
     }
@@ -903,4 +1192,22 @@ mod tests {
             );
         }
     }
+}
+
+/// Without a bundled lld, the C compiler's default linker (GNU ld.bfd on Debian) dominates native build
+/// time. Prefer a fast ELF linker found on PATH: wild, then mold, then ld.lld. `IMRE_LINKER=PATH`
+/// selects one explicitly; `IMRE_LINKER=system` keeps the compiler's default.
+fn fast_linker() -> Option<std::path::PathBuf> {
+    match std::env::var_os("IMRE_LINKER") {
+        Some(value) if value == "system" => return None,
+        Some(value) if !value.is_empty() => return Some(value.into()),
+        _ => {}
+    }
+    let path = std::env::var_os("PATH")?;
+    ["wild", "mold", "ld.lld"].iter().find_map(|name| {
+        std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+    })
 }

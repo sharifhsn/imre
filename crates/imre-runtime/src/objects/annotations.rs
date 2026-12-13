@@ -1,5 +1,6 @@
 //! ForwardRef's immutable fields use the normal owned record layout. Nominal
 //! equality omits is_argument, as required by annotationlib's compatibility API.
+use crate::Word;
 use std::fmt::Write as _;
 
 use super::records::descriptor;
@@ -8,35 +9,35 @@ use super::{Str, exceptions, values};
 
 /// # Safety
 /// The immutable annotation box contains exactly one initialized member.
-pub(super) unsafe fn member(word: usize) -> (WordKind, usize) {
+pub(super) unsafe fn member(word: Word) -> (WordKind, Word) {
     // SAFETY: the member is at offset zero regardless of its representation.
-    unsafe { field(word as *const usize, 0) }
+    unsafe { field(word as *const Word, 0) }
 }
 
 /// # Safety
 /// Generated code roots the immutable annotation box.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_annotation_kind(word: *const usize) -> u32 {
+pub unsafe extern "C" fn imre_annotation_kind(word: *const Word) -> u32 {
     // SAFETY: the member descriptor lives as long as the boxed value.
-    unsafe { member(word as usize).0.raw() }
+    unsafe { member(word as Word).0.raw() }
 }
 
 /// # Safety
 /// Both pointers borrow immutable annotation boxes of the closed representation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_annotation_equal(left: *const usize, right: *const usize) -> u32 {
+pub unsafe extern "C" fn imre_annotation_equal(left: *const Word, right: *const Word) -> u32 {
     // SAFETY: the generic equality traversal reads only the retained exact members.
-    u32::from(unsafe { values::equal(left as usize, right as usize, WordKind::new(13)) })
+    u32::from(unsafe { values::equal(left as Word, right as Word, WordKind::new(13)) })
 }
 
 /// # Safety
 /// Both arguments borrow live annotation boxes through this comparison.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_annotation_is(left: *const usize, right: *const usize) -> u32 {
+pub unsafe extern "C" fn imre_annotation_is(left: *const Word, right: *const Word) -> u32 {
     // SAFETY: the public identity is that of the two boxed members.
     unsafe {
-        let (ka, a) = member(left as usize);
-        let (kb, b) = member(right as usize);
+        let (ka, a) = member(left as Word);
+        let (kb, b) = member(right as Word);
         u32::from(ka == kb && (a == b || (ka.raw() == 11 && values::equal(a, b, ka))))
     }
 }
@@ -44,13 +45,13 @@ pub unsafe extern "C" fn imre_annotation_is(left: *const usize, right: *const us
 /// # Safety
 /// The arguments root the annotation and attribute name. The returned ForwardRef is owned.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_annotation_ref(word: *const usize, name: *const Str) -> *const usize {
+pub unsafe extern "C" fn imre_annotation_ref(word: *const Word, name: *const Str) -> *const Word {
     // SAFETY: the immutable member descriptor identifies its exact layout.
     unsafe {
-        let (kind, field) = member(word as usize);
+        let (kind, field) = member(word as Word);
         if kind.raw() == 12 {
-            super::records::imre_record_retain(field as *const usize);
-            return field as *const usize;
+            super::records::imre_record_retain(field as *const Word);
+            return field as *const Word;
         }
         let what = match kind.raw() {
             0 => "'NoneType' object".to_owned(),
@@ -68,7 +69,7 @@ pub unsafe extern "C" fn imre_annotation_ref(word: *const usize, name: *const St
 }
 
 /// Read the exact field kind from the descriptor, including the native owner type.
-unsafe fn field(record: *const usize, index: usize) -> (WordKind, usize) {
+unsafe fn field(record: *const Word, index: usize) -> (WordKind, Word) {
     // SAFETY: the internal constructor emits five initialized fields in signature order.
     unsafe {
         let kind = WordKind::new(*descriptor(record).kinds.add(index));
@@ -78,15 +79,15 @@ unsafe fn field(record: *const usize, index: usize) -> (WordKind, usize) {
 
 /// # Safety
 /// Both words root ForwardRef records with live immutable metadata.
-pub(super) unsafe fn equal(left: usize, right: usize) -> bool {
+pub(super) unsafe fn equal(left: Word, right: Word) -> bool {
     if left == right {
         return true;
     }
     // SAFETY: reads and recursive comparisons borrow fields from both rooted records.
     unsafe {
         [0, 1, 2, 4].into_iter().all(|i| {
-            let (kind, a) = field(left as *const usize, i);
-            let (other, b) = field(right as *const usize, i);
+            let (kind, a) = field(left as *const Word, i);
+            let (other, b) = field(right as *const Word, i);
             kind == other && values::equal(a, b, kind)
         })
     }
@@ -96,9 +97,9 @@ pub(super) unsafe fn equal(left: usize, right: usize) -> bool {
 /// The word roots a ForwardRef; its owner has a compiler-checked printable layout.
 pub(super) unsafe fn write_repr(
     output: &mut values::ReprWriter<'_>,
-    word: usize,
+    word: Word,
 ) -> std::fmt::Result {
-    let record = word as *const usize;
+    let record = word as *const Word;
     // SAFETY: all fields stay rooted during formatting, including the optional module and owner.
     unsafe {
         output.write_str("ForwardRef(")?;
@@ -123,7 +124,7 @@ pub(super) unsafe fn write_repr(
 /// # Safety
 /// Generated code roots both native references through this comparison.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_forward_ref_equal(left: *const usize, right: *const usize) -> u32 {
+pub unsafe extern "C" fn imre_forward_ref_equal(left: *const Word, right: *const Word) -> u32 {
     // SAFETY: the generated signature supplies both ForwardRef records.
-    u32::from(unsafe { equal(left as usize, right as usize) })
+    u32::from(unsafe { equal(left as Word, right as Word) })
 }

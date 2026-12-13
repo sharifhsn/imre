@@ -1,0 +1,32 @@
+{
+  "results": [
+    {
+      "command": "/home/lain/.local/opt/wasmtime-v48.0.11-x86_64-linux/wasmtime run -C cache=n --dir . wasm/bench/out/size-wasm32-wasip2/imre-asyncify-hello.oz.wasm",
+      "mean": 0.620066034,
+      "stddev": 0.020598277661708804,
+      "median": 0.625573944,
+      "user": 3.486808714285714,
+      "system": 0.18439199999999997,
+      "min": 0.591690786,
+      "max": 0.643315176,
+      "times": [
+        0.641967182,
+        0.6262172060000001,
+        0.591690786,
+        0.59471405,
+        0.6169838940000001,
+        0.643315176,
+        0.625573944
+      ],
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+main.py:1:1: Imre: use a pass-only body or a fixed initializer with one call to super().__init__()
+main.py:10:18: Imre: the base must be a known fixed-layout class (cascade of LookupFailed)
+main.py:16:15: Imre: MissingKey has no fixed native implementation for these operands. Rewrite this operation with supported concrete types (cascade of MissingKey)

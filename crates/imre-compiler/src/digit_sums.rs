@@ -103,7 +103,12 @@ fn fuse(body: &mut Vec<Statement>, locals: &mut Vec<Type>, private: &impl Fn(usi
             };
             Expr {
                 ty: Type::Int,
-                kind: ExprKind::Binary(op, Box::new(local(pack)), Box::new(Expr::integer(bits))),
+                kind: ExprKind::Binary(
+                    op,
+                    Box::new(local(pack)),
+                    Box::new(Expr::integer(bits)),
+                    None,
+                ),
             }
         };
         let outputs = vec![
@@ -187,13 +192,13 @@ fn mapped_lane(
     let ExprKind::Builtin(Builtin::ListGet(_), args) = &load.kind else {
         return None;
     };
-    let ExprKind::Binary(Binary::Add, length, offset) = &start.kind else {
+    let ExprKind::Binary(Binary::Add, length, offset, ..) = &start.kind else {
         return None;
     };
-    let ExprKind::Binary(Binary::Add, prev, step) = &increment.kind else {
+    let ExprKind::Binary(Binary::Add, prev, step, ..) = &increment.kind else {
         return None;
     };
-    let ExprKind::Binary(Binary::Add, subtotal, term) = &add.kind else {
+    let ExprKind::Binary(Binary::Add, subtotal, term, ..) = &add.kind else {
         return None;
     };
     let slots = [param, *sum, *list, *cursor, *item];

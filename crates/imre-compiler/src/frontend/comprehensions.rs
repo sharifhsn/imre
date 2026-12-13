@@ -237,6 +237,7 @@ pub(super) trait EagerDisplay: ClauseLowering<Body = Vec<Statement>> {
                                 Binary::Add,
                                 Box::new(Expr::local(result, Type::Int)),
                                 Box::new(item),
+                                None,
                             ),
                         },
                     ),

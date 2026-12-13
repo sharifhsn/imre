@@ -176,6 +176,7 @@ fn group(
                     Binary::Add,
                     Box::new(Expr::local(result, Type::Int)),
                     Box::new(term),
+                    None,
                 ),
             },
         ));

@@ -37,7 +37,7 @@ impl Operation {
                 _ => None,
             },
             ExprKind::Unary(UnaryOp::USub, value) => Some(Self::Negate(Operand::of(value)?)),
-            ExprKind::Binary(op, a, b) => Some(Self::Binary(
+            ExprKind::Binary(op, a, b, ..) => Some(Self::Binary(
                 discriminant(op),
                 Operand::of(a)?,
                 Operand::of(b)?,
@@ -138,15 +138,17 @@ impl Projection<'_> {
             ExprKind::Unary(UnaryOp::USub, value) if ty == Type::Int && value.ty == Type::Int => {
                 ExprKind::Unary(UnaryOp::USub, Box::new(self.value(value, bindings, eager)?))
             }
-            ExprKind::Binary(op @ (Binary::Add | Binary::Subtract | Binary::Multiply), a, b)
-                if ty == Type::Int && a.ty == Type::Int && b.ty == Type::Int =>
-            {
-                ExprKind::Binary(
-                    *op,
-                    Box::new(self.value(a, bindings, eager)?),
-                    Box::new(self.value(b, bindings, eager)?),
-                )
-            }
+            ExprKind::Binary(
+                op @ (Binary::Add | Binary::Subtract | Binary::Multiply),
+                a,
+                b,
+                ..,
+            ) if ty == Type::Int && a.ty == Type::Int && b.ty == Type::Int => ExprKind::Binary(
+                *op,
+                Box::new(self.value(a, bindings, eager)?),
+                Box::new(self.value(b, bindings, eager)?),
+                None,
+            ),
             ExprKind::Compare(values, ops) if ty == Type::Bool => {
                 let [a, b] = values.as_slice() else {
                     return None;

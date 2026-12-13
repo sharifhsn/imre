@@ -1,5 +1,6 @@
 //! Each loop owns its pending fibers and native cancellation handlers. Signal
 //! handlers set lock-free bits; all task state is touched by the owner thread.
+use crate::Word;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -154,10 +155,7 @@ pub unsafe extern "C" fn imre_async_ensure(handle: *const Object) -> *const Obje
 /// # Safety
 /// Output uses the result kind of this typed awaitable. Both handles stay rooted.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_async_loop_run(
-    handle: *const Object,
-    future: *const Object,
-) -> usize {
+pub unsafe extern "C" fn imre_async_loop_run(handle: *const Object, future: *const Object) -> Word {
     // SAFETY: extract owned handles before suspending any generated code.
     let (loop_, task) = unsafe { (loop_of(object(handle)), for_scheduling(object(future))) };
     if loop_.closed.get() {
@@ -183,7 +181,7 @@ pub unsafe extern "C" fn imre_async_loop_run(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_async_loop_signal(
     handle: *const Object,
-    number: usize,
+    number: Word,
     future: *const Object,
 ) {
     // SAFETY: the borrowed canonical signal integer and handles remain rooted.

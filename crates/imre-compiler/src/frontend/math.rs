@@ -187,7 +187,7 @@ impl Checker<'_> {
                 let x = log(args.pop()?)?;
                 return Some(Expr {
                     ty: Type::Float,
-                    kind: ExprKind::Binary(Binary::Divide, Box::new(x), Box::new(base)),
+                    kind: ExprKind::Binary(Binary::Divide, Box::new(x), Box::new(base), None),
                 });
             }
             "math.gcd" | "math.lcm" => {

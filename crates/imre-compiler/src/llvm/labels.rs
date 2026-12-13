@@ -237,7 +237,7 @@ fn private_calls(f: &Function, ids: &HashSet<usize>, calls: &mut HashSet<*const 
                 && let Some(parent) = parent
                 && matches!(
                     parent.kind,
-                    ExprKind::Binary(Binary::Add, _, _)
+                    ExprKind::Binary(Binary::Add, _, _, ..)
                         | ExprKind::Builtin(
                             Builtin::Len | Builtin::ListGet(_) | Builtin::StringListContains,
                             _

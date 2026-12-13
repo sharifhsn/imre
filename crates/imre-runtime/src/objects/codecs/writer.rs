@@ -1,7 +1,7 @@
 //! The codec class is shared across registry aliases; each instance owns its stream state.
 use super::*;
 use crate::objects::files::close_stream;
-use crate::{ObjectOwner, StrOwner};
+use crate::{ObjectOwner, StrOwner, Word};
 use std::cell::Cell;
 
 pub(in crate::objects) struct WriterClass {
@@ -63,9 +63,9 @@ pub unsafe extern "C" fn imre_codec_writer_new(
     // SAFETY: each operand is rooted with the native ownership type indicated by the ABI.
     let (class, stream, errors) = unsafe {
         (
-            ObjectOwner::acquire_word(class as usize),
-            ObjectOwner::acquire_word(stream as usize),
-            StrOwner::acquire_word(errors as usize),
+            ObjectOwner::acquire_word(class as Word),
+            ObjectOwner::acquire_word(stream as Word),
+            StrOwner::acquire_word(errors as Word),
         )
     };
     let result = allocator_api2::boxed::Box::try_new(Writer {
@@ -119,7 +119,7 @@ pub unsafe extern "C" fn imre_codec_writer_write(writer: *const Object, source: 
     let result = inspect(writer, |s| match s {
         Storage::CodecWriter(w) => w.write(text, || {
             // SAFETY: source is the original pointer to the rooted shared allocation.
-            Ok(unsafe { StrOwner::acquire_word(source as usize) })
+            Ok(unsafe { StrOwner::acquire_word(source as Word) })
         }),
         _ => unreachable!(),
     });
@@ -191,7 +191,7 @@ pub unsafe extern "C" fn imre_codec_writer_encoding(owner: *const Object) -> *co
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_codec_writer_set_encoding(text: *const Str, owner: *const Object) {
     // SAFETY: the owned string outlives the store; the receiver stays rooted.
-    let (text, owner) = unsafe { (StrOwner::acquire_word(text as usize), object(owner)) };
+    let (text, owner) = unsafe { (StrOwner::acquire_word(text as Word), object(owner)) };
     inspect(owner, |s| match s {
         Storage::CodecWriterClass(c) => *c.encoding.borrow_mut() = Some(text),
         Storage::CodecWriter(w) => *w.encoding.borrow_mut() = Some(text),
@@ -226,7 +226,7 @@ pub unsafe extern "C" fn imre_codec_writer_errors(writer: *const Object) -> *con
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_codec_writer_set_errors(text: *const Str, owner: *const Object) {
     // SAFETY: acquire the RHS before replacing the receiver's previous value.
-    let (text, owner) = unsafe { (StrOwner::acquire_word(text as usize), object(owner)) };
+    let (text, owner) = unsafe { (StrOwner::acquire_word(text as Word), object(owner)) };
     inspect(owner, |s| match s {
         Storage::CodecWriter(w) => *w.errors.borrow_mut() = text,
         _ => unreachable!(),

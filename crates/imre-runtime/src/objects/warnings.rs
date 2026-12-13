@@ -1,5 +1,6 @@
 //! Native warning filtering and display for explicit calls, subprocess launch, and finalizers.
 //! A warning raised during finalization must preserve the exception being unwound.
+use crate::Word;
 mod display;
 use super::{Error, Int, Kind, Str, exceptions, finish};
 use num_bigint::BigInt;
@@ -182,7 +183,7 @@ pub unsafe extern "C" fn imre_warning_filter(
     message_re: *const Str,
     module: *const Str,
     module_re: *const Str,
-    lineno: usize,
+    lineno: Word,
     append: u32,
     category: u32,
     invalid: u32,

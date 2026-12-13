@@ -457,7 +457,7 @@ impl Plan<'_> {
                     return false;
                 }
             }
-            ExprKind::Binary(operation, left, right) => {
+            ExprKind::Binary(operation, left, right, ..) => {
                 self.nontrivial_arithmetic |= expression.ty == Type::Int
                     && matches!(
                         operation,
@@ -614,7 +614,7 @@ fn prove_range_windows(
         let [rest, width] = operands.as_slice() else {
             return;
         };
-        let ExprKind::Binary(Binary::Subtract, limit, counter) = &rest.kind else {
+        let ExprKind::Binary(Binary::Subtract, limit, counter, ..) = &rest.kind else {
             return;
         };
         let Some(width) = width.tagged_integer_literal() else {

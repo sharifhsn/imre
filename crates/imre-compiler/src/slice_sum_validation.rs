@@ -21,7 +21,7 @@ fn compile_variant(source: &str, variant: Variant) -> String {
         let [Statement::Return(sum)] = function.body.as_mut_slice() else {
             continue;
         };
-        let ExprKind::Binary(Binary::Add, subtotal, start) = &mut sum.kind else {
+        let ExprKind::Binary(Binary::Add, subtotal, start, ..) = &mut sum.kind else {
             continue;
         };
         let ExprKind::Builtin(Builtin::ListSliceSum, arguments) = &subtotal.kind else {

@@ -1,14 +1,15 @@
 //! Single-probe arithmetic on exact integer dictionary values.
 use super::*;
+use crate::Word;
 
 /// Return the new stored word and transfer any displaced integer to the caller.
 unsafe fn update<K: ScalarKey>(
-    table: &mut Table<K, usize>,
-    word: usize,
-    default: Option<usize>,
+    table: &mut Table<K, Word>,
+    word: Word,
+    default: Option<Word>,
     right: &Int,
     operation: u32,
-) -> Result<(usize, Option<Int>), Error> {
+) -> Result<(Word, Option<Int>), Error> {
     // SAFETY: the native caller roots this key with the table's concrete kind.
     let key = unsafe { K::borrow(word) };
     let (hash, position) = table.locate(&key)?;
@@ -30,9 +31,9 @@ unsafe fn update<K: ScalarKey>(
 
 unsafe fn accumulate(
     value: *const Object,
-    key: usize,
-    default: Option<usize>,
-    right: usize,
+    key: Word,
+    default: Option<Word>,
+    right: Word,
     operation: u32,
 ) {
     // SAFETY: all arguments stay rooted and exact integer arithmetic cannot
@@ -61,8 +62,8 @@ unsafe fn accumulate(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_dict_accumulate_int(
     value: *const Object,
-    key: usize,
-    right: usize,
+    key: Word,
+    right: Word,
     operation: u32,
 ) {
     // SAFETY: the caller supplies the subscription operands above.
@@ -74,32 +75,32 @@ pub unsafe extern "C" fn imre_dict_accumulate_int(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_dict_accumulate_default(
     value: *const Object,
-    key: usize,
-    default: usize,
-    right: usize,
+    key: Word,
+    default: Word,
+    right: Word,
     operation: u32,
 ) {
     // SAFETY: the caller also roots the eagerly evaluated default.
     unsafe { accumulate(value, key, Some(default), right, operation) }
 }
 
-fn small_sum(value: usize, delta: isize) -> Option<usize> {
+fn small_sum(value: Word, delta: i64) -> Option<Word> {
     if value & 1 == 0 {
         return None;
     }
-    (value as isize).checked_add(delta).map(|n| n as usize)
+    (value as i64).checked_add(delta).map(|n| n as Word)
 }
 
 /// When keys were inserted from this sequence, identity often proves a hit
 /// directly. Validate each entry before writing, even after earlier matches.
 fn ordered_prefix(
-    entries: &mut [Option<Entry<StrOwner, usize>>],
-    words: &[usize],
-    delta: isize,
+    entries: &mut [Option<Entry<StrOwner, Word>>],
+    words: &[Word],
+    delta: i64,
 ) -> usize {
     for (i, (entry, &word)) in entries.iter_mut().zip(words).enumerate() {
         let Some(entry) = entry else { return i };
-        if StrOwner::as_ptr(&entry.key) as usize != word
+        if StrOwner::as_ptr(&entry.key) as Word != word
             || crate::signals::TRIPPED.load(std::sync::atomic::Ordering::Relaxed)
         {
             return i;
@@ -120,10 +121,10 @@ fn ordered_prefix(
 /// # Safety
 /// Every word must refer to a rooted native string.
 unsafe fn count_prefix(
-    table: &mut Table<StrOwner, usize>,
-    words: &[usize],
-    default: usize,
-    delta: isize,
+    table: &mut Table<StrOwner, Word>,
+    words: &[Word],
+    default: Word,
+    delta: i64,
 ) -> usize {
     // Direct-mapped hints for frequent short words. Checking the complete
     // spelling makes collisions harmless. All-ones is not a packed UTF-8 key.
@@ -199,10 +200,10 @@ unsafe fn count_prefix(
 pub unsafe extern "C" fn imre_dict_count_strings(
     dict: *const Object,
     list: *const Object,
-    start: usize,
-    default: usize,
-    delta: usize,
-) -> usize {
+    start: Word,
+    default: Word,
+    delta: Word,
+) -> Word {
     if delta & 1 == 0 {
         return 0;
     }
@@ -222,9 +223,9 @@ pub unsafe extern "C" fn imre_dict_count_strings(
                 let Tables::Str(table) = &mut mapping.tables else {
                     unreachable!()
                 };
-                let first = start >> 1;
+                let first = crate::usize_of(start >> 1);
                 let remaining = &words.values[first..];
-                let delta = delta as isize - 1;
+                let delta = delta as i64 - 1;
                 if words.values.len() == table.entries.len() {
                     let n = ordered_prefix(&mut table.entries[first..], remaining, delta);
                     if n != 0 {
@@ -241,6 +242,6 @@ pub unsafe extern "C" fn imre_dict_count_strings(
     if done == 0 {
         0
     } else {
-        start + ((done - 1) << 1)
+        start + (((done - 1) as Word) << 1)
     }
 }

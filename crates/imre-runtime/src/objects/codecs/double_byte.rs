@@ -8,76 +8,20 @@ pub(crate) enum DoubleByte {
     EucJp,
 }
 
-const UNMAPPED: u16 = 0xfffe;
-type Page = [[u8; 2]; 256];
+use imre_opt_cjk::{Page, Tables, UNMAPPED};
 
-// Rows and columns omit byte-range gaps. The packed tables are reproducible
-// with scripts/generate-shift-jis.py on the pinned CPython.
-const SHIFT_JIS: &[u8; 42 * 188 * 2] = include_bytes!("shift_jis.bin");
-const JIS_X_0212: &[u8; 77 * 94 * 2] = include_bytes!("jis_x_0212.bin");
-const BIG5: &[u8; 89 * 157 * 2] = include_bytes!("big5.bin");
-
-const fn page_index(table: &[u8]) -> ([u8; 256], usize) {
-    let mut pages = [u8::MAX; 256];
-    let mut count = 0;
-    let mut i = 0;
-    while i < table.len() {
-        let scalar = u16::from_le_bytes([table[i], table[i + 1]]);
-        let page = table[i + 1] as usize;
-        if scalar != UNMAPPED && pages[page] == u8::MAX {
-            pages[page] = count as u8;
-            count += 1;
-        }
-        i += 2;
-    }
-    (pages, count)
+/// A double-byte codec exists only once its tables were found (`Codec::by_key`).
+fn tables() -> &'static Tables {
+    crate::optional::cjk().expect("CJK codec tables are linked")
 }
-
-const SHIFT_JIS_PAGES: ([u8; 256], usize) = page_index(SHIFT_JIS);
-const JIS_X_0212_PAGES: ([u8; 256], usize) = page_index(JIS_X_0212);
-const BIG5_PAGES: ([u8; 256], usize) = page_index(BIG5);
-
-const fn invert<const N: usize>(format: DoubleByte, index: &[u8; 256]) -> [Page; N] {
-    let table = format.table();
-    let mut pages = [[[0; 2]; 256]; N];
-    let mut i = 0;
-    while i < table.len() / 2 {
-        let low = table[2 * i];
-        let high = table[2 * i + 1];
-        if u16::from_le_bytes([low, high]) != UNMAPPED {
-            let row = (i / format.columns()) as u8;
-            let col = (i % format.columns()) as u8;
-            let lead = match format {
-                DoubleByte::ShiftJis if row < 31 => 0x81 + row,
-                DoubleByte::ShiftJis => 0xc1 + row,
-                DoubleByte::Big5 | DoubleByte::EucJp => 0xa1 + row,
-            };
-            let trail = match format {
-                DoubleByte::EucJp => 0xa1 + col,
-                _ if col < 63 => 0x40 + col,
-                DoubleByte::ShiftJis => 0x41 + col,
-                DoubleByte::Big5 => 0xa1 + (col - 63),
-            };
-            // Later pairs are canonical for the four duplicate Big5 mappings.
-            pages[index[high as usize] as usize][low as usize] = [lead, trail];
-        }
-        i += 1;
-    }
-    pages
-}
-
-static SHIFT_JIS_ENCODE: [Page; SHIFT_JIS_PAGES.1] =
-    invert(DoubleByte::ShiftJis, &SHIFT_JIS_PAGES.0);
-static JIS_X_0212_ENCODE: [Page; JIS_X_0212_PAGES.1] =
-    invert(DoubleByte::EucJp, &JIS_X_0212_PAGES.0);
-static BIG5_ENCODE: [Page; BIG5_PAGES.1] = invert(DoubleByte::Big5, &BIG5_PAGES.0);
 
 impl DoubleByte {
-    const fn table(self) -> &'static [u8] {
+    fn table(self) -> &'static [u8] {
+        let t = tables();
         match self {
-            Self::ShiftJis => SHIFT_JIS,
-            Self::Big5 => BIG5,
-            Self::EucJp => JIS_X_0212,
+            Self::ShiftJis => t.shift_jis,
+            Self::Big5 => t.big5,
+            Self::EucJp => t.jis_x_0212,
         }
     }
 
@@ -108,17 +52,18 @@ impl DoubleByte {
                     let pair = page[usize::from(low)];
                     (pair[0] != 0).then_some(pair)
                 };
+                let t = tables();
                 let [lead, trail] = match self {
-                    Self::ShiftJis => lookup(&SHIFT_JIS_PAGES.0, &SHIFT_JIS_ENCODE)?,
-                    Self::Big5 => lookup(&BIG5_PAGES.0, &BIG5_ENCODE)?,
+                    Self::ShiftJis => lookup(t.shift_jis_index, t.shift_jis_encode)?,
+                    Self::Big5 => lookup(t.big5_index, t.big5_encode)?,
                     Self::EucJp => {
                         // Shift JIS packs two JIS X 0208 rows into one lead byte.
-                        if let Some([lead, trail]) = lookup(&SHIFT_JIS_PAGES.0, &SHIFT_JIS_ENCODE) {
+                        if let Some([lead, trail]) = lookup(t.shift_jis_index, t.shift_jis_encode) {
                             let row = lead - if lead < 0xa0 { 0x81 } else { 0xc1 };
                             let col = trail - if trail < 0x7f { 0x40 } else { 0x41 };
                             [0xa1 + row * 2 + col / 94, 0xa1 + col % 94]
                         } else {
-                            let [lead, trail] = lookup(&JIS_X_0212_PAGES.0, &JIS_X_0212_ENCODE)?;
+                            let [lead, trail] = lookup(t.jis_x_0212_index, t.jis_x_0212_encode)?;
                             return Some(([0x8f, lead, trail], 3));
                         }
                     }
@@ -157,8 +102,8 @@ impl DoubleByte {
                 [0x8e, kana @ 0xa1..=0xdf] => {
                     return Ok((char::from_u32(0xfec0 + u32::from(*kana)).unwrap(), 2));
                 }
-                [row @ 0xa1..=0xf4, col @ 0xa1..=0xfe] => (SHIFT_JIS, row, col),
-                [0x8f, row @ 0xa1..=0xed, col @ 0xa1..=0xfe] => (JIS_X_0212, row, col),
+                [row @ 0xa1..=0xf4, col @ 0xa1..=0xfe] => (tables().shift_jis, row, col),
+                [0x8f, row @ 0xa1..=0xed, col @ 0xa1..=0xfe] => (tables().jis_x_0212, row, col),
                 _ => return Err(error("illegal multibyte sequence")),
             };
             let index = usize::from(row - 0xa1) * 94 + usize::from(col - 0xa1);

@@ -1,6 +1,7 @@
 //! Detect the encoding of binary JSON before handing text to the standard reader.
 
 use crate::StrOwner;
+use crate::Word;
 use std::borrow::Cow;
 
 use crate::objects::{
@@ -122,7 +123,7 @@ pub(crate) fn decode(bytes: &crate::BytesOwner) -> Result<Cow<'_, str>, Error> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_json_loads_bytes(bytes: *const Bytes) -> *const Object {
     // SAFETY: the caller supplies live immutable bytes until the parse completes.
-    let bytes = unsafe { crate::acquire_bytes(bytes as usize) };
+    let bytes = unsafe { crate::acquire_bytes(bytes as Word) };
     let result = decode(&bytes).and_then(|text| {
         super::readonly::loads(&text, || {
             crate::Str::try_new(text.as_ref()).ok().map(StrOwner::new)

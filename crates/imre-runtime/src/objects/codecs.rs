@@ -9,7 +9,7 @@ use super::bytes::{DecodeIssue, ascii_decode_error, owned_input};
 use super::charmaps::Charmap;
 use super::exceptions::Result;
 use super::{Bytes, Error, Kind, Object, Storage, StorageCell, Str, finish, object};
-use crate::{BytesOwner, ObjectOwner, StrOwner};
+use crate::{BytesOwner, ObjectOwner, StrOwner, Word};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -183,7 +183,7 @@ pub unsafe extern "C" fn imre_codec_encode(
     // SAFETY: the typed operands stay live until conversion is complete.
     let result = unsafe {
         codec(info).encode(&*text, Some(&*errors), || {
-            Ok(StrOwner::acquire_word(text as usize))
+            Ok(StrOwner::acquire_word(text as Word))
         })
     };
     finish(result.and_then(encoded_bytes), std::ptr::null())
@@ -212,7 +212,7 @@ pub unsafe extern "C" fn imre_str_encode_options(
     let (encoding, errors) = unsafe { (&*encoding, &*errors) };
     let result = StrEncoder::lookup(encoding, errors).and_then(|encoder| {
         // SAFETY: the caller roots the original string through conversion and error construction.
-        unsafe { encoder.encode(&*text, errors, || Ok(StrOwner::acquire_word(text as usize))) }
+        unsafe { encoder.encode(&*text, errors, || Ok(StrOwner::acquire_word(text as Word))) }
     });
     finish(result.and_then(encoded_bytes), std::ptr::null())
 }
@@ -599,6 +599,20 @@ impl Codec {
                 Ok(Self::Utf8 { signature: false })
             }
             "utf_8_sig" => Ok(Self::Utf8 { signature: true }),
+            // The CJK tables are an optional part on WebAssembly: when the
+            // program was built without them these names are unknown.
+            "shift_jis" | "shiftjis" | "s_jis" | "sjis" | "csshiftjis" | "x_mac_japanese"
+            | "euc_jp" | "eucjp" | "ujis" | "u_jis" | "big5" | "big5_tw" | "csbig5"
+            | "x_mac_trad_chinese"
+                if crate::optional::cjk().is_none() =>
+            {
+                Err(option_error(
+                    Kind::LookupError,
+                    "unknown encoding: ",
+                    value,
+                    " (its tables are not linked into this WebAssembly build)",
+                ))
+            }
             "shift_jis" | "shiftjis" | "s_jis" | "sjis" | "csshiftjis" | "x_mac_japanese" => {
                 Ok(Self::DoubleByte(DoubleByte::ShiftJis))
             }
@@ -606,6 +620,12 @@ impl Codec {
             "big5" | "big5_tw" | "csbig5" | "x_mac_trad_chinese" => {
                 Ok(Self::DoubleByte(DoubleByte::Big5))
             }
+            "idna" if crate::optional::normalization().is_none() => Err(option_error(
+                Kind::LookupError,
+                "unknown encoding: ",
+                value,
+                " (its normalization tables are not linked into this WebAssembly build)",
+            )),
             "idna" => Ok(Self::Idna),
             "cp1251" | "1251" | "windows_1251" => Ok(Self::CodePage(&CP1251)),
             "cp1252" | "1252" | "windows_1252" => Ok(Self::CodePage(&CP1252)),
@@ -757,8 +777,10 @@ impl Codec {
             "replace" => Str::const_new("?"),
             "backslashreplace" => escaped(code),
             "xmlcharrefreplace" => compact_str::format_compact!("&#{code};"),
+            // Without the optional name database every character reads as unnamed.
             "namereplace" => char::from_u32(code)
-                .and_then(unicode_names2::name)
+                .zip(crate::optional::names())
+                .and_then(|(ch, names)| (names.name)(ch))
                 .map_or_else(
                     || escaped(code),
                     |name| compact_str::format_compact!("\\N{{{name}}}"),

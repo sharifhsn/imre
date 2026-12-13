@@ -1,0 +1,13 @@
+[package]
+name = "imre-opt-cjk"
+description = "Optional runtime part: CJK codec tables (Shift JIS, EUC-JP, Big5). On WebAssembly it is linked only when a program needs it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

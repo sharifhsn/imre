@@ -1,4 +1,5 @@
 //! Iterators keep their input owners even when other consumers share the cursor.
+use crate::Word;
 
 use super::*;
 use words::WordKind;
@@ -39,7 +40,7 @@ fn ssize(value: &Int) -> Result<i64, Error> {
 /// # Safety
 /// The caller roots the iterator and the canonical integer default.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_cursor_length_hint(cursor: *const Object, default: usize) -> usize {
+pub unsafe extern "C" fn imre_cursor_length_hint(cursor: *const Object, default: Word) -> Word {
     // SAFETY: both arguments remain independently rooted during this read.
     unsafe {
         let default = Int::borrow(default);
@@ -70,7 +71,7 @@ pub unsafe extern "C" fn imre_cursor_length_hint(cursor: *const Object, default:
 /// The caller roots a value of the exact supplied kind. A nonzero `times`
 /// is a rooted canonical integer; zero means that the argument was omitted.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_repeat(kind: u32, value: usize, times: usize) -> *const Object {
+pub unsafe extern "C" fn imre_repeat(kind: u32, value: Word, times: Word) -> *const Object {
     // SAFETY: a nonzero count is rooted by the caller throughout conversion.
     let times = (times != 0).then(|| unsafe { Int::borrow(times) });
     // SAFETY: the kind describes the caller's rooted argument.
@@ -316,8 +317,8 @@ impl Batch {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_batched(
     mode: u32,
-    source: usize,
-    n: usize,
+    source: Word,
+    n: Word,
     strict: u32,
 ) -> *const Object {
     // SAFETY: the caller roots both operands through iterator acquisition.
@@ -378,12 +379,12 @@ impl Slice {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_islice(
     mode: u32,
-    source: usize,
-    start: usize,
-    stop: usize,
-    step: usize,
+    source: Word,
+    start: Word,
+    stop: Word,
+    step: Word,
 ) -> *const Object {
-    let bound = |word: usize| {
+    let bound = |word: Word| {
         (word != 0).then(|| {
             // SAFETY: nonzero bounds are rooted canonical integers.
             let n = unsafe { Int::borrow(word) };
@@ -566,7 +567,7 @@ impl Accumulate {
                 }
             } else {
                 let sum = f64::from_bits(self.total.word as u64) + f64::from_bits(item.word as u64);
-                sum.to_bits() as usize
+                sum.to_bits() as Word
             };
             // SAFETY: addition returned an owned word of the same numeric kind.
             unsafe { OwnedWord::from_owned(word, item.kind) }
@@ -589,9 +590,9 @@ impl Accumulate {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_accumulate_cursor(
     mode: u32,
-    source: usize,
+    source: Word,
     initial_kind: u32,
-    initial: usize,
+    initial: Word,
 ) -> *const Object {
     // The initial value occupies the position before the first live sequence index.
     let index = if initial_kind == 0 { 0 } else { usize::MAX };
@@ -658,7 +659,7 @@ impl Cycle {
 /// # Safety
 /// The caller roots a source of the selected concrete mode.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_cycle(mode: u32, source: usize) -> *const Object {
+pub unsafe extern "C" fn imre_cycle(mode: u32, source: Word) -> *const Object {
     // SAFETY: the caller provides the exact representation until acquisition completes.
     let source = match unsafe { sources::acquire(mode, source) } {
         Ok(source) => source,
@@ -674,7 +675,7 @@ pub unsafe extern "C" fn imre_cycle(mode: u32, source: usize) -> *const Object {
 /// # Safety
 /// The step is a rooted exact int (kind 2) or an unboxed float (kind 7).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_float_count(start: f64, kind: u32, step: usize) -> *const Object {
+pub unsafe extern "C" fn imre_float_count(start: f64, kind: u32, step: Word) -> *const Object {
     let step = if kind == 2 {
         // SAFETY: the caller roots its exact integer until acquisition completes.
         CountValue::Int(unsafe { (*Int::borrow(step)).clone() })
@@ -699,7 +700,7 @@ mod tests {
         let mut cursor = unsafe { crate::ObjectOwner::from_raw(leaf) };
         for _ in 0..32_768 {
             // SAFETY: mode zero acquires the live iterator cursor.
-            let next = unsafe { imre_cycle(0, crate::ObjectOwner::as_ptr(&cursor) as usize) };
+            let next = unsafe { imre_cycle(0, crate::ObjectOwner::as_ptr(&cursor) as Word) };
             // SAFETY: the constructor transferred a new owner.
             cursor = unsafe { crate::ObjectOwner::from_raw(next) };
         }

@@ -1,0 +1,30 @@
+wasm/bench/out/size-wasm32-wasip1/imre-asyncify-hello.wasm: 1,893,033 bytes, 1117 functions, 1125 named
+  section code                        1,427,607
+  section data                          298,034
+  section custom:name                   163,838
+  section function                        1,122
+  section import                            694
+  section element                           673
+  section type                              421
+  section export                            224
+  section custom:producers                  201
+  section custom:target_features            167
+  section global                             26
+  section table                               9
+  section memory                              5
+  section datacount                           4
+  code    imre runtime                  841,899
+  code    rust std/core/alloc           184,019
+  code    crate num_bigint              108,142
+  code    C: wasi-libc and C libraries       92,522
+  code    crate serde_json               47,644
+  code    imre runtime (C ABI exports)       38,266
+  code    crate unicode_case_mapping       34,019
+  code    crate compact_str              19,418
+  code    crate smallvec                 18,519
+  code    crate imre_ast                  9,793
+  code    crate toml_datetime             6,786
+  code    crate ruff_python_literal        4,768
+  code    crate allocator_api2            3,237
+  code    crate regex_automata            2,841
+  code    python program (generated)        2,437

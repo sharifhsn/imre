@@ -101,7 +101,7 @@ fn reader(stmt: &Statement, types: &Types) -> bool {
                 args[0].ty == types.dict(Type::Str, Type::Int)
             }
             ExprKind::Builtin(Builtin::FormatJoin | Builtin::SplitTextGap(..), _)
-            | ExprKind::Binary(Binary::Add, _, _)
+            | ExprKind::Binary(Binary::Add, _, _, ..)
             | ExprKind::Local(_)
             | ExprKind::Str(_)
             | ExprKind::Int(_)

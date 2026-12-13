@@ -64,7 +64,7 @@ impl Arguments<'_> {
             // instead protect a local that isn't always initialized.
             ExprKind::Conditional(test, ..) => param.is_some() && test.ty == Type::Bool,
             ExprKind::Scope { clear, .. } => param.is_some_and(|(id, _)| !clear.contains(&id)),
-            ExprKind::Binary(Binary::Add, _, _) => expr.ty == Type::Str,
+            ExprKind::Binary(Binary::Add, _, _, ..) => expr.ty == Type::Str,
             ExprKind::Builtin(op, args) => match (op, args.as_slice()) {
                 (Builtin::StrEnumValue | Builtin::IsNone, [_]) | (Builtin::FormatJoin, _) => true,
                 (Builtin::FormatField(_), [s]) => s.ty == Type::Str,

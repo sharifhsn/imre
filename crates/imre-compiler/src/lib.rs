@@ -1,9 +1,13 @@
 mod analysis;
+mod blockers;
+pub use blockers::{Blocker, BlockerReport, CheckedModule, all_blockers};
 mod borrows;
 mod callables;
 mod character_locals;
 mod classes;
 mod contracts;
+#[cfg(feature = "cranelift")]
+mod cranelift;
 mod digit_sums;
 mod effects;
 use imre_regex as fixed_regex;
@@ -34,7 +38,15 @@ mod single_emission_tests;
 mod slice_sum_validation;
 mod sorted_rows;
 mod split_fields;
+mod tir;
 mod tuples;
+#[cfg(feature = "cranelift")]
+pub use tir::explain_cranelift;
+pub use tir::explain_file;
+#[cfg(feature = "managed-dotnet")]
+mod escape;
+#[cfg(feature = "managed-dotnet")]
+pub mod managed_graph;
 mod types;
 mod verify;
 mod version;
@@ -42,6 +54,45 @@ mod watch;
 mod write_parts;
 
 use std::borrow::Cow;
+/// `IMRE_STAGES=DIR` records per-stage
+/// timestamps (ms since process start) in DIR/times.tsv and writes stage dumps.
+pub static STAGE_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+pub fn stage_mark(name: &str) {
+    let Some(dir) = std::env::var_os("IMRE_STAGES") else {
+        return;
+    };
+    let start = *STAGE_START.get_or_init(std::time::Instant::now);
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(std::path::Path::new(&dir).join("times.tsv"))
+    {
+        let _ = writeln!(f, "{name}\t{ms:.3}");
+    }
+}
+pub fn stage_dump(name: &str, text: &str) {
+    if let Some(dir) = std::env::var_os("IMRE_STAGES") {
+        let _ = std::fs::write(std::path::Path::new(&dir).join(name), text);
+    }
+}
+fn stage_dump_ast(path: &Path) {
+    if std::env::var_os("IMRE_STAGES").is_none() {
+        return;
+    }
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let t = std::time::Instant::now();
+    let parsed = ruff_python_parser::parse_module(&src);
+    let us = t.elapsed().as_secs_f64() * 1e6;
+    if let Ok(parsed) = parsed {
+        stage_dump("ast.txt", &format!("{:#?}", parsed.syntax()));
+    }
+    stage_dump("parse_us.txt", &format!("{us:.1}"));
+}
+
 use std::path::{Path, PathBuf};
 
 /// Python language version used by type checking and native wheel consumers.
@@ -333,6 +384,8 @@ pub enum CodegenLayout {
 
 /// The ordered code and optional whole-program dump requested by a build.
 struct ProgramOutput {
+    #[cfg(feature = "cranelift")]
+    cranelift: Option<cranelift::Target>,
     layout: CodegenLayout,
     compilation: UnitCompilation,
     whole: Option<String>,
@@ -352,6 +405,7 @@ fn process_program(
             modules::SourceGraph::single_with_mode(source, options.reachable_only)?
         }
         ProgramEntry::File(path, root) => {
+            stage_dump_ast(path);
             options.load_graph(path, root, filesystem, &mut site_probes)?
         }
     };
@@ -371,7 +425,17 @@ fn process_program(
             owners.push(owners[original]);
         }
     }
+    #[cfg(feature = "cranelift")]
+    if let Some(target) = &mut output.cranelift {
+        target.emit(module)?;
+        return Ok(output
+            .compilation
+            .native_inputs(graph, options.entry_profile.as_deref()));
+    }
+    stage_mark("emit-llvm:start");
     output.emit_fixed(&graph, &mut fixed, options, program);
+    stage_mark("emit-llvm:done");
+
     Ok(match entry {
         ProgramEntry::Source(_) => SourceInputs::default(),
         ProgramEntry::File(..) => output
@@ -410,6 +474,30 @@ pub fn compile_file_for_thin_lto(
         .map(|(compilation, _)| compilation)
 }
 
+/// Compile a checked file directly to a host object and its pre-optimization CLIF.
+#[cfg(feature = "cranelift")]
+pub fn compile_cranelift(
+    path: &Path,
+    module_root: Option<&Path>,
+    options: &CompileOptions,
+    optimize: bool,
+) -> Result<(UnitCompilation, Vec<u8>, String), String> {
+    let mut output = ProgramOutput::new(CodegenLayout::Whole);
+    output.cranelift = Some(cranelift::Target::new(optimize));
+    output.compilation.source_inputs = process_program(
+        Some(&mut output),
+        ProgramEntry::File(path, module_root),
+        options,
+        Default::default(),
+        None,
+    )?;
+    let (object, text) = output
+        .cranelift
+        .and_then(|target| target.result)
+        .ok_or("Cranelift requires a fixed native program")?;
+    Ok((output.compilation, object, text))
+}
+
 /// Resolves and checks the source graph once for the requested outputs.
 fn compile_with_layout(
     entry: ProgramEntry<'_>,
@@ -431,6 +519,8 @@ pub struct CodegenUnit {
 impl ProgramOutput {
     fn new(layout: CodegenLayout) -> Self {
         Self {
+            #[cfg(feature = "cranelift")]
+            cranelift: None,
             layout,
             compilation: UnitCompilation::default(),
             whole: None,
@@ -580,6 +670,8 @@ type CheckedIr = (ir::Module, Vec<modules::ModuleId>);
 
 pub(crate) struct FixedProgram {
     ir: CheckedIr,
+    #[cfg(feature = "managed-dotnet")]
+    declaration_ranges: Vec<ruff_text_size::TextRange>,
     callables: callables::TargetCollector,
 }
 
@@ -592,6 +684,14 @@ fn checked_lower_with(
     graph: &mut modules::SourceGraph,
     cache: Option<&mut IncrementalCompiler>,
 ) -> Result<FixedProgram, String> {
+    checked_lower_observing(graph, cache, |_, _| {})
+}
+
+fn checked_lower_observing(
+    graph: &mut modules::SourceGraph,
+    cache: Option<&mut IncrementalCompiler>,
+    report: impl FnOnce(&modules::SourceGraph, &frontend::phase::Diagnostic),
+) -> Result<FixedProgram, String> {
     let mut cache = cache;
     let lowered = if let Some(compiler) = cache.as_deref_mut() {
         compiler.cache.restore_hints(graph)?;
@@ -602,6 +702,9 @@ fn checked_lower_with(
     } else {
         frontend::lower_with_caller_cache(graph, None)
     };
+    if let Err(reason) = &lowered {
+        report(graph, reason);
+    }
     let mut reason = match lowered {
         Ok(fixed) => {
             let contract = analysis::SourceContract::prepare(
@@ -693,6 +796,7 @@ fn specialize(module: &mut ir::Module) -> Result<Vec<usize>, String> {
 
 /// Names the first stage that produces malformed IR, before later passes consume it.
 fn verify_after(module: &ir::Module, stage: &str) -> Result<(), String> {
+    tir::checkpoint(module, stage);
     #[cfg(any(debug_assertions, test, feature = "verify-ir"))]
     {
         verify::module(module)

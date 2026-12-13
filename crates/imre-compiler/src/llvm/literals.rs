@@ -22,7 +22,7 @@ fn immutable_literal(value: &Expr) -> bool {
         ExprKind::Unary(_, inner) | ExprKind::Present(inner) | ExprKind::Absent(inner) => {
             immutable_literal(inner)
         }
-        ExprKind::Binary(_, left, right)
+        ExprKind::Binary(_, left, right, ..)
             if matches!(
                 value.ty,
                 Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes

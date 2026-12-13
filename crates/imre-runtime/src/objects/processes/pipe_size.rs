@@ -1,13 +1,14 @@
 //! Set the capacity of newly created subprocess pipes before fork.
 
 use super::*;
+use crate::Word;
 
 /// Validate the Python argument, then apply fcntl's unsigned-int conversion
 /// only to positive values. A positive multiple of 2³² still requests size 0.
 ///
 /// # Safety
 /// The caller roots the original value with this representation throughout.
-pub(super) unsafe fn capacity(mut word: usize, mut kind: WordKind) -> Result<Option<u32>> {
+pub(super) unsafe fn capacity(mut word: Word, mut kind: WordKind) -> Result<Option<u32>> {
     if kind.raw() != kind.base() {
         if word == 0 {
             return Ok(None);

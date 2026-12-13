@@ -56,6 +56,7 @@ fn repeated_join(parts: &Expr) -> Option<Expr> {
                 Binary::Multiply,
                 Box::new(n.clone()),
                 Box::new(text.clone()),
+                None,
             ),
         });
     }

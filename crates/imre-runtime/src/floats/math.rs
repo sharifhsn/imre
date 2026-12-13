@@ -1,5 +1,6 @@
 //! Scalar math functions with Python-specific domain, range or integer semantics.
 use super::*;
+use crate::Word;
 use num_integer::Integer;
 
 unsafe extern "C" {
@@ -65,7 +66,7 @@ pub extern "C" fn imre_float_log(x: f64) -> f64 {
 /// # Safety
 /// The caller roots a canonical integer through the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_log(n: usize) -> f64 {
+pub unsafe extern "C" fn imre_int_log(n: Word) -> f64 {
     // SAFETY: the caller holds the integer.
     let n = unsafe { Int::borrow(n) };
     finish(int_logarithm(&n, f64::ln), 0.0)
@@ -74,7 +75,7 @@ pub unsafe extern "C" fn imre_int_log(n: usize) -> f64 {
 /// # Safety
 /// The caller roots a canonical integer through the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_log2(n: usize) -> f64 {
+pub unsafe extern "C" fn imre_int_log2(n: Word) -> f64 {
     // SAFETY: the caller holds the integer.
     let n = unsafe { Int::borrow(n) };
     finish(int_logarithm(&n, f64::log2), 0.0)
@@ -174,7 +175,7 @@ pub extern "C" fn imre_math_isclose(a: f64, b: f64, rel: f64, abs: f64) -> bool 
 /// # Safety
 /// The caller roots the canonical integer exponent.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_math_ldexp(x: f64, n: usize) -> f64 {
+pub unsafe extern "C" fn imre_math_ldexp(x: f64, n: Word) -> f64 {
     // SAFETY: the caller holds the exponent.
     let n = unsafe { Int::borrow(n) };
     let exp = n
@@ -193,7 +194,7 @@ pub unsafe extern "C" fn imre_math_ldexp(x: f64, n: usize) -> f64 {
 /// # Safety
 /// The caller roots the canonical integer step count.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_math_next_steps(x: f64, y: f64, n: usize) -> f64 {
+pub unsafe extern "C" fn imre_math_next_steps(x: f64, y: f64, n: Word) -> f64 {
     // SAFETY: the caller holds the count.
     let n = unsafe { Int::borrow(n) };
     let steps = match n.as_small() {
@@ -247,7 +248,7 @@ pub unsafe extern "C" fn imre_math_next_steps(x: f64, y: f64, n: usize) -> f64 {
 /// # Safety
 /// The caller roots a canonical integer. Success transfers one integer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_math_isqrt(n: usize) -> usize {
+pub unsafe extern "C" fn imre_math_isqrt(n: Word) -> Word {
     // SAFETY: the caller holds the integer.
     let n = unsafe { Int::borrow(n) };
     if let Some(small) = n.as_small()
@@ -271,7 +272,7 @@ pub unsafe extern "C" fn imre_math_isqrt(n: usize) -> usize {
 /// # Safety
 /// The caller roots both canonical integers and takes the returned integer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_math_gcd(a: usize, b: usize) -> usize {
+pub unsafe extern "C" fn imre_math_gcd(a: Word, b: Word) -> Word {
     // SAFETY: both arguments are rooted by the caller.
     let (a, b) = unsafe { (Int::borrow(a), Int::borrow(b)) };
     match (a.as_small(), b.as_small()) {
@@ -284,7 +285,7 @@ pub unsafe extern "C" fn imre_math_gcd(a: usize, b: usize) -> usize {
 /// # Safety
 /// The caller roots both canonical integers and takes the returned integer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_math_lcm(a: usize, b: usize) -> usize {
+pub unsafe extern "C" fn imre_math_lcm(a: Word, b: Word) -> Word {
     // SAFETY: both arguments are rooted by the caller.
     let (a, b) = unsafe { (Int::borrow(a), Int::borrow(b)) };
     if let (Some(a), Some(b)) = (a.as_small(), b.as_small()) {

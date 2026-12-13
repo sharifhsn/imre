@@ -1,4 +1,5 @@
 //! Python integer exponentiation, including modular inverses for negative powers.
+use crate::Word;
 
 use super::*;
 use num_integer::Integer;
@@ -7,7 +8,7 @@ use num_traits::Pow;
 /// # Safety
 /// Both arguments borrow live integers; the compiler has proved a nonnegative exponent.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_pow(base: usize, exponent: usize) -> usize {
+pub unsafe extern "C" fn imre_int_pow(base: Word, exponent: Word) -> Word {
     // SAFETY: the generated call roots both handles until it returns.
     let (base, exponent) = unsafe { (Int::borrow(base), Int::borrow(exponent)) };
     finish(power(&base, &exponent).map(Int::into_raw), 1)
@@ -35,7 +36,7 @@ pub(super) fn power(base: &Int, exponent: &Int) -> Result<Int> {
 /// # Safety
 /// Both arguments borrow live integers; the compiler has proved a negative exponent.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_negative_pow(base: usize, exponent: usize) -> f64 {
+pub unsafe extern "C" fn imre_int_negative_pow(base: Word, exponent: Word) -> f64 {
     // SAFETY: both arguments remain live across the conversion.
     let (base, exponent) = unsafe { (Int::borrow(base), Int::borrow(exponent)) };
     finish(negative_power(&base, &exponent), 0.0)
@@ -57,7 +58,7 @@ pub(super) fn negative_power(base: &Int, exponent: &Int) -> Result<f64> {
 /// # Safety
 /// All arguments borrow live integers. A successful return owns its integer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_modpow(base: usize, exponent: usize, modulus: usize) -> usize {
+pub unsafe extern "C" fn imre_int_modpow(base: Word, exponent: Word, modulus: Word) -> Word {
     // SAFETY: the three operands stay rooted by the generated caller.
     let (base, exponent, modulus) = unsafe {
         (

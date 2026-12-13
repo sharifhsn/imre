@@ -141,7 +141,7 @@ fn initial_value(value: &Expr, initial: &[Initial]) -> Initial {
     if let ExprKind::Local(slot) = value.kind {
         return initial[slot];
     }
-    if let ExprKind::Binary(Binary::Add, left, right) = &value.kind
+    if let ExprKind::Binary(Binary::Add, left, right, ..) = &value.kind
         && let Some(source) = list_length(left)
         && let Some(offset) = literal(right)
         && offset < 0
@@ -172,7 +172,7 @@ fn version(
         let Statement::Assign(slot, value) = statement else {
             return false;
         };
-        let ExprKind::Binary(Binary::Add, left, right) = &value.kind else {
+        let ExprKind::Binary(Binary::Add, left, right, ..) = &value.kind else {
             return false;
         };
         *slot == cursor
@@ -308,7 +308,7 @@ fn find_accumulators(
             Statement::Assign(slot, expression)
                 if *slot != cursor && initial[*slot] == Initial::Zero && writes[*slot] == 1 =>
             {
-                if let ExprKind::Binary(Binary::Add, left, right) = &expression.kind
+                if let ExprKind::Binary(Binary::Add, left, right, ..) = &expression.kind
                     && matches!(left.kind, ExprKind::Local(source) if source == *slot)
                     && let Some(term) = ranges.get(right)
                 {
@@ -332,7 +332,7 @@ fn bound_accumulator(body: &mut [Statement], accumulator: usize, bounds: IntRang
     for statement in body {
         match statement {
             Statement::Assign(slot, expression) if *slot == accumulator => {
-                let ExprKind::Binary(Binary::Add, left, _) = &mut expression.kind else {
+                let ExprKind::Binary(Binary::Add, left, _, ..) = &mut expression.kind else {
                     unreachable!("the unique accumulator write was checked");
                 };
                 let value = left.as_ref().clone();
@@ -467,7 +467,7 @@ def total(text: str) -> int:
         let mut generic_adds = 0;
         for function in &module.functions {
             walk_expressions(&function.body, &mut |value| {
-                if let ExprKind::Binary(Binary::Add, left, _) = &value.kind {
+                if let ExprKind::Binary(Binary::Add, left, _, ..) = &value.kind {
                     if matches!(left.kind, ExprKind::Builtin(Builtin::IntBounded { .. }, _)) {
                         assert!(ranges.integer(value).is_some());
                         native_adds += 1;

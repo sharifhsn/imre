@@ -1,4 +1,5 @@
 //! Pack and unpack compiler-checked binary layouts without parsing a Python format.
+use crate::Word;
 
 use super::{
     Bytes, Error, Int, Kind, bytes,
@@ -46,10 +47,11 @@ fn number(value: &Int, code: u8, width: usize) -> Result<u64, Error> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_struct_pack(
     layout: *const u8,
-    len: usize,
-    size: usize,
-    args: *const usize,
+    len: Word,
+    size: Word,
+    args: *const Word,
 ) -> *const Bytes {
+    let (len, size) = (crate::usize_of(len), crate::usize_of(size));
     // SAFETY: constant emitted by the compiler with this exact length.
     let layout = unsafe { std::slice::from_raw_parts(layout, len) };
     let result = (|| {
@@ -109,7 +111,7 @@ pub unsafe extern "C" fn imre_struct_pack(
 fn decode(code: u8, data: &[u8], little: bool) -> OwnedWord {
     if matches!(code, b'c' | b's') {
         return OwnedWord {
-            word: BytesOwner::into_raw(bytes::copied_bytes(data)) as usize,
+            word: BytesOwner::into_raw(bytes::copied_bytes(data)) as Word,
             kind: WordKind::new(8),
         };
     }
@@ -122,9 +124,9 @@ fn decode(code: u8, data: &[u8], little: bool) -> OwnedWord {
         u64::from_be_bytes(buf)
     };
     let (kind, word) = match code {
-        b'?' => (1, usize::from(bits != 0)),
-        b'f' => (7, f64::from(f32::from_bits(bits as u32)).to_bits() as usize),
-        b'd' => (7, bits as usize),
+        b'?' => (1, Word::from(bits != 0)),
+        b'f' => (7, f64::from(f32::from_bits(bits as u32)).to_bits() as Word),
+        b'd' => (7, bits as Word),
         c if c.is_ascii_lowercase() => {
             let shift = 64 - data.len() * 8;
             let n = ((bits << shift) as i64) >> shift;
@@ -135,7 +137,7 @@ fn decode(code: u8, data: &[u8], little: bool) -> OwnedWord {
                     .into_raw(),
             )
         }
-        _ => (2, Int::from_usize(bits as usize).into_raw()),
+        _ => (2, Int::new(bits.into()).into_raw()),
     };
     OwnedWord {
         word,
@@ -149,11 +151,12 @@ fn decode(code: u8, data: &[u8], little: bool) -> OwnedWord {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_struct_unpack(
     layout: *const u8,
-    len: usize,
-    size: usize,
+    len: Word,
+    size: Word,
     input: *const Bytes,
     record: *const RecordDescriptor,
-) -> *const usize {
+) -> *const Word {
+    let (len, size) = (crate::usize_of(len), crate::usize_of(size));
     // SAFETY: both sources remain immutable and live throughout decoding.
     let (layout, data) = unsafe { (std::slice::from_raw_parts(layout, len), &*input) };
     if data.len() != size {

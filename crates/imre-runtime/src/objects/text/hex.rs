@@ -1,4 +1,5 @@
 //! Hexadecimal output uses the integer's magnitude, including for negative values.
+use crate::Word;
 use std::mem::MaybeUninit;
 use std::ptr;
 
@@ -96,7 +97,7 @@ impl Format {
 /// # Safety
 /// The integer is rooted for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_hex_format(value: usize, width: u32, flags: u32) -> *const Str {
+pub unsafe extern "C" fn imre_int_hex_format(value: Word, width: u32, flags: u32) -> *const Str {
     // SAFETY: the caller lends its integer during formatting.
     let value = unsafe { Int::borrow(value) };
     finish(Format::new(width, flags).owned(&value), ptr::null())
@@ -110,7 +111,7 @@ pub unsafe extern "C" fn imre_int_hex_format(value: usize, width: u32, flags: u3
 /// alive until the concatenation completes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_int_hex_part_into(
-    value: usize,
+    value: Word,
     width: u32,
     flags: u32,
     buffer: *mut u8,
@@ -129,7 +130,7 @@ pub unsafe extern "C" fn imre_int_hex_part_into(
             fmt.write(out, n < 0, digits, std::iter::once(n.unsigned_abs()));
             part.write(StringPart {
                 data: buffer,
-                length,
+                length: length as Word,
             });
         }
         return ptr::null();

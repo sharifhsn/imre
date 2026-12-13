@@ -1,6 +1,7 @@
 //! Decode standard JSON in postorder without recursing on the Rust stack.
 //! Frames contain arena indices, so errors and discarded results unwind iteratively too.
 use crate::StrOwner;
+use crate::Word;
 use std::rc::Rc;
 
 use super::super::ArenaHint;
@@ -369,7 +370,7 @@ pub(super) fn loads<const PLAIN: bool>(
         result.values.extend(
             children
                 .into_iter()
-                .map(|i| View::handle(&document, i) as usize),
+                .map(|i| View::handle(&document, i) as Word),
         );
         Ok(View {
             nodes: Nodes::DeepRoot(nodes, result.into_object()),

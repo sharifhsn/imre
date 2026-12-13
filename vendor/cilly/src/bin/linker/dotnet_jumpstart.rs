@@ -1,0 +1,75 @@
+use std::io::Write;
+static DOTNET_ASSEMBLY:&[u8] = include_bytes!("{exec_file}");
+static RUNTIME_COFIG:&[u8] = b"{{
+    \"runtimeOptions\": {{
+      \"tfm\": \"{tfm}\",
+      \"rollForward\": \"LatestMinor\",
+      \"framework\": {{
+        \"name\": \"Microsoft.NETCore.App\",
+        \"version\": \"{framework_version}\"
+      }},
+      \"configProperties\": {{
+        \"System.Threading.ThreadPool.MinThreads\": 4,
+        \"System.Threading.ThreadPool.MaxThreads\": 25
+      }}
+    }}
+}}";
+macro_rules! include_bytes_if{{
+  (true,$path:literal)=>{{
+      include_bytes!($path)
+  }};
+  (false,$path:literal)=>{{b""}};
+}}
+
+static BUNDLED_PDB:&[u8] = include_bytes_if!({has_pdb},"{pdb_file}");
+fn main(){{
+    let curr_path = std::env::current_exe().unwrap();
+    let dll_path = curr_path.with_extension("dll");
+    let config = curr_path.with_extension("runtimeconfig.json");
+    // CoreCLR's loader looks for `<dll-stem>.pdb` NEXT TO the loaded `.dll` (see
+    // `pdb::DebugDirectoryEntry`'s doc) — i.e. it must match `dll_path` (the name THIS launcher
+    // unpacks the assembly bytes to, e.g. `cd_pdb.dll`), not `{pdb_file}` (the build-time,
+    // hashed-stem name the embedded PDB bytes were originally written under, e.g.
+    // `cd_pdb-<hash>.pdb`). Using the hashed name here was a real bug: it unpacked a PDB that sat
+    // right next to `dll_path` on disk but under the WRONG filename, so CoreCLR's stack-trace
+    // resolver silently found no PDB at all.
+    let pdb_file = dll_path.with_extension("pdb");
+    let mut needs_refresh = false;
+    if dll_path.exists() {{
+    	let ondisk_len = std::fs::File::open(dll_path.clone()).expect("Could not create a file to unpack the .NET assembly").metadata().unwrap().len();
+    	// If the length on disk is != expected, write the new file TODO: this can very rarely not detect if an update is needed. Check assembly GUID too, to ensure recompilation works.
+    	if ondisk_len != DOTNET_ASSEMBLY.len() as u64{{
+    		needs_refresh = true;
+    	}}
+    }}
+    if !dll_path.exists() || needs_refresh {{
+        let mut file = std::fs::File::create(dll_path.clone()).expect("Could not create a file to unpack the .NET assembly");
+        file.write_all(DOTNET_ASSEMBLY).expect("Could not unpack the .NET assembly");
+    }}
+    if !config.exists() ||needs_refresh {{
+        let mut file = std::fs::File::create(config).expect("Could not create a file to save .NET runtime settings.");
+        file.write_all(RUNTIME_COFIG).expect("Could not save .NET runtime settings");
+    }}
+    if {has_pdb}{{
+      if !pdb_file.exists() || needs_refresh{{
+          let mut file = std::fs::File::create(pdb_file).expect("Could not create a file to provide the pdb debug info.");
+          file.write_all(BUNDLED_PDB).expect("Could create a file to provide the pdb debug info.");
+      }}
+    }}
+    let args:Vec<String> = std::env::args().collect();
+    let args = &args[1..];
+    // `Environment.ProcessPath` inside the managed payload is the `dotnet` host,
+    // not this launcher. Preserve the actual executable path explicitly so Rust's
+    // `current_exe()` contract remains useful (notably for tests that copy and
+    // relaunch their own binary under a different name).
+    let status = std::process::Command::new("{jumpstart_cmd}")
+        .env("RUST_DOTNET_APPHOST", &curr_path)
+        .arg(dll_path)
+        .args(args)
+        .status()
+        .expect("Could not start the .NET runtime.");
+    // The apphost is transparent: the program's exit code (a panic's 101, a process::exit N)
+    // must survive to the invoking shell. A signal death has no code — report the
+    // conventional 128+SIGABRT.
+    std::process::exit(status.code().unwrap_or(134));
+}}

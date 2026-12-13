@@ -1,5 +1,6 @@
 //! URL-encoded forms keep the order and byte/string layout of each pair.
 use super::*;
+use crate::Word;
 use crate::objects::{
     Object, Storage, StorageCell, bytes,
     codecs::encoded_bytes,
@@ -21,7 +22,7 @@ fn component(input: &[u8], bytes: bool, encoding: &str, errors: &str) -> Result<
         input = Cow::Owned(spaced);
     }
     let (word, kind) = if bytes {
-        (encoded_bytes(unquoted(&input)?)? as usize, 8)
+        (encoded_bytes(unquoted(&input)?)? as Word, 8)
     } else {
         let text = if input.contains(&b'%') {
             // The UTF-8 input was split on whole scalars and ASCII delimiters.
@@ -33,7 +34,7 @@ fn component(input: &[u8], bytes: bool, encoding: &str, errors: &str) -> Result<
             let raw = unsafe { std::str::from_utf8_unchecked(&input) };
             StrOwner::into_raw(crate::objects::text::try_owned_string(raw)?)
         };
-        (text as usize, 3)
+        (text as Word, 3)
     };
     // SAFETY: The allocation above has transferred one owner of the selected kind.
     Ok(unsafe { OwnedWord::from_owned(word, WordKind::new(kind)) })
@@ -63,9 +64,8 @@ fn group(groups: &mut Mapping, key: OwnedWord, value: OwnedWord) -> Result<()> {
         let list = ObjectOwner::try_new(Object(StorageCell::new(words.into_storage())))
             .map_err(|_| Error::allocation())?;
         // SAFETY: Transfer this fresh Object owner to the mapping.
-        let bucket = unsafe {
-            OwnedWord::from_owned(ObjectOwner::into_raw(list) as usize, WordKind::new(5))
-        };
+        let bucket =
+            unsafe { OwnedWord::from_owned(ObjectOwner::into_raw(list) as Word, WordKind::new(5)) };
         groups.insert_unique(key, bucket)?;
         Ok(())
     }
@@ -83,7 +83,7 @@ pub unsafe extern "C" fn imre_parse_query(
     strict: i32,
     encoding: *const Str,
     errors: *const Str,
-    max: usize,
+    max: Word,
     separator: *const c_void,
     separator_bytes: i32,
     pair_layout: *const RecordDescriptor,
@@ -113,7 +113,7 @@ pub unsafe extern "C" fn imre_parse_query(
                     let text = unsafe { &*separator.cast::<Str>() };
                     Codec::Ascii.encode(text, Some("strict"), || {
                         // SAFETY: The encode error retains the same rooted str separator.
-                        Ok(unsafe { StrOwner::acquire_word(separator as usize) })
+                        Ok(unsafe { StrOwner::acquire_word(separator as Word) })
                     })?;
                 } else {
                     Codec::Ascii.decode(sep, Some("strict"))?;
@@ -182,7 +182,7 @@ pub unsafe extern "C" fn imre_parse_query(
                         }
                         key.initialize_record_field(pair);
                         value.initialize_record_field(pair.add(1));
-                        pairs.values.push(pair as usize);
+                        pairs.values.push(pair as Word);
                     }
                 }
             }

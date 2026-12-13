@@ -1,6 +1,7 @@
 //! Child status is shared independently of the thread that owns the Python
 //! object, its pipe wrappers, and its argument list.
 use super::*;
+use crate::Word;
 use num_bigint::BigInt;
 use std::sync::Mutex;
 
@@ -35,7 +36,7 @@ impl ReturnCode {
             .map_or_else(|| Self::Large(value.big().into_owned()), Self::Small)
     }
 
-    pub(super) fn into_word(self) -> usize {
+    pub(super) fn into_word(self) -> Word {
         match self {
             Self::NoChild => exit_word(0),
             Self::DeadState => Int::from_usize(isize::MAX as usize).into_raw(),
@@ -58,6 +59,13 @@ impl State {
     fn signal_if_running(&self, value: impl FnOnce() -> Result<i32>) -> Result<()> {
         if self.status.is_none() && !self.reaped {
             let value = value()?;
+            #[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
+            if let LaunchedChild::Hosted(child) = &self.child {
+                return match child.kill(value) {
+                    Ok(()) | Err(super::hosted::HostError::NoSuchProcess) => Ok(()),
+                    Err(code) => Err(super::hosted::status_error(code)),
+                };
+            }
             // SAFETY: the locked state still owns this PID; kill checks the signal.
             if unsafe { libc::kill(self.child.pid(), value) } < 0 {
                 let error = io::Error::last_os_error();
@@ -76,6 +84,18 @@ impl State {
         }
         if self.reaped {
             self.status = Some(ReturnCode::NoChild);
+            return Ok(());
+        }
+        #[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
+        if let LaunchedChild::Hosted(child) = &self.child {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    self.reaped = true;
+                    self.status = Some(ReturnCode::Small(super::hosted::returncode(status)));
+                }
+                Ok(None) => {}
+                Err(code) => return Err(super::hosted::status_error(code)),
+            }
             return Ok(());
         }
         let pid = self.child.pid();
@@ -195,6 +215,20 @@ impl ChildControl {
                     return Ok(Some(status));
                 }
                 delay = (delay * 2).min(Duration::from_millis(50));
+            }
+        }
+        // The host's exit pollable stands in for waitid. wasip2 has no
+        // threads, so nothing else can need the lock meanwhile.
+        #[cfg(all(target_os = "wasi", target_env = "p2", feature = "host-process"))]
+        {
+            let pollable = match &self.state.lock().unwrap().child {
+                LaunchedChild::Hosted(child) => Some(super::hosted::exit_pollable(child)),
+                _ => None,
+            };
+            if let Some(pollable) = pollable {
+                pollable.block();
+                drop(pollable);
+                return Ok(poll(self)?);
             }
         }
         // Sleep without the lock and without consuming status. A signaling

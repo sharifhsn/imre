@@ -574,6 +574,7 @@ impl Checker<'_> {
                             operation,
                             Box::new(checker.local(result)),
                             Box::new(value),
+                            None,
                         ),
                     },
                 )])
@@ -725,7 +726,7 @@ fn add_start(subtotal: Expr, start: Option<Expr>) -> Expr {
     } else {
         Expr {
             ty: Type::Int,
-            kind: ExprKind::Binary(Binary::Add, Box::new(subtotal), Box::new(start)),
+            kind: ExprKind::Binary(Binary::Add, Box::new(subtotal), Box::new(start), None),
         }
     }
 }

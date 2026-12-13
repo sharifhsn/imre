@@ -58,10 +58,12 @@ impl Callback {
         src_object: Option<*const ()>,
         dst_object: Option<*const ()>,
     ) -> TreeResult<()> {
-        let path = |name: &Name, original: Option<*const ()>| match (name, original) {
-            (Name::Path(_), Some(object)) => (object, 6usize),
-            (Name::Bytes(_), _) => (handle(name), 1),
-            _ => (handle(name), 0),
+        let path = |name: &Name, original: Option<*const ()>| -> (*const (), Word) {
+            match (name, original) {
+                (Name::Path(_), Some(object)) => (object, 6),
+                (Name::Bytes(_), _) => (handle(name), 1),
+                _ => (handle(name), 0),
+            }
         };
         let (src, s_tag) = path(src, src_object);
         let (dst, d_tag) = path(dst, dst_object);
@@ -69,9 +71,9 @@ impl Callback {
         let word = unsafe {
             match self.tagged {
                 0 => self.invoke(src, dst),
-                1 => self.invoke(src as usize | s_tag, dst),
-                2 => self.invoke(src, dst as usize | d_tag),
-                3 => self.invoke(src as usize | s_tag, dst as usize | d_tag),
+                1 => self.invoke(src as Word | s_tag, dst),
+                2 => self.invoke(src, dst as Word | d_tag),
+                3 => self.invoke(src as Word | s_tag, dst as Word | d_tag),
                 _ => unreachable!(),
             }
         };
@@ -85,7 +87,7 @@ impl Callback {
         Ok(())
     }
 
-    unsafe fn invoke<S: Copy, D: Copy>(self, src: S, dst: D) -> usize {
+    unsafe fn invoke<S: Copy, D: Copy>(self, src: S, dst: D) -> Word {
         type Function<S, D, T> = unsafe extern "C" fn(*const (), S, D) -> T;
         // SAFETY: S, D and repr match the exact LLVM calling convention. The
         // three inputs are borrowed. Only a successful result transfers an owner.
@@ -115,14 +117,14 @@ impl Callback {
                     );
                     0
                 }
-                2 | 9 | 10 | 256.. => std::mem::transmute::<*const (), Function<S, D, usize>>(
+                2 | 9 | 10 | 256.. => std::mem::transmute::<*const (), Function<S, D, Word>>(
                     self.target,
                 )(self.context, src, dst),
                 _ => std::mem::transmute::<*const (), Function<S, D, *const ()>>(self.target)(
                     self.context,
                     src,
                     dst,
-                ) as usize,
+                ) as Word,
             }
         }
     }

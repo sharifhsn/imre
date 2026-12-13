@@ -1,6 +1,7 @@
 //! Immutable JSON documents for literal-key reads. A view owns its document,
 //! so nested values survive the source array; typed scalar results own only
 //! their native string or integer. No Python object graph or mutable alias is exposed.
+use crate::Word;
 
 use crate::StrOwner;
 mod arrays;
@@ -389,12 +390,12 @@ impl View {
             };
             result
                 .values
-                .push(Self::try_handle(Storage::Json(child))? as usize);
+                .push(Self::try_handle(Storage::Json(child))? as Word);
         }
         Self::try_handle(result.into_storage())
     }
 
-    fn select(&self, mut path: &[u8], mode: u32, literal: Option<&Str>) -> Result<usize, Error> {
+    fn select(&self, mut path: &[u8], mode: u32, literal: Option<&Str>) -> Result<Word, Error> {
         let mut index = self.index;
         while !path.is_empty() {
             let (size, tail) = path.split_at(4);
@@ -407,19 +408,14 @@ impl View {
     }
 
     #[inline]
-    fn project(&self, index: usize, mode: u32, literal: Option<&Str>) -> Result<usize, Error> {
+    fn project(&self, index: usize, mode: u32, literal: Option<&Str>) -> Result<Word, Error> {
         if let (2 | 258, Node::String(text)) = (mode, &self.nodes[index]) {
-            return Ok(StrOwner::into_raw(text.clone()) as usize);
+            return Ok(StrOwner::into_raw(text.clone()) as Word);
         }
         self.project_other(index, mode, literal)
     }
 
-    fn project_other(
-        &self,
-        index: usize,
-        mode: u32,
-        literal: Option<&Str>,
-    ) -> Result<usize, Error> {
+    fn project_other(&self, index: usize, mode: u32, literal: Option<&Str>) -> Result<Word, Error> {
         let node = &self.nodes[index];
         if mode & 256 != 0 && matches!(node, Node::Null) {
             return Ok(0);
@@ -432,10 +428,10 @@ impl View {
                 index,
             }
             .into_handle()
-                as usize),
-            (0, _) | (1, Node::Object(_)) => Ok(Self::handle(&self.nodes, index) as usize),
+                as Word),
+            (0, _) | (1, Node::Object(_)) => Ok(Self::handle(&self.nodes, index) as Word),
             (3, Node::Integer(integer)) => Ok(integer.clone().into_raw()),
-            (4, _) => Ok(usize::from(
+            (4, _) => Ok(Word::from(
                 matches!(node, Node::String(text) if Some(text.as_ref()) == literal),
             )),
             (5 | 6, Node::Deferred(array)) => {
@@ -448,18 +444,18 @@ impl View {
                 } else {
                     Self::children(&self.nodes, children.iter().copied())
                 }?;
-                Ok(items as usize)
+                Ok(items as Word)
             }
-            (7, Node::Bool(value)) => Ok(usize::from(*value) + usize::from(optional)),
+            (7, Node::Bool(value)) => Ok(Word::from(*value) + Word::from(optional)),
             (8, Node::Float(_) | Node::ConstantNan) => {
                 let value = match node {
                     Node::Float(v) => *v,
                     _ => f64::NAN,
                 };
                 Ok(if optional {
-                    Rc::into_raw(Rc::new(value)) as usize
+                    Rc::into_raw(Rc::new(value)) as Word
                 } else {
-                    value.to_bits() as usize
+                    value.to_bits() as Word
                 })
             }
             (2, _) if literal.is_some() => Err(Error::new(
@@ -498,7 +494,7 @@ struct Source<'a> {
 impl Source<'_> {
     fn token<'a>(&'a self, raw: &'a str) -> &'a str {
         if let Some((original, _)) = self.original {
-            let offset = raw.as_ptr() as usize - self.text.as_ptr() as usize;
+            let offset = raw.as_ptr().addr() - self.text.as_ptr().addr();
             &original[offset..offset + raw.len()]
         } else {
             raw
@@ -749,7 +745,7 @@ fn build(source: Source<'_>) -> Result<*const Object, serde_json::Error> {
     result.values.extend(
         roots
             .into_iter()
-            .map(|index| View::handle(&children, index) as usize),
+            .map(|index| View::handle(&children, index) as Word),
     );
     Ok(View {
         nodes: Nodes::Root(nodes, result.into_object()),
@@ -845,7 +841,7 @@ pub unsafe extern "C" fn imre_json_loads(text: *const Str) -> *const Object {
     // The str entry rejects its BOM before scanning. The binary entry already
     // consumed its encoding marker; a second one is ordinary invalid JSON.
     // SAFETY: the caller roots this immutable string while the error takes its own reference.
-    let owner = || unsafe { StrOwner::acquire_word(text as usize) };
+    let owner = || unsafe { StrOwner::acquire_word(text as Word) };
     let result = if source.starts_with('\u{feff}') {
         Err(json_bom_error(owner()))
     } else {
@@ -875,25 +871,30 @@ fn predicate(matched: bool) -> *const Object {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_json_readline(
     file: *const Object,
-    tag: *mut usize,
+    tag: *mut Word,
     key: *const u8,
-    key_len: usize,
+    key_len: Word,
     literal: *const u8,
-    literal_len: usize,
+    literal_len: Word,
 ) -> *const Str {
     // SAFETY: the file and compiler constants outlive the read. No borrowed
     // line escapes the callback and a failed read never touches the tag.
     let result = unsafe {
-        let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, key_len));
-        let literal =
-            std::str::from_utf8_unchecked(std::slice::from_raw_parts(literal, literal_len));
+        let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+            key,
+            crate::usize_of(key_len),
+        ));
+        let literal = std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+            literal,
+            crate::usize_of(literal_len),
+        ));
         object(file).0.with_mut(|s| {
             s.file_mut().map_line(|line| {
                 if let Some(matched) = super::try_match(&line, key, literal) {
-                    tag.write(1 + matched as usize);
+                    tag.write(1 + matched as Word);
                     std::ptr::null()
                 } else {
-                    tag.write(usize::from(!line.is_empty()));
+                    tag.write(Word::from(!line.is_empty()));
                     StrOwner::into_raw(StrOwner::new(Str::from(line)))
                 }
             })
@@ -905,7 +906,7 @@ pub unsafe extern "C" fn imre_json_readline(
 /// # Safety
 /// Pass a live owner or null and its corresponding tag from imre_json_readline.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_json_load_line(raw: *const Str, tag: usize) -> *const Object {
+pub unsafe extern "C" fn imre_json_load_line(raw: *const Str, tag: Word) -> *const Object {
     if raw.is_null() {
         debug_assert!(matches!(tag, 1 | 2));
         predicate(tag == 2)
@@ -922,16 +923,22 @@ pub unsafe extern "C" fn imre_json_load_line(raw: *const Str, tag: usize) -> *co
 pub unsafe extern "C" fn imre_json_loads_predicate(
     text: *const Str,
     key: *const u8,
-    key_len: usize,
+    key_len: Word,
     literal: *const u8,
-    literal_len: usize,
+    literal_len: Word,
 ) -> *const Object {
     // SAFETY: the input and compiler-emitted byte slices live through this call.
     let matched = unsafe {
         super::try_match(
             &*text,
-            std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, key_len)),
-            std::str::from_utf8_unchecked(std::slice::from_raw_parts(literal, literal_len)),
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+                key,
+                crate::usize_of(key_len),
+            )),
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+                literal,
+                crate::usize_of(literal_len),
+            )),
         )
     };
     if let Some(matched) = matched {
@@ -951,16 +958,17 @@ pub unsafe extern "C" fn imre_json_loads_predicate(
 pub unsafe extern "C" fn imre_json_select(
     value: *const Object,
     path: *const u8,
-    len: usize,
+    len: Word,
     mode: u32,
     literal: *const Str,
-) -> usize {
+) -> Word {
+    let len = crate::usize_of(len);
     // SAFETY: all borrows end before an error is published; selected owners are independent.
     let result = unsafe {
         object(value).0.with(|storage| {
             if let Storage::JsonPredicate(matched) = storage {
                 debug_assert_eq!(mode, 4);
-                return Ok(usize::from(*matched));
+                return Ok(Word::from(*matched));
             }
             let Storage::Json(view) = storage else {
                 unreachable!("typed JSON owner")
@@ -969,7 +977,7 @@ pub unsafe extern "C" fn imre_json_select(
             // Reuse its handle after the same kind check as a projection.
             if len == 0 && mode == 1 && matches!(view.nodes[view.index], Node::Object(_)) {
                 crate::ObjectOwner::increment_strong_count(value);
-                return Ok(value as usize);
+                return Ok(value as Word);
             }
             view.select(
                 std::slice::from_raw_parts(path, len),
@@ -990,13 +998,16 @@ pub unsafe extern "C" fn imre_json_select(
 pub unsafe extern "C" fn imre_json_field_index(
     value: *const Object,
     key: *const u8,
-    len: usize,
+    len: Word,
     required: u32,
-) -> usize {
+) -> Word {
     // SAFETY: both inputs remain live and immutable throughout the lookup.
     let result = unsafe {
         with_view(value, |view| {
-            let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, len));
+            let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+                key,
+                crate::usize_of(len),
+            ));
             let index = if required != 0 {
                 view.nodes[view.index].field(key)? as i64
             } else {
@@ -1015,10 +1026,10 @@ pub unsafe extern "C" fn imre_json_field_index(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_json_project_index(
     value: *const Object,
-    index: usize,
+    index: Word,
     mode: u32,
     literal: *const Str,
-) -> usize {
+) -> Word {
     // SAFETY: the index comes from imre_json_field_index and the owner
     // cannot be rebound between selection and projection.
     let result = unsafe {
@@ -1138,11 +1149,12 @@ pub unsafe extern "C" fn imre_json_is_int(value: *const Object) -> u32 {
 pub unsafe extern "C" fn imre_json_get(
     value: *const Object,
     key: *const u8,
-    len: usize,
+    len: Word,
     mode: u32,
     kind: u32,
-    word: usize,
-) -> usize {
+    word: Word,
+) -> Word {
+    let len = crate::usize_of(len);
     // SAFETY: the receiver and any fallback handle stay live throughout this borrow.
     let result = unsafe {
         with_view(value, |view| {
@@ -1176,12 +1188,13 @@ pub unsafe extern "C" fn imre_json_get(
 pub unsafe extern "C" fn imre_json_add_fields(
     value: *const Object,
     a: *const u8,
-    a_len: usize,
-    a_default: usize,
+    a_len: Word,
+    a_default: Word,
     b: *const u8,
-    b_len: usize,
-    b_default: usize,
+    b_len: Word,
+    b_default: Word,
 ) -> *const Object {
+    let (a_len, b_len) = (crate::usize_of(a_len), crate::usize_of(b_len));
     // SAFETY: the immutable view and key/default arguments live for the whole sum.
     let result = unsafe {
         with_view(value, |view| {
@@ -1237,9 +1250,9 @@ fn collect_keys<const STRINGS: bool>(fields: &ObjectFields) -> Result<*const Obj
             .map_err(|_| Error::allocation())?;
         let owner = fields.owner(name)?;
         items.values.push(if STRINGS {
-            crate::StrOwner::into_raw(owner) as usize
+            crate::StrOwner::into_raw(owner) as Word
         } else {
-            View::single(Node::String(owner)).into_handle() as usize
+            View::single(Node::String(owner)).into_handle() as Word
         });
     }
     Ok(crate::ObjectOwner::into_raw(items.into_object()))
@@ -1279,7 +1292,7 @@ pub unsafe extern "C" fn imre_json_iter(value: *const Object) -> *const Object {
                     View::single(Node::String(StrOwner::new(Str::new(
                         ch.encode_utf8(&mut [0; 4]),
                     ))))
-                    .into_handle() as usize
+                    .into_handle() as Word
                 })),
                 node => {
                     return Err(Error::new(
@@ -1304,7 +1317,7 @@ pub unsafe extern "C" fn imre_json_iter(value: *const Object) -> *const Object {
 pub unsafe extern "C" fn imre_json_sorted_field(
     value: *const Object,
     key: *const u8,
-    len: usize,
+    len: Word,
     reverse: u32,
 ) -> *const Object {
     // SAFETY: no callbacks run and only a fresh list of owned views escapes.
@@ -1317,7 +1330,10 @@ pub unsafe extern "C" fn imre_json_sorted_field(
             if view.nodes.root_items().is_some() {
                 return Ok(std::ptr::null());
             }
-            let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, len));
+            let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+                key,
+                crate::usize_of(len),
+            ));
             let mut keys = SmallVec::<[&str; 4]>::new();
             keys.try_reserve_exact(rows.len())
                 .map_err(|_| Error::allocation())?;
@@ -1344,7 +1360,7 @@ pub unsafe extern "C" fn imre_json_sorted_field(
 /// # Safety
 /// The caller roots the checked document through the length operation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_json_len(value: *const Object) -> usize {
+pub unsafe extern "C" fn imre_json_len(value: *const Object) -> Word {
     // SAFETY: no document borrow escapes the scalar result.
     let result = unsafe {
         with_view(value, |view| {
@@ -1378,9 +1394,9 @@ pub unsafe extern "C" fn imre_json_len(value: *const Object) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_json_slice(
     value: *const Object,
-    start: usize,
-    stop: usize,
-    step: usize,
+    start: Word,
+    stop: Word,
+    step: Word,
 ) -> *const Object {
     use crate::objects::sequences::{SliceIndices, imre_seq_slice, imre_str_slice};
 
@@ -1438,7 +1454,7 @@ pub unsafe extern "C" fn imre_json_slice(
 /// # Safety
 /// Both the checked document and the canonical integer key are rooted.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_json_index(value: *const Object, key: usize) -> *const Object {
+pub unsafe extern "C" fn imre_json_index(value: *const Object, key: Word) -> *const Object {
     // SAFETY: child handles are acquired before their parent borrow ends.
     let result = unsafe {
         with_view(value, |view| {

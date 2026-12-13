@@ -27,7 +27,7 @@ fn pure_term(
         ExprKind::Local(slot) => accumulator.is_some_and(|sum| *slot != sum),
         ExprKind::Field(receiver, _) => row(receiver),
         ExprKind::Unary(UnaryOp::USub, inner) => pure_term(module, inner, row, accumulator),
-        ExprKind::Binary(Binary::Add | Binary::Subtract | Binary::Multiply, left, right) => {
+        ExprKind::Binary(Binary::Add | Binary::Subtract | Binary::Multiply, left, right, ..) => {
             pure_term(module, left, row, accumulator) && pure_term(module, right, row, accumulator)
         }
         ExprKind::Call(id, args) => {
@@ -68,10 +68,10 @@ fn run_sum<'a>(module: &Module, test: &Expr, body: &'a [Statement]) -> Option<Ru
     let ([start, bound], [CmpOp::Lt]) = (parts.as_slice(), ops.as_slice()) else {
         return None;
     };
-    let ExprKind::Binary(Binary::Add, old_index, one) = &advance.kind else {
+    let ExprKind::Binary(Binary::Add, old_index, one, ..) = &advance.kind else {
         return None;
     };
-    let ExprKind::Binary(Binary::Add, old_sum, term) = &update.kind else {
+    let ExprKind::Binary(Binary::Add, old_sum, term, ..) = &update.kind else {
         return None;
     };
     (matches!(receiver.ty, Type::List(_))
@@ -132,7 +132,7 @@ impl Emitter<'_, '_> {
                     ..value
                 }
             }
-            ExprKind::Binary(op, left, right) => {
+            ExprKind::Binary(op, left, right, ..) => {
                 let left = self.dictionary_projection(left, payload);
                 let right = self.dictionary_projection(right, payload);
                 self.binary(*op, &left, &right)
@@ -164,10 +164,10 @@ impl Emitter<'_, '_> {
         else {
             return;
         };
-        let ExprKind::Binary(Binary::Add, old_sum, term) = &update.kind else {
+        let ExprKind::Binary(Binary::Add, old_sum, term, ..) = &update.kind else {
             return;
         };
-        let ExprKind::Binary(Binary::Modulo, numerator, divisor) = &subscript.kind else {
+        let ExprKind::Binary(Binary::Modulo, numerator, divisor, ..) = &subscript.kind else {
             return;
         };
         if self.locals[*sum] != Type::Float

@@ -1,5 +1,6 @@
 //! Native date, local time, and ISO week conversions.
 use super::*;
+use crate::Word;
 use crate::objects::logging::timed;
 
 #[derive(Clone)]
@@ -139,7 +140,7 @@ impl Calendar {
 /// # Safety
 /// A nonzero word holds a rooted fixed timezone for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_calendar_now(z: usize) -> *const Object {
+pub unsafe extern "C" fn imre_calendar_now(z: Word) -> *const Object {
     // SAFETY: a present zone stays rooted until the calendar owns it.
     let zone = (z != 0).then(|| Calendar(unsafe { retain(z as *const Object) }));
     rc_result(Calendar::now(zone.as_ref()).map(|datetime| datetime.0))

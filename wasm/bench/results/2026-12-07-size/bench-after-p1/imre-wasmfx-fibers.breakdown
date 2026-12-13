@@ -1,0 +1,31 @@
+wasm/bench/out/size-wasm32-wasip1/imre-wasmfx-fibers.wasm: 1,700,802 bytes, 2027 functions, 2040 named
+  section code                        1,044,134
+  section data                          468,676
+  section custom:name                   183,352
+  section function                        2,032
+  section import                            779
+  section element                           708
+  section type                              523
+  section custom:target_features            232
+  section custom:producers                  201
+  section export                            103
+  section global                             26
+  section table                              13
+  section memory                              7
+  section tag                                 5
+  section datacount                           3
+  code    imre runtime                  590,921
+  code    rust std/core/alloc           140,549
+  code    crate num_bigint               90,533
+  code    crate unicode_case_mapping       34,144
+  code    C: wasi-libc and C libraries       34,011
+  code    crate serde_json               30,901
+  code    imre runtime (C ABI exports)       18,029
+  code    crate imre_opt_normalization       16,490
+  code    crate smallvec                 13,803
+  code    crate compact_str              13,340
+  code    crate unicode_normalization       10,443
+  code    crate ruff_python_literal        9,352
+  code    crate regex_automata            7,918
+  code    crate imre_ast                  6,274
+  code    crate toml_datetime             5,123

@@ -1,5 +1,6 @@
 //! Move by rename first. Copy and remove the source only after a failed rename
 //! and a successful fallback; preserve symbolic links even when their targets are gone.
+use crate::Word;
 
 use crate::StrOwner;
 use rustix::fs::{Access, AtFlags, CWD, accessat};
@@ -211,7 +212,7 @@ pub unsafe extern "C" fn imre_shutil_move(
     context: *const (),
     repr: u32,
     tagged: u32,
-) -> usize {
+) -> Word {
     // SAFETY: the caller keeps all three inputs live through the operation.
     let result = unsafe {
         move_path(
@@ -221,7 +222,7 @@ pub unsafe extern "C" fn imre_shutil_move(
             &*layout,
             Callback::new(function, context, repr).map(|c| c.tagged(tagged)),
             (src, dst),
-            (src_tag == 2).then(|| crate::ObjectOwner::acquire_word(src as usize)),
+            (src_tag == 2).then(|| crate::ObjectOwner::acquire_word(src as Word)),
         )
         .and_then(|out| {
             Ok(match out {
@@ -231,7 +232,7 @@ pub unsafe extern "C" fn imre_shutil_move(
                 }
                 Destination::Joined(path) => StrOwner::into_raw(StrOwner::new(
                     crate::objects::paths::path_utf8(path.into_os_string())?,
-                )) as usize,
+                )) as Word,
             })
         })
     };

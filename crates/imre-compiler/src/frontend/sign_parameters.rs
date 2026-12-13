@@ -143,6 +143,7 @@ impl Checker<'_> {
                 Binary::Add,
                 Box::new(integer(&left)),
                 Box::new(integer(&right)),
+                None,
             ),
         };
         let absent = || {

@@ -1,4 +1,5 @@
 //! Native POSIX credential conversion and process-local system calls.
+use crate::Word;
 
 use super::{Int, checked, finish};
 use crate::objects::exceptions::{Error, Kind, Result};
@@ -43,7 +44,7 @@ pub(crate) fn credential_id(value: &Int, group: bool) -> Result<u64> {
 
 /// Convert the integer index before any later credential argument is converted.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_os_credential_id(word: usize, group: i32) -> usize {
+pub extern "C" fn imre_os_credential_id(word: Word, group: i32) -> Word {
     // SAFETY: the caller owns the checked Python integer until conversion finishes.
     let value = unsafe { Int::borrow(word) };
     finish(
@@ -62,14 +63,21 @@ fn result_id(raw: u64, max: u64) -> Int {
 
 macro_rules! getter {
     ($name:ident, $sys:ident, $id:ty) => {
-        pub(crate) fn $sys() -> Int {
+        /// WASI has no users or groups, so the getter raises OSError(ENOSYS)
+        /// there rather than report an identity a program could act on.
+        pub(crate) fn $sys() -> Result<Int> {
+            #[cfg(target_os = "wasi")]
+            return Err(super::errno_error(std::io::Error::from_raw_os_error(
+                libc::ENOSYS,
+            )));
             // SAFETY: POSIX identity getters take no arguments and cannot fail.
-            result_id(unsafe { libc::$sys() } as u64, <$id>::MAX as u64)
+            #[cfg(not(target_os = "wasi"))]
+            Ok(result_id(unsafe { libc::$sys() } as u64, <$id>::MAX as u64))
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn $name() -> usize {
-            $sys().into_raw()
+        pub extern "C" fn $name() -> Word {
+            finish($sys().map(Int::into_raw), 0)
         }
     };
 }
@@ -86,7 +94,7 @@ macro_rules! setter {
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn $name($($arg: usize),+) {
+        pub extern "C" fn $name($($arg: Word),+) {
             // The typed converter supplies tagged, range-checked uid_t/gid_t values.
             finish($sys($(($arg >> 1) as $id),+), ());
         }
@@ -115,7 +123,7 @@ mod saved {
             /// # Safety
             /// The caller owns three writable tuple slots.
             #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn $name(out: *mut usize) {
+            pub unsafe extern "C" fn $name(out: *mut Word) {
                 finish(
                     $sys().map(|ids| {
                         for (i, id) in ids.into_iter().enumerate() {

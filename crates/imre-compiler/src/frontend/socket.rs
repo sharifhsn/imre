@@ -71,6 +71,12 @@ impl Checker<'_> {
         Ok(self.ordered_builtin(Builtin::Socket(SocketOp::New), Type::Socket, args))
     }
 
+    pub(super) fn socket_gethostbyname(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let params = [ParameterKind::PositionalOnly.parameter("hostname", Type::Str, None)];
+        let args = self.arguments(call, &params, None)?;
+        Ok(self.ordered_builtin(Builtin::Socket(SocketOp::GetHostByName), Type::Str, args))
+    }
+
     pub(super) fn socket_method(
         &mut self,
         receiver: Expr,

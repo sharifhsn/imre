@@ -193,7 +193,7 @@ fn expression(value: &Expr, functions: &[bool], targets: Context<'_>) -> bool {
         | ExprKind::Unwrap(value)
         | ExprKind::Unary(_, value)
         | ExprKind::Field(value, _) => expression(value, functions, targets),
-        ExprKind::Binary(op, left, right) => {
+        ExprKind::Binary(op, left, right, ..) => {
             op.may_raise_with_operands(left.ty, right.ty)
                 || expression(left, functions, targets)
                 || expression(right, functions, targets)

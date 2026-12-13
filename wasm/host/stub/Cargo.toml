@@ -1,0 +1,20 @@
+[package]
+name = "imre-process-stub"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Exports imre:host/process with every call failing as unsupported (ENOSYS)"
+
+# Standalone, like imre-host.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.62"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

@@ -1,6 +1,7 @@
 //! A checked enumerate over split text whose body is guarded by substring membership.
 use super::words::WordKind;
 use super::{Error, Int, Object, OwnedWord, Storage, StorageCell, Str, StrOwner, owned_line};
+use crate::Word;
 
 pub(super) struct MatchingFields {
     source: StrOwner,
@@ -38,7 +39,7 @@ impl MatchingFields {
             Ok(Some((
                 OwnedWord::from_owned(self.index.clone().into_raw(), WordKind::new(2)),
                 Some(OwnedWord::from_owned(
-                    StrOwner::into_raw(field) as usize,
+                    StrOwner::into_raw(field) as Word,
                     WordKind::new(3),
                 )),
             )))
@@ -53,14 +54,14 @@ impl MatchingFields {
 pub unsafe extern "C" fn imre_str_matching_split_iter(
     text: *const Str,
     needle: *const Str,
-    start: usize,
+    start: Word,
     separator: u8,
 ) -> *const Object {
     // SAFETY: all three operands remain rooted until the iterator has acquired them.
     let (source, needle, start) = unsafe {
         (
-            StrOwner::acquire_word(text as usize),
-            StrOwner::acquire_word(needle as usize),
+            StrOwner::acquire_word(text as Word),
+            StrOwner::acquire_word(needle as Word),
             Int::clone(&Int::borrow(start)),
         )
     };

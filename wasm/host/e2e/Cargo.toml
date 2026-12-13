@@ -1,0 +1,11 @@
+[package]
+name = "imre-process-e2e"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Guest program that exercises imre:host/process against real child processes"
+
+[workspace]
+
+[dependencies]
+wit-bindgen = "0.62"

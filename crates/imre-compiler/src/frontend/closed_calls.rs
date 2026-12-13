@@ -144,9 +144,9 @@ pub(super) fn prepare(
 ) -> (bool, bool) {
     let dispatch = dispatch::specialize(function, graph, module);
     let keywords = matches!(function, Cow::Owned(_))
-        || graph.modules[module]
-            .parsed
-            .tokens()
+        || graph
+            .session
+            .tokens(&graph.modules[module].parsed)
             .in_range(function.range())
             .iter()
             .any(|token| token.kind() == TokenKind::DoubleStar);

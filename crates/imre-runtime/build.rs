@@ -79,6 +79,11 @@ fn main() {
         r"\p{XID_Continue}",
     );
     write_general_categories(&out_dir);
+    // Case properties for str.lower/upper/islower/... (text/lowercase.rs).
+    write_class_table(&out_dir, "unicode_cased.rs", r"\p{Cased}");
+    write_class_table(&out_dir, "unicode_lowercase.rs", r"\p{Lowercase}");
+    write_class_table(&out_dir, "unicode_uppercase.rs", r"\p{Uppercase}");
+    write_class_table(&out_dir, "unicode_case_ignorable.rs", r"\p{Case_Ignorable}");
     const SYMBOLS: &str = include_str!("native/errno-symbols.txt");
     println!("cargo:rerun-if-changed=native/errno-symbols.txt");
     let mut c = String::from(
@@ -124,10 +129,18 @@ fn main() {
         "#include <limits.h>\n#ifndef NGROUPS_MAX\n#define NGROUPS_MAX 64\n#endif\n\
          size_t imre_platform_max_groups(void) { return NGROUPS_MAX; }\n",
     );
+    let mut native = cc::Build::new();
+    if std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("wasm")
+        && std::env::var("CARGO_CFG_TARGET_FEATURE")
+            .is_ok_and(|f| f.split(',').any(|x| x == "atomics"))
+    {
+        native.file("native/futex.c").flag("-matomics");
+        println!("cargo:rerun-if-changed=native/futex.c");
+    }
     let path = out_dir.join("platform.c");
     std::fs::write(&path, c).unwrap();
     println!("cargo:rerun-if-changed=native/locale_decode.c");
-    cc::Build::new()
+    native
         .file(path)
         .file("native/locale_decode.c")
         .compile("imre_errno_headers");

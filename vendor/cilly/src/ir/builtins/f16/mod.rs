@@ -1,0 +1,102 @@
+use super::indirect_binop;
+use crate::{
+    Assembly, BinOp, CILNode, ClassRef, Float, Interned, MethodRef, Type,
+    asm::MissingMethodPatcher, cilnode::MethodKind,
+};
+
+/// Converts `input` (a 16-bit float, `System.Half`) to the wider float `target` (`f32`/`f64`),
+/// using `System.Half`'s explicit conversion operators. `target` must not be `F16`.
+pub fn f16_to_float(
+    asm: &mut Assembly,
+    input: Interned<CILNode>,
+    target: Float,
+) -> Interned<CILNode> {
+    assert!(
+        matches!(target, Float::F32 | Float::F64),
+        "f16_to_float target must be a wider float, got {target:?}"
+    );
+    let half = ClassRef::half(asm);
+    let name = asm.alloc_string("op_Explicit");
+    let sig = asm.sig([Type::Float(Float::F16)], Type::Float(target));
+    let mref = asm.alloc_methodref(MethodRef::new(
+        half,
+        name,
+        sig,
+        MethodKind::Static,
+        [].into(),
+    ));
+    asm.alloc_node(CILNode::call(mref, [input]))
+}
+
+/// Converts `input` (a wider float `src`, `f32`/`f64`) to a 16-bit float (`System.Half`),
+/// using `System.Half`'s explicit conversion operators. `src` must not be `F16`.
+pub fn float_to_f16(asm: &mut Assembly, input: Interned<CILNode>, src: Float) -> Interned<CILNode> {
+    assert!(
+        matches!(src, Float::F32 | Float::F64),
+        "float_to_f16 src must be a wider float, got {src:?}"
+    );
+    let half = ClassRef::half(asm);
+    let name = asm.alloc_string("op_Explicit");
+    let sig = asm.sig([Type::Float(src)], Type::Float(Float::F16));
+    let mref = asm.alloc_methodref(MethodRef::new(
+        half,
+        name,
+        sig,
+        MethodKind::Static,
+        [].into(),
+    ));
+    asm.alloc_node(CILNode::call(mref, [input]))
+}
+/// Implements a given half-float operation through the BCL `System.Half`
+/// operators.  Direct CIL operators were only valid for the retired C path.
+fn op_indirect(
+    asm: &mut Assembly,
+    patcher: &mut MissingMethodPatcher,
+    lhs_type: Float,
+    rhs_type: Float,
+    op: BinOp,
+    ret_type: Type,
+) {
+    let name = asm.alloc_string(format!(
+        "{op}_{lhs_type}",
+        op = op.name(),
+        lhs_type = lhs_type.name()
+    ));
+    let class = lhs_type.class(asm);
+    let class = asm[class].clone();
+    indirect_binop(
+        patcher,
+        name,
+        class,
+        Type::Float(lhs_type),
+        Type::Float(rhs_type),
+        op,
+        ret_type,
+    );
+}
+/// Generates all ops operating on a 16 bit float.
+pub fn generate_f16_ops(asm: &mut Assembly, patcher: &mut MissingMethodPatcher) {
+    const OPS: [BinOp; 8] = [
+        BinOp::Add,
+        BinOp::Sub,
+        BinOp::Mul,
+        BinOp::Or,
+        BinOp::XOr,
+        BinOp::And,
+        BinOp::Rem,
+        BinOp::Div,
+    ];
+    const CMPS: [BinOp; 3] = [BinOp::Lt, BinOp::Gt, BinOp::Eq];
+    let ints = [Float::F16];
+    for op in OPS {
+        for float in ints {
+            op_indirect(asm, patcher, float, float, op, Type::Float(float));
+        }
+    }
+
+    for op in CMPS {
+        for float in ints {
+            op_indirect(asm, patcher, float, float, op, Type::Bool);
+        }
+    }
+}

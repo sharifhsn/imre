@@ -1,0 +1,9 @@
+imre-wasmfx-hello (-Oz) same-as-CPython
+imre-asyncify-hello (-Oz) same-as-CPython
+imre-wasmfx-fibers (-Oz) same-as-CPython
+imre-asyncify-fibers (-Oz) same-as-CPython
+imre-wasmfx-records (-Oz) same-as-CPython
+imre-asyncify-records (-Oz) same-as-CPython
+pyodide-hello same-as-CPython
+pyodide-fibers same-as-CPython
+pyodide-records same-as-CPython

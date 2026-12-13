@@ -1,0 +1,10 @@
+[package]
+name = "cilly-runtime-profile"
+version = "0.1.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/sharifhsn/cilly"
+description = "Managed runtime profiles used in cilly's versioned assembly artifacts"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

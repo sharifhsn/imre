@@ -1,6 +1,7 @@
 //! Month grids own four to six ordinary, independently mutable week lists.
 use super::*;
 use crate::Int;
+use crate::Word;
 use crate::objects::words::WordKind;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -8,7 +9,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 static FIRST_WEEKDAY: AtomicU8 = AtomicU8::new(0);
 
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_calendar_firstweekday() -> usize {
+pub extern "C" fn imre_calendar_firstweekday() -> Word {
     Int::from(i64::from(FIRST_WEEKDAY.load(Ordering::Relaxed))).into_raw()
 }
 
@@ -20,7 +21,7 @@ fn argument_error(kind: exceptions::Kind, message: String, value: &Int) -> Error
 /// # Safety
 /// The caller keeps the exact integer argument live throughout the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_calendar_setfirstweekday(value: usize) -> u8 {
+pub unsafe extern "C" fn imre_calendar_setfirstweekday(value: Word) -> u8 {
     // SAFETY: the checked caller supplies a rooted Python integer.
     let value = unsafe { Int::borrow(value) };
     if let Some(day @ 0..=6) = value.to_i64() {
@@ -80,7 +81,7 @@ fn month_grid(year: &Int, month: &Int, firstweekday: i32) -> exceptions::Result<
         );
         let week = crate::ListOwner::try_new(crate::List::new(values))
             .map_err(|_| Error::memory_error())?;
-        rows.values.push(crate::ListOwner::into_raw(week) as usize);
+        rows.values.push(crate::ListOwner::into_raw(week) as Word);
     }
     Ok(crate::ObjectOwner::into_raw(rows.into_object()))
 }
@@ -88,7 +89,7 @@ fn month_grid(year: &Int, month: &Int, firstweekday: i32) -> exceptions::Result<
 /// # Safety
 /// Both words are exact integers rooted by the checked caller.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_calendar_month_grid(year: usize, month: usize) -> *const Object {
+pub unsafe extern "C" fn imre_calendar_month_grid(year: Word, month: Word) -> *const Object {
     // SAFETY: both inputs remain owned by the caller until the result is returned.
     let (year, month) = unsafe { (Int::borrow(year), Int::borrow(month)) };
     finish(
@@ -105,9 +106,9 @@ pub unsafe extern "C" fn imre_calendar_month_grid(year: usize, month: usize) -> 
 /// The checked caller roots all three exact integer arguments.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_calendar_instance_grid(
-    year: usize,
-    month: usize,
-    firstweekday: usize,
+    year: Word,
+    month: Word,
+    firstweekday: Word,
 ) -> *const Object {
     // SAFETY: all inputs remain owned by the caller until the result is returned.
     let (year, month, firstweekday) = unsafe {

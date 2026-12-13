@@ -14,7 +14,8 @@ pub(crate) fn dictionary_operands<'a>(
     key: &Expr,
     value: &'a Expr,
 ) -> Option<(Binary, &'a Expr, &'a Expr)> {
-    let ExprKind::Binary(op @ (Binary::Add | Binary::Subtract), left, right) = &value.kind else {
+    let ExprKind::Binary(op @ (Binary::Add | Binary::Subtract), left, right, ..) = &value.kind
+    else {
         return None;
     };
     let (lookup, delta) = if *op == Binary::Add && inert_int(left) {
@@ -97,7 +98,7 @@ fn forward_first(mut rhs: &mut Expr, slot: usize, value: &mut Expr) -> bool {
             std::mem::swap(rhs, value);
             return true;
         }
-        let ExprKind::Binary(op, left, right) = &mut rhs.kind else {
+        let ExprKind::Binary(op, left, right, ..) = &mut rhs.kind else {
             break;
         };
         match op {

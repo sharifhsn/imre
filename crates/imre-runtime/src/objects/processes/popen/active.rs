@@ -1,4 +1,5 @@
 //! Retain the original language object until a later launch reaps its child.
+use crate::Word;
 
 use super::*;
 use crate::objects::words::Words;
@@ -29,7 +30,7 @@ pub(in crate::objects) fn retain_live_owner(owner: &crate::ObjectOwner) {
                     let entries = storage.concrete_sequence_mut();
                     entries
                         .values
-                        .push(crate::ObjectOwner::into_raw(owner.clone()) as usize);
+                        .push(crate::ObjectOwner::into_raw(owner.clone()) as Word);
                     entries.update_header();
                 });
                 // _active now owns the finalized object. Dropping it later releases its pipes.
@@ -95,7 +96,7 @@ pub extern "C" fn imre_popen_cleanup() {
 
 /// The caller roots a Popen, whose native allocation keeps a stable address.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_popen_identity(handle: *const Object) -> usize {
+pub extern "C" fn imre_popen_identity(handle: *const Object) -> Word {
     Int::from_usize(handle as usize).into_raw()
 }
 

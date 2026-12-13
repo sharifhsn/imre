@@ -191,7 +191,12 @@ pub(super) fn invoked_signature(value: &Expr) -> Option<Type> {
     match &value.kind {
         ExprKind::Invoke { callable, .. } => Some(callable.ty),
         ExprKind::Builtin(
-            Builtin::Process(ir::ProcessOperation::IndirectCoroutine { signature, .. }, _),
+            Builtin::Process(
+                ir::ProcessOperation::IndirectCoroutine { signature, .. }
+                | ir::ProcessOperation::ThreadNew { signature, .. }
+                | ir::ProcessOperation::PoolSubmit { signature, .. },
+                _,
+            ),
             _,
         ) => Some(*signature),
         _ => None,

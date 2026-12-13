@@ -167,7 +167,7 @@ impl<'a> Reduction<'a> {
                 };
                 Some(Affine { scale: 0, offset })
             }
-            ExprKind::Binary(op, a, b) => {
+            ExprKind::Binary(op, a, b, ..) => {
                 let a = self.expression(a)?;
                 let b = self.expression(b)?;
                 match op {
@@ -201,7 +201,7 @@ impl<'a> Reduction<'a> {
         let ([lhs, rhs], [op]) = (values.as_slice(), ops.as_slice()) else {
             return None;
         };
-        let ExprKind::Binary(Binary::Modulo, index, divisor) = &lhs.kind else {
+        let ExprKind::Binary(Binary::Modulo, index, divisor, ..) = &lhs.kind else {
             return None;
         };
         if !matches!(index.kind, ExprKind::Local(i) if i == self.target) {
@@ -223,7 +223,7 @@ impl<'a> Reduction<'a> {
 
     /// All additions must read and update the same accumulator.
     fn addend(&mut self, slot: usize, rhs: &Expr) -> Option<Affine> {
-        let ExprKind::Binary(Binary::Add, previous, value) = &rhs.kind else {
+        let ExprKind::Binary(Binary::Add, previous, value, ..) = &rhs.kind else {
             return None;
         };
         if !matches!(previous.kind, ExprKind::Local(id) if id == slot)
@@ -293,7 +293,7 @@ impl<'a> Reduction<'a> {
             }
             Statement::Clear(slot) => self.clear(*slot, locals)?,
             Statement::Assign(slot, rhs) if *slot != self.target && locals[*slot] == rhs.ty => {
-                if matches!(&rhs.kind, ExprKind::Binary(Binary::Add,a,_) if matches!(a.kind, ExprKind::Local(id) if id==*slot))
+                if matches!(&rhs.kind, ExprKind::Binary(Binary::Add,a,_, ..) if matches!(a.kind, ExprKind::Local(id) if id==*slot))
                 {
                     let value = self.addend(*slot, rhs)?;
                     self.increment = self.increment.add(value)?;

@@ -70,7 +70,7 @@ fn sqrt_ratio(mut n: BigInt, mut d: BigInt) -> Result<f64> {
     }
 }
 
-pub(super) fn moment(data: Data<'_>, op: Statistic) -> Result<usize> {
+pub(super) fn moment(data: Data<'_>, op: Statistic) -> Result<Word> {
     let count = data.len();
     let sample = matches!(op, Variance | Stdev);
     if count <= usize::from(sample) {
@@ -133,7 +133,7 @@ pub(super) fn moment(data: Data<'_>, op: Statistic) -> Result<usize> {
                         "inf or nan encountered in data",
                     ));
                 }
-                return Ok(special.to_bits() as usize);
+                return Ok(special.to_bits() as Word);
             }
             (sx.total(), sxx.total(), 1074)
         }
@@ -147,7 +147,7 @@ pub(super) fn moment(data: Data<'_>, op: Statistic) -> Result<usize> {
         )
     };
     if std {
-        return Ok(sqrt_ratio(n, d)?.to_bits() as usize);
+        return Ok(sqrt_ratio(n, d)?.to_bits() as Word);
     }
     if matches!(data, Data::Ints(_)) {
         let (q, r) = n.div_rem(&d);
@@ -156,10 +156,10 @@ pub(super) fn moment(data: Data<'_>, op: Statistic) -> Result<usize> {
         }
         return Ok(boxed_float(ratio(n, d)?));
     }
-    Ok(ratio(n, d)?.to_bits() as usize)
+    Ok(ratio(n, d)?.to_bits() as Word)
 }
 
-pub(super) fn harmonic(data: Data<'_>) -> Result<usize> {
+pub(super) fn harmonic(data: Data<'_>) -> Result<Word> {
     let len = data.len();
     if len == 0 {
         return Err(error("harmonic_mean requires at least one data point"));

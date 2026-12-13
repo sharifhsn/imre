@@ -1,6 +1,7 @@
 //! The sys.stdout binding and the original stream have independent lifetimes.
 use super::{Error, Kind, Object, files};
 use crate::ObjectOwner;
+use crate::Word;
 use std::cell::{OnceCell, RefCell};
 
 #[derive(Clone, Default)]
@@ -71,7 +72,7 @@ pub extern "C" fn imre_sys_stdout() -> *const Object {
 /// A nonzero optional word points to a rooted Object, and name is a rooted string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_text_optional_receiver(
-    word: usize,
+    word: Word,
     name: *const super::Str,
 ) -> *const Object {
     if word != 0 {
@@ -91,7 +92,7 @@ pub unsafe extern "C" fn imre_text_optional_receiver(
 /// # Safety
 /// A non-null word points to a rooted native text stream; zero denotes None.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_sys_stdout_set(word: usize) {
+pub unsafe extern "C" fn imre_sys_stdout_set(word: Word) {
     let value = if word == 0 {
         Binding::None
     } else {
@@ -129,10 +130,10 @@ fn target() -> Option<Binding> {
 /// # Safety
 /// The descriptors, UTF-8 spans and string owners must remain valid until return.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_print_parts(parts: *const super::StringPart, count: usize) -> u32 {
+pub unsafe extern "C" fn imre_print_parts(parts: *const super::StringPart, count: Word) -> u32 {
     if count != 0 && target().is_none() {
         // SAFETY: all inputs of the print have already been evaluated and rooted.
-        let pieces = unsafe { std::slice::from_raw_parts(parts, count) };
+        let pieces = unsafe { std::slice::from_raw_parts(parts, crate::usize_of(count)) };
         // SAFETY: each part borrows one of those rooted UTF-8 inputs.
         if crate::sys::try_print_parts(pieces.iter().map(|p| unsafe { p.as_str().as_bytes() })) {
             return 1;
@@ -140,7 +141,7 @@ pub unsafe extern "C" fn imre_print_parts(parts: *const super::StringPart, count
     }
     // SAFETY: the inputs are still rooted. Preserve the two original writes on
     // redirects, flushes and encoding errors, with the full text as error input.
-    let result = unsafe { super::concat_parts(parts, count) }
+    let result = unsafe { super::concat_parts(parts, crate::usize_of(count)) }
         .and_then(|line| write_line(&line, || Ok(line.clone())));
     crate::finish(result.map(|()| 1), 0)
 }
@@ -256,12 +257,12 @@ fn write_piece(
 /// # Safety
 /// Both arrays cover `count` elements. Each word is rooted and matches the non-nullable kind at its index.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_print_scalars(kinds: *const u8, words: *const usize, count: usize) {
+pub unsafe extern "C" fn imre_print_scalars(kinds: *const u8, words: *const Word, count: Word) {
     // SAFETY: the generated caller provides the checked kinds and words in argument order.
     let (kinds, words) = unsafe {
         (
-            std::slice::from_raw_parts(kinds, count),
-            std::slice::from_raw_parts(words, count),
+            std::slice::from_raw_parts(kinds, crate::usize_of(count)),
+            std::slice::from_raw_parts(words, crate::usize_of(count)),
         )
     };
     let stream = match target() {
@@ -270,7 +271,7 @@ pub unsafe extern "C" fn imre_print_scalars(kinds: *const u8, words: *const usiz
             // no write can flush or fail to encode. Otherwise commit each
             // value and separator at its original boundary.
             // SAFETY: the caller roots every exact string through the print.
-            let bytes = |&word: &usize| unsafe { (&*(word as *const crate::Str)).as_bytes() };
+            let bytes = |&word: &Word| unsafe { (&*(word as *const crate::Str)).as_bytes() };
             let printed = if let [a, b] = words {
                 crate::sys::try_print_parts([bytes(a), b" ", bytes(b)].into_iter())
             } else {

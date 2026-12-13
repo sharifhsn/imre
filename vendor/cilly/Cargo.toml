@@ -1,0 +1,24 @@
+[package]
+name = "cilly"
+version = "0.1.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Michał Kostrubiec (FractalFir) and contributors"]
+repository = "https://github.com/sharifhsn/cilly"
+description = "Build, verify, optimize and emit managed .NET assemblies from Rust"
+keywords = ["dotnet", "cil", "compiler", "assembly"]
+categories = ["compilers"]
+include = ["/src/", "/tests/", "/examples/emit_dll.rs", "/docs/", "/CONTRIBUTING.md", "/CHANGELOG.md", "/README.md", "/LICENSE", "/LICENSE-Apache", "/rust-toolchain.toml"]
+[dependencies]
+serde = { version = "1.0.183", features = ["derive","rc"] }
+postcard = { version = "1.0.6", features = ["use-std"] }
+ar = "0.9.0"
+fxhash = "0.2.1"
+hashbrown = "0.17.1"
+rustc-demangle = "0.1.24"
+sha2 = "0.10"
+cilly-runtime-profile = { version = "=0.1.1", path = "runtime-profile" }
+
+[[bin]]
+name = "linker"
+bench = false

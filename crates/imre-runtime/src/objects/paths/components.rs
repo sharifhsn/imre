@@ -1,4 +1,5 @@
 //! Lexical component operations borrow parsed path flavors and never access the filesystem.
+use crate::Word;
 
 use super::*;
 use crate::StrOwner;
@@ -146,7 +147,7 @@ pub unsafe extern "C" fn imre_path_change_extension(
 /// # Safety
 /// The caller roots the immutable path until the result owns its component strings.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_path_parts(path: *const Object) -> *const usize {
+pub unsafe extern "C" fn imre_path_parts(path: *const Object) -> *const Word {
     // SAFETY: only independently owned fields escape the immutable path borrow.
     let result = unsafe {
         object(path)
@@ -154,7 +155,7 @@ pub unsafe extern "C" fn imre_path_parts(path: *const Object) -> *const usize {
             .with(|storage| storage.parsed(PurePath::parts))
     };
     finish(
-        result.map(|tuple| tuple.into_word() as *const usize),
+        result.map(|tuple| tuple.into_word() as *const Word),
         std::ptr::null(),
     )
 }
@@ -176,7 +177,7 @@ pub unsafe extern "C" fn imre_path_suffixes(path: *const Object) -> *const Objec
             while let Some(start) = dots.next() {
                 let end = dots.peek().copied().unwrap_or(name.len());
                 let suffix = try_owned_string(&name[start..end])?;
-                suffixes.values.push(StrOwner::into_raw(suffix) as usize);
+                suffixes.values.push(StrOwner::into_raw(suffix) as Word);
             }
             crate::ObjectOwner::try_new(Object(StorageCell::new(suffixes.into_storage())))
                 .map(crate::ObjectOwner::into_raw)

@@ -19,7 +19,7 @@ pub(super) fn operation(kind: PathOperation, ty: Type, args: Vec<Expr>) -> Expr 
 fn joined(left: Expr, right: Expr) -> Expr {
     Expr {
         ty: left.ty,
-        kind: ExprKind::Binary(Binary::Divide, Box::new(left), Box::new(right)),
+        kind: ExprKind::Binary(Binary::Divide, Box::new(left), Box::new(right), None),
     }
 }
 

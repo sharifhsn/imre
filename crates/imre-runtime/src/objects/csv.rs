@@ -1,4 +1,5 @@
 //! Lazy, string-valued CSV rows. A pull retains only the current field and row.
+use crate::Word;
 
 use crate::StrOwner;
 use std::ptr;
@@ -336,7 +337,7 @@ impl Reader {
                 .map_err(|_| Error::allocation())?;
             fields
                 .values
-                .push(StrOwner::into_raw(StrOwner::new(Str::from(text))) as usize);
+                .push(StrOwner::into_raw(StrOwner::new(Str::from(text))) as Word);
             Ok(())
         });
         loop {
@@ -425,14 +426,14 @@ unsafe fn create(
     // SAFETY: the checked owner and kind agree; entering checks file closure as iter(file) does.
     let lines = unsafe {
         match kind {
-            0 => Lines::List(crate::ObjectOwner::acquire_word(source as usize), 0),
+            0 => Lines::List(crate::ObjectOwner::acquire_word(source as Word), 0),
             1 => {
                 if super::files::imre_text_enter(source) == 0 {
                     return ptr::null();
                 }
-                Lines::File(crate::ObjectOwner::acquire_word(source as usize))
+                Lines::File(crate::ObjectOwner::acquire_word(source as Word))
             }
-            2 => Lines::Text(crate::StrOwner::acquire_word(source as usize), 0),
+            2 => Lines::Text(crate::StrOwner::acquire_word(source as Word), 0),
             _ => unreachable!(),
         }
     };
@@ -501,7 +502,7 @@ pub unsafe extern "C" fn imre_csv_next(reader: *const Object, required: u32) -> 
 /// # Safety
 /// The caller roots a CSV reader while observing its physical line count.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_csv_line_number(reader: *const Object) -> usize {
+pub unsafe extern "C" fn imre_csv_line_number(reader: *const Object) -> Word {
     // SAFETY: reading the counter never mutates the reader or calls user code.
     unsafe {
         object(reader).0.with(|s| match s {
@@ -532,10 +533,10 @@ pub unsafe extern "C" fn imre_csv_writer(
     // SAFETY: both arguments are rooted until the writer takes ownership.
     let writer = unsafe {
         Writer {
-            file: crate::ObjectOwner::acquire_word(file as usize),
+            file: crate::ObjectOwner::acquire_word(file as Word),
             delimiter: dialect.delimiter,
             quote: dialect.quote.unwrap(),
-            terminator: StrOwner::acquire_word(terminator as usize),
+            terminator: StrOwner::acquire_word(terminator as Word),
         }
     };
     if let Err(e) = dialect.validate(&writer.terminator) {
@@ -594,7 +595,7 @@ impl Writer {
 /// # Safety
 /// Both objects are rooted; row is a list of exact strings.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_csv_write_row(writer: *const Object, row: *const Object) -> usize {
+pub unsafe extern "C" fn imre_csv_write_row(writer: *const Object, row: *const Object) -> Word {
     let mut output = String::new();
     // SAFETY: the list and file storage are disjoint from the writer.
     let result = unsafe {

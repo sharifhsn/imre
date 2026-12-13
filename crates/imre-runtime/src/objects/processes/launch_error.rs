@@ -110,7 +110,7 @@ unsafe fn has_directory(cmd: &OwnedWord, config: &popen::LaunchConfig) -> bool {
         if config.shell { None } else { argv::first(cmd) }
     } else {
         Some((
-            config.executable as usize,
+            config.executable as Word,
             WordKind::new(config.executable_kind),
         ))
     };
@@ -240,10 +240,10 @@ pub(super) unsafe fn spawn(
         let name = site.map(|site| unsafe {
             match site {
                 Site::Directory => {
-                    filename(config.cwd as usize, WordKind::new(config.cwd_kind), true)
+                    filename(config.cwd as Word, WordKind::new(config.cwd_kind), true)
                 }
                 Site::Executable if !config.executable.is_null() => filename(
-                    config.executable as usize,
+                    config.executable as Word,
                     WordKind::new(config.executable_kind),
                     !direct,
                 ),
@@ -265,7 +265,7 @@ pub(super) unsafe fn spawn(
 }
 
 /// Only the direct spawn interface converts an executable with os.fspath.
-unsafe fn filename(word: usize, kind: WordKind, keep_path: bool) -> Filename {
+unsafe fn filename(word: Word, kind: WordKind, keep_path: bool) -> Filename {
     let (word, kind) = if kind.raw() == 9 {
         crate::objects::unions::member(word)
     } else {

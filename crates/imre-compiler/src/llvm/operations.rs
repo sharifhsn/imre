@@ -199,9 +199,32 @@ impl Emitter<'_, '_> {
         }
         let a = self.operand(left);
         let b = self.operand(right);
-        let result = self
-            .bounded_binary(op, expr, (left, &a.value), (right, &b.value))
-            .unwrap_or_else(|| self.binary(op, &a.value, &b.value));
+        let result = if !self.plain_native
+            && let Some((tir, facts)) = crate::tir::IntegerTir::at(expr, self.ranges)
+            && let ExprKind::Binary(_, _, _, origin) = expr.kind
+        {
+            let start = self.body.code.len();
+            let value = match tir {
+                crate::tir::IntegerTir::Immediate { op, left, right } => {
+                    self.small_binary(op.binary(), &a.value, &b.value, false, Some((left, right)))
+                }
+                crate::tir::IntegerTir::GuardedTagged { op } => {
+                    self.integer_word(op.binary(), &a.value.operand, &b.value.operand)
+                }
+            };
+            if let Some(id) = crate::tir::emission(|| {
+                serde_json::json!({
+                    "origin":origin,"facts":facts,"tir":tir,"inputs":[a.value.operand,b.value.operand],
+                    "result":value.operand,"llvm":&self.body.code[start..],
+                })
+            }) {
+                self.body.line(format!("; imre.tir emission={id}"));
+            }
+            value
+        } else {
+            self.bounded_binary(op, expr, (left, &a.value), (right, &b.value))
+                .unwrap_or_else(|| self.binary(op, &a.value, &b.value))
+        };
         self.release_operand(&a);
         self.release_operand(&b);
         result
@@ -245,7 +268,7 @@ impl Emitter<'_, '_> {
             ExprKind::Compare(values, ops) => self.comparisons(values, ops),
             ExprKind::Conditional(test, yes, no) => self.conditional_value(test, yes, no),
             ExprKind::Boolean(..) | ExprKind::BooleanValue(..) => self.boolean_expression(expr),
-            ExprKind::Binary(op, left, right) => self.binary_expression(*op, left, right, expr),
+            ExprKind::Binary(op, left, right, ..) => self.binary_expression(*op, left, right, expr),
             ExprKind::Invoke { callable, args } => {
                 let target = NativeCallTarget::Callable(self.operand(callable));
                 self.native_call(target, args, expr.ty)

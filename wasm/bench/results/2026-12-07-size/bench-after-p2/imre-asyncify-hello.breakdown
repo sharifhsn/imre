@@ -1,0 +1,38 @@
+wasm/build/wasm32-wasip2/hello.core.wasm: 1,994,862 bytes, 1138 functions, 1170 named
+  section code                        1,449,000
+  section data                          294,956
+  section custom:name                   165,974
+  section custom:component-type:wit-bindgen:0.62.0:wasi:cli@0.2.12:command-with-all-of-its-exports-removed:encoded worldrust-wasip2-2.0.1+wasi-0.2.12-from-crates-io-command-world-in-libstd       11,035
+  section custom:component-type:wit-bindgen:0.58.0:wasi:cli@0.2.12:command-with-all-of-its-exports-removed:encoded worldrust-wasip2-1.0.4+wasi-0.2.12-from-crates-io-command-world       11,025
+  section custom:component-type:wit-bindgen:0.62.0:wasi:cli@0.2.12:imports:encoded worldrust-wasip2-2.0.1+wasi-0.2.12-from-crates-io-in-libstd       10,924
+  section custom:component-type:wit-bindgen:0.58.0:wasi:cli@0.2.12:imports:encoded worldrust-wasip2-1.0.4+wasi-0.2.12-from-crates-io       10,914
+  section custom:component-type          10,833
+  section custom:component-type:wasip2__wasi_libc       10,828
+  section custom:component-type:wit-bindgen:0.62.0:wasi:http@0.2.12:proxy-with-all-of-its-exports-removed:encoded worldrust-wasip2-2.0.1+wasi-0.2.12-from-crates-io-proxy-world-in-libstd        7,106
+  section custom:component-type:wit-bindgen:0.58.0:wasi:http@0.2.12:proxy-with-all-of-its-exports-removed:encoded worldrust-wasip2-1.0.4+wasi-0.2.12-from-crates-io-proxy-world        7,096
+  section import                          2,287
+  section function                        1,143
+  section element                           661
+  section type                              403
+  section export                            257
+  section custom:producers                  201
+  section custom:target_features            167
+  section global                             26
+  section table                               9
+  section memory                              5
+  section datacount                           4
+  code    imre runtime                  845,265
+  code    rust std/core/alloc           183,600
+  code    C: wasi-libc and C libraries      109,803
+  code    crate num_bigint              108,134
+  code    crate serde_json               47,707
+  code    imre runtime (C ABI exports)       38,258
+  code    crate unicode_case_mapping       34,025
+  code    crate compact_str              19,223
+  code    crate smallvec                 18,510
+  code    crate imre_ast                  9,816
+  code    crate toml_datetime             6,870
+  code    crate ruff_python_literal        4,803
+  code    crate allocator_api2            3,712
+  code    crate rustix                    3,091
+  code    crate regex_automata            2,841

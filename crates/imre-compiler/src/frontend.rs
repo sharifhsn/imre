@@ -102,6 +102,8 @@ mod matching;
 mod math;
 mod math_reductions;
 pub(crate) mod statistics;
+mod tensor;
+mod threads;
 
 mod module_specs;
 mod module_values;
@@ -1126,6 +1128,8 @@ fn lower_graph(
     let mut completed = Vec::new();
     let mut completed_calls = classes.nonreturning_functions.clone();
     let mut zip_sums = Vec::new();
+    #[cfg(feature = "managed-dotnet")]
+    let mut declaration_ranges = Vec::new();
     let mut owners = Vec::new();
     let mut call_graph = Vec::new();
     let mut class_reads = Vec::new();
@@ -1177,6 +1181,8 @@ fn lower_graph(
         if sums.len() >= 2 && !classes.cached.contains_key(&signature.id) {
             zip_sums.push((completed.len(), sums));
         }
+        #[cfg(feature = "managed-dotnet")]
+        declaration_ranges.push(definition.range());
         owners.push(*module_id);
         completed.push(function);
         call_graph.push(calls);
@@ -1471,6 +1477,8 @@ fn lower_graph(
     );
     Ok(Some(crate::FixedProgram {
         ir: lowered,
+        #[cfg(feature = "managed-dotnet")]
+        declaration_ranges,
         callables: callable_targets,
     }))
 }
@@ -2463,6 +2471,10 @@ fn annotation_with_aliases(
         Some(Binding::Intrinsic(Intrinsic::JsonEncoderClass)) => return Ok(Type::JsonEncoder),
         Some(Binding::Intrinsic(Intrinsic::Socket)) => return Ok(Type::Socket),
         Some(Binding::Intrinsic(Intrinsic::ZipFile)) => return Ok(Type::ZipFile),
+        Some(Binding::Intrinsic(Intrinsic::ThreadClass)) => return Ok(Type::Thread),
+        Some(Binding::Intrinsic(Intrinsic::ThreadPoolClass)) => return Ok(Type::ThreadPool),
+        Some(Binding::Intrinsic(Intrinsic::ThreadLockClass { .. })) => return Ok(Type::ThreadLock),
+        Some(Binding::Intrinsic(Intrinsic::TensorClass)) => return Ok(Type::Tensor),
         Some(Binding::Intrinsic(Intrinsic::ZipInfo)) => return Ok(Type::ZipInfo),
         Some(Binding::Intrinsic(Intrinsic::ContextVar)) => {
             return Ok(types.context_var(Type::ObjectValue));
@@ -6377,7 +6389,14 @@ impl<'a> Checker<'a> {
                     {
                         self.path_join(left, right, statement)?
                     } else {
-                        self.binary_expr(assign.op, left, right, statement)?
+                        let mut result = self.binary_expr(assign.op, left, right, statement)?;
+                        self.record_integer_origin(
+                            &mut result,
+                            statement.range(),
+                            &assign.target,
+                            &assign.value,
+                        );
+                        result
                     };
                     if self.types.element(value.ty).is_some() {
                         return Err(error(
@@ -6720,6 +6739,8 @@ impl<'a> Checker<'a> {
         let stored = self.types.directory_value(manager.ty);
         let archive = manager.ty == Type::ZipFile;
         let token = matches!(manager.ty, Type::ContextToken(_));
+        let lock = manager.ty == Type::ThreadLock;
+        let pool = manager.ty == Type::ThreadPool;
         let socket = manager.ty == Type::Socket;
         let server = match manager.ty {
             Type::Class(class) if self.is_tcpserver(class) => Some(class),
@@ -6746,6 +6767,8 @@ impl<'a> Checker<'a> {
             && !archive
             && !token
             && !socket
+            && !lock
+            && !pool
             && server.is_none()
             && !popen
             && context_methods.is_none()
@@ -6815,6 +6838,21 @@ impl<'a> Checker<'a> {
                 ty: Type::None,
                 kind: ExprKind::Builtin(Builtin::TextEnter, vec![self.local(captured)]),
             }));
+        } else if lock {
+            statements.push(Statement::Expr(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(
+                    Builtin::process(ir::ProcessOperation::LockAcquire),
+                    vec![
+                        self.local(captured),
+                        Expr::boolean(true),
+                        Expr {
+                            ty: Type::Float,
+                            kind: ExprKind::Float(-1.0),
+                        },
+                    ],
+                ),
+            }));
         }
         let cleanup = if stored.is_some() {
             Builtin::Path(ir::PathOperation::ContextExit)
@@ -6824,6 +6862,10 @@ impl<'a> Checker<'a> {
             Builtin::process(ir::ProcessOperation::PopenExit)
         } else if token {
             Builtin::ContextVar(ir::ContextOperation::ExitToken)
+        } else if lock {
+            Builtin::process(ir::ProcessOperation::LockRelease)
+        } else if pool {
+            Builtin::process(ir::ProcessOperation::PoolShutdown { wait: true })
         } else if socket {
             Builtin::Socket(ir::SocketOp::Close)
         } else if archive {
@@ -7898,7 +7940,50 @@ impl<'a> Checker<'a> {
         if self.types.is_counter(left.ty) && self.types.is_counter(right.ty) {
             return self.counter_math(binary.op, left, right, false, binary);
         }
-        self.binary_expr(binary.op, left, right, binary)
+        let mut result = self.binary_expr(binary.op, left, right, binary)?;
+        self.record_integer_origin(&mut result, binary.range(), &binary.left, &binary.right);
+        Ok(result)
+    }
+
+    fn record_integer_origin(
+        &self,
+        value: &mut Expr,
+        range: TextRange,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+    ) {
+        let ExprKind::Binary(op, left, right, origin) = &mut value.kind else {
+            return;
+        };
+        if value.ty != Type::Int
+            || left.ty != Type::Int
+            || right.ty != Type::Int
+            || !op.is_plain_arithmetic()
+        {
+            return;
+        }
+        *origin = crate::tir::source(|| {
+            let scalar = |expr: &ast::Expr| {
+                self.graph
+                    .session
+                    .scalar_type(self.module, expr)
+                    .map(|ty| format!("{ty:?}"))
+            };
+            let slot = |expr: &Expr| match expr.kind {
+                ExprKind::Local(id) => Some(id),
+                _ => None,
+            };
+            crate::tir::SourceOp {
+                file: self.source_filename(),
+                bytes: [range.start().to_u32(), range.end().to_u32()],
+                line: self.source_line(range.start()),
+                syntax: self.source[range.to_std_range()].to_owned(),
+                operation: crate::tir::Arithmetic::from_binary(*op)
+                    .expect("plain integer arithmetic"),
+                ty_scalar_queries: [scalar(lhs), scalar(rhs)],
+                checked_inputs: [slot(left), slot(right)],
+            }
+        });
     }
 
     fn binary_expr(
@@ -7952,7 +8037,7 @@ impl<'a> Checker<'a> {
         let (op, ty) = self.binary_op(op, left.ty, right.ty, node)?;
         let value = Expr {
             ty,
-            kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+            kind: ExprKind::Binary(op, Box::new(left), Box::new(right), None),
         };
         Ok(value)
     }
@@ -10477,6 +10562,9 @@ impl<'a> Checker<'a> {
                 if matches!(receiver.ty, Type::ZipFile | Type::ZipInfo) {
                     return self.zip_attribute(receiver, attribute);
                 }
+                if receiver.ty == Type::Thread {
+                    return self.thread_attribute(receiver, attribute);
+                }
                 if let Type::ModuleSpec(id) = receiver.ty {
                     return self.module_spec_attribute(receiver, id, attribute);
                 }
@@ -11040,6 +11128,9 @@ impl<'a> Checker<'a> {
         }
         if let Some(suite) = self.doctest_suite(call, binding)? {
             return Ok(suite);
+        }
+        if let Some(value) = self.tensor_call(call, binding)? {
+            return Ok(value);
         }
         if let Some(value) = self.sys_call(call, binding)? {
             return Ok(value);
@@ -11784,6 +11875,21 @@ impl<'a> Checker<'a> {
                 ));
             }
             Some(Binding::Intrinsic(Intrinsic::Socket)) => return self.socket_constructor(call),
+            Some(Binding::Intrinsic(Intrinsic::ThreadClass)) => {
+                return self.thread_constructor(call);
+            }
+            Some(Binding::Intrinsic(Intrinsic::ThreadPoolClass)) => {
+                return self.pool_constructor(call);
+            }
+            Some(Binding::Intrinsic(Intrinsic::ThreadLockClass { reentrant })) => {
+                return self.lock_constructor(call, reentrant);
+            }
+            Some(Binding::Intrinsic(
+                intrinsic @ (Intrinsic::ThreadCurrent
+                | Intrinsic::ThreadGetIdent
+                | Intrinsic::ThreadActiveCount),
+            )) => return self.thread_function(call, intrinsic),
+
             Some(Binding::Intrinsic(Intrinsic::CodecGetWriter)) => {
                 return self.codec_getwriter(call);
             }
@@ -13119,6 +13225,12 @@ impl<'a> Checker<'a> {
             if receiver.ty == Type::Poll {
                 return self.poll_method(receiver, attribute, call);
             }
+            if matches!(receiver.ty, Type::Thread | Type::ThreadLock) {
+                return self.thread_method(receiver, attribute, call);
+            }
+            if matches!(receiver.ty, Type::ThreadPool | Type::Future(_)) {
+                return self.pool_method(receiver, attribute, call);
+            }
             if receiver.ty == Type::Socket {
                 return self.socket_method(receiver, attribute, call);
             }
@@ -14380,6 +14492,7 @@ impl<'a> Checker<'a> {
                         op,
                         Box::new(self.local(slots[0])),
                         Box::new(self.local(slots[1])),
+                        None,
                     ),
                 })
                 .collect();

@@ -141,7 +141,7 @@ fn expression_period(
                 Some(1)
             }
         }
-        ExprKind::Binary(op @ (Binary::BitAnd | Binary::Modulo), left, right) if matches!(left.kind, ExprKind::Local(s) if s == ordinal) =>
+        ExprKind::Binary(op @ (Binary::BitAnd | Binary::Modulo), left, right, ..) if matches!(left.kind, ExprKind::Local(s) if s == ordinal) =>
         {
             let n = u64::try_from(literal(right)?).ok()?;
             let period = match op {
@@ -160,6 +160,7 @@ fn expression_period(
             | Binary::BitXor,
             a,
             b,
+            ..,
         ) => Some(
             expression_period(a, ordinal, written, known)?
                 .max(expression_period(b, ordinal, written, known)?),

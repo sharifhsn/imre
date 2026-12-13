@@ -1,4 +1,5 @@
 //! Pad Unicode text with ASCII zeros after an optional leading ASCII sign.
+use crate::Word;
 
 use super::{Error, Int, Kind, Result, Str, StrOwner, finish};
 
@@ -55,7 +56,7 @@ pub(crate) fn text(source: &str, width: usize, copy: bool) -> Result<Option<Stri
 /// # Safety
 /// The caller roots the string storage and tagged index. A subtype requires a fresh string even without padding.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_zfill(source: *const Str, index: usize, copy: u32) -> *const Str {
+pub unsafe extern "C" fn imre_str_zfill(source: *const Str, index: Word, copy: u32) -> *const Str {
     finish(
         (|| {
             // SAFETY: the caller roots the tagged index through the call.

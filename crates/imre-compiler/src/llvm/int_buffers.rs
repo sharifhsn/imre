@@ -13,7 +13,7 @@ pub(super) fn fixed_locals(f: &Function) -> Vec<bool> {
             && value.ty == Type::ListInt
             && matches!(
                 value.kind,
-                ExprKind::List(_) | ExprKind::Binary(Binary::Multiply, _, _)
+                ExprKind::List(_) | ExprKind::Binary(Binary::Multiply, _, _, ..)
             )
             && !f.params.contains(slot)
         {
@@ -63,7 +63,7 @@ fn scalar(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Local(_) => matches!(e.ty, Type::Int | Type::Bool | Type::ListInt),
         ExprKind::Int(_) | ExprKind::Bool(_) => true,
-        ExprKind::Binary(_, a, b) => {
+        ExprKind::Binary(_, a, b, ..) => {
             a.ty == Type::Int && b.ty == Type::Int && scalar(a) && scalar(b)
         }
         ExprKind::Unary(_, v) => scalar(v),

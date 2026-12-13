@@ -667,8 +667,10 @@ pub unsafe extern "C" fn imre_path_match(
         object(path).0.with(|p| {
             let receiver = Spelling::of(p);
             if p.windows_path() {
-                let pattern =
-                    PurePath::new(true, vec![crate::StrOwner::acquire_word(pattern as usize)])?;
+                let pattern = PurePath::new(
+                    true,
+                    vec![crate::StrOwner::acquire_word(pattern as crate::Word)],
+                )?;
                 receiver.matches(Spelling::of_pure(&pattern), case, full != 0)
             } else {
                 let text = normalize(&*pattern);

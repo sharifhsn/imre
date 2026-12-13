@@ -1,0 +1,32 @@
+{
+  "results": [
+    {
+      "command": "node --experimental-wasm-jspi wasm/bench/pyodide_run.mjs /home/lain/lain/projects/imre-wasi/wasm/bench/cache/pyodide-314.0.8/pkg/package wasm/examples/hello.py",
+      "mean": 1.5838682102857145,
+      "stddev": 0.013056416105904021,
+      "median": 1.586303402,
+      "user": 2.0632751428571425,
+      "system": 0.09932399999999998,
+      "min": 1.559812349,
+      "max": 1.5983974380000001,
+      "times": [
+        1.559812349,
+        1.596649399,
+        1.576876718,
+        1.5983974380000001,
+        1.581871451,
+        1.587166715,
+        1.586303402
+      ],
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

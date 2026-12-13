@@ -243,7 +243,21 @@ impl Builtin {
                         | crate::ir::SocketOp::Fileno
                         | crate::ir::SocketOp::GetBlocking
                 ),
-                PreservesLists,
+                // Blocking socket calls release the interpreter lock, and another
+                // thread can then change any list.
+                if matches!(
+                    op,
+                    crate::ir::SocketOp::Recv
+                        | crate::ir::SocketOp::Send
+                        | crate::ir::SocketOp::SendAll
+                        | crate::ir::SocketOp::Accept
+                        | crate::ir::SocketOp::Connect
+                        | crate::ir::SocketOp::CreateConnection { .. }
+                ) {
+                    Unknown
+                } else {
+                    PreservesLists
+                },
             ),
             Self::Fnmatch(_) | Self::FnmatchFunction { .. } => Contract::new(true, PreservesLists),
             Self::Path(operation) => Contract::new(
@@ -327,12 +341,13 @@ impl Builtin {
                 Contract::new(false, PreservesLists)
             }
             Self::TimeExtras | Self::TimeExtra(_) => Contract::new(false, PreservesLists),
+            // Sleeping releases the interpreter lock to other threads.
+            Self::TimeSleep => Contract::new(true, Unknown),
             Self::Mktime
             | Self::MktimeOffset
             | Self::TimeComponent
             | Self::TimeSequenceLength
             | Self::ClockParts(_)
-            | Self::TimeSleep
             | Self::SignalPause
             | Self::PercentFormat
             | Self::WarningFilter { .. }
@@ -388,7 +403,28 @@ impl Builtin {
                 | ProcessOperation::Popen { .. }
                 | ProcessOperation::PopenCleanup
                 | ProcessOperation::Call { .. }
-                | ProcessOperation::AsyncSpawn { .. } => Contract::new(true, Unknown),
+                | ProcessOperation::AsyncSpawn { .. }
+                // Each of these can let another thread run and change any list.
+                | ProcessOperation::ThreadStart
+                | ProcessOperation::Readiness(crate::ir::Readiness::Poll | crate::ir::Readiness::Select)
+                | ProcessOperation::ThreadJoin
+                | ProcessOperation::LockAcquire
+                | ProcessOperation::PoolSubmit { .. }
+                | ProcessOperation::PoolShutdown { .. }
+                | ProcessOperation::FutureResult => Contract::new(true, Unknown),
+                ProcessOperation::ThreadIsAlive
+                | ProcessOperation::ThreadName
+                | ProcessOperation::ThreadDaemon
+                | ProcessOperation::ThreadIdent { .. }
+                | ProcessOperation::ThreadCurrent
+                | ProcessOperation::ThreadGetIdent
+                | ProcessOperation::ThreadActiveCount
+                | ProcessOperation::LockLocked
+                | ProcessOperation::FutureDone => Contract::new(false, PreservesLists),
+                ProcessOperation::ThreadNew { .. }
+                | ProcessOperation::LockNew { .. }
+                | ProcessOperation::PoolNew { .. }
+                | ProcessOperation::LockRelease => Contract::new(true, PreservesLists),
                 ProcessOperation::GetPid => Contract::new(false, PreservesLists),
                 ProcessOperation::Executable
                 | ProcessOperation::PopenPid
@@ -519,6 +555,7 @@ impl Builtin {
             | Self::HashType
             | Self::HashDigest { .. }
             | Self::HashCopy
+            | Self::Tensor(_)
             | Self::DecodeSplitLines
             | Self::SplitLines
             | Self::FreezeStrings
@@ -1638,6 +1675,22 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_hash_update"
                 | "imre_hash_update_file"
                 | "imre_sha1_new"
+                | "imre_tensor_zeros"
+                | "imre_tensor_from_bytes"
+                | "imre_tensor_get"
+                | "imre_tensor_set"
+                | "imre_tensor_matmul"
+                | "imre_tensor_add"
+                | "imre_tensor_argmax_row"
+                | "imre_tensor_from_u8"
+                | "imre_tensor_reshape"
+                | "imre_tensor_div_scalar"
+                | "imre_tensor_linear"
+                | "imre_tensor_softmax_rows"
+                | "imre_tensor_argmax_rows"
+                | "imre_tensor_max_rows"
+                | "imre_tensor_eq"
+                | "imre_tensor_slice_cols"
                 | "imre_sha256_new"
                 | "imre_sha1_hex"
                 | "imre_sha256_hex"

@@ -781,8 +781,8 @@ def total(left: str, right: str) -> int:
             crate::ir::walk_expressions(&module.functions[2].body, &mut |value| match value.kind {
                 ExprKind::Call(0, _) => order.push("operand"),
                 ExprKind::Call(1, _) => order.push("start"),
-                ExprKind::Binary(crate::ir::Binary::FloorDivide, _, _) => order.push("floor"),
-                ExprKind::Binary(crate::ir::Binary::Modulo, _, _) => order.push("modulo"),
+                ExprKind::Binary(crate::ir::Binary::FloorDivide, _, _, ..) => order.push("floor"),
+                ExprKind::Binary(crate::ir::Binary::Modulo, _, _, ..) => order.push("modulo"),
                 ExprKind::Builtin(Builtin::Int(_), _) => order.push("convert"),
                 _ => {}
             });

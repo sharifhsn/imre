@@ -1,5 +1,6 @@
 //! Reductions of homogeneous native lists. Inputs are borrowed without
 //! callbacks. Only a result with a data-dependent type needs a scalar view.
+use crate::Word;
 mod exact;
 mod ordered;
 
@@ -14,20 +15,20 @@ fn error(message: &'static str) -> Error {
     Error::new(Kind::StatisticsError, message)
 }
 
-fn boxed_int(x: &Int) -> usize {
+fn boxed_int(x: &Int) -> Word {
     // SAFETY: the borrowed integer stays live while the scalar acquires it.
-    unsafe { super::boxed_values::imre_box_value(2, x.0) as usize }
+    unsafe { super::boxed_values::imre_box_value(2, x.0) as Word }
 }
 
-fn boxed_float(x: f64) -> usize {
+fn boxed_float(x: f64) -> Word {
     // SAFETY: floats are immediate binary64 words.
-    unsafe { super::boxed_values::imre_box_value(7, x.to_bits() as usize) as usize }
+    unsafe { super::boxed_values::imre_box_value(7, x.to_bits() as Word) as Word }
 }
 
 #[derive(Clone, Copy)]
 enum Data<'a> {
     Ints(&'a [Int]),
-    Floats(&'a [usize]),
+    Floats(&'a [Word]),
 }
 
 impl Data<'_> {
@@ -99,18 +100,18 @@ impl Data<'_> {
         }
     }
 
-    fn reduce(self, op: Statistic, extra: usize) -> Result<usize> {
+    fn reduce(self, op: Statistic, extra: Word) -> Result<Word> {
         match op {
             Mean | Variance | PVariance | Stdev | PStdev => exact::moment(self, op),
             HarmonicMean => exact::harmonic(self),
-            FMean => Ok(self.fmean()?.to_bits() as usize),
-            GeometricMean => Ok(self.geometric_mean()?.to_bits() as usize),
+            FMean => Ok(self.fmean()?.to_bits() as Word),
+            GeometricMean => Ok(self.geometric_mean()?.to_bits() as Word),
             _ => ordered::numeric(self, op, extra),
         }
     }
 }
 
-fn paired(op: Statistic, left: Data<'_>, right: Data<'_>) -> Result<usize> {
+fn paired(op: Statistic, left: Data<'_>, right: Data<'_>) -> Result<Word> {
     let n = left.len();
     if n != right.len() {
         return Err(error(if op == Correlation {
@@ -141,7 +142,7 @@ fn paired(op: Statistic, left: Data<'_>, right: Data<'_>) -> Result<usize> {
     if denominator == 0.0 {
         return Err(error("at least one of the inputs is constant"));
     }
-    Ok((xy / denominator).to_bits() as usize)
+    Ok((xy / denominator).to_bits() as Word)
 }
 
 // Scaling and differential correction from CPython 3.14 statistics._sqrtprod.
@@ -167,8 +168,8 @@ pub unsafe extern "C" fn imre_statistic(
     op: Statistic,
     data: *const Object,
     kind: u32,
-    extra: usize,
-) -> usize {
+    extra: Word,
+) -> Word {
     use Data::*;
     // SAFETY: checked arguments have the indicated layouts. Alias-aware
     // borrows end before publishing an error or transferring the result.

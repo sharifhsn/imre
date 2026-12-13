@@ -88,7 +88,7 @@ impl Evaluator<'_> {
             ExprKind::Local(slot) => self.locals[*slot]?,
             ExprKind::Int(n) => n.parse().ok()?,
             ExprKind::Unary(UnaryOp::USub, a) => self.value(a)?.checked_neg()?,
-            ExprKind::Binary(op, left, right) => {
+            ExprKind::Binary(op, left, right, ..) => {
                 let a = self.value(left)?;
                 let b = self.value(right)?;
                 match op {

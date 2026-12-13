@@ -1,0 +1,483 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 2.49s
+crates/imre-libc-compat/src/wasi.rs:9:60: warning: unused import: `ssize_t`
+warning: `imre-libc-compat` (lib) generated 1 warning (run `cargo fix --lib -p imre-libc-compat` to apply 1 suggestion)
+warning: unused import: `Arc`
+ --> crates/imre-runtime/src/objects/locks.rs:4:17
+  |
+4 | use std::sync::{Arc, Condvar, Mutex};
+  |                 ^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `setgroups`, `setregid`, and `setreuid`
+  --> crates/imre-runtime/src/objects/os.rs:9:77
+   |
+ 9 |     credential_id, getegid, geteuid, getgid, getgroups, getuid, max_groups, setgroups, setregid,
+   |                                                                             ^^^^^^^^^  ^^^^^^^^
+10 |     setreuid,
+   |     ^^^^^^^^
+
+warning: unused import: `CStrings`
+   --> crates/imre-runtime/src/objects.rs:110:46
+    |
+110 |     BoxedPipe, BoxedPopen, BoxedPreparation, CStrings, ForkExec, PreExec, change_environment,
+    |                                              ^^^^^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> crates/imre-runtime/src/signals.rs:102:29
+    |
+102 |     let ticket = ERROR_TAIL.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |tail| {
+    |                             ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+102 -     let ticket = ERROR_TAIL.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |tail| {
+102 +     let ticket = ERROR_TAIL.try_update(Ordering::Relaxed, Ordering::Relaxed, |tail| {
+    |
+
+warning: value passed to `proto` is never read
+   --> crates/imre-runtime/src/objects/socket.rs:680:5
+    |
+680 |     mut proto: i32,
+    |     ^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `read`
+    --> crates/imre-runtime/src/objects/socket.rs:1172:5
+     |
+1172 |     read: impl FnOnce(&libc::servent) -> Result<T>,
+     |     ^^^^ help: if this is intentional, prefix it with an underscore: `_read`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `proto`
+    --> crates/imre-runtime/src/objects/socket.rs:1174:9
+     |
+1174 |     let proto = protocol.map_or(ptr::null(), CStr::as_ptr);
+     |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_proto`
+
+warning: unused variable: `missing`
+    --> crates/imre-runtime/src/objects/socket.rs:1175:9
+     |
+1175 |     let missing = match key {
+     |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_missing`
+
+warning: unused variable: `name`
+    --> crates/imre-runtime/src/objects/socket.rs:1377:29
+     |
+1377 | fn host_entry(addr: IpAddr, name: Option<&CStr>) -> Result<HostEntry> {
+     |                             ^^^^ help: if this is intentional, prefix it with an underscore: `_name`
+
+warning: unused variable: `family`
+    --> crates/imre-runtime/src/objects/socket.rs:1378:17
+     |
+1378 |     let (bytes, family): (&[u8], _) = match addr {
+     |                 ^^^^^^ help: if this is intentional, prefix it with an underscore: `_family`
+
+warning: unused variable: `length`
+    --> crates/imre-runtime/src/objects/socket.rs:1382:9
+     |
+1382 |     let length = bytes.len() as i32;
+     |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_length`
+
+warning: unused variable: `flags`
+   --> crates/imre-runtime/src/objects/os.rs:935:20
+    |
+935 | pub(crate) fn pipe(flags: libc::c_int) -> Result<[i32; 2]> {
+    |                    ^^^^^ help: if this is intentional, prefix it with an underscore: `_flags`
+
+warning: unused variable: `id`
+   --> crates/imre-runtime/src/dynamic/thread_lock.rs:391:10
+    |
+391 |     let (id, lock, args) = receiver_args(ctx, name, args)?;
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_id`
+
+warning: unnecessary `unsafe` block
+   --> crates/imre-runtime/src/dynamic/stdlib/socket.rs:922:5
+    |
+922 |     unsafe {
+    |     ^^^^^^ unnecessary `unsafe` block
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `errno`
+   --> crates/imre-runtime/src/dynamic/stdlib/socket.rs:920:24
+    |
+920 | fn set_interface_errno(errno: libc::c_int) {
+    |                        ^^^^^ help: if this is intentional, prefix it with an underscore: `_errno`
+
+warning: unused variable: `is_message`
+    --> crates/imre-runtime/src/dynamic/stdlib/socket.rs:2042:9
+     |
+2042 |     let is_message = matches!(method, "sendmsg" | "recvmsg" | "recvmsg_into");
+     |         ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_is_message`
+
+warning: field `reporting_wakeup_errors` is never read
+   --> crates/imre-runtime/src/dynamic/mod.rs:392:5
+    |
+340 | pub(crate) struct Context {
+    |                   ------- field in this struct
+...
+392 |     reporting_wakeup_errors: bool,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `append_buffered` is never used
+  --> crates/imre-runtime/src/dynamic/memoryview.rs:63:19
+   |
+40 | impl<'a> Storage<'a> {
+   | -------------------- method in this implementation
+...
+63 |     pub(super) fn append_buffered(
+   |                   ^^^^^^^^^^^^^^^
+
+warning: associated items `dispatch_pending_calls`, `dispatch_pending_calls_before`, `report_wakeup_errors`, and `signal_call` are never used
+   --> crates/imre-runtime/src/dynamic/signal_handlers.rs:47:26
+    |
+  6 | impl Context {
+    | ------------ associated items in this implementation
+...
+ 47 |     pub(super) unsafe fn dispatch_pending_calls(context: *mut Self) -> Result<()> {
+    |                          ^^^^^^^^^^^^^^^^^^^^^^
+...
+ 58 |     pub(super) unsafe fn dispatch_pending_calls_before(
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 72 |     fn report_wakeup_errors(&mut self) {
+    |        ^^^^^^^^^^^^^^^^^^^^
+...
+138 |     pub(super) fn signal_call(
+    |                   ^^^^^^^^^^^
+
+warning: constant `VFS_CLASS` is never used
+  --> crates/imre-runtime/src/dynamic/stdlib/os/stat.rs:30:30
+   |
+30 | pub(in crate::dynamic) const VFS_CLASS: &str = "os.statvfs_result";
+   |                              ^^^^^^^^^
+
+warning: field `features` is never read
+  --> crates/imre-runtime/src/dynamic/stdlib/pyexpat/expat.rs:94:5
+   |
+67 |         struct Api {
+   |                --- field in this struct
+...
+94 |     features = c"XML_GetFeatureList": fn() -> *const Feature;
+   |     ^^^^^^^^
+   |
+   = note: this warning originates in the macro `functions` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: function `check_tls_sendfile_owner` is never used
+    --> crates/imre-runtime/src/dynamic/stdlib/socket.rs:1882:15
+     |
+1882 | pub(super) fn check_tls_sendfile_owner(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `reenable_gc` is never read
+   --> crates/imre-runtime/src/dynamic/stdlib/subprocess.rs:193:5
+    |
+190 | struct GuestPreExec<'a> {
+    |        ------------ field in this struct
+...
+193 |     reenable_gc: Option<ReenableGc>,
+    |     ^^^^^^^^^^^
+
+warning: field `1` is never read
+   --> crates/imre-runtime/src/dynamic/thread_lock.rs:111:31
+    |
+111 |     Acquire(Option<Deadline>, Id, Lock),
+    |     -------                   ^^
+    |     |
+    |     field in this variant
+    |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+111 -     Acquire(Option<Deadline>, Id, Lock),
+111 +     Acquire(Option<Deadline>, (), Lock),
+    |
+
+warning: variant `SslError` is never constructed
+    --> crates/imre-runtime/src/dynamic/value.rs:1418:5
+     |
+1411 | pub(super) enum NativeModuleState {
+     |                 ----------------- variant in this enum
+...
+1418 |     SslError(Id),
+     |     ^^^^^^^^
+
+warning: method `native_weak_reference` is never used
+    --> crates/imre-runtime/src/dynamic/value.rs:4501:12
+     |
+4244 | impl Heap {
+     | --------- method in this implementation
+...
+4501 |     pub fn native_weak_reference(&mut self, target: Id) -> Result<Id> {
+     |            ^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `is_block_device`, `is_char_device`, and `is_socket` are never used
+   --> crates/imre-runtime/src/os_unix.rs:213:12
+    |
+212 |     pub(crate) trait FileTypeExt {
+    |                      ----------- methods in this trait
+213 |         fn is_block_device(&self) -> bool;
+    |            ^^^^^^^^^^^^^^^
+214 |         fn is_char_device(&self) -> bool;
+    |            ^^^^^^^^^^^^^^
+215 |         fn is_fifo(&self) -> bool;
+216 |         fn is_socket(&self) -> bool;
+    |            ^^^^^^^^^
+
+warning: function `replace_wakeup_fd` is never used
+  --> crates/imre-runtime/src/signals.rs:93:15
+   |
+93 | pub(crate) fn replace_wakeup_fd(fd: i32, warn_on_full: bool) -> i32 {
+   |               ^^^^^^^^^^^^^^^^^
+
+warning: function `wakeup_errors` is never used
+   --> crates/imre-runtime/src/signals.rs:121:15
+    |
+121 | pub(crate) fn wakeup_errors() -> impl Iterator<Item = io::Error> {
+    |               ^^^^^^^^^^^^^
+
+warning: function `set_interrupt` is never used
+   --> crates/imre-runtime/src/signals.rs:213:15
+    |
+213 | pub(crate) fn set_interrupt(number: i32, interrupt: bool) -> io::Result<()> {
+    |               ^^^^^^^^^^^^^
+
+warning: function `interrupt_main` is never used
+   --> crates/imre-runtime/src/signals.rs:258:15
+    |
+258 | pub(crate) fn interrupt_main(number: i32) {
+    |               ^^^^^^^^^^^^^^
+
+warning: function `disable_wakeup` is never used
+   --> crates/imre-runtime/src/signals.rs:274:15
+    |
+274 | pub(crate) fn disable_wakeup() {
+    |               ^^^^^^^^^^^^^^
+
+warning: function `finalize` is never used
+   --> crates/imre-runtime/src/signals.rs:282:15
+    |
+282 | pub(crate) fn finalize() {
+    |               ^^^^^^^^
+
+warning: function `interrupt_pending` is never used
+   --> crates/imre-runtime/src/signals.rs:356:15
+    |
+356 | pub(crate) fn interrupt_pending() -> bool {
+    |               ^^^^^^^^^^^^^^^^^
+
+warning: method `with_pending_cause` is never used
+   --> crates/imre-runtime/src/objects/exceptions.rs:794:19
+    |
+421 | impl Error {
+    | ---------- method in this implementation
+...
+794 |     pub(crate) fn with_pending_cause(mut self) -> Self {
+    |                   ^^^^^^^^^^^^^^^^^^
+
+warning: variant `Interrupted` is never constructed
+  --> crates/imre-runtime/src/objects/locks.rs:12:5
+   |
+ 9 | pub(crate) enum WaitPhase {
+   |                 --------- variant in this enum
+...
+12 |     Interrupted,
+   |     ^^^^^^^^^^^
+
+warning: field `creator_pid` is never read
+  --> crates/imre-runtime/src/objects/locks.rs:37:5
+   |
+35 | pub(crate) struct PrimitiveLock {
+   |                   ------------- field in this struct
+36 |     // A child cannot acquire Rust synchronization left locked by a vanished thread.
+37 |     creator_pid: u32,
+   |     ^^^^^^^^^^^
+
+warning: field `creator_pid` is never read
+  --> crates/imre-runtime/src/objects/logging/locks.rs:20:5
+   |
+19 | pub(crate) struct HandlerLock {
+   |                   ----------- field in this struct
+20 |     creator_pid: u32,
+   |     ^^^^^^^^^^^
+
+warning: associated function `at_fork_reinit` is never used
+   --> crates/imre-runtime/src/objects/logging/locks.rs:162:19
+    |
+ 40 | impl HandlerLock {
+    | ---------------- associated function in this implementation
+...
+162 |     pub(crate) fn at_fork_reinit(lock: &mut Arc<Self>) {
+    |                   ^^^^^^^^^^^^^^
+
+warning: function `setgroups` is never used
+   --> crates/imre-runtime/src/objects/os/credentials.rs:118:15
+    |
+118 | pub(crate) fn setgroups(groups: &[libc::gid_t]) -> Result<()> {
+    |               ^^^^^^^^^
+
+warning: method `execv` is never used
+   --> crates/imre-runtime/src/objects/processes.rs:300:19
+    |
+249 | impl CStrings {
+    | ------------- method in this implementation
+...
+300 |     pub(crate) fn execv(&self, executable: &CStr) -> Error {
+    |                   ^^^^^
+
+warning: field `mask` is never read
+   --> crates/imre-runtime/src/objects/processes.rs:522:5
+    |
+516 | struct ChildAttributes {
+    |        --------------- field in this struct
+...
+522 |     mask: Option<libc::mode_t>,
+    |     ^^^^
+
+warning: fields `read_shut` and `write_shut` are never read
+   --> crates/imre-runtime/src/objects/socket.rs:184:5
+    |
+182 | pub(crate) struct TlsRegistration {
+    |                   --------------- fields in this struct
+183 |     fd: OwnedFd,
+184 |     read_shut: Cell<bool>,
+    |     ^^^^^^^^^
+185 |     write_shut: Cell<bool>,
+    |     ^^^^^^^^^^
+
+warning: associated items `new` and `fd` are never used
+   --> crates/imre-runtime/src/objects/socket.rs:189:8
+    |
+188 | impl TlsRegistration {
+    | -------------------- associated items in this implementation
+189 |     fn new(raw: RawFd) -> io::Result<Self> {
+    |        ^^^
+...
+226 |     pub(crate) fn fd(&self) -> BorrowedFd<'_> {
+    |                   ^^
+
+warning: struct `TlsEndpoint` is never constructed
+   --> crates/imre-runtime/src/objects/socket.rs:232:19
+    |
+232 | pub(crate) struct TlsEndpoint {
+    |                   ^^^^^^^^^^^
+
+warning: multiple associated items are never used
+   --> crates/imre-runtime/src/objects/socket.rs:239:19
+    |
+238 | impl TlsEndpoint {
+    | ---------------- associated items in this implementation
+239 |     pub(crate) fn new(socket: crate::ObjectOwner, pending_client: bool) -> io::Result<Self> {
+    |                   ^^^
+...
+255 |     pub(crate) fn check_pending_client(&self) -> Result<()> {
+    |                   ^^^^^^^^^^^^^^^^^^^^
+...
+262 |     pub(crate) fn transport(&self) -> Option<Rc<TlsRegistration>> {
+    |                   ^^^^^^^^^
+...
+271 |     fn public_transport(&self) -> io::Result<Rc<TlsRegistration>> {
+    |        ^^^^^^^^^^^^^^^^
+...
+280 |     pub(crate) fn release_to_raw(&self) -> io::Result<()> {
+    |                   ^^^^^^^^^^^^^^
+...
+286 |     pub(crate) fn read_shut(&self) -> bool {
+    |                   ^^^^^^^^^
+...
+290 |     pub(crate) fn fully_shut(&self) -> bool {
+    |                   ^^^^^^^^^^
+...
+295 |     pub(crate) fn shutdown(&self, how: i32) -> Result<()> {
+    |                   ^^^^^^^^
+...
+307 |     pub(crate) fn socket(&self) -> &crate::ObjectOwner {
+    |                   ^^^^^^
+...
+311 |     pub(crate) fn inactive_error(&self, pending_errno: i32) -> Result<i32> {
+    |                   ^^^^^^^^^^^^^^
+...
+320 |     pub(crate) fn read_eof<E: From<Error>>(
+    |                   ^^^^^^^^
+
+warning: function `retry_read` is never used
+   --> crates/imre-runtime/src/objects/socket.rs:365:4
+    |
+365 | fn retry_read<T, E: From<Error>>(
+    |    ^^^^^^^^^^
+
+warning: function `poll_socket` is never used
+   --> crates/imre-runtime/src/objects/socket.rs:467:15
+    |
+467 | pub(crate) fn poll_socket(fd: RawFd, events: i16, until: Option<Deadline>) -> io::Result<()> {
+    |               ^^^^^^^^^^^
+
+warning: field `0` is never read
+    --> crates/imre-runtime/src/objects/socket.rs:1164:10
+     |
+1164 |     Name(&'a CStr),
+     |     ---- ^^^^^^^^
+     |     |
+     |     field in this variant
+     |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+     |
+1164 -     Name(&'a CStr),
+1164 +     Name(()),
+     |
+
+warning: field `0` is never read
+    --> crates/imre-runtime/src/objects/socket.rs:1165:10
+     |
+1165 |     Port(u16),
+     |     ---- ^^^
+     |     |
+     |     field in this variant
+     |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+     |
+1165 -     Port(u16),
+1165 +     Port(()),
+     |
+
+warning: function `host_list` is never used
+    --> crates/imre-runtime/src/objects/socket.rs:1316:11
+     |
+1316 | unsafe fn host_list<T>(
+     |           ^^^^^^^^^
+
+warning: function `copy_host` is never used
+    --> crates/imre-runtime/src/objects/socket.rs:1337:11
+     |
+1337 | unsafe fn copy_host(host: *const libc::hostent, family: i32, length: i32) -> Result<HostEntry> {
+     |           ^^^^^^^^^
+
+warning: function `receive_until` is never used
+    --> crates/imre-runtime/src/objects/socket.rs:2306:11
+     |
+2306 | unsafe fn receive_until(
+     |           ^^^^^^^^^^^^^
+
+warning: function `imre_socket_host_errno` is never used
+    --> crates/imre-runtime/src/objects/socket.rs:1343:20
+     |
+1343 |                 fn imre_socket_host_errno() -> libc::c_int;
+     |                    ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `imre-runtime` (lib) generated 54 warnings (run `cargo fix --lib -p imre-runtime` to apply 14 suggestions)
+    Finished `release` profile [optimized + partial debuginfo] target(s) in 0.99s
+ Compiling wasm/examples/hello.py (-O3)
+  Finished wasm/build/wasm32-wasip1/hello.main.wasm in 1.33 s
+hello from imre on wasm32-wasip1
+fib(20) = 6765
+countdown 3
+countdown 2
+countdown 1
+big: 1267650600228229401496703205376
+wide int: 3298534883328

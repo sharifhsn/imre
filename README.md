@@ -12,6 +12,25 @@ to an interpreter.
 > Imre implements only a small part of Python and its standard library,
 > with no guarantee of future development or maintenance. Use at your own risk.
 
+## Fork targets
+
+All targets start with the same native-only Python subset. Each backend can
+reject additional operations. LLVM is the default. Build the extra backends
+with `cargo build --locked -p imre-compiler -p imre-runtime --features cranelift,managed-dotnet`.
+
+| Command | Purpose |
+| --- | --- |
+| `imre check app.py --all-blockers` | List native compilation failures across imports. Add `--blockers-json report.json` to save the report. |
+| `imre explain app.py` | Trace integer operations through [typed IR](docs/tir.md) and LLVM. |
+| `imre build app.py --target cranelift -o app` | Compile the supported integer subset with Cranelift. |
+| `imre build app.py --target dotnet -o app` | Package an assembly with the [.NET 11 SDK](docs/dotnet.md). |
+| `bash wasm/hello.sh wasmfx app.py` | Build for [WASI](wasm/DESIGN.md) with the toolchain configured in `wasm/env.sh`. |
+
+The fork pins [Ruff and ty](https://github.com/sharifhsn/ruff/commit/c91f079db0180640f810e6675b95bff818f72480)
+and embeds a Python 3.14 stub index. Regenerate it with
+[`tools/preindex-blob.sh`](tools/preindex-blob.sh) after changing the pin.
+Earlier benchmark reports refer to their original compiler revisions.
+
 ## Installation
 
 Linux and Apple Silicon macOS releases have a standalone installer. Older releases

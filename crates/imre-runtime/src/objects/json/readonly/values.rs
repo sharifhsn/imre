@@ -1,5 +1,6 @@
 //! Python value operations for JSON stored inside ordinary dataclass fields.
 
+use crate::Word;
 use std::fmt::Write as _;
 
 use toml_datetime::{Datetime, Offset};
@@ -12,7 +13,7 @@ use super::{Error, Node, View, deep_values};
 /// # Safety
 /// Every word is a rooted JSON view. No callback or mutation overlaps this sort.
 pub(in crate::objects) unsafe fn key_order(
-    words: &[usize],
+    words: &[Word],
     reverse: bool,
 ) -> Result<smallvec::SmallVec<[usize; 4]>, Error> {
     use crate::objects::stdlib::ordered_indices;
@@ -93,8 +94,8 @@ impl View {
             // SAFETY: both objects are rooted lists with JsonValue element storage.
             return unsafe {
                 crate::objects::values::try_equal(
-                    crate::ObjectOwner::as_ptr(left) as usize,
-                    crate::ObjectOwner::as_ptr(right) as usize,
+                    crate::ObjectOwner::as_ptr(left) as Word,
+                    crate::ObjectOwner::as_ptr(right) as Word,
                     crate::objects::words::WordKind::new(5),
                 )
             };
@@ -178,7 +179,7 @@ impl View {
             unsafe {
                 crate::objects::values::try_write_repr(
                     output,
-                    crate::ObjectOwner::as_ptr(items) as usize,
+                    crate::ObjectOwner::as_ptr(items) as Word,
                     crate::objects::words::WordKind::new(5),
                 )
             }

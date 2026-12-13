@@ -1,4 +1,5 @@
 //! Binary-to-text codecs and checksums over byte slices.
+use crate::Word;
 
 use base64::Engine;
 use base64::engine::general_purpose::{GeneralPurpose, STANDARD, URL_SAFE};
@@ -13,7 +14,7 @@ use crate::BytesOwner;
 /// # Safety
 /// The caller roots the byte buffer and the tagged integer for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_zlib_adler32(data: *const Bytes, seed: usize) -> usize {
+pub unsafe extern "C" fn imre_zlib_adler32(data: *const Bytes, seed: Word) -> Word {
     // SAFETY: both inputs stay rooted and neither can change during the checksum.
     let (data, seed) = unsafe { (&*data, crate::Int::borrow(seed)) };
     crate::Int::from_usize(adler32(data, &seed) as usize).into_raw()

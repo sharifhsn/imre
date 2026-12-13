@@ -209,7 +209,7 @@ fn traversal(statement: &Statement, list: usize) -> Option<Traversal<'_>> {
     let [receiver, index] = args.as_slice() else {
         return None;
     };
-    let ExprKind::Binary(Binary::Add, left, one) = &increment.kind else {
+    let ExprKind::Binary(Binary::Add, left, one, ..) = &increment.kind else {
         return None;
     };
     if !is_local(receiver, *alias)

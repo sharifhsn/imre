@@ -1,4 +1,5 @@
 //! Shell commands return combined stdout and stderr even after a nonzero exit.
+use crate::Word;
 
 use super::*;
 use crate::objects::codecs::Codec;
@@ -12,9 +13,9 @@ use crate::objects::codecs::Codec;
 pub unsafe extern "C" fn imre_subprocess_shell_output(
     args: *const (),
     kind: u32,
-    encoding: usize,
-    errors: usize,
-    status_slot: *mut usize,
+    encoding: Word,
+    errors: Word,
+    status_slot: *mut Word,
 ) -> *const Str {
     let run = || -> Result<*const Str> {
         // SAFETY: a nonzero optional str word points to its rooted, immutable owner.
@@ -31,7 +32,7 @@ pub unsafe extern "C" fn imre_subprocess_shell_output(
             popen::LaunchConfig::basic(args, kind, std::ptr::null(), std::ptr::null(), streams, 0);
         config.shell = true;
         // SAFETY: the command uses the same rooted scalar/list/tuple ABI as Popen.
-        let command = unsafe { WordKind::new(kind).acquire(args as usize) };
+        let command = unsafe { WordKind::new(kind).acquire(args as Word) };
         // SAFETY: the borrowed config points only to the same rooted command.
         let popen::LaunchedChild::Process(child) = unsafe {
             launch_error::spawn(

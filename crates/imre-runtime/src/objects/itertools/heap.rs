@@ -1,16 +1,17 @@
 //! In-place operations share the list's ordinary typed buffer. Comparisons
 //! have no callbacks and never observe or invalidate a temporary borrow.
 use super::*;
+use crate::Word;
 use imre_ast::Heap;
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 
 /// # Safety
 /// Root both words of the same scalar or flat ordered tuple layout.
-unsafe fn compare(kind: u32, a: usize, b: usize) -> Ordering {
+unsafe fn compare(kind: u32, a: Word, b: Word) -> Ordering {
     match kind {
         // SAFETY: flat tuples never need to allocate a traversal stack.
-        6 => unsafe { values::tuple_order(a as *const usize, b as *const usize) }
+        6 => unsafe { values::tuple_order(a as *const Word, b as *const Word) }
             .expect("flat ordered keys"),
         // Only the mutation operations admit floats. Both strict comparisons
         // are false when either operand is a NaN.
@@ -95,10 +96,10 @@ fn mutate<T>(
 pub unsafe extern "C" fn imre_heap_mutate(
     list: *const (),
     kind: u32,
-    item: usize,
+    item: Word,
     op: Heap,
     max: u32,
-) -> usize {
+) -> Word {
     // SAFETY: incoming and stored words have the checked representation.
     // Swaps preserve ownership and the result transfers the removed owner.
     let result = unsafe {
@@ -107,7 +108,7 @@ pub unsafe extern "C" fn imre_heap_mutate(
         let invalid = std::cell::Cell::new(false);
         let less = |a, b| {
             let order = if kind == 6 {
-                let Some(order) = values::tuple_order(a as *const usize, b as *const usize) else {
+                let Some(order) = values::tuple_order(a as *const Word, b as *const Word) else {
                     invalid.set(true);
                     return false;
                 };
@@ -201,7 +202,7 @@ fn select(
 pub unsafe extern "C" fn imre_heap_select(
     list: *const (),
     kind: u32,
-    n: usize,
+    n: Word,
     largest: u32,
 ) -> *const () {
     // SAFETY: no comparator or allocation can call back into the input list.
@@ -313,12 +314,13 @@ impl Merge {
 /// The array holds count rooted list words with the same exact ordered layout.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_heap_merge(
-    lists: *const usize,
-    count: usize,
+    lists: *const Word,
+    count: Word,
     kind: u32,
     reverse: u32,
 ) -> *const Object {
     let mut owners = Vec::new();
+    let count = crate::usize_of(count);
     if owners.try_reserve_exact(count).is_err() {
         return Error::memory_error().returning(std::ptr::null());
     }

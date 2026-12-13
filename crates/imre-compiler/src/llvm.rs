@@ -191,6 +191,11 @@ impl Type {
             | Self::CodecWriter
             | Self::TextOutput
             | Self::Hash
+            | Self::Thread
+            | Self::ThreadLock
+            | Self::ThreadPool
+            | Self::Future(_)
+            | Self::Tensor
             | Self::JsonDecoder
             | Self::JsonEncoder
             | Self::ZipFile
@@ -394,6 +399,7 @@ fn emit_program(
     let mut uses_cache_paths = false;
     let mut uses_builtins_last = false;
     let mut changes_stdout = false;
+    let mut uses_threads = false;
     for function in module.functions.iter().chain([&module.entry]) {
         ir::walk_expressions(&function.body, &mut |expr| {
             let ExprKind::Builtin(builtin, args) = &expr.kind else {
@@ -431,6 +437,10 @@ fn emit_program(
                 | Builtin::BuiltinsLen
                 | Builtin::BuiltinsSetLen => uses_builtins_last = true,
                 Builtin::SysStdoutSet | Builtin::SysStdoutDelete => changes_stdout = true,
+                Builtin::Process(
+                    ir::ProcessOperation::ThreadStart | ir::ProcessOperation::PoolSubmit { .. },
+                    _,
+                ) => uses_threads = true,
                 _ => {}
             }
         });
@@ -541,6 +551,7 @@ fn emit_program(
         uses_builtins_last,
         uses_cache_paths,
         changes_stdout,
+        uses_threads,
         has_extensions: !extension_modules.is_empty(),
     };
     emitter.prepare_enum_members();
@@ -829,6 +840,8 @@ struct Emitter<'a, 'units> {
     uses_builtins_last: bool,
     uses_cache_paths: bool,
     changes_stdout: bool,
+    /// Non-daemon threads are joined before module globals are released.
+    uses_threads: bool,
     has_extensions: bool,
 }
 
@@ -2060,7 +2073,7 @@ impl Emitter<'_, '_> {
         if self.locals[slot] != Type::Int || self.expression_rebound[slot] {
             return false;
         }
-        let ExprKind::Binary(_, left, right) = &expression.kind else {
+        let ExprKind::Binary(_, left, right, ..) = &expression.kind else {
             return false;
         };
         let same_local = match &left.kind {
@@ -2652,6 +2665,9 @@ impl Emitter<'_, '_> {
             self.line(format!("call void @imre_report_unhandled(ptr {exit})"));
             self.jump(&cleanup);
             self.start(&cleanup);
+            if self.uses_threads {
+                self.line("call void @imre_threads_shutdown()");
+            }
             if self.has_extensions {
                 let clear = self.label();
                 let done = self.label();
@@ -4096,6 +4112,11 @@ impl Emitter<'_, '_> {
                 | Type::CodecWriter
                 | Type::TextOutput
                 | Type::Hash
+                | Type::Thread
+                | Type::ThreadLock
+                | Type::ThreadPool
+                | Type::Future(_)
+                | Type::Tensor
                 | Type::JsonDecoder
                 | Type::JsonEncoder
                 | Type::ZipFile
@@ -7115,6 +7136,38 @@ impl Emitter<'_, '_> {
                 returns,
                 &[],
             ),
+            Builtin::Tensor(op) => {
+                use ir::TensorOp as T;
+                let operands: Vec<&Value> = args.iter().map(|arg| &arg.value).collect();
+                let (symbol, ty) = match op {
+                    T::Zeros => ("imre_tensor_zeros", Type::Tensor),
+                    T::FromBytes => ("imre_tensor_from_bytes", Type::Tensor),
+                    T::Get => ("imre_tensor_get", Type::Float),
+                    T::Set => ("imre_tensor_set", Type::None),
+                    T::Rows => ("imre_tensor_rows", Type::Int),
+                    T::Cols => ("imre_tensor_cols", Type::Int),
+                    T::Matmul => ("imre_tensor_matmul", Type::Tensor),
+                    T::Add => ("imre_tensor_add", Type::Tensor),
+                    T::Relu => ("imre_tensor_relu", Type::Tensor),
+                    T::ArgmaxRow => ("imre_tensor_argmax_row", Type::Int),
+                    T::FromU8 => ("imre_tensor_from_u8", Type::Tensor),
+                    T::Reshape => ("imre_tensor_reshape", Type::Tensor),
+                    T::DivScalar => ("imre_tensor_div_scalar", Type::Tensor),
+                    T::Linear => ("imre_tensor_linear", Type::Tensor),
+                    T::SoftmaxRows => ("imre_tensor_softmax_rows", Type::Tensor),
+                    T::ArgmaxRows => ("imre_tensor_argmax_rows", Type::Tensor),
+                    T::MaxRows => ("imre_tensor_max_rows", Type::Tensor),
+                    T::Eq => ("imre_tensor_eq", Type::Tensor),
+                    T::Sum => ("imre_tensor_sum", Type::Float),
+                    T::SliceCols => ("imre_tensor_slice_cols", Type::Tensor),
+                };
+                if ty == Type::None {
+                    self.void_call(symbol, &operands);
+                    none()
+                } else {
+                    self.call(symbol, ty, &operands)
+                }
+            }
             Builtin::Sha1New => self.call("imre_sha1_new", Type::Hash, &[&args[0].value]),
             Builtin::Sha256New => self.call("imre_sha256_new", Type::Hash, &[&args[0].value]),
             Builtin::HashName => self.call("imre_hash_name", Type::Str, &[&args[0].value]),
@@ -10436,8 +10489,7 @@ impl Emitter<'_, '_> {
     /// Each fixed tuple field occupies one word. Both callers have checked the offset.
     fn indexed_tuple_field(&mut self, receiver: &Value, offset: &str, ty: Type) -> Value {
         let pointer = self.instruction(format!(
-            "getelementptr inbounds {}, ptr {}, i64 {offset}",
-            storage_type(ty),
+            "getelementptr inbounds i64, ptr {}, i64 {offset}",
             receiver.operand
         ));
         self.field_value(&pointer, ty)
@@ -10616,7 +10668,7 @@ fn read_only_integer(expression: &Expr) -> bool {
     }
     match &expression.kind {
         ExprKind::Int(_) | ExprKind::Local(_) => true,
-        ExprKind::Binary(op, left, right) => {
+        ExprKind::Binary(op, left, right, ..) => {
             matches!(
                 op,
                 Binary::Add
@@ -10801,11 +10853,11 @@ fn record_layouts(
             Type::Callable(_) => continue, // Callable adapters define this shared layout.
             _ => unreachable!("only fixed records have named LLVM types"),
         };
-        let storage = fields
-            .iter()
-            .map(|&ty| storage_type(ty))
-            .collect::<Vec<_>>()
-            .join(", ");
+        // Every field is one 64-bit runtime Word. Pointer fields are loaded and
+        // stored as `ptr` through this slot, but the layout type stays `i64` so
+        // 32-bit targets (wasm32) keep the runtime's 8-byte stride instead of
+        // packing consecutive 4-byte pointers.
+        let storage = vec!["i64"; fields.len()].join(", ");
         writeln!(output.common(), "%{name} = type {{ {storage} }}").unwrap();
         if !descriptor {
             continue;
@@ -10902,6 +10954,26 @@ declare void @imre_list_commit_append_window(ptr)
 declare ptr @imre_run_config(ptr, i32, i64, i64, i32, i32, i1, ptr)
 declare ptr @imre_async_coroutine(ptr, ptr, i32)
 declare ptr @imre_context_new(ptr, ptr)
+declare ptr @imre_thread_new(ptr, ptr, i32, ptr, ptr, i1)
+declare void @imre_thread_start(ptr)
+declare void @imre_thread_join(ptr, double)
+declare i1 @imre_thread_is_alive(ptr)
+declare ptr @imre_thread_name(ptr)
+declare i1 @imre_thread_daemon(ptr)
+declare i64 @imre_thread_ident(ptr, i1)
+declare ptr @imre_thread_current()
+declare i64 @imre_thread_get_ident()
+declare i64 @imre_thread_active_count()
+declare void @imre_threads_shutdown()
+declare ptr @imre_pool_new(i64, ptr)
+declare ptr @imre_pool_submit(ptr, ptr, ptr, i32)
+declare void @imre_pool_shutdown(ptr, i1)
+declare i64 @imre_future_result(ptr, double)
+declare i1 @imre_future_done(ptr)
+declare ptr @imre_lock_new(i1)
+declare i1 @imre_lock_acquire(ptr, i1, double)
+declare void @imre_lock_release(ptr)
+declare i1 @imre_lock_locked(ptr)
 declare void @imre_context_enter(ptr)
 declare void @imre_context_exit(ptr)
 declare void @imre_context_yield()
@@ -11352,6 +11424,11 @@ declare void @imre_socket_shutdown(ptr, i64)
 declare ptr @imre_socket_accept(ptr, ptr, ptr)
 declare void @imre_socket_connect(ptr, ptr)
 declare ptr @imre_socket_getfqdn(ptr)
+declare ptr @imre_socket_gethostbyname(ptr)
+declare ptr @imre_socket_getaddrinfo(ptr, i64, i64, i64, i64, i64, ptr, ptr)
+declare ptr @imre_socket_create_connection(ptr, double, i1)
+declare void @imre_socket_settimeout(ptr, double)
+declare void @imre_socket_cleartimeout(ptr)
 declare i64 @imre_socket_control_size(i64, i1)
 declare ptr @imre_socket_sockname(ptr, ptr)
 declare ptr @imre_socket_recv(ptr, i64, i64)
@@ -11368,6 +11445,26 @@ declare void @imre_socket_setsockopt(ptr, i64, i64, i64)
 declare void @imre_socket_setsockopt_bytes(ptr, i64, i64, ptr)
 declare i64 @imre_socket_getsockopt(ptr, i64, i64)
 declare ptr @imre_sha1_new(ptr)
+declare ptr @imre_tensor_zeros(i64, i64)
+declare ptr @imre_tensor_from_bytes(ptr, i64, i64)
+declare double @imre_tensor_get(ptr, i64, i64)
+declare void @imre_tensor_set(ptr, i64, i64, double)
+declare i64 @imre_tensor_rows(ptr)
+declare i64 @imre_tensor_cols(ptr)
+declare ptr @imre_tensor_matmul(ptr, ptr)
+declare ptr @imre_tensor_add(ptr, ptr)
+declare ptr @imre_tensor_relu(ptr)
+declare i64 @imre_tensor_argmax_row(ptr, i64)
+declare ptr @imre_tensor_from_u8(ptr, i64, i64)
+declare ptr @imre_tensor_reshape(ptr, i64, i64)
+declare ptr @imre_tensor_div_scalar(ptr, double)
+declare ptr @imre_tensor_linear(ptr, ptr, ptr)
+declare ptr @imre_tensor_softmax_rows(ptr)
+declare ptr @imre_tensor_argmax_rows(ptr)
+declare ptr @imre_tensor_max_rows(ptr)
+declare ptr @imre_tensor_eq(ptr, ptr)
+declare double @imre_tensor_sum(ptr)
+declare ptr @imre_tensor_slice_cols(ptr, i64, i64)
 declare ptr @imre_sha256_new(ptr)
 declare ptr @imre_hash_name(ptr)
 declare ptr @imre_hash_type(ptr)
@@ -14331,7 +14428,7 @@ def total(text: str) -> int:
         let Statement::Assign(slot, expression) = &mut body[0] else {
             unreachable!()
         };
-        let ExprKind::Binary(_, _, right) = &mut expression.kind else {
+        let ExprKind::Binary(_, _, right, ..) = &mut expression.kind else {
             unreachable!()
         };
         // Exercise a statement-owned write without a Bind node: the earlier

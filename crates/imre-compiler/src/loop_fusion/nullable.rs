@@ -53,6 +53,7 @@ fn plus(value: Expr, offset: i128) -> Expr {
             Binary::Add,
             Box::new(value),
             Box::new(Expr::integer(offset)),
+            None,
         ),
     }
 }

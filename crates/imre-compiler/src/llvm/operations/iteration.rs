@@ -490,7 +490,7 @@ impl Emitter<'_, '_> {
             && let Some((source, offset)) = value.local_integer_offset()
             && *slot == source
             && self.locals[*slot] == Type::Int
-            && let ExprKind::Binary(_, left, right) = &value.kind
+            && let ExprKind::Binary(_, left, right, ..) = &value.kind
             && [value, left, right]
                 .iter()
                 .all(|v| self.ranges.integer(v).is_some())

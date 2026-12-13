@@ -14,17 +14,25 @@ use ruff_python_ast::visitor::{self, Visitor};
 pub fn dict_unpacking_error<T>(
     parsed: &ruff_python_parser::Parsed<T>,
 ) -> Option<(ruff_text_size::TextRange, &'static str)> {
+    unpacking_error(parsed.unsupported_syntax_errors(), parsed.tokens())
+}
+
+/// [`dict_unpacking_error`] for a parse whose tokens are kept apart from its syntax.
+pub fn unpacking_error(
+    unsupported_syntax_errors: &[ruff_python_parser::UnsupportedSyntaxError],
+    tokens: &ruff_python_ast::token::Tokens,
+) -> Option<(ruff_text_size::TextRange, &'static str)> {
     use ruff_python_ast::token::TokenKind;
     use ruff_text_size::Ranged;
 
-    parsed.unsupported_syntax_errors().iter().find_map(|error| {
+    unsupported_syntax_errors.iter().find_map(|error| {
         if !matches!(
             error.kind,
             ruff_python_parser::UnsupportedSyntaxErrorKind::UnpackingInComprehension(_)
         ) {
             return None;
         }
-        let star = parsed.tokens().in_range(error.range).first()?;
+        let star = tokens.in_range(error.range).first()?;
         (star.kind() == TokenKind::DoubleStar).then(|| {
             (
                 star.range(),

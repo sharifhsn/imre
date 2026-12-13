@@ -76,7 +76,7 @@ fn list_local(slot: usize) -> Expr {
 fn add(left: Expr, right: Expr) -> Expr {
     Expr {
         ty: Type::Int,
-        kind: ExprKind::Binary(Binary::Add, Box::new(left), Box::new(right)),
+        kind: ExprKind::Binary(Binary::Add, Box::new(left), Box::new(right), None),
     }
 }
 

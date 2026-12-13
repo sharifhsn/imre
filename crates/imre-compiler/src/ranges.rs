@@ -22,7 +22,7 @@ pub(crate) const MAX_LIST_LEN: i128 = (1_i128 << 60) - 1;
 const WIDENING_POINTS: [i128; 7] = [MIN_SMALL, -MAX_LIST_LEN, -1, 0, 1, MAX_LIST_LEN, MAX_SMALL];
 
 /// A value guaranteed to use the runtime's canonical tagged-small representation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct IntRange {
     pub min: i64,
     pub max: i64,
@@ -885,7 +885,7 @@ impl Analyzer {
                 .unwrap_or(Interval::UNKNOWN),
             ExprKind::Bool(value) => Interval::exact(i128::from(*value)),
             ExprKind::Local(slot) => state.0[*slot],
-            ExprKind::Binary(op, left, right) => {
+            ExprKind::Binary(op, left, right, ..) => {
                 let left = self.expression(left, state, record);
                 let right = self.expression(right, state, record);
                 if expression.ty == Type::Int {
@@ -1275,7 +1275,7 @@ fn contains_scope(expression: &Expr) -> bool {
         ExprKind::BooleanValue(_, left, right, predicate) => {
             predicate.is_some() || contains_scope(left) || contains_scope(right)
         }
-        ExprKind::Binary(_, left, right) => contains_scope(left) || contains_scope(right),
+        ExprKind::Binary(_, left, right, ..) => contains_scope(left) || contains_scope(right),
         ExprKind::Conditional(test, yes, no) => {
             contains_scope(test) || contains_scope(yes) || contains_scope(no)
         }
@@ -1389,7 +1389,7 @@ fn affine_with(expression: &Expr, resolve: &impl Fn(&Expr) -> Option<Affine>) ->
                 offset: value.offset.checked_neg()?,
             })
         }
-        ExprKind::Binary(op, left, right) => {
+        ExprKind::Binary(op, left, right, ..) => {
             let left = affine_with(left, resolve)?;
             let right = affine_with(right, resolve)?;
             match op {
@@ -1907,6 +1907,7 @@ mod tests {
                                     Binary::Multiply,
                                     Box::new(Expr::local(1, Type::Int)),
                                     Box::new(Expr::integer(2)),
+                                    None,
                                 ),
                             },
                         )],
@@ -1992,7 +1993,7 @@ def pop_ready(ready: list[int]) -> int:
                         "a bounded index does not bound its element"
                     );
                 }
-                ExprKind::Binary(_, _, _) => {
+                ExprKind::Binary(_, _, _, ..) => {
                     arithmetic += 1;
                     assert!(facts.integer(expression).is_some());
                 }
@@ -2105,7 +2106,12 @@ def continuing(again: bool, huge: int) -> int:
         }
         let multiply = expressions(&module.functions[0])
             .into_iter()
-            .find(|expression| matches!(expression.kind, ExprKind::Binary(Binary::Multiply, _, _)))
+            .find(|expression| {
+                matches!(
+                    expression.kind,
+                    ExprKind::Binary(Binary::Multiply, _, _, ..)
+                )
+            })
             .unwrap();
         assert_eq!(facts.integer(multiply), None);
     }
@@ -2489,10 +2495,12 @@ def exhausted_assignment() -> int:
         for function in &module.functions {
             let returned = expressions(function)
                 .into_iter()
-                .rfind(|expression| matches!(expression.kind, ExprKind::Binary(Binary::Add, _, _)))
+                .rfind(|expression| {
+                    matches!(expression.kind, ExprKind::Binary(Binary::Add, _, _, ..))
+                })
                 .unwrap();
             assert!(facts.integer(returned).is_none());
-            let ExprKind::Binary(_, value, _) = &returned.kind else {
+            let ExprKind::Binary(_, value, _, ..) = &returned.kind else {
                 unreachable!()
             };
             let ExprKind::Local(slot) = value.kind else {

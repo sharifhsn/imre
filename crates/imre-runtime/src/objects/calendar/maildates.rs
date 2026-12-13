@@ -1,5 +1,6 @@
 //! RFC 2822 date operations on the ordinary native datetime and fixed-zone objects.
 use super::*;
+use crate::Word;
 use crate::objects::logging::timed;
 
 const MONTHS: [&str; 12] = [
@@ -226,7 +227,7 @@ fn timestamp(value: f64) -> Result<i64, Error> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_email_formatdate(
     kind: u32,
-    word: usize,
+    word: Word,
     local: bool,
     usegmt: bool,
 ) -> *const Str {

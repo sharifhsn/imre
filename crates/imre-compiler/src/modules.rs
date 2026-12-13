@@ -222,6 +222,7 @@ pub(crate) enum IntrinsicModule {
     DoctestRuntime,
     Select,
     MockRuntime,
+    TensorRuntime,
     Logging,
     LoggingConfig,
     LoggingHandlers,
@@ -303,6 +304,9 @@ pub(crate) enum IntrinsicModule {
     WeakRef,
     Threading,
     Thread,
+    /// concurrent.futures: ThreadPoolExecutor runs natively; the rest of the
+    /// package has no native implementation.
+    ConcurrentFutures,
     Codecs,
     CodecsNative,
     Socket,
@@ -528,6 +532,8 @@ pub(crate) enum Intrinsic {
     DocExceptionName,
     MarkMockCallList,
     DocExecute,
+    TensorClass,
+    Tensor(crate::ir::TensorOp),
     Final,
     Argv,
     OrigArgv,
@@ -563,6 +569,17 @@ pub(crate) enum Intrinsic {
     GaiError,
     HError,
     SocketGetFqdn,
+    SocketGetHostByName,
+    SocketGetAddrInfo,
+    SocketCreateConnection,
+    ThreadClass,
+    ThreadPoolClass,
+    ThreadLockClass {
+        reentrant: bool,
+    },
+    ThreadCurrent,
+    ThreadGetIdent,
+    ThreadActiveCount,
     SocketControlSize {
         padded: bool,
     },
@@ -882,6 +899,7 @@ impl IntrinsicModule {
             "select" if cfg!(any(target_os = "linux", target_os = "macos")) => Some(Self::Select),
             "_imre_doctest" => Some(Self::DoctestRuntime),
             "_imre_mock" => Some(Self::MockRuntime),
+            "_imre_tensor" => Some(Self::TensorRuntime),
             "pathlib" => Some(Self::Pathlib),
             "shlex" => Some(Self::Shlex),
             "tempfile" => Some(Self::Tempfile),
@@ -934,6 +952,7 @@ impl IntrinsicModule {
             "types" => Some(Self::Types),
             "unicodedata" => Some(Self::UnicodeData),
             "weakref" => Some(Self::WeakRef),
+            "concurrent.futures" => Some(Self::ConcurrentFutures),
             "threading" => Some(Self::Threading),
             "_thread" => Some(Self::Thread),
             "codecs" => Some(Self::Codecs),
@@ -1643,7 +1662,47 @@ impl IntrinsicModule {
             (Self::Codecs | Self::CodecsNative, "utf_8_decode") => {
                 Intrinsic::Named("codecs.utf_8_decode")
             }
-            (Self::Thread | Self::Threading, "get_ident") => Intrinsic::Named("_thread.get_ident"),
+            (Self::TensorRuntime, "Tensor") => Intrinsic::TensorClass,
+            (Self::TensorRuntime, "zeros") => Intrinsic::Tensor(crate::ir::TensorOp::Zeros),
+            (Self::TensorRuntime, "from_bytes") => {
+                Intrinsic::Tensor(crate::ir::TensorOp::FromBytes)
+            }
+            (Self::TensorRuntime, "get") => Intrinsic::Tensor(crate::ir::TensorOp::Get),
+            (Self::TensorRuntime, "set") => Intrinsic::Tensor(crate::ir::TensorOp::Set),
+            (Self::TensorRuntime, "rows") => Intrinsic::Tensor(crate::ir::TensorOp::Rows),
+            (Self::TensorRuntime, "cols") => Intrinsic::Tensor(crate::ir::TensorOp::Cols),
+            (Self::TensorRuntime, "matmul") => Intrinsic::Tensor(crate::ir::TensorOp::Matmul),
+            (Self::TensorRuntime, "add") => Intrinsic::Tensor(crate::ir::TensorOp::Add),
+            (Self::TensorRuntime, "relu") => Intrinsic::Tensor(crate::ir::TensorOp::Relu),
+            (Self::TensorRuntime, "argmax_row") => {
+                Intrinsic::Tensor(crate::ir::TensorOp::ArgmaxRow)
+            }
+            (Self::TensorRuntime, "from_u8") => Intrinsic::Tensor(crate::ir::TensorOp::FromU8),
+            (Self::TensorRuntime, "reshape") => Intrinsic::Tensor(crate::ir::TensorOp::Reshape),
+            (Self::TensorRuntime, "div_scalar") => {
+                Intrinsic::Tensor(crate::ir::TensorOp::DivScalar)
+            }
+            (Self::TensorRuntime, "linear") => Intrinsic::Tensor(crate::ir::TensorOp::Linear),
+            (Self::TensorRuntime, "softmax_rows") => {
+                Intrinsic::Tensor(crate::ir::TensorOp::SoftmaxRows)
+            }
+            (Self::TensorRuntime, "argmax_rows") => {
+                Intrinsic::Tensor(crate::ir::TensorOp::ArgmaxRows)
+            }
+            (Self::TensorRuntime, "max_rows") => Intrinsic::Tensor(crate::ir::TensorOp::MaxRows),
+            (Self::TensorRuntime, "eq") => Intrinsic::Tensor(crate::ir::TensorOp::Eq),
+            (Self::TensorRuntime, "sum") => Intrinsic::Tensor(crate::ir::TensorOp::Sum),
+            (Self::TensorRuntime, "slice_cols") => {
+                Intrinsic::Tensor(crate::ir::TensorOp::SliceCols)
+            }
+            (Self::Thread | Self::Threading, "get_ident") => Intrinsic::ThreadGetIdent,
+            (Self::Threading, "Thread") => Intrinsic::ThreadClass,
+            (Self::ConcurrentFutures, "ThreadPoolExecutor") => Intrinsic::ThreadPoolClass,
+            (Self::Threading, "current_thread" | "currentThread") => Intrinsic::ThreadCurrent,
+            (Self::Threading, "active_count" | "activeCount") | (Self::Thread, "_count") => {
+                Intrinsic::ThreadActiveCount
+            }
+
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             (Self::Thread | Self::Threading, "get_native_id") => {
                 Intrinsic::Named("_thread.get_native_id")
@@ -1653,13 +1712,16 @@ impl IntrinsicModule {
             }
             #[cfg(unix)]
             (Self::Thread, "interrupt_main") => Intrinsic::Named("_thread.interrupt_main"),
-            (Self::Threading, "Lock") | (Self::Thread, "LockType") => {
-                Intrinsic::Named("_thread.lock")
+            (Self::Threading, "Lock") | (Self::Thread, "LockType" | "allocate_lock") => {
+                Intrinsic::ThreadLockClass { reentrant: false }
+            }
+            (Self::Threading, "RLock") | (Self::Thread, "RLock") => {
+                Intrinsic::ThreadLockClass { reentrant: true }
             }
             (Self::Threading, "local") | (Self::Thread, "_local") => {
                 Intrinsic::Named("_thread._local")
             }
-            (Self::Thread | Self::Functools, "RLock") => Intrinsic::Named("_thread.RLock"),
+            (Self::Functools, "RLock") => Intrinsic::Named("_thread.RLock"),
             (Self::WeakRef, "proxy") => Intrinsic::WeakProxy,
             (Self::WeakRef, "ProxyType") => Intrinsic::WeakProxyClass { callable: false },
             (Self::WeakRef, "CallableProxyType") => Intrinsic::WeakProxyClass { callable: true },
@@ -3726,6 +3788,19 @@ const LOGGING_HANDLER_CLASSES: &str = "__imre_logging_handler_classes__";
 const METADATA_VERSION: &str = "__imre_metadata_version__";
 const INSPECT_FUNCTIONS: &str = "__imre_inspect_functions__";
 const TEMPFILE_SPOOL: &str = "__imre_tempfile_spool__";
+const URLLIB_OPEN: &str = "__imre_urllib_open__";
+
+/// urllib names the checked urlopen module (stdlib/urllib/urlopen_typed.py) owns.
+fn urllib_implementation(module: IntrinsicModule, name: &str) -> bool {
+    matches!(
+        (module, name),
+        (IntrinsicModule::UrllibRequest, "urlopen")
+            | (
+                IntrinsicModule::UrllibError,
+                "URLError" | "HTTPError" | "ContentTooShortError"
+            )
+    )
+}
 const TEXTWRAP_FUNCTIONS: &str = "__imre_textwrap_functions__";
 pub(crate) const FRACTION_CLASS: &str = "__imre_fraction_class__";
 pub(crate) const CALENDAR_CLASSES: &str = "__imre_calendar_classes__";
@@ -3777,6 +3852,7 @@ fn stdlib_symbol(
     let implementation = match module {
         IntrinsicModule::ImportlibMetadata if name == "version" => METADATA_VERSION,
         IntrinsicModule::Tempfile if name == "SpooledTemporaryFile" => TEMPFILE_SPOOL,
+        module if urllib_implementation(module, name) => URLLIB_OPEN,
         IntrinsicModule::Logging => (!name.starts_with('_'))
             .then_some(LOGGING_CLASSES)
             .ok_or(StdlibMiss::Sealed)?,
@@ -3801,6 +3877,8 @@ fn stdlib_symbol(
                     (IntrinsicModule::Calendar | IntrinsicModule::Fractions, ast::Stmt::ClassDef(_))
                     | (IntrinsicModule::ImportlibMetadata, ast::Stmt::FunctionDef(_))
                     | (IntrinsicModule::Tempfile, ast::Stmt::ClassDef(_))
+                    | (IntrinsicModule::UrllibRequest, ast::Stmt::FunctionDef(_))
+                    | (IntrinsicModule::UrllibError, ast::Stmt::ClassDef(_))
                     | (IntrinsicModule::Logging, ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_))
                     | (IntrinsicModule::LoggingHandlers, ast::Stmt::ClassDef(_))
                     | (IntrinsicModule::Textwrap, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_))))
@@ -4190,7 +4268,9 @@ impl<'a> Loader<'a> {
         if self.modules[id].initializer_only || is_entry {
             self.modules[id].unread_imports = self.session.unread_imports(id, suite, is_entry);
         }
-        let global_writes = self.session.nested_global_writes(id, parsed.tokens());
+        let global_writes = self
+            .session
+            .nested_global_writes(id, self.session.tokens(&parsed));
         let mut imports = Vec::new();
         let first_party = self.modules[id].is_program_source();
         let mut declaration = |name: &str| {
@@ -5195,6 +5275,20 @@ impl<'a> Loader<'a> {
                         .any(|a| a.name.as_str() == "SpooledTemporaryFile")
                 }))
             .then_some((TEMPFILE_SPOOL, include_str!("../stdlib/tempfile/spool.py"))),
+            (module.is_some_and(|module| {
+                imports.is_none_or(|names| {
+                    names
+                        .iter()
+                        .any(|a| urllib_implementation(module, a.name.as_str()))
+                }) && matches!(
+                    module,
+                    IntrinsicModule::UrllibRequest | IntrinsicModule::UrllibError
+                )
+            }))
+            .then_some((
+                URLLIB_OPEN,
+                include_str!("../stdlib/urllib/urlopen_typed.py"),
+            )),
             (name.split('.').next() == Some("logging") && module.is_some()).then_some((
                 LOGGING_CLASSES,
                 concat!(
@@ -5406,6 +5500,9 @@ impl<'a> Loader<'a> {
         }
         if name == TEMPFILE_SPOOL {
             return Err("the private tempfile implementation is not an importable module".into());
+        }
+        if name == URLLIB_OPEN {
+            return Err("the private urllib implementation is not an importable module".into());
         }
         if name == INSPECT_FUNCTIONS {
             return Err("the private inspect implementation is not an importable module".into());

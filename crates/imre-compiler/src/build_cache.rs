@@ -315,6 +315,8 @@ pub fn compile_objects(
         }
         Ok(())
     };
+    imre_compiler::stage_mark("clang:start");
+    let _clang_done = Done("clang:done");
     thread::scope(|scope| {
         let handles: Vec<_> = (0..workers).map(|_| scope.spawn(compile)).collect();
         for handle in handles {
@@ -493,6 +495,8 @@ impl Cache {
         // A unit's full IR captures entry-specific codegen decisions. Identical
         // IR can share an object within the same mode and native toolchain.
         // Pre-policy objects and executables may contain registered code.
+        // Version 3: record descriptors gained a class id that type tests read inline.
+        // Version 4: the integration branch combines several layout and lowering changes.
         let object_inputs = serde_json::to_vec(&(
             3,
             (env::consts::ARCH, env::consts::OS),
@@ -555,6 +559,7 @@ impl Cache {
             link.keep_dead_code,
             link.keep_debug,
             relro,
+            link.keep_debug_info,
         ))
         .ok()?;
         let link_recipe = blake3::keyed_hash(object_recipe.as_bytes(), &link_inputs);
@@ -763,5 +768,13 @@ mod tests {
         assert!(Stamp::optional(&database).unwrap().is_none());
         fs::write(&database, "").unwrap();
         assert!(Stamp::optional(&database).unwrap().is_some());
+    }
+}
+
+/// Marks a stage end when dropped (experiment instrumentation).
+struct Done(&'static str);
+impl Drop for Done {
+    fn drop(&mut self) {
+        imre_compiler::stage_mark(self.0);
     }
 }

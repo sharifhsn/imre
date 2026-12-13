@@ -338,7 +338,7 @@ impl Types {
             | Type::IntEnum(id)
             | Type::StrEnum(id)
             | Type::Enum(id) => id < classes,
-            Type::Coroutine(id) | Type::Task(id) => {
+            Type::Coroutine(id) | Type::Task(id) | Type::Future(id) => {
                 matches!(storage.shapes.get(id), Some(Shape::Awaitable(_)))
             }
             Type::DirectoryContext(id) => {
@@ -412,6 +412,10 @@ impl Types {
             | Type::CodecWriter
             | Type::TextOutput
             | Type::Hash
+            | Type::Thread
+            | Type::ThreadLock
+            | Type::ThreadPool
+            | Type::Tensor
             | Type::JsonDecoder
             | Type::JsonEncoder
             | Type::ZipFile
@@ -502,6 +506,7 @@ impl Types {
                 | Type::Optional(child_id)
                 | Type::Coroutine(child_id)
                 | Type::Task(child_id)
+                | Type::Future(child_id)
                 | Type::SimpleNamespace(child_id)
                 | Type::DirectoryContext(child_id)
                 | Type::ContextVar(child_id)
@@ -667,6 +672,10 @@ impl Types {
                 | Type::Bytes
                 | Type::Logger
                 | Type::Socket
+                | Type::Thread
+                | Type::ThreadLock
+                | Type::ThreadPool
+                | Type::Future(_)
                 | Type::LogManager
                 | Type::Path
                 | Type::PurePath(_)
@@ -692,6 +701,10 @@ impl Types {
             | Type::PurePath(_)
             | Type::Logger
             | Type::Socket
+            | Type::Thread
+            | Type::ThreadLock
+            | Type::ThreadPool
+            | Type::Future(_)
             | Type::LogManager
             | Type::None => true,
             Type::Union(_) => self.is_bool_or_int(ty),
@@ -1028,6 +1041,10 @@ impl Types {
             | Type::CodecWriter
             | Type::TextOutput
             | Type::Hash
+            | Type::Thread
+            | Type::ThreadLock
+            | Type::ThreadPool
+            | Type::Tensor
             | Type::JsonDecoder
             | Type::JsonEncoder
             | Type::ZipFile
@@ -1503,6 +1520,22 @@ impl Types {
 
     pub(crate) fn coroutine(&self, result: Type) -> Type {
         Type::Coroutine(self.intern(Shape::Awaitable(result)))
+    }
+
+    /// A concurrent.futures.Future whose result() has type `result`.
+    pub(crate) fn future(&self, result: Type) -> Type {
+        Type::Future(self.intern(Shape::Awaitable(result)))
+    }
+
+    /// The result type of a concurrent.futures.Future (not awaitable).
+    pub(crate) fn future_result(&self, ty: Type) -> Option<Type> {
+        let Type::Future(id) = ty else {
+            return None;
+        };
+        match self.0.borrow().shapes[id] {
+            Shape::Awaitable(result) => Some(result),
+            _ => unreachable!("a future has an exact result type"),
+        }
     }
 
     pub(crate) fn awaited(&self, ty: Type) -> Option<Type> {

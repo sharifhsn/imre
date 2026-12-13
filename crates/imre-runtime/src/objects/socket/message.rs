@@ -1,5 +1,6 @@
 //! Native ancillary payload layout.
 use super::{Error, Kind, Result};
+use crate::Word;
 
 const SOCKLEN_LIMIT: usize = i32::MAX as usize;
 // SAFETY: CMSG_LEN only computes a layout size for this constant payload length.
@@ -48,7 +49,7 @@ fn control_size(length: isize, padded: bool) -> Result<usize> {
 /// # Safety
 /// The caller keeps the Python integer word alive for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_socket_control_size(length: usize, padded: bool) -> usize {
+pub unsafe extern "C" fn imre_socket_control_size(length: Word, padded: bool) -> Word {
     // SAFETY: the input word is rooted by the typed caller.
     let integer = unsafe { super::Int::borrow(length) };
     let result = crate::signed_index(&integer)

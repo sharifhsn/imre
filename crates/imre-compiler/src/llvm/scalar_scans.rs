@@ -44,7 +44,7 @@ fn reduction(statement: &Statement, key: usize, ready: usize) -> Option<(usize, 
     let Statement::Assign(sum, update) = update else {
         return None;
     };
-    let ExprKind::Binary(op @ (Binary::Add | Binary::Subtract), lhs, rhs) = &update.kind else {
+    let ExprKind::Binary(op @ (Binary::Add | Binary::Subtract), lhs, rhs, ..) = &update.kind else {
         return None;
     };
     let acc = |e: &Expr| matches!(e.kind, ExprKind::Local(slot) if slot == *sum);

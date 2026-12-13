@@ -138,7 +138,7 @@ fn fuse(statement: &mut Statement, writes: &[Option<Write>]) {
             let text = args.pop().unwrap();
             args.push(Expr {
                 ty: Type::Str,
-                kind: ExprKind::Binary(Binary::Add, Box::new(text), Box::new(suffix.clone())),
+                kind: ExprKind::Binary(Binary::Add, Box::new(text), Box::new(suffix.clone()), None),
             });
         }
         *call = Expr {

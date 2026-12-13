@@ -223,13 +223,13 @@ impl Emitter<'_, '_> {
         {
             return;
         }
-        let ExprKind::Binary(Binary::Modulo, numerator, modulus) = &subscript.kind else {
+        let ExprKind::Binary(Binary::Modulo, numerator, modulus, ..) = &subscript.kind else {
             return;
         };
-        let ExprKind::Binary(Binary::Add, product, offset) = &numerator.kind else {
+        let ExprKind::Binary(Binary::Add, product, offset, ..) = &numerator.kind else {
             return;
         };
-        let ExprKind::Binary(Binary::Multiply, ordinal, stride) = &product.kind else {
+        let ExprKind::Binary(Binary::Multiply, ordinal, stride, ..) = &product.kind else {
             return;
         };
         if !matches!(ordinal.kind, ExprKind::Local(slot) if slot == target) {
@@ -238,7 +238,7 @@ impl Emitter<'_, '_> {
         // A nonnegative integer divided by a positive constant is bounded by its
         // numerator. The first scalar iteration has already evaluated the offset.
         let bound = match &offset.kind {
-            ExprKind::Binary(Binary::FloorDivide, value, divisor) if matches!(&divisor.kind, ExprKind::Int(n) if n.parse::<i64>().is_ok_and(|v| (1..=i64::MAX / 2).contains(&v))) => {
+            ExprKind::Binary(Binary::FloorDivide, value, divisor, ..) if matches!(&divisor.kind, ExprKind::Int(n) if n.parse::<i64>().is_ok_and(|v| (1..=i64::MAX / 2).contains(&v))) => {
                 value.as_ref()
             }
             _ => offset.as_ref(),

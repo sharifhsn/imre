@@ -1,5 +1,6 @@
 //! Bounded reuse for private splits and immutable records parsed from short labels.
 use super::*;
+use crate::Word;
 use crate::objects::words::{OwnedWord, WordKind};
 use std::hash::BuildHasher;
 
@@ -15,7 +16,7 @@ thread_local! {
     static CACHE: std::cell::RefCell<[Option<Entry>; 256]> =
         const { std::cell::RefCell::new([const { None }; 256]) };
     static HASH: hashbrown::DefaultHashBuilder = hashbrown::DefaultHashBuilder::default();
-    static DECIMAL: std::cell::RefCell<(usize, Option<StrOwner>)> =
+    static DECIMAL: std::cell::RefCell<(Word, Option<StrOwner>)> =
         const { std::cell::RefCell::new((0, None)) };
 }
 
@@ -25,7 +26,7 @@ thread_local! {
 /// # Safety
 /// The argument is a rooted tagged integer. String identity is unobserved.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_str_repeated(value: usize) -> *const Str {
+pub unsafe extern "C" fn imre_int_str_repeated(value: Word) -> *const Str {
     // SAFETY: boxed integers stay rooted and always take the checked path.
     if unsafe { Int::borrow(value) }.as_small().is_none() {
         // SAFETY: the original root lasts through the conversion.
@@ -42,7 +43,7 @@ pub unsafe extern "C" fn imre_int_str_repeated(value: usize) -> *const Str {
         unsafe {
             let text = crate::imre_int_str(value);
             *owner =
-                (*last == value && !text.is_null()).then(|| StrOwner::acquire_word(text as usize));
+                (*last == value && !text.is_null()).then(|| StrOwner::acquire_word(text as Word));
             *last = value;
             text
         }
@@ -54,7 +55,7 @@ impl Operation {
         (source.capacity() <= 64).then(|| HASH.with(|h| h.hash_one((self, source.as_str())) as u8))
     }
 
-    fn get(self, slot: u8, source: &Str) -> Option<usize> {
+    fn get(self, slot: u8, source: &Str) -> Option<Word> {
         CACHE.with_borrow(|slots| {
             // Two adjacent choices avoid churn when hot labels collide.
             for i in [slot, slot ^ 1] {
@@ -69,7 +70,7 @@ impl Operation {
     }
 
     /// Both the string and nonzero word of the operation's kind are rooted.
-    unsafe fn store(self, slot: u8, source: *const Str, result: usize) {
+    unsafe fn store(self, slot: u8, source: *const Str, result: Word) {
         let kind = match self {
             Self::Split(_) => WordKind::OBJECT,
             Self::Parser(_) => WordKind::new(6),
@@ -78,7 +79,7 @@ impl Operation {
         // immutable strings, records and private sequences of strings.
         let entry = unsafe {
             (
-                StrOwner::acquire_word(source as usize),
+                StrOwner::acquire_word(source as Word),
                 self,
                 kind.acquire(result),
             )
@@ -100,12 +101,12 @@ impl Operation {
 pub unsafe extern "C" fn imre_str_split_private(
     value: *const Str,
     separator: *const Str,
-    maxsplit: usize,
+    maxsplit: Word,
     reverse: u32,
 ) -> *const Object {
     // SAFETY: the compiler supplies a rooted source and one-byte separator.
     let (source, byte) = unsafe { (&*value, (*separator).as_bytes()[0]) };
-    debug_assert_eq!((maxsplit, reverse), (usize::MAX, 0));
+    debug_assert_eq!((maxsplit, reverse), (Word::MAX, 0));
     let op = Operation::Split(byte);
     let slot = op.slot(source);
     if let Some(word) = slot.and_then(|s| op.get(s, source)) {
@@ -118,7 +119,7 @@ pub unsafe extern "C" fn imre_str_split_private(
         if let Some(slot) = slot
             && !list.is_null()
         {
-            op.store(slot, value, list as usize);
+            op.store(slot, value, list as Word);
         }
         list
     }
@@ -128,7 +129,7 @@ pub unsafe extern "C" fn imre_str_split_private(
 /// The input remains rooted. The parser address identifies an exact record
 /// descriptor. A hit transfers one owner to the caller.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_label_lookup(parser: *const (), value: *const Str) -> usize {
+pub unsafe extern "C" fn imre_label_lookup(parser: *const (), value: *const Str) -> Word {
     let op = Operation::Parser(parser as usize);
     // SAFETY: the parsing function borrows its string argument.
     let source = unsafe { &*value };
@@ -142,7 +143,7 @@ pub unsafe extern "C" fn imre_label_lookup(parser: *const (), value: *const Str)
 /// fields are immutable values or string lists proven private and read-only.
 /// Missing and failed parses leave no cache entry.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_label_store(parser: *const (), value: *const Str, result: usize) {
+pub unsafe extern "C" fn imre_label_store(parser: *const (), value: *const Str, result: Word) {
     let op = Operation::Parser(parser as usize);
     // SAFETY: the caller holds both owners until the parser returns.
     unsafe {

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <IlcOptimizationPreference>Speed</IlcOptimizationPreference>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Imre.Managed" HintPath="../bundle/Imre.Managed.dll" />
+  </ItemGroup>
+  <Target Name="UseVerifiedManagedEntry" AfterTargets="CoreCompile">
+    <Copy SourceFiles="../bundle/$(AssemblyName).dll"
+          DestinationFiles="@(IntermediateAssembly)" />
+  </Target>
+</Project>

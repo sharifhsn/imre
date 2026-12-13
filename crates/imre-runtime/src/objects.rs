@@ -5,6 +5,7 @@
 //! single-threaded, nonreentrant ownership contract. Growable buffers stay private
 //! except for compiler-proven readonly loop views; displaced owners are dropped
 //! only after mutable storage access ends.
+use crate::{Word, usize_of};
 
 use crate::StrOwner;
 mod annotations;
@@ -43,12 +44,14 @@ mod format_cursors;
 mod functools;
 mod hashlib;
 pub(crate) mod scalar_format;
+mod tensor;
 pub(crate) use hashlib::hex_text as hash_hex;
 pub(crate) mod hmac;
 mod inspect;
 pub(crate) mod interpreter_stdlib;
 mod itertools;
 pub(crate) use itertools::Repeat;
+pub(crate) mod futex;
 mod join_buffer;
 mod joined_lines;
 mod json;
@@ -86,6 +89,7 @@ mod structs;
 mod sumprod;
 pub(crate) mod tempdirs;
 mod text;
+pub(crate) mod threads;
 pub(crate) use imre_ast::strings::{is_line_boundary, python_whitespace};
 pub(crate) mod time;
 pub(crate) use text::{Case, case_map};
@@ -140,7 +144,7 @@ pub(crate) fn literal_string(text: &str) -> StrOwner {
 
 use words::{OwnedWord, Words};
 
-fn c_int(word: usize) -> exceptions::Result<libc::c_int> {
+fn c_int(word: Word) -> exceptions::Result<libc::c_int> {
     // SAFETY: fixed integer operands are rooted for this conversion.
     unsafe { Int::borrow(word) }.to_c_int()
 }
@@ -150,6 +154,12 @@ fn c_int(word: usize) -> exceptions::Result<libc::c_int> {
 pub struct Object(StorageCell<Storage>);
 
 enum Storage {
+    Tensor(Box<tensor::Tensor>),
+    Thread(Box<threads::Thread>),
+    ThreadLock(std::sync::Arc<locks::PrimitiveLock>),
+    ThreadRLock(Box<threads::ReentrantLock>),
+    ThreadPool(Box<threads::Pool>),
+    Future(Box<threads::FutureHandle>),
     Plain,
     WeakProxy(records::weak::WeakRecord, bool),
     FunctoolsPlaceholder {
@@ -250,7 +260,7 @@ enum Storage {
 
 /// Python identity for a rooted native object represented by its allocation address.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_pointer_identity(value: *const std::ffi::c_void) -> usize {
+pub extern "C" fn imre_pointer_identity(value: *const std::ffi::c_void) -> Word {
     Int::from_usize(value.addr()).into_raw()
 }
 
@@ -378,7 +388,7 @@ pub unsafe extern "C" fn imre_str_list_contains(needle: *const Str, list: *const
 /// inputs rooted and the selected element live until the caller finishes the
 /// read. Zero signals an indexing or materialization error.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_borrow(value: *const Object, at: usize) -> usize {
+pub unsafe extern "C" fn imre_seq_borrow(value: *const Object, at: Word) -> Word {
     // SAFETY: the caller roots the index. Only the element word escapes.
     let result = unsafe {
         crate::list_subscript_index(&Int::borrow(at)).and_then(|at| {
@@ -395,7 +405,7 @@ pub unsafe extern "C" fn imre_seq_borrow(value: *const Object, at: usize) -> usi
 /// Root a sequence and exact canonical Int index. The result owns one value of
 /// the sequence's declared kind; pending must be checked before interpreting zero.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_get(value: *const Object, at: usize) -> usize {
+pub unsafe extern "C" fn imre_seq_get(value: *const Object, at: Word) -> Word {
     // SAFETY: the index remains rooted for conversion.
     let at = unsafe { Int::borrow(at) };
     let at = match crate::list_subscript_index(&at) {
@@ -422,7 +432,8 @@ pub unsafe extern "C" fn imre_seq_get(value: *const Object, at: usize) -> usize 
 /// `at` is the exact compiler-proven nonnegative native index, not a tagged word.
 /// The rooted sequence keeps current bounds checking and returns an owned value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_get_index(value: *const Object, at: usize) -> usize {
+pub unsafe extern "C" fn imre_seq_get_index(value: *const Object, at: Word) -> Word {
+    let at = usize_of(at);
     // SAFETY: only an independently acquired value leaves the storage access.
     let owned = unsafe {
         object(value).0.with(|storage| {
@@ -448,7 +459,8 @@ pub unsafe extern "C" fn imre_seq_get_index(value: *const Object, at: usize) -> 
 /// `value` is a rooted, ordinary typed list. No alias may observe a consumed
 /// slot and `at` must be a fresh in-bounds native index for this iterator.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_take_index_proven(value: *const Object, at: usize) -> usize {
+pub unsafe extern "C" fn imre_seq_take_index_proven(value: *const Object, at: Word) -> Word {
+    let at = usize_of(at);
     // SAFETY: the list owns each stored word; zero is the empty destructor state.
     unsafe {
         object(value)
@@ -468,7 +480,7 @@ pub unsafe extern "C" fn imre_seq_take_index_proven(value: *const Object, at: us
 /// Every read must prove its native index below the unchanged current length;
 /// consume or acquire each word using the sequence's exact declared element type.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_data_readonly(value: *const Object) -> *const usize {
+pub unsafe extern "C" fn imre_seq_data_readonly(value: *const Object) -> *const Word {
     // SAFETY: this stronger, whole-loop contract deliberately bypasses `with`'s
     // per-call no-buffer-escape rule. Only a raw pointer escapes the short shared
     // storage borrow; the caller keeps its allocation rooted and immutable.
@@ -484,7 +496,7 @@ pub unsafe extern "C" fn imre_seq_data_readonly(value: *const Object) -> *const 
 }
 
 /// Acquires the replacement before any existing container owner can be displaced.
-unsafe fn replacement(value: *const Object, word: usize, kind: u32) -> Result<OwnedWord, Error> {
+unsafe fn replacement(value: *const Object, word: Word, kind: u32) -> Result<OwnedWord, Error> {
     // SAFETY: only copied descriptor metadata escapes this rooted storage read.
     let actual = unsafe {
         object(value).0.with(|storage| {
@@ -501,7 +513,7 @@ unsafe fn replacement(value: *const Object, word: usize, kind: u32) -> Result<Ow
 /// All handles are rooted; the replacement has the sequence's declared kind and
 /// preserves heap acyclicity. Failed indexing leaves the sequence unchanged.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_set(value: *const Object, at: usize, word: usize, kind: u32) {
+pub unsafe extern "C" fn imre_seq_set(value: *const Object, at: Word, word: Word, kind: u32) {
     // SAFETY: the caller roots the exact canonical integer index.
     let at = unsafe { Int::borrow(at) };
     let at = match crate::list_subscript_index(&at) {
@@ -535,12 +547,8 @@ pub unsafe extern "C" fn imre_seq_set(value: *const Object, at: usize, word: usi
 /// # Safety
 /// As for set, but `at` is an exact nonnegative native index. Bounds are checked.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_set_index(
-    value: *const Object,
-    at: usize,
-    word: usize,
-    kind: u32,
-) {
+pub unsafe extern "C" fn imre_seq_set_index(value: *const Object, at: Word, word: Word, kind: u32) {
+    let at = usize_of(at);
     // SAFETY: the input row is rooted across this immediate copy.
     if unsafe { structs::set_if_packed(value, |_| Ok(at), word) } {
         return;
@@ -575,11 +583,7 @@ pub unsafe extern "C" fn imre_seq_set_index(
 /// The receiver must use ordinary word storage. The rooted element must match
 /// its kind and preserve acyclicity. Neither operation can reenter Python.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_append_owned(
-    value: *const Object,
-    word: usize,
-    kind: u32,
-) -> i32 {
+pub unsafe extern "C" fn imre_seq_append_owned(value: *const Object, word: Word, kind: u32) -> i32 {
     // SAFETY: these element types have ordinary word storage; value-struct rows
     // would copy their argument and therefore cannot take this ownership path.
     let appended = unsafe {
@@ -595,7 +599,7 @@ pub unsafe extern "C" fn imre_seq_append_owned(
 #[inline]
 unsafe fn append_sequence_word<const OWNED: bool>(
     sequence: &mut Words,
-    word: usize,
+    word: Word,
     kind: u32,
 ) -> Result<(), smallvec::CollectionAllocErr> {
     sequence.check_kind(kind);
@@ -614,20 +618,20 @@ unsafe fn append_sequence_word<const OWNED: bool>(
 /// # Safety
 /// The rooted word matches this sequence's element kind and preserves acyclicity.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_append(value: *const Object, word: usize, kind: u32) -> i32 {
+pub unsafe extern "C" fn imre_seq_append(value: *const Object, word: Word, kind: u32) -> i32 {
     // SAFETY: the borrowed word stays rooted while the backing buffer moves.
     // Acquiring a word cannot call user code or displace any existing owner.
     let appended = unsafe {
         object(value).0.with_mut(|storage| {
             let words = storage.sequence_storage_mut();
             if kind == 6 && words.kind.raw() == 6 && words.values.is_empty() {
-                let layout = records::descriptor(word as *const usize);
+                let layout = records::descriptor(word as *const Word);
                 if layout.is_value_struct() {
                     *words = Words::from_rows(structs::Rows::new(layout));
                 }
             }
             if let Some(rows) = words.rows_mut() {
-                let result = rows.append(rows.payload(word as *const usize));
+                let result = rows.append(rows.payload(word as *const Word));
                 words.update_header();
                 return result;
             }
@@ -692,7 +696,7 @@ pub unsafe extern "C" fn imre_seq_reverse(value: *const Object) {
 /// The sequence is rooted. Success transfers its removed owner's exact word;
 /// check pending before interpreting zero, which may also be a valid element.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_pop(value: *const Object) -> usize {
+pub unsafe extern "C" fn imre_seq_pop(value: *const Object) -> Word {
     // SAFETY: only a transferred owner escapes mutable storage.
     let owned = unsafe {
         object(value).0.with_mut(|storage| {
@@ -718,7 +722,7 @@ pub unsafe extern "C" fn imre_seq_pop(value: *const Object) -> usize {
 /// # Safety
 /// `value` is a rooted concrete sequence.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_len(value: *const Object) -> usize {
+pub unsafe extern "C" fn imre_seq_len(value: *const Object) -> Word {
     // SAFETY: only the copied length leaves storage.
     let length = unsafe {
         object(value).0.with(|storage| {
@@ -736,7 +740,7 @@ pub unsafe extern "C" fn imre_seq_len(value: *const Object) -> usize {
         Err(error) => return error.returning(0),
     };
     debug_assert!(length <= MAX_LIST_LEN);
-    (length << 1) | 1
+    ((length as Word) << 1) | 1
 }
 
 /// Repetition preserves the element representation and shares referenced objects.
@@ -744,12 +748,12 @@ pub unsafe extern "C" fn imre_seq_len(value: *const Object) -> usize {
 /// # Safety
 /// Both sequence and canonical integer count remain rooted throughout the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_repeat(value: *const Object, count: usize) -> *const Object {
+pub unsafe extern "C" fn imre_seq_repeat(value: *const Object, count: Word) -> *const Object {
     // SAFETY: the caller roots the integer count.
     let count = unsafe { Int::borrow(count) };
     let count = count
         .as_small()
-        .map(|value| value as isize)
+        .and_then(|value| isize::try_from(value).ok())
         .or_else(|| count.big().to_isize());
     let Some(count) = count else {
         return Error::new(Kind::OverflowError, "list repeat count is too large")
@@ -776,7 +780,7 @@ pub unsafe extern "C" fn imre_seq_repeat(value: *const Object, count: usize) -> 
 /// # Safety
 /// Nonzero words are rooted, immutable strings. Zero represents Python None.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_optional_str_concat(left: usize, right: usize) -> *const Str {
+pub unsafe extern "C" fn imre_optional_str_concat(left: Word, right: Word) -> *const Str {
     let reason = match (left == 0, right == 0) {
         (true, true) => "unsupported operand type(s) for +: 'NoneType' and 'NoneType'",
         (true, false) => "unsupported operand type(s) for +: 'NoneType' and 'str'",
@@ -799,7 +803,7 @@ pub unsafe extern "C" fn imre_str_concat(a: *const Str, b: *const Str) -> *const
     if left.is_empty() || right.is_empty() {
         let retained = if left.is_empty() { b } else { a };
         // SAFETY: the caller roots the original immutable string handle.
-        return StrOwner::into_raw(unsafe { crate::StrOwner::acquire_word(retained as usize) });
+        return StrOwner::into_raw(unsafe { crate::StrOwner::acquire_word(retained as Word) });
     }
     let Some(mut result) = concatenated_length(left.len(), [right.len()])
         .and_then(|length| Str::try_with_capacity(length).ok())
@@ -819,7 +823,7 @@ pub unsafe extern "C" fn imre_str_concat(a: *const Str, b: *const Str) -> *const
 /// # Safety
 /// The caller roots the string and tagged integer until the call returns.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_repeat(value: *const Str, count: usize) -> *const Str {
+pub unsafe extern "C" fn imre_str_repeat(value: *const Str, count: Word) -> *const Str {
     // SAFETY: both arguments remain rooted for this non-reentrant operation.
     let (text, count) = unsafe { (&*value, Int::borrow(count)) };
     let result = repeat_str(text, &count).map(|result| StrOwner::into_raw(StrOwner::new(result)));
@@ -865,7 +869,7 @@ pub(crate) fn repeat_str(text: &str, count: &Int) -> Result<Str, Error> {
 #[repr(C)]
 pub struct StringPart {
     data: *const u8,
-    length: usize,
+    length: Word,
 }
 
 const _: () = assert!(size_of::<StringPart>() == 16);
@@ -875,7 +879,7 @@ impl StringPart {
     /// This fragment's handle or byte span remains readable and immutable for
     /// the borrow. Nonempty spans contain valid UTF-8; empty spans may be null.
     unsafe fn as_str(&self) -> &str {
-        if self.length == usize::MAX {
+        if self.length == Word::MAX {
             // SAFETY: the sentinel selects a rooted, correctly aligned Str handle.
             unsafe { &*self.data.cast::<Str>() }.as_str()
         } else if self.length == 0 {
@@ -883,7 +887,10 @@ impl StringPart {
         } else {
             // SAFETY: the caller supplies this immutable, valid UTF-8 span.
             unsafe {
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.data, self.length))
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+                    self.data,
+                    usize_of(self.length),
+                ))
             }
         }
     }
@@ -902,7 +909,7 @@ impl StringPart {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_get_part(
     value: *const Str,
-    at: usize,
+    at: Word,
     buffer: *mut u8,
     part: *mut StringPart,
 ) -> u32 {
@@ -929,7 +936,7 @@ pub unsafe extern "C" fn imre_str_get_part(
     unsafe {
         part.write(StringPart {
             data: buffer,
-            length,
+            length: length as Word,
         });
     }
     1
@@ -943,7 +950,7 @@ pub unsafe extern "C" fn imre_str_get_part(
 /// descriptor. Keep the resulting span or string owner alive through concatenation.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_int_str_part_into(
-    value: usize,
+    value: Word,
     buffer: *mut u8,
     part: *mut StringPart,
 ) -> *const Str {
@@ -960,7 +967,7 @@ pub unsafe extern "C" fn imre_int_str_part_into(
             let digits = formatter.write(itoa::Buffer::new()).format(value);
             part.write(StringPart {
                 data: digits.as_ptr(),
-                length: digits.len(),
+                length: digits.len() as Word,
             });
         }
         return std::ptr::null();
@@ -982,7 +989,7 @@ unsafe fn owned_part(owner: *const Str, part: *mut StringPart) -> *const Str {
     unsafe {
         part.write(StringPart {
             data: owner.cast(),
-            length: usize::MAX,
+            length: Word::MAX,
         });
     }
     owner
@@ -999,7 +1006,7 @@ unsafe fn owned_part(owner: *const Str, part: *mut StringPart) -> *const Str {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_concat_parts(
     parts: *const StringPart,
-    count: usize,
+    count: Word,
 ) -> *const Str {
     // For two short byte spans (e.g. a literal and formatting scratch),
     // skip the sizing pass and let the compiler unroll both copies.
@@ -1007,9 +1014,9 @@ pub unsafe extern "C" fn imre_str_concat_parts(
         // SAFETY: the caller provides two readable descriptors.
         let pair = unsafe { &*parts.cast::<[StringPart; 2]>() };
         let length = pair[0].length.saturating_add(pair[1].length);
-        if (1..=size_of::<String>()).contains(&length) {
+        if (1..=size_of::<String>() as Word).contains(&length) {
             // SAFETY: the sum excludes the handle sentinel and overflow.
-            return match unsafe { copy_parts(pair, length) } {
+            return match unsafe { copy_parts(pair, usize_of(length)) } {
                 Some(owner) => StrOwner::into_raw(owner),
                 None => Error::allocation().returning(std::ptr::null()),
             };
@@ -1017,7 +1024,7 @@ pub unsafe extern "C" fn imre_str_concat_parts(
     }
     // SAFETY: this entry point has the builder's same fragment-lifetime contract.
     finish(
-        unsafe { concat_parts(parts, count) }.map(StrOwner::into_raw),
+        unsafe { concat_parts(parts, usize_of(count)) }.map(StrOwner::into_raw),
         std::ptr::null(),
     )
 }
@@ -1040,8 +1047,9 @@ pub unsafe extern "C" fn imre_str_concat_parts(
 pub unsafe extern "C" fn imre_str_concat_parts_owned(
     left: *const Str,
     parts: *const StringPart,
-    count: usize,
+    count: Word,
 ) -> *const Str {
+    let count = usize_of(count);
     // SAFETY: the caller transfers this exact, live Rc owner once.
     let mut owner = unsafe { StrOwner::from_raw(left) };
     let parts = if count == 0 {
@@ -1067,11 +1075,13 @@ pub unsafe extern "C" fn imre_str_concat_parts_owned(
     let start = owner.as_ptr() as usize;
     let end = start.saturating_add(owner.capacity());
     let borrows_left = parts.iter().any(|part| {
-        if part.length == usize::MAX {
+        if part.length == Word::MAX {
             part.data == left.cast()
         } else {
             let part_start = part.data as usize;
-            part.length != 0 && part_start < end && start < part_start.saturating_add(part.length)
+            part.length != 0
+                && part_start < end
+                && start < part_start.saturating_add(usize_of(part.length))
         }
     });
     if !borrows_left && let Some(value) = StrOwner::get_mut_for_append(&mut owner) {
@@ -1127,8 +1137,9 @@ pub unsafe extern "C" fn imre_str_append_literal_owned(
     left: *const Str,
     root: *const *const Str,
     data: *const u8,
-    length: usize,
+    length: Word,
 ) -> *const Str {
+    let length = usize_of(length);
     if length == 0 {
         return left;
     }
@@ -1143,7 +1154,7 @@ pub unsafe extern "C" fn imre_str_append_literal_owned(
     let literal = unsafe { root.read() };
     let part = StringPart {
         data: literal.cast(),
-        length: usize::MAX,
+        length: Word::MAX,
     };
     // SAFETY: the descriptor stays live and the left owner transfers.
     unsafe { imre_str_concat_parts_owned(StrOwner::into_raw(owner), &part, 1) }
@@ -1163,8 +1174,9 @@ pub unsafe extern "C" fn imre_str_append_literal_owned(
 pub unsafe extern "C" fn imre_str_append_utf8_owned(
     left: *const Str,
     data: *const u8,
-    length: usize,
+    length: Word,
 ) -> *const Str {
+    let length = usize_of(length);
     if length == 0 {
         return left;
     }
@@ -1274,7 +1286,7 @@ unsafe fn concat_size(initial: usize, parts: &[StringPart]) -> Option<(usize, Op
         parts.iter().map(|part| {
             // SAFETY: the caller roots every handle and byte span through the call.
             let size = unsafe { part.as_str() }.len();
-            if initial == 0 && size != 0 && part.length == usize::MAX {
+            if initial == 0 && size != 0 && part.length == Word::MAX {
                 handle = Some((part.data, size));
             }
             size
@@ -1282,7 +1294,7 @@ unsafe fn concat_size(initial: usize, parts: &[StringPart]) -> Option<(usize, Op
     )?;
     let shared = handle.filter(|&(_, size)| size == length).map(|(data, _)| {
         // SAFETY: the sentinel selected a live Str handle which the caller roots.
-        unsafe { crate::StrOwner::acquire_word(data as usize) }
+        unsafe { crate::StrOwner::acquire_word(data as Word) }
     });
     Some((length, shared))
 }
@@ -1434,7 +1446,7 @@ fn field_boundaries(bytes: &[u8], sep: u8, mut visit: impl FnMut(usize) -> bool)
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_field_spans(
     value: *const Str,
-    output: *mut usize,
+    output: *mut Word,
     fields: u32,
     separator: i32,
     count_all: bool,
@@ -1442,12 +1454,12 @@ pub unsafe extern "C" fn imre_str_field_spans(
     // SAFETY: the source is rooted for this scan.
     let source = unsafe { &*value };
     let mut count = 0;
-    let mut visit = |start, len| {
+    let mut visit = |start: usize, len: usize| {
         if count < fields as usize {
             // SAFETY: the caller provides two words for each requested span.
             unsafe {
-                output.add(1 + 2 * count).write(start);
-                output.add(2 + 2 * count).write(len);
+                output.add(1 + 2 * count).write(start as Word);
+                output.add(2 + 2 * count).write(len as Word);
             }
         }
         count += 1;
@@ -1475,20 +1487,20 @@ pub unsafe extern "C" fn imre_str_field_spans(
         fail("MemoryError", "sequence allocation failed");
     }
     // SAFETY: the first word belongs to the count even for an empty split.
-    unsafe { output.write((count << 1) | 1) };
+    unsafe { output.write(((count as Word) << 1) | 1) };
 }
 
 /// The caller provides an initialized span table and a requested field index.
-unsafe fn field_range(fields: *const usize, index: u32) -> Option<std::ops::Range<usize>> {
+unsafe fn field_range(fields: *const Word, index: u32) -> Option<std::ops::Range<usize>> {
     let i = index as usize;
     // SAFETY: a requested field below the recorded count has an initialized span.
     unsafe {
-        if i >= fields.read() >> 1 {
+        if i as Word >= fields.read() >> 1 {
             return None;
         }
         let start = fields.add(1 + 2 * i).read();
         let len = fields.add(2 + 2 * i).read();
-        Some(start..start + len)
+        Some(crate::usize_of(start)..crate::usize_of(start + len))
     }
 }
 
@@ -1500,7 +1512,7 @@ unsafe fn field_range(fields: *const usize, index: u32) -> Option<std::ops::Rang
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_field_eq(
     value: *const Str,
-    fields: *const usize,
+    fields: *const Word,
     index: u32,
     literal: *const Str,
 ) -> i32 {
@@ -1517,9 +1529,9 @@ pub unsafe extern "C" fn imre_str_field_eq(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_field_int(
     value: *const Str,
-    fields: *const usize,
+    fields: *const Word,
     index: u32,
-) -> usize {
+) -> Word {
     // SAFETY: index is below the table capacity and value is rooted.
     let (source, range) = unsafe { (&*value, field_range(fields, index)) };
     let Some(range) = range else {
@@ -1536,7 +1548,7 @@ pub unsafe extern "C" fn imre_str_field_int(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_field_at(
     value: *const Str,
-    fields: *const usize,
+    fields: *const Word,
     index: u32,
 ) -> *const Str {
     // SAFETY: the source and its span table remain live at this projection.
@@ -1561,7 +1573,7 @@ pub unsafe extern "C" fn imre_str_field_at(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_field_gap(
     value: *const Str,
-    fields: *const usize,
+    fields: *const Word,
     left: u32,
     right: u32,
     part: *mut StringPart,
@@ -1579,12 +1591,12 @@ pub unsafe extern "C" fn imre_str_field_gap(
         let end = if right == 0 {
             source.len()
         } else {
-            fields.add(2 * right as usize - 1).read()
+            crate::usize_of(fields.add(2 * right as usize - 1).read())
         };
-        let gap = &source.as_bytes()[start..end];
+        let gap = &source.as_bytes()[crate::usize_of(start)..end];
         part.write(StringPart {
             data: gap.as_ptr(),
-            length: gap.len(),
+            length: gap.len() as Word,
         });
     }
 }
@@ -1698,9 +1710,11 @@ struct LineIterator {
 fn owned_split_field(source: &StrOwner, range: std::ops::Range<usize>) -> Result<OwnedWord, Error> {
     let field = owned_line(source, range)?;
     // SAFETY: the owned field transfers one string reference to the caller.
-    Ok(unsafe {
-        OwnedWord::from_owned(StrOwner::into_raw(field) as usize, words::WordKind::new(3))
-    })
+    Ok(
+        unsafe {
+            OwnedWord::from_owned(StrOwner::into_raw(field) as Word, words::WordKind::new(3))
+        },
+    )
 }
 
 struct SplitFields {
@@ -1734,7 +1748,7 @@ pub unsafe extern "C" fn imre_str_split_byte_iter(
     separator: u8,
 ) -> *const Object {
     // SAFETY: the caller roots the immutable source while the cursor acquires it.
-    let source = unsafe { StrOwner::acquire_word(value as usize) };
+    let source = unsafe { StrOwner::acquire_word(value as Word) };
     let fields = SplitFields {
         source,
         separator,
@@ -1761,7 +1775,7 @@ impl LineIterator {
         let line = owned_line(&self.owner, range)?;
         // SAFETY: the new string transfers one owner of the exact element kind.
         let line = unsafe {
-            OwnedWord::from_owned(StrOwner::into_raw(line) as usize, words::WordKind::new(3))
+            OwnedWord::from_owned(StrOwner::into_raw(line) as Word, words::WordKind::new(3))
         };
         Ok(Some((line, None)))
     }
@@ -1775,7 +1789,7 @@ impl LineIterator {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_splitlines_iter(value: *const Str) -> *const Object {
     // SAFETY: acquire a strong reference while the caller still roots the input.
-    let owner: StrOwner = unsafe { crate::StrOwner::acquire_word(value as usize) };
+    let owner: StrOwner = unsafe { crate::StrOwner::acquire_word(value as Word) };
     let offsets = LineOffsets::default();
     crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
         Storage::LineIterator(LineIterator { owner, offsets }),
@@ -1868,7 +1882,7 @@ fn split_lines(
             .values
             .try_reserve(1)
             .map_err(|_| Error::allocation())?;
-        result.values.push(StrOwner::into_raw(own(range)?) as usize);
+        result.values.push(StrOwner::into_raw(own(range)?) as Word);
     }
     Ok(crate::ObjectOwner::into_raw(result.into_object()))
 }
@@ -1923,15 +1937,15 @@ mod tests {
         let parts = [
             StringPart {
                 data: StrOwner::as_ptr(&empty).cast(),
-                length: usize::MAX,
+                length: Word::MAX,
             },
             StringPart {
                 data: StrOwner::as_ptr(&text).cast(),
-                length: usize::MAX,
+                length: Word::MAX,
             },
             StringPart {
                 data: StrOwner::as_ptr(&empty).cast(),
-                length: usize::MAX,
+                length: Word::MAX,
             },
         ];
         // SAFETY: both input owners root all three descriptors through each call.
@@ -1949,10 +1963,11 @@ mod tests {
 
         let literal = "static bytes that exceed inline capacity";
         // SAFETY: the literal has static storage. Each call transfers one owner.
-        let handle = unsafe { crate::imre_str_static_literal(literal.as_ptr(), literal.len()) };
+        let handle =
+            unsafe { crate::imre_str_static_literal(literal.as_ptr(), literal.len() as Word) };
         let part = StringPart {
             data: handle.cast(),
-            length: usize::MAX,
+            length: Word::MAX,
         };
         let empty = StrOwner::into_raw(StrOwner::new(Str::default()));
         // SAFETY: the descriptor and its source remain live, and the empty owner transfers.
@@ -1981,7 +1996,7 @@ mod tests {
             let parts = [
                 StringPart {
                     data: padding.as_ptr(),
-                    length: split,
+                    length: split as Word,
                 },
                 StringPart {
                     data: std::ptr::null(),
@@ -1989,11 +2004,11 @@ mod tests {
                 },
                 StringPart {
                     data: StrOwner::as_ptr(&owned).cast(),
-                    length: usize::MAX,
+                    length: Word::MAX,
                 },
                 StringPart {
-                    data: ending.as_ptr(),
-                    length: ending.len(),
+                    data: ending.as_ptr().cast(),
+                    length: ending.len() as Word,
                 },
                 StringPart {
                     data: std::ptr::null(),
@@ -2066,7 +2081,7 @@ mod tests {
             let part = unsafe { part.assume_init() };
             let range = scratch[1..41].as_ptr_range();
             assert!(range.contains(&part.data));
-            assert!(part.data.wrapping_add(part.length) <= range.end);
+            assert!(part.data.wrapping_add(usize_of(part.length)) <= range.end);
             // SAFETY: the checked span remains live and immutable in scratch.
             assert_eq!(unsafe { part.as_str() }, value.to_string());
         }
@@ -2118,7 +2133,7 @@ mod tests {
                 None
             } else {
                 assert_eq!(part.data, owner.cast());
-                assert_eq!(part.length, usize::MAX);
+                assert_eq!(part.length, Word::MAX);
                 assert!(buffer.iter().all(|byte| *byte == 0xcc));
                 assert_eq!(weak_integer.as_ref().unwrap().strong_count(), 1);
                 // SAFETY: the helper transfers exactly one non-null Str owner.
@@ -2133,19 +2148,20 @@ mod tests {
             let suffix = "]🦀";
             let parts = [
                 StringPart {
-                    data: prefix.as_ptr(),
-                    length: prefix.len(),
+                    data: prefix.as_ptr().cast(),
+                    length: prefix.len() as Word,
                 },
                 part,
                 StringPart {
-                    data: suffix.as_ptr(),
-                    length: suffix.len(),
+                    data: suffix.as_ptr().cast(),
+                    length: suffix.len() as Word,
                 },
             ];
             // SAFETY: caller scratch, literals, and the optional fallback owner
             // remain immutable and live; the original integer is already gone.
-            let result =
-                unsafe { StrOwner::from_raw(imre_str_concat_parts(parts.as_ptr(), parts.len())) };
+            let result = unsafe {
+                StrOwner::from_raw(imre_str_concat_parts(parts.as_ptr(), parts.len() as Word))
+            };
             drop(owner);
             if let Some(weak) = weak_string {
                 assert!(weak.upgrade().is_none());
@@ -2179,7 +2195,7 @@ mod tests {
                 // SAFETY: successful status initializes the entire descriptor.
                 let part = unsafe { part.assume_init() };
                 assert_eq!(part.data, scratch.cast_const());
-                assert_eq!(part.length, expected.len());
+                assert_eq!(part.length, expected.len() as Word);
                 assert_eq!(buffer[0], 0xcc);
                 assert!(
                     buffer[1 + expected.len()..]
@@ -2217,7 +2233,7 @@ mod tests {
             let mut buffer = [0xcc_u8; 6];
             let mut part = StringPart {
                 data: "unchanged".as_ptr(),
-                length: "unchanged".len(),
+                length: "unchanged".len() as Word,
             };
             // SAFETY: all inputs and writable outputs satisfy the normal ABI,
             // despite the language-level index being outside the accepted range.
@@ -2232,7 +2248,7 @@ mod tests {
             assert_eq!(status, 0);
             assert_eq!(buffer, [0xcc; 6]);
             assert_eq!(part.data, "unchanged".as_ptr());
-            assert_eq!(part.length, "unchanged".len());
+            assert_eq!(part.length, "unchanged".len() as Word);
             assert_eq!(StrOwner::strong_count(&source), 1);
             assert_eq!(exceptions::imre_error_pending(), 1);
             // SAFETY: taking pending transfers one exception owner; retrieving
@@ -2264,12 +2280,12 @@ mod tests {
         let suffix = ":a suffix exceeding inline string capacity";
         let parts = [
             StringPart {
-                data: prefix.as_ptr(),
-                length: prefix.len(),
+                data: prefix.as_ptr().cast(),
+                length: prefix.len() as Word,
             },
             StringPart {
                 data: StrOwner::as_ptr(&source).cast(),
-                length: usize::MAX,
+                length: Word::MAX,
             },
             StringPart {
                 data: std::ptr::null(),
@@ -2277,17 +2293,18 @@ mod tests {
             },
             StringPart {
                 data: StrOwner::as_ptr(&alias).cast(),
-                length: usize::MAX,
+                length: Word::MAX,
             },
             StringPart {
-                data: suffix.as_ptr(),
-                length: suffix.len(),
+                data: suffix.as_ptr().cast(),
+                length: suffix.len() as Word,
             },
         ];
         // SAFETY: both aliases and all literal spans outlive the descriptor array's
         // use; the call returns one independently owned concatenated string.
-        let result =
-            unsafe { StrOwner::from_raw(imre_str_concat_parts(parts.as_ptr(), parts.len())) };
+        let result = unsafe {
+            StrOwner::from_raw(imre_str_concat_parts(parts.as_ptr(), parts.len() as Word))
+        };
         assert_eq!(StrOwner::strong_count(&source), 2);
         assert_eq!(source.as_str(), "α\0🦀");
         drop((source, alias));
@@ -2315,12 +2332,12 @@ mod tests {
         let literal = "é\0";
         let parts = [
             StringPart {
-                data: literal.as_ptr(),
-                length: literal.len(),
+                data: literal.as_ptr().cast(),
+                length: literal.len() as Word,
             },
             StringPart {
                 data: StrOwner::as_ptr(&suffix).cast(),
-                length: usize::MAX,
+                length: Word::MAX,
             },
         ];
         let source = StrOwner::into_raw(source);
@@ -2350,8 +2367,8 @@ mod tests {
         let original = StrOwner::as_ptr(&source);
         let literal = "é\0";
         let part = StringPart {
-            data: literal.as_ptr(),
-            length: literal.len(),
+            data: literal.as_ptr().cast(),
+            length: literal.len() as Word,
         };
         let mut growths = 0;
         for length in (3..=3072).step_by(3) {
@@ -2431,11 +2448,11 @@ mod tests {
             let parts = [
                 StringPart {
                     data: ":".as_ptr(),
-                    length: 1,
+                    length: 1 as Word,
                 },
                 StringPart {
                     data: source.cast(),
-                    length: usize::MAX,
+                    length: Word::MAX,
                 },
             ];
             // SAFETY: source transfers one of the two references, and alias roots
@@ -2467,12 +2484,12 @@ mod tests {
                 let part = if handle {
                     StringPart {
                         data: StrOwner::as_ptr(&source).cast(),
-                        length: usize::MAX,
+                        length: Word::MAX,
                     }
                 } else {
                     StringPart {
-                        data: source.as_ptr(),
-                        length: source.len(),
+                        data: source.as_ptr().cast(),
+                        length: source.len() as Word,
                     }
                 };
                 let source = StrOwner::into_raw(source);
@@ -2492,7 +2509,7 @@ mod tests {
         let source = StrOwner::into_raw(StrOwner::new(text));
         let part = StringPart {
             // SAFETY: truncation leaves this initialized heap allocation in place.
-            data: unsafe { storage.add(32) },
+            data: unsafe { storage.add(32) }.cast(),
             length: 16,
         };
         // SAFETY: the source owner roots initialized UTF-8 bytes in spare capacity.
@@ -2666,7 +2683,7 @@ mod tests {
     fn sequence_words_preserve_niches_and_owned_snapshots() {
         let text = StrOwner::new(Str::from("optional payload"));
         let weak = StrOwner::downgrade(&text);
-        let word = StrOwner::as_ptr(&text) as usize;
+        let word = StrOwner::as_ptr(&text) as Word;
         // SAFETY: exact sequence kinds describe every scalar or pointer word;
         // nullable strings use null directly without any wrapper allocation.
         unsafe {
@@ -2726,16 +2743,12 @@ mod tests {
             (0, vec![0]),
             (1, vec![0, 1]),
             (257, vec![0, 1, 2]),
-            (258, vec![0, 1, Shared::as_ptr(&big) as usize]),
-            (259, vec![0, StrOwner::as_ptr(&text) as usize]),
-            (263, vec![0, Rc::as_ptr(&float) as usize]),
+            (258, vec![0, 1, Shared::as_ptr(&big) as Word]),
+            (259, vec![0, StrOwner::as_ptr(&text) as Word]),
+            (263, vec![0, Rc::as_ptr(&float) as Word]),
             (
                 7,
-                vec![
-                    0,
-                    (-0.0_f64).to_bits() as usize,
-                    f64::NAN.to_bits() as usize,
-                ],
+                vec![0, (-0.0_f64).to_bits() as Word, f64::NAN.to_bits() as Word],
             ),
         ];
         for (kind, words) in cases {
@@ -2775,7 +2788,7 @@ mod tests {
             assert!(!empty.is_null());
             assert_eq!(empty as usize % std::mem::align_of::<usize>(), 0);
             assert_eq!(imre_seq_len(sequence), 1); // Tagged zero; no load.
-            imre_seq_append(sequence, StrOwner::as_ptr(&text) as usize, 3);
+            imre_seq_append(sequence, StrOwner::as_ptr(&text) as Word, 3);
             let view = imre_seq_data_readonly(sequence);
             assert_eq!(StrOwner::strong_count(&text), 2);
             let word = view.read();
@@ -2807,16 +2820,16 @@ mod tests {
         // the source owner. Every independent record owner is released once.
         unsafe {
             let record = imre_record_new(&descriptor);
-            record.cast::<*const Str>().write(StrOwner::into_raw(text));
+            record.write(StrOwner::into_raw(text) as Word);
             let sequence = imre_seq_new(6);
-            imre_seq_append(sequence, record as usize, 6);
+            imre_seq_append(sequence, record as Word, 6);
             imre_record_release(record);
-            let saved = imre_seq_data_readonly(sequence).read() as *const usize;
+            let saved = imre_seq_data_readonly(sequence).read() as *const Word;
             imre_record_retain(saved);
-            imre_record_release(imre_seq_pop(sequence) as *const usize);
+            imre_record_release(imre_seq_pop(sequence) as *const Word);
             imre_object_release(sequence);
             assert_eq!(
-                (&*saved.cast::<*const Str>().read()).as_str(),
+                (&*(saved.read() as *const Str)).as_str(),
                 "retained before mutation"
             );
             imre_record_release(saved);
@@ -2841,18 +2854,15 @@ mod tests {
         unsafe {
             let child = imre_record_new(&descriptor);
             child.write(Int::small(4).unwrap().into_raw());
-            child
-                .add(1)
-                .cast::<*const Str>()
-                .write(StrOwner::into_raw(text));
+            child.add(1).write(StrOwner::into_raw(text) as Word);
             let original = imre_seq_new(6);
-            imre_seq_append(original, child as usize, 6);
+            imre_seq_append(original, child as Word, 6);
             imre_record_release(child);
             let repeated = imre_seq_repeat(original, Int::small(2).unwrap().0);
-            let popped = imre_seq_pop(original) as *mut usize;
+            let popped = imre_seq_pop(original) as *mut Word;
             imre_object_release(original);
             popped.write(Int::small(9).unwrap().into_raw());
-            let alias = imre_seq_get(repeated, Int::small(-1).unwrap().0) as *const usize;
+            let alias = imre_seq_get(repeated, Int::small(-1).unwrap().0) as *const Word;
             assert_eq!(Int(alias.read()).as_small(), Some(9));
             imre_object_release(repeated);
             imre_record_release(popped);
@@ -2867,7 +2877,7 @@ mod tests {
         use num_bigint::BigInt;
         let integer = crate::wide_owner(BigInt::from(1_u128 << 120));
         let weak = Shared::downgrade(&integer);
-        let word = Shared::as_ptr(&integer) as usize;
+        let word = Shared::as_ptr(&integer) as Word;
         // SAFETY: nullable Int word0 and canonical nonzero words are distinct;
         // every returned BigInt owner is adopted exactly once.
         unsafe {

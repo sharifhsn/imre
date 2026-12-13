@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 /// A nonnegative tagged mask makes every bit above bit 61 unobservable.
 fn projection(expr: &Expr) -> Option<(&Expr, i64)> {
-    let ExprKind::Binary(op, a, b) = &expr.kind else {
+    let ExprKind::Binary(op, a, b, ..) = &expr.kind else {
         return None;
     };
     if expr.ty != Type::Int {
@@ -42,7 +42,7 @@ impl Word {
                 leaves.insert(*slot, expr);
                 Some(Self::Local(*slot))
             }
-            ExprKind::Binary(op, a, b) => {
+            ExprKind::Binary(op, a, b, ..) => {
                 let opcode = match op {
                     Binary::Add => "add",
                     Binary::Subtract => "sub",

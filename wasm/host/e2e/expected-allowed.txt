@@ -1,0 +1,11 @@
+stdout: hello from a child
+exited 0
+cat: piped data
+stderr: to-stderr
+exited 3
+merged: out err 
+exited 0
+running: true
+signaled 9
+kill after exit: no-such-process
+missing: not-found

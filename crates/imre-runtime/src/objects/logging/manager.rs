@@ -1,6 +1,7 @@
 //! Shared Logger managers refer to registry state. A private manager owns its root and limit.
 use super::{Error, Int, LOGGERS, Object, RefCell, Result, Storage, StorageCell, finish, object};
 use crate::ObjectOwner;
+use crate::Word;
 use std::ptr;
 
 pub(in crate::objects) struct Manager {
@@ -30,7 +31,7 @@ unsafe fn with_state<T>(handle: *const Object, f: impl FnOnce(Option<&Manager>) 
 /// # Safety
 /// A nonzero root is a borrowed native logger. Success transfers a manager owner.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_manager_new(root: usize) -> *const Object {
+pub unsafe extern "C" fn imre_log_manager_new(root: Word) -> *const Object {
     // SAFETY: the caller roots the present logger until the new manager acquires it.
     let root = (root != 0).then(|| unsafe { ObjectOwner::acquire_word(root) });
     let state = Manager {
@@ -56,7 +57,7 @@ pub extern "C" fn imre_log_manager(_logger: *const Object) -> *const Object {
 /// # Safety
 /// The caller roots the manager and receives an owned optional logger.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_manager_root(manager: *const Object) -> usize {
+pub unsafe extern "C" fn imre_log_manager_root(manager: *const Object) -> Word {
     // SAFETY: the root is retained before leaving either storage borrow.
     unsafe {
         with_state(manager, |state| match state {
@@ -64,13 +65,13 @@ pub unsafe extern "C" fn imre_log_manager_root(manager: *const Object) -> usize 
             None => Some(LOGGERS.with_borrow(|logs| logs.entries["root"].handle.clone())),
         })
     }
-    .map_or(0, |root| ObjectOwner::into_raw(root) as usize)
+    .map_or(0, |root| ObjectOwner::into_raw(root) as Word)
 }
 
 /// # Safety
 /// The manager remains rooted while the level is copied.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_manager_disable(manager: *const Object) -> usize {
+pub unsafe extern "C" fn imre_log_manager_disable(manager: *const Object) -> Word {
     // SAFETY: both stores retain their integer until the returned value owns a copy.
     unsafe {
         with_state(manager, |state| match state {
@@ -86,7 +87,7 @@ pub unsafe extern "C" fn imre_log_manager_disable(manager: *const Object) -> usi
 /// # Safety
 /// The manager and checked level remain rooted throughout the write.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_log_manager_set_disable(manager: *const Object, level: usize) {
+pub unsafe extern "C" fn imre_log_manager_set_disable(manager: *const Object, level: Word) {
     // SAFETY: the caller roots both handles until the selected manager retains the level.
     unsafe {
         let value = (*Int::borrow(level)).clone();

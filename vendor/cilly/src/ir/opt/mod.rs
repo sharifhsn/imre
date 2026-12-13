@@ -1,0 +1,1046 @@
+//! Per-method interned-IR optimization. `MethodDef::optimize` is the entry point and documents pass
+//! ordering inline (scalar-replacement first, then copy-prop/dead-store elimination to
+//! fixpoint, then root dedup/simplification) — see its body comments for why that order
+//! matters. Every pass is metered by an `OptFuel` budget so a pathological method can't blow
+//! up compile time chasing a fixpoint; see `opt_fuel.rs`.
+
+use root::root_opt;
+
+#[cfg(test)]
+use super::Float;
+
+use super::{
+    BasicBlock, CILIter, CILIterElem, CILNode, CILRoot, FieldDesc, FnSig, Int, MethodImpl, Type,
+    bimap::Interned,
+    cilroot::BranchCond,
+    method::LocalDef,
+    typecheck::{TypeCheckError, display_typecheck_err},
+};
+use crate::{Assembly, MethodDef};
+pub use opt_fuel::OptFuel;
+pub(crate) use opt_node::{constant_return_map, fold_constant_calls, has_foldable_constant_call};
+pub use side_effect::*;
+mod counted_loop;
+mod hoist;
+mod opt_fuel;
+mod opt_node;
+mod root;
+mod scalarize;
+mod side_effect;
+mod test;
+pub fn opt_if_fuel<T>(new: T, original: T, fuel: &mut OptFuel) -> T {
+    if fuel.consume(1) { new } else { original }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalPropagate {
+    Local(u32),
+    Arg(u32),
+    Field(super::Interned<FieldDesc>, Interned<CILNode>),
+}
+
+fn propagated_load(asm: &Assembly, tpe: Type, new_node: Interned<CILNode>) -> Option<CILNode> {
+    match tpe {
+        Type::Float(_)
+        | Type::Bool
+        | Type::FnPtr(_)
+        | Type::Ptr(_)
+        | Type::ClassRef(_)
+        | Type::Int(
+            Int::I128
+            | Int::U128
+            | Int::USize
+            | Int::ISize
+            | Int::I64
+            | Int::U64
+            | Int::U32
+            | Int::I32,
+        )
+        | Type::Ref(_) => Some(asm.get_node(new_node).clone()),
+        Type::Int(int @ (Int::I8 | Int::U8 | Int::I16 | Int::U16)) => Some(CILNode::IntCast {
+            input: new_node,
+            target: int,
+            // Does not matter, since this does nothing for ints < 32 bits, which this arm handles.
+            extend: if int.is_signed() {
+                super::cilnode::ExtendKind::SignExtend
+            } else {
+                super::cilnode::ExtendKind::ZeroExtend
+            },
+        }),
+        _ => None,
+    }
+}
+
+impl CILNode {
+    // The complexity of this function is unavoidable.
+    #[allow(clippy::too_many_lines)]
+    #[must_use]
+    fn propagate_locals(
+        &self,
+        asm: &mut Assembly,
+        idx: LocalPropagate,
+        tpe: Type,
+        new_node: Interned<CILNode>,
+        fuel: &mut OptFuel,
+    ) -> Self {
+        match self {
+            CILNode::BinOp(rhs, lhs, biop) => {
+                let rhs = asm.get_node(*rhs).clone();
+                let lhs = asm.get_node(*lhs).clone();
+                let rhs = rhs.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let lhs = lhs.propagate_locals(asm, idx, tpe, new_node, fuel);
+                CILNode::BinOp(asm.alloc_node(rhs), asm.alloc_node(lhs), *biop)
+            }
+            CILNode::UnOp(input, unop) => {
+                let input = asm.get_node(*input).clone();
+                let input = input.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let input = asm.alloc_node(input);
+                CILNode::UnOp(input, unop.clone())
+            }
+            CILNode::LdField { addr, field } if LocalPropagate::Field(*field, *addr) == idx => {
+                if !fuel.consume(1) {
+                    return self.clone();
+                }
+                propagated_load(asm, tpe, new_node).unwrap_or_else(|| self.clone())
+            }
+            CILNode::LdLoc(loc) if LocalPropagate::Local(*loc) == idx => {
+                if !fuel.consume(1) {
+                    return self.clone();
+                }
+                propagated_load(asm, tpe, new_node).unwrap_or(CILNode::LdLoc(*loc))
+            }
+            CILNode::LdArg(loc) if LocalPropagate::Arg(*loc) == idx => {
+                if !fuel.consume(1) {
+                    return self.clone();
+                }
+                propagated_load(asm, tpe, new_node).unwrap_or(CILNode::LdArg(*loc))
+            }
+            CILNode::LdLoc(loc) => CILNode::LdLoc(*loc),
+            CILNode::LdLocA(loc) => CILNode::LdLocA(*loc), // This takes an address, so we can't propagate it
+            CILNode::LdArg(arg) => CILNode::LdArg(*arg),
+            CILNode::LdArgA(arg) => CILNode::LdArgA(*arg),
+            CILNode::Call(info) => {
+                let (mref, mut args, is_pure) = *info.clone();
+                args.iter_mut().for_each(|arg_mut| {
+                    let arg = asm[*arg_mut].clone();
+                    let arg = arg.propagate_locals(asm, idx, tpe, new_node, fuel);
+                    *arg_mut = asm.alloc_node(arg);
+                });
+                CILNode::Call(Box::new((mref, args, is_pure)))
+            }
+            CILNode::IntCast {
+                input,
+                target,
+                extend,
+            } => {
+                let input = asm.get_node(*input).clone();
+                let input = input.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let input = asm.alloc_node(input);
+                CILNode::IntCast {
+                    input,
+                    target: *target,
+                    extend: *extend,
+                }
+            }
+            CILNode::FloatCast {
+                input,
+                target,
+                is_signed,
+            } => {
+                let input = asm.get_node(*input).clone();
+                let input = input.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let input = asm.alloc_node(input);
+                CILNode::FloatCast {
+                    input,
+                    target: *target,
+                    is_signed: *is_signed,
+                }
+            }
+            CILNode::RefToPtr(ptr) => {
+                let ptr = asm.get_node(*ptr).clone();
+                let ptr = ptr.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let ptr = asm.alloc_node(ptr);
+                CILNode::RefToPtr(ptr)
+            }
+            CILNode::PtrCast(ptr, cast_res) => {
+                let ptr = asm.get_node(*ptr).clone();
+                let ptr = ptr.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let ptr = asm.alloc_node(ptr);
+                CILNode::PtrCast(ptr, cast_res.clone())
+            }
+            CILNode::LdFieldAddress { addr, field } => {
+                let addr = asm.get_node(*addr).clone();
+                let addr = addr.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let addr = asm.alloc_node(addr);
+                CILNode::LdFieldAddress {
+                    addr,
+                    field: *field,
+                }
+            }
+            CILNode::LdField { addr, field } => {
+                let addr = asm.get_node(*addr).clone();
+                let addr = addr.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let addr = asm.alloc_node(addr);
+                CILNode::LdField {
+                    addr,
+                    field: *field,
+                }
+            }
+            CILNode::LdInd {
+                addr,
+                tpe: tpe2,
+                volatile: volitale,
+            } => {
+                let addr = asm.get_node(*addr).clone();
+                let addr = addr.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let addr = asm.alloc_node(addr);
+                CILNode::LdInd {
+                    addr,
+                    tpe: *tpe2,
+                    volatile: *volitale,
+                }
+            }
+            CILNode::IsInst(object, isinst_tpe) => {
+                let object = asm.get_node(*object).clone();
+                let object = object.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let object = asm.alloc_node(object);
+                CILNode::IsInst(object, *isinst_tpe)
+            }
+            CILNode::CheckedCast(object, cast_tpe) => {
+                let object = asm.get_node(*object).clone();
+                let object = object.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let object = asm.alloc_node(object);
+                CILNode::CheckedCast(object, *cast_tpe)
+            }
+            CILNode::CallI(_) => todo!(),
+            CILNode::GetException
+            | CILNode::SizeOf(_)
+            | CILNode::LocAlloc { .. }
+            | CILNode::LdStaticField(_)
+            | CILNode::LdStaticFieldAddress(_)
+            | CILNode::LdFtn(_)
+            | CILNode::LdTypeToken(_)
+            | CILNode::LocAllocAlgined { .. }
+            | CILNode::Const(_) => self.clone(),
+            CILNode::LdLen(arr) => {
+                let arr = asm.get_node(*arr).clone();
+                let arr = arr.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let arr = asm.alloc_node(arr);
+                CILNode::LdLen(arr)
+            }
+
+            CILNode::LdElelemRef { array, index } => {
+                let array = asm.get_node(*array).clone();
+                let array = array.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let array = asm.alloc_node(array);
+                CILNode::LdElelemRef {
+                    array,
+                    index: *index,
+                }
+            }
+            CILNode::LdElem { array, index, elem } => {
+                let array = asm.get_node(*array).clone();
+                let array = array.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let array = asm.alloc_node(array);
+                CILNode::LdElem {
+                    array,
+                    index: *index,
+                    elem: *elem,
+                }
+            }
+            CILNode::LdElemAddr { array, index, elem } => {
+                let array = asm.get_node(*array).clone();
+                let array = array.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let array = asm.alloc_node(array);
+                CILNode::LdElemAddr {
+                    array,
+                    index: *index,
+                    elem: *elem,
+                }
+            }
+            CILNode::UnboxAny {
+                object,
+                tpe: unboxtpe,
+            } => {
+                let object = asm.get_node(*object).clone();
+                let object = object.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let object = asm.alloc_node(object);
+                CILNode::UnboxAny {
+                    object,
+                    tpe: *unboxtpe,
+                }
+            }
+            CILNode::Box { value, tpe: boxtpe } => {
+                let value = asm.get_node(*value).clone();
+                let value = value.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let value = asm.alloc_node(value);
+                CILNode::Box {
+                    value,
+                    tpe: *boxtpe,
+                }
+            }
+            CILNode::NewArr { elem, len } => {
+                let new_len = asm.get_node(*len).clone();
+                let new_len = new_len.propagate_locals(asm, idx, tpe, new_node, fuel);
+                let new_len = asm.alloc_node(new_len);
+                CILNode::NewArr {
+                    elem: *elem,
+                    len: new_len,
+                }
+            }
+        }
+    }
+}
+impl BasicBlock {
+    /// Removes duplicate debug info, to reduce the size of the final assembly.
+    #[allow(clippy::similar_names)]
+    pub fn remove_duplicate_sfi(&mut self, asm: &mut Assembly) {
+        let mut prev_ls = u32::MAX;
+        let mut prev_ll: u16 = u16::MAX;
+        // This variable could become used if I change the duplicate sfi removal rules.
+        #[allow(unused_variables)]
+        let mut prev_cs = u16::MAX;
+        #[allow(unused_variables)]
+        // This variable could become used if I change the duplicate sfi removal rules.
+        let mut prev_cl = u16::MAX;
+        let mut prev_file = asm.alloc_string("InvalidDebugInfoString");
+        let nop = asm.alloc_root(CILRoot::Nop);
+        for root in self.roots_mut().iter_mut() {
+            if let CILRoot::SourceFileInfo {
+                line_start,
+                line_len,
+                col_start,
+                col_len,
+                file,
+            } = asm.get_root(*root)
+            {
+                // Check if this sfi is a duplciate. If so, replace it with a NOP; We ignore columns cos they are not all that important in most cases.
+                if *file == prev_file
+                    //&& *col_len == prev_cl
+                    //&& *col_start == prev_cs
+                    && *line_len == prev_ll
+                    && *line_start == prev_ls
+                {
+                    *root = nop;
+                }
+                // Set the prev sfi to curr sfi
+                prev_file = *file;
+                #[allow(unused_assignments)]
+                // This could become enabled if I ever want to change the SFI deduplcation rules.
+                {
+                    prev_cl = *col_len;
+                    prev_cs = *col_start;
+                }
+                prev_ll = *line_len;
+                prev_ls = *line_start;
+            }
+        }
+        self.roots_mut().retain(|root| *root != nop);
+    }
+    /// Optimizes the [`BasicBlock`] by attempting to propagate the value of local assigments. This, in turn, allows for certain assigements to be removed in the future, and reduces the local varaible count.
+    /// Having less locals allows the JIT to optimize this function more, and, in the case of valuetypes, shrinks down the stack usage.
+    pub fn local_opt(
+        &mut self,
+        asm: &mut Assembly,
+        locals: &[LocalDef],
+        cache: &mut EffectInfoCache,
+        fuel: &mut OptFuel,
+        sig: Interned<FnSig>,
+    ) {
+        let root_iter: Vec<_> = self
+            .roots_mut()
+            .iter_mut()
+            .filter(|root| !matches!(asm.get_root(**root), CILRoot::SourceFileInfo { .. }))
+            .collect();
+        let mut root_iter = root_iter.into_iter();
+        let Some(mut prev_root_id) = root_iter.next() else {
+            return;
+        };
+        for root in root_iter {
+            let prev_root = asm.get_root(*prev_root_id).clone();
+            propagate_roots(asm, root, prev_root, cache, locals, sig, fuel);
+            prev_root_id = root;
+        }
+    }
+}
+/// Counts how many times `pattern` occurs (by node equality) inside `root`. Used to guard forward
+/// substitution below: `propagate_locals` inlines the *entire* producing expression tree at every
+/// syntactic read of the target local/arg/field it finds within the ONE statement immediately
+/// following its `StLoc`/`StArg` — including when that statement reads it more than once (e.g.
+/// `x * x`, `f(x, x)`). Without a use-count guard, a non-trivial multi-node tree gets duplicated once
+/// per read there, silently turning one shared computation into N re-evaluations of the same work.
+///
+/// NOTE: this guard is a narrower fix than the fractal-demo Mandelbrot perf investigation's initial
+/// hypothesis. That kernel's actual duplication (`zr = zr2 - zi2 + cr; zr2 = zr * zr;` re-evaluating
+/// `zr2-zi2+cr` twice) does NOT go through this single-statement path — MIR lowers `zr * zr` (a place
+/// read twice) as two independent, individually single-use `copy` temporaries, so a CHAIN of
+/// single-use substitutions each pass this guard's per-statement check while still fanning a shared
+/// value out to two call sites. Fixing that class needs whole-chain/value-numbering awareness, not a
+/// per-statement read count, and was left as a source-level (not backend) fix — see fractal-rs's
+/// `render_mandelbrot`. This guard still closes the real, narrower "one statement, N reads" case
+/// (e.g. `x * x` immediately after `x`'s own store), which the fractal-demo investigation confirmed
+/// occurs elsewhere in real code (caught while instrumenting the pass) and is worth guarding
+/// regardless.
+fn count_matches(root: &CILRoot, pattern: &CILNode, asm: &Assembly) -> usize {
+    CILIter::new(root.clone(), asm)
+        .filter(|elem| *elem == CILIterElem::Node(pattern.clone()))
+        .count()
+}
+/// A tree this small is always safe to duplicate regardless of use count: propagating it can only
+/// ever *shrink* the total instruction count (it replaces a `ldloc`/`ldarg` with something no larger),
+/// so the use-count guard in `propagate_roots` only needs to apply to bigger trees.
+fn is_trivially_duplicable(tree: Interned<CILNode>, asm: &Assembly) -> bool {
+    CILIter::new(asm.get_node(tree).clone(), asm).count() <= 1
+}
+fn propagate_roots(
+    asm: &mut Assembly,
+    root: &mut Interned<CILRoot>,
+    prev_root: CILRoot,
+    cache: &mut EffectInfoCache,
+    locals: &[LocalDef],
+    sig: Interned<FnSig>,
+    fuel: &mut OptFuel,
+) -> bool {
+    match prev_root {
+        CILRoot::StLoc(loc, tree) => {
+            // 1 st. check if the previous node is a candiate for propagation.
+            if !cache.summary(tree, asm).is_pure_total() {
+                return true;
+            }
+            // Check that the tree is not too big
+            if CILIter::new(asm.get_node(tree).clone(), asm).count() > 16 {
+                return true;
+            }
+            // Check that it does not depend on itself
+            if CILIter::new(asm.get_node(tree).clone(), asm)
+                .any(|node| node == CILIterElem::Node(CILNode::LdLoc(loc)))
+            {
+                return true;
+            }
+            // Don't duplicate real work: if the consumer reads this local more than once (e.g.
+            // `loc * loc`) and the producing tree is more than a single leaf node, propagating would
+            // re-evaluate the whole tree at each read site instead of the cheap `ldloc` it replaces.
+            if !is_trivially_duplicable(tree, asm)
+                && count_matches(&asm.get_root(*root).clone(), &CILNode::LdLoc(loc), asm) > 1
+            {
+                return true;
+            }
+            propagate_root(
+                asm,
+                root,
+                cache,
+                LocalPropagate::Local(loc),
+                asm[locals[loc as usize].1],
+                tree,
+                fuel,
+            )
+        }
+        CILRoot::SetField(info) => {
+            let (field, addr, tree) = info.as_ref();
+            // 1 st. check if the previous node is a candiate for propagation.
+            if !cache.summary(*tree, asm).is_pure_total() {
+                return true;
+            }
+            // Check that the tree is not too big
+            if CILIter::new(asm.get_node(*tree).clone(), asm).count() > 16 {
+                return true;
+            }
+            // Check that it does not depend on itself
+            if CILIter::new(asm.get_node(*tree).clone(), asm)
+                .any(|node| node == CILIterElem::Node(asm[*addr].clone()))
+            {
+                return true;
+            }
+            // SOUNDNESS: a field stored THROUGH `&local` (`LdLocA(loc)`) can also be read inside
+            // `tree` via the by-VALUE form `LdLoc(loc)` — e.g. a read-modify-write `f.x = f.x + 1`
+            // loads the whole struct value then projects the field. The address-only check above
+            // misses that, so propagating `tree` forward would re-evaluate its embedded field read
+            // AFTER this store, yielding the JUST-WRITTEN value instead of the pre-store one. (This
+            // was the `Vec::resize` → n+1 miscompile: `SetLenOnDrop`'s `local_len += 1` got
+            // propagated into the inlined drop's `*len = local_len`, making it `local_len + 1`.)
+            // Block propagation entirely when `tree` reads the local's value form. NOTE: this
+            // by-value self-dependence was previously checked ONLY for the second propagation below,
+            // leaving the first (by-address) one unsound — the actual defect.
+            if let CILNode::LdLocA(loc) = &asm[*addr] {
+                let loc_node = asm.alloc_node(CILNode::LdLoc(*loc));
+                if CILIter::new(asm.get_node(*tree).clone(), asm)
+                    .any(|node| node == CILIterElem::Node(asm[loc_node].clone()))
+                {
+                    return true;
+                }
+            }
+
+            let res = propagate_root(
+                asm,
+                root,
+                cache,
+                LocalPropagate::Field(*field, *addr),
+                asm[*field].tpe(),
+                *tree,
+                fuel,
+            );
+            if let CILNode::LdLocA(loc) = &asm[*addr] {
+                let loc_node = asm.alloc_node(CILNode::LdLoc(*loc));
+                // Check that it does not depend on itself
+                if CILIter::new(asm.get_node(*tree).clone(), asm)
+                    .any(|node| node == CILIterElem::Node(asm[loc_node].clone()))
+                {
+                    return res;
+                }
+                propagate_root(
+                    asm,
+                    root,
+                    cache,
+                    LocalPropagate::Field(*field, loc_node),
+                    asm[*field].tpe(),
+                    *tree,
+                    fuel,
+                )
+            } else {
+                res
+            }
+        }
+        CILRoot::StArg(arg, tree) => {
+            // 1 st. check if the previous node is a candiate for propagation.
+            if !cache.summary(tree, asm).is_pure_total() {
+                return true;
+            }
+            // Check that the tree is not too big
+            if CILIter::new(asm.get_node(tree).clone(), asm).count() > 16 {
+                return true;
+            }
+            // Check that it does not depend on itself
+            if CILIter::new(asm.get_node(tree).clone(), asm)
+                .any(|node| node == CILIterElem::Node(CILNode::LdArg(arg)))
+            {
+                return true;
+            }
+            // Don't duplicate real work (see the analogous StLoc guard above).
+            if !is_trivially_duplicable(tree, asm)
+                && count_matches(&asm.get_root(*root).clone(), &CILNode::LdArg(arg), asm) > 1
+            {
+                return true;
+            }
+            propagate_root(
+                asm,
+                root,
+                cache,
+                LocalPropagate::Arg(arg),
+                asm[sig].inputs()[arg as usize],
+                tree,
+                fuel,
+            )
+        }
+        _ => true,
+    }
+}
+fn propagate_root(
+    asm: &mut Assembly,
+    root: &mut Interned<CILRoot>,
+    cache: &mut EffectInfoCache,
+    idx: LocalPropagate,
+    tpe: Type,
+    tree: Interned<CILNode>,
+    fuel: &mut OptFuel,
+) -> bool {
+    let mut tmp_root = asm.get_root(*root).clone();
+    let mut cant_prop = false;
+    for node in tmp_root.nodes_mut() {
+        let new_node: CILNode = asm.get_node(*node).clone();
+
+        let new_node = new_node.map(asm, &mut |node: CILNode, asm| {
+            if !cache
+                .summary(asm.alloc_node(node.clone()), asm)
+                .is_pure_total()
+            {
+                cant_prop = true;
+            }
+
+            if cant_prop {
+                node
+            } else {
+                node.propagate_locals(asm, idx, tpe, tree, fuel)
+            }
+        });
+        *node = asm.alloc_node(new_node);
+    }
+    *root = asm.alloc_root(tmp_root);
+    cant_prop
+}
+impl MethodImpl {
+    pub fn remove_duplicate_sfi(&mut self, asm: &mut Assembly) {
+        let Some(blocks) = self.all_blocks_mut() else {
+            return;
+        };
+        blocks.for_each(|block| block.remove_duplicate_sfi(asm));
+    }
+    /// Propagates writes to local variables.
+    pub fn propagate_locals(
+        &mut self,
+        asm: &mut Assembly,
+        cache: &mut EffectInfoCache,
+        fuel: &mut OptFuel,
+        sig: Interned<FnSig>,
+    ) {
+        // Optimization only suported for methods with locals
+        let Some((blocks, cleanup_blocks, locals)) = self.body_parts_mut() else {
+            return;
+        };
+
+        blocks
+            .iter_mut()
+            .chain(
+                cleanup_blocks
+                    .into_iter()
+                    .flat_map(|blocks| blocks.iter_mut()),
+            )
+            .for_each(|block| block.local_opt(asm, locals, cache, fuel, sig));
+    }
+    /// Replaces writes to locals, which are never read, with pops.
+    pub fn remove_dead_writes(
+        &mut self,
+        asm: &mut Assembly,
+        cache: &mut EffectInfoCache,
+        fuel: &mut OptFuel,
+    ) {
+        // Optimization only suported for methods with locals
+        let Some((blocks, cleanup_blocks, locals)) = self.body_parts_mut() else {
+            return;
+        };
+        // Check if each local is ever read or its address is taken
+        let mut local_reads = vec![false; locals.len()];
+        let mut local_address_of = vec![0_i32; locals.len()];
+
+        if !fuel.consume(8) {
+            return;
+        }
+        for node in blocks
+            .iter()
+            .chain(
+                cleanup_blocks
+                    .as_deref()
+                    .into_iter()
+                    .flat_map(|blocks| blocks.iter()),
+            )
+            .flat_map(super::basic_block::BasicBlock::iter_roots)
+            .flat_map(|root| CILIter::new(asm.get_root(root).clone(), asm))
+        {
+            match node {
+                CILIterElem::Node(CILNode::LdLoc(loc)) => local_reads[loc as usize] = true,
+                CILIterElem::Node(CILNode::LdLocA(loc)) => local_address_of[loc as usize] += 1,
+                CILIterElem::Root(CILRoot::SetField(info)) => {
+                    if let CILNode::LdLocA(loc) = asm[info.1] {
+                        local_address_of[loc as usize] -= 1
+                    }
+                }
+                _ => (),
+            }
+        }
+        // Remove writes to those dead locals
+        for root in blocks
+            .iter_mut()
+            .chain(
+                cleanup_blocks
+                    .into_iter()
+                    .flat_map(|blocks| blocks.iter_mut()),
+            )
+            .flat_map(super::basic_block::BasicBlock::iter_roots_mut)
+        {
+            match asm.get_root(*root) {
+                CILRoot::StLoc(local, tree) => {
+                    // If the local is never read nor address of, replace it with a pop or a nop.
+                    if !local_reads[*local as usize] && (local_address_of[*local as usize] <= 0) {
+                        // Tree has side effects, so it has to be evalueted, so we replace it with a pop
+                        if !cache.summary(*tree, asm).is_pure_total() {
+                            *root = asm.alloc_root(CILRoot::Pop(*tree));
+                        } else {
+                            *root = asm.alloc_root(CILRoot::Nop);
+                        }
+                    } else {
+                        // Also, if we are assigining to the same value, this is equivalent to a nop, and can be safely removed.
+                        match asm.get_node(*tree) {
+                            CILNode::LdLoc(local_2) if local == local_2 => {
+                                *root = asm.alloc_root(CILRoot::Nop);
+                            }
+                            _ => (),
+                        }
+                    }
+                }
+                CILRoot::SetField(info) => {
+                    if let CILNode::LdLocA(loc) = asm[info.1]
+                        && !local_reads[loc as usize]
+                        && (local_address_of[loc as usize] <= 0)
+                    {
+                        // Tree has side effects, so it has to be evalueted, so we replace it with a pop
+                        if !cache.summary(info.2, asm).is_pure_total() {
+                            *root = asm.alloc_root(CILRoot::Pop(info.2));
+                        } else {
+                            *root = asm.alloc_root(CILRoot::Nop);
+                        }
+                    }
+                }
+                _ => (),
+            }
+        }
+        self.remove_nops(asm);
+    }
+    pub fn remove_nops(&mut self, asm: &mut Assembly) {
+        // Optimization only suported for methods with locals
+        let Some(blocks) = self.all_blocks_mut() else {
+            return;
+        };
+        // Remove Nops
+        for block in blocks {
+            block
+                .roots_mut()
+                .retain(|root| !matches!(asm.get_root(*root), CILRoot::Nop));
+            // Remove Nops from the handler too.
+            if let Some(blocks) = block.handler_mut() {
+                for block in blocks.iter_mut() {
+                    block
+                        .roots_mut()
+                        .retain(|root| !matches!(asm.get_root(*root), CILRoot::Nop));
+                }
+            }
+        }
+    }
+}
+
+impl MethodDef {
+    pub fn iter_roots_mut(
+        &mut self,
+    ) -> Option<Box<dyn Iterator<Item = &mut Interned<CILRoot>> + '_>> {
+        self.implementation_mut().all_blocks_mut().map(|blocks| {
+            Box::new(blocks.flat_map(super::basic_block::BasicBlock::iter_roots_mut))
+                as Box<dyn Iterator<Item = &mut Interned<CILRoot>> + '_>
+        })
+    }
+    pub fn map_roots(
+        &mut self,
+        asm: &mut Assembly,
+        root_map: &mut impl FnMut(CILRoot, &mut Assembly) -> CILRoot,
+        node_map: &mut impl FnMut(CILNode, &mut Assembly) -> CILNode,
+    ) {
+        if let Some(roots) = self.iter_roots_mut() {
+            roots.for_each(|root| {
+                let val = asm.get_root(*root).clone().map(asm, root_map, node_map);
+                *root = asm.alloc_root(val);
+            });
+        }
+    }
+    pub fn typecheck(&mut self, asm: &mut Assembly) -> Result<(), TypeCheckError> {
+        self.implementation()
+            .verify_exception_regions(asm)
+            .map_err(|reason| TypeCheckError::InvalidExceptionRegion { reason })?;
+        let sig = self.sig();
+        let locals = self.iter_locals(asm).cloned().collect::<Vec<_>>();
+        if let Some(roots) = self.iter_roots_mut() {
+            for root in roots {
+                let check = asm.get_root(*root).clone().typecheck(sig, &locals, asm);
+                if check.is_err() {
+                    display_typecheck_err(*root, asm, sig, &locals);
+                };
+                check?
+            }
+        }
+        Ok(())
+    }
+    pub fn optimize(
+        &mut self,
+        asm: &mut Assembly,
+        cache: &mut EffectInfoCache,
+        fuel: &mut OptFuel,
+    ) {
+        let sig = self.sig();
+        // NOTE: inlining of Rust's zero-cost abstractions (iterator/closure/adapter chains) is done
+        // at the MIR level by rustc's own inliner — the backend raises `-Zinline-mir-hint-threshold`
+        // so a `(0..n).map(f).filter(g).sum()` is collapsed into one flat loop BEFORE codegen (see
+        // the harness RUSTFLAGS). That is correct by construction (typed MIR + real borrow info), so
+        // the CIL optimizer here does only local, intra-method cleanup; it does NOT inline calls.
+        //
+        // Scalar-replacement of non-escaping aggregate locals runs FIRST: it turns a field-built,
+        // address-exposed `Option`/tuple/struct local (which RyuJIT cannot enregister) into per-field
+        // scalar locals, so the copy-prop + dead-store passes below forward and delete them and
+        // RyuJIT keeps the live field in a register. The dead discriminant store falls out as a dead
+        // write on the next fixpoint iteration.
+        if scalarize::sroa_enabled()
+            && let MethodImpl::MethodBody { blocks, locals } = self.implementation_mut()
+        {
+            scalarize::scalarize_aggregates(blocks, locals, asm, fuel);
+        }
+        self.implementation_mut()
+            .propagate_locals(asm, cache, fuel, sig);
+        self.implementation_mut()
+            .remove_dead_writes(asm, cache, fuel);
+        counted_loop::eliminate_total_counted_loops(
+            self.implementation_mut(),
+            sig,
+            asm,
+            cache,
+            fuel,
+        );
+        if fuel.consume(15) {
+            self.dedup_roots(asm);
+        }
+        if fuel.consume(1) {
+            self.opt_roots(fuel, cache, asm, sig);
+        }
+        if fuel.consume(1) {
+            self.implementation_mut().remove_duplicate_sfi(asm);
+        }
+        if let MethodImpl::MethodBody { blocks, .. } = self.implementation_mut()
+            && let Some(block) = linearize_blocks(blocks, asm)
+        {
+            *blocks = vec![block];
+        }
+
+        self.remove_useless_handlers(asm, fuel, cache);
+
+        // Hoist loop-invariant aggregate-constant materialization (`transmute(<const>)`, e.g. an
+        // alloc `Layout`) out of loop bodies into a once-evaluated entry-block local — RyuJIT cannot
+        // hoist the opaque struct-returning `transmute` call itself. Runs after block linearization so
+        // it sees the final block structure.
+        if fuel.consume(2)
+            && let MethodImpl::MethodBody { blocks, locals } = self.implementation_mut()
+        {
+            hoist::hoist_const_calls(blocks, locals, asm);
+        }
+    }
+    fn remove_useless_handlers(
+        &mut self,
+        asm: &mut Assembly,
+        fuel: &mut OptFuel,
+        cache: &mut EffectInfoCache,
+    ) {
+        if let MethodImpl::MethodBody { blocks, .. } = self.implementation_mut() {
+            for block in blocks.iter_mut() {
+                let Some(handler) = block.handler() else {
+                    continue;
+                };
+                // If this handler does nothing besides jumping around, seting locals, and then rethrows, then this handler should optimize away into nothing.
+                if handler.iter().all(|block| {
+                    block
+                        .meaningfull_roots(asm)
+                        .all(|root| match asm.get_root(root) {
+                            CILRoot::Branch(info) => {
+                                if let Some(cond) = &info.2 {
+                                    cond.nodes()
+                                        .iter()
+                                        .all(|node| cache.summary(*node, asm).is_pure_total())
+                                } else {
+                                    true
+                                }
+                            }
+                            CILRoot::StLoc(_, tree) => cache.summary(*tree, asm).is_pure_total(),
+                            CILRoot::ReThrow | CILRoot::Nop => true,
+                            _ => false,
+                        })
+                }) && fuel.consume(6)
+                {
+                    block.remove_handler(asm);
+                }
+            }
+        };
+    }
+
+    fn dedup_roots(&mut self, asm: &mut Assembly) {
+        let nop = asm.alloc_root(CILRoot::Nop);
+        if let Some(roots) = self.iter_roots_mut() {
+            let roots: Vec<_> = roots
+                .filter(|root| {
+                    !matches!(
+                        asm.get_root(**root),
+                        CILRoot::Nop | CILRoot::SourceFileInfo { .. }
+                    )
+                })
+                .collect();
+            let mut peekable = roots.into_iter().peekable();
+            while let Some(curr) = peekable.next() {
+                let Some(peek) = peekable.peek() else {
+                    continue;
+                };
+                match (asm.get_root(*curr), asm.get_root(**peek)) {
+                    // If a rethrow is followed by a rethrow, this is effectively just a single rethrow
+                    (CILRoot::ReThrow, CILRoot::ReThrow) => *curr = nop,
+                    // If we return var a immeditaly after assigining it, we can just return it.
+                    (CILRoot::StLoc(set_loc, tree), CILRoot::Ret(ret_loc)) => {
+                        let CILNode::LdLoc(ret_loc) = asm.get_node(*ret_loc) else {
+                            continue;
+                        };
+                        if set_loc != ret_loc {
+                            continue;
+                        }
+                        let tree = *tree;
+                        *curr = nop;
+                        let curr = peekable.next().unwrap();
+                        *curr = asm.alloc_root(CILRoot::Ret(tree));
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+
+    fn opt_roots(
+        &mut self,
+        fuel: &mut OptFuel,
+        cache: &mut EffectInfoCache,
+        asm: &mut Assembly,
+        sig: Interned<FnSig>,
+    ) {
+        if self.implementation().blocks().is_none() {
+            return;
+        }
+
+        // Root and node callbacks execute synchronously on this method. `RefCell` is only needed
+        // because the mapping API stores both closures at once; no optimizer state is shared
+        // across threads here.
+        let fuel = std::cell::RefCell::new(&mut *fuel);
+        let locals = self.locals().map(|locs| locs.to_vec()).unwrap();
+        let caller_class = self.class();
+        let mut cache2 = EffectInfoCache::default();
+        self.map_roots(
+            asm,
+            &mut |root, asm| {
+                let mut root_fuel = fuel.borrow_mut();
+                root_opt(root, asm, &mut root_fuel, cache, &locals, sig)
+            },
+            &mut |node, asm| {
+                let mut fuel = fuel.borrow_mut();
+                opt_node::opt_node(node, asm, *fuel, &mut cache2, sig, &locals, caller_class)
+            },
+        );
+    }
+}
+
+#[must_use]
+pub fn is_branch_unconditional(branch: &(u32, u32, Option<BranchCond>)) -> bool {
+    branch.2.is_none()
+}
+pub fn blockid_from_jump(target: u32, sub_target: u32) -> u32 {
+    if sub_target == 0 { target } else { sub_target }
+}
+fn block_with_id(blocks: &[BasicBlock], id: u32) -> Option<&BasicBlock> {
+    blocks.iter().find(|block| block.block_id() == id)
+}
+#[test]
+fn find_block() {
+    let blocks = vec![];
+    assert!(block_with_id(&blocks, 0).is_none());
+    let blocks = vec![
+        BasicBlock::new(vec![], 0, None),
+        BasicBlock::new(vec![], 1, None),
+    ];
+    assert!(block_with_id(&blocks, 0).is_some());
+    assert!(block_with_id(&blocks, 1).is_some());
+    assert!(block_with_id(&blocks, 2).is_none());
+}
+#[test]
+fn blockid() {
+    assert_eq!(blockid_from_jump(0, 0), 0);
+    assert_eq!(blockid_from_jump(2, 1), 1);
+    assert_eq!(blockid_from_jump(1, 2), 2);
+    assert_eq!(blockid_from_jump(2, 0), 2);
+}
+
+#[test]
+fn is_branch_unconditional_test() {
+    assert!(is_branch_unconditional(&(0, 0, None)));
+    let mut asm = Assembly::default();
+    let arg0 = asm.alloc_node(CILNode::LdArg(0));
+    assert!(!is_branch_unconditional(&(
+        0,
+        0,
+        Some(BranchCond::True(arg0))
+    )));
+}
+#[test]
+fn local_prop() {
+    use crate::BinOp;
+    let mut asm = Assembly::default();
+    let arg0 = asm.alloc_node(CILNode::LdArg(0));
+    let stloc_0 = asm.alloc_root(CILRoot::StLoc(0, arg0));
+    let loc0 = CILNode::LdLoc(0);
+    let sum = asm.biop(loc0.clone(), loc0, BinOp::Add);
+    let ret = asm.alloc_root(CILRoot::Ret(sum));
+    let mut block = BasicBlock::new(vec![stloc_0, ret], 0, None);
+    let mut cache = EffectInfoCache::default();
+    let mut fuel = OptFuel::new(1000);
+    let isize_tpe = asm.alloc_type(Type::Int(Int::ISize));
+    let sig = asm.sig([], Type::Void);
+    block.local_opt(&mut asm, &[(None, isize_tpe)], &mut cache, &mut fuel, sig);
+    let mut iter = block.roots().iter();
+    assert!(iter.next().is_some());
+    let opt_ret = iter.next().unwrap();
+    let sum_arg0 = asm.biop(CILNode::LdArg(0), CILNode::LdArg(0), BinOp::Add);
+    let ret = asm.alloc_root(CILRoot::Ret(sum_arg0));
+    assert_eq!(ret, *opt_ret);
+}
+#[test]
+fn remove_nops() {
+    use crate::BinOp;
+    let mut asm = Assembly::default();
+    let arg0 = asm.alloc_node(CILNode::LdArg(0));
+    let stloc_0 = asm.alloc_root(CILRoot::StLoc(0, arg0));
+    let loc0 = CILNode::LdLoc(0);
+    let sum = asm.biop(loc0.clone(), loc0, BinOp::Add);
+    let ret = asm.alloc_root(CILRoot::Ret(sum));
+    let nop = asm.alloc_root(CILRoot::Nop);
+    let block = BasicBlock::new(vec![nop, stloc_0, nop, ret, nop], 0, None);
+    let loc = asm.alloc_type(Type::Float(Float::F32));
+    let mut mimpl = MethodImpl::MethodBody {
+        blocks: vec![block],
+        locals: vec![(None, loc)],
+    };
+    assert_eq!(mimpl.blocks_mut().unwrap()[0].roots().len(), 5);
+    mimpl.remove_nops(&mut asm);
+    assert_eq!(mimpl.blocks_mut().unwrap()[0].roots().len(), 2);
+}
+fn is_linearizable(blocks: &[BasicBlock], asm: &Assembly) -> bool {
+    // 1. This optimization *only* works if no handlers present.
+    if blocks.iter().any(|block| block.handler().is_some()) {
+        return false;
+    }
+    // 2. This optimization only works if all blocks jump unconditionaly.
+    if blocks
+        .iter()
+        .flat_map(|block| block.roots().iter())
+        .any(|root| match &asm[*root] {
+            CILRoot::Branch(info) => !is_branch_unconditional(info),
+            CILRoot::ExitSpecialRegion { .. } => true,
+            _ => false,
+        })
+    {
+        return false;
+    }
+    true
+}
+/// Replaces a sequence of blocks with unconditional jumps with a single block.
+fn linearize_blocks(blocks: &[BasicBlock], asm: &Assembly) -> Option<BasicBlock> {
+    if !is_linearizable(blocks, asm) {
+        return None;
+    }
+    let mut res = Vec::new();
+    let mut curr_block = &blocks[0];
+    let mut should_countinue = true;
+    // Cap the optimization to prevent infinite loops from causing issues
+    let mut ic = 0;
+    while should_countinue {
+        should_countinue = false;
+        for root in curr_block.roots() {
+            ic += 1;
+            if ic > 2000 {
+                return None;
+            }
+            match &asm[*root] {
+                CILRoot::Branch(info) => {
+                    let block = block_with_id(blocks, blockid_from_jump(info.0, info.1))?;
+                    curr_block = block;
+                    should_countinue = true;
+                    break;
+                }
+                _ => res.push(*root),
+            }
+        }
+    }
+    Some(BasicBlock::new(res, blocks[0].block_id(), None))
+}

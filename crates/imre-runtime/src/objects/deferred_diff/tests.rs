@@ -1,5 +1,6 @@
 use super::*;
 use crate::StrOwner;
+use crate::Word;
 use crate::objects::values::imre_sequence_equal;
 use crate::objects::{imre_seq_append, imre_seq_data_readonly, imre_seq_len};
 use std::ptr;
@@ -11,7 +12,7 @@ fn string(value: &str) -> StrOwner {
 fn list(values: &[&str]) -> crate::ObjectOwner {
     let mut words = Words::new(3);
     for &s in values {
-        words.values.push(StrOwner::into_raw(string(s)) as usize);
+        words.values.push(StrOwner::into_raw(string(s)) as Word);
     }
     words.into_object()
 }
@@ -197,7 +198,7 @@ fn raw_reads_and_writes_respect_snapshots_and_copy_identity() {
         );
         imre_seq_append(
             crate::ObjectOwner::as_ptr(&input),
-            StrOwner::as_ptr(&extra) as usize,
+            StrOwner::as_ptr(&extra) as Word,
             3,
         );
         drop(input);
@@ -210,7 +211,7 @@ fn raw_reads_and_writes_respect_snapshots_and_copy_identity() {
         assert_eq!((&*(word as *const Str)).as_str(), "  same");
         imre_seq_append(
             crate::ObjectOwner::as_ptr(&alias),
-            StrOwner::as_ptr(&extra) as usize,
+            StrOwner::as_ptr(&extra) as Word,
             3,
         );
         diff.0
@@ -226,7 +227,7 @@ fn raw_reads_and_writes_respect_snapshots_and_copy_identity() {
         );
         imre_seq_append(
             crate::ObjectOwner::as_ptr(&signed),
-            StrOwner::as_ptr(&extra) as usize,
+            StrOwner::as_ptr(&extra) as Word,
             3,
         );
         assert_eq!(rows(&signed), ["later"]);
@@ -372,7 +373,7 @@ fn sorted_rows_reuse_only_live_ordered_sources_and_detach_on_write() {
         });
         imre_seq_append(
             crate::ObjectOwner::as_ptr(&sorted),
-            StrOwner::as_ptr(&edit) as usize,
+            StrOwner::as_ptr(&edit) as Word,
             3,
         );
         assert_eq!(
@@ -418,7 +419,7 @@ fn split_ranges_preserve_unicode_lines_filters_and_independent_mutation() {
         let extra = StrOwner::new(Str::new("detached"));
         imre_seq_append(
             crate::ObjectOwner::as_ptr(&split),
-            StrOwner::as_ptr(&extra) as usize,
+            StrOwner::as_ptr(&extra) as Word,
             3,
         );
         assert_eq!(

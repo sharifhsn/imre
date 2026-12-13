@@ -223,7 +223,7 @@ fn bound_cursor_counters(narrow: &mut [Statement], cursor: usize) -> Vec<usize> 
         ir::walk_writes(statements, |slot, rhs| {
             if writes[&slot] == 1
                 && let Some(Expr {
-                    kind: ExprKind::Binary(op, left, right),
+                    kind: ExprKind::Binary(op, left, right, ..),
                     ty: Type::Int,
                 }) = rhs
                 && matches!(left.kind,ExprKind::Local(id) if id == slot)

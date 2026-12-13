@@ -2,6 +2,7 @@
 //! algorithms in CPython 3.14's Modules/mathmodule.c.
 use super::exceptions::{Error, Kind, Result, finish};
 use super::{Object, Storage, StorageCell, object, records, words::Words};
+use crate::Word;
 use crate::{Int, List, ObjectOwner, floats::int_to_float};
 use smallvec::SmallVec;
 
@@ -172,16 +173,16 @@ fn norm(coords: &[f64]) -> f64 {
 /// # Safety
 /// The coordinates are a live array of n native doubles.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_hypot(coords: *const f64, n: usize) -> f64 {
+pub unsafe extern "C" fn imre_hypot(coords: *const f64, n: Word) -> f64 {
     // SAFETY: the caller initialized every element before this call.
-    norm(unsafe { std::slice::from_raw_parts(coords, n) })
+    norm(unsafe { std::slice::from_raw_parts(coords, crate::usize_of(n)) })
 }
 
 #[derive(Clone, Copy)]
 enum Point<'a> {
     Ints(&'a [Int]),
     List(&'a Words),
-    Tuple(&'a [usize], &'a [u32]),
+    Tuple(&'a [Word], &'a [u32]),
 }
 
 impl Point<'_> {
@@ -211,7 +212,7 @@ impl Point<'_> {
 
 /// Borrow a numeric sequence for a reduction that cannot invoke user code.
 unsafe fn with_point(
-    value: *const usize,
+    value: *const Word,
     kind: u32,
     read: impl FnOnce(Point<'_>) -> Result<f64>,
 ) -> Result<f64> {
@@ -229,8 +230,8 @@ unsafe fn with_point(
                     return read(Point::Tuple(&[], &[]));
                 }
                 read(Point::Tuple(
-                    std::slice::from_raw_parts(value, desc.length),
-                    std::slice::from_raw_parts(desc.kinds, desc.length),
+                    std::slice::from_raw_parts(value, desc.len()),
+                    std::slice::from_raw_parts(desc.kinds, desc.len()),
                 ))
             }
             _ => unreachable!(),
@@ -241,7 +242,7 @@ unsafe fn with_point(
 /// # Safety
 /// The caller roots a list or tuple of numeric scalars with the given word kind.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_fsum(value: *const usize, kind: u32) -> f64 {
+pub unsafe extern "C" fn imre_fsum(value: *const Word, kind: u32) -> f64 {
     // SAFETY: the reduction only converts exact scalars and cannot reenter.
     let result = unsafe {
         with_point(value, kind, |point| {
@@ -281,12 +282,7 @@ fn distance(left: Point<'_>, right: Option<Point<'_>>) -> Result<f64> {
 /// Both operands are rooted numeric lists or tuples with matching word kinds.
 /// A null right operand requests the norm of the left (starred hypot).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_dist(
-    left: *const usize,
-    lk: u32,
-    right: *const usize,
-    rk: u32,
-) -> f64 {
+pub unsafe extern "C" fn imre_dist(left: *const Word, lk: u32, right: *const Word, rk: u32) -> f64 {
     // SAFETY: only distinct sequences are borrowed simultaneously. Conversion
     // of numbers has no callbacks, even on integer overflow.
     let result = unsafe {

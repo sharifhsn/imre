@@ -1,0 +1,30 @@
+wasm/bench/out/size-wasm32-wasip1/imre-asyncify-fibers.wasm: 2,045,096 bytes, 1142 functions, 1150 named
+  section code                        1,462,474
+  section data                          410,371
+  section custom:name                   168,669
+  section function                        1,147
+  section import                            694
+  section element                           685
+  section type                              412
+  section export                            224
+  section custom:producers                  201
+  section custom:target_features            167
+  section global                             26
+  section table                               9
+  section memory                              5
+  section datacount                           4
+  code    imre runtime                  847,349
+  code    rust std/core/alloc           183,832
+  code    crate num_bigint              106,973
+  code    C: wasi-libc and C libraries       77,489
+  code    imre runtime (C ABI exports)       51,993
+  code    crate serde_json               47,644
+  code    crate unicode_case_mapping       34,019
+  code    crate compact_str              19,418
+  code    crate smallvec                 18,519
+  code    crate imre_opt_normalization       17,399
+  code    python program (generated)       16,111
+  code    crate imre_ast                  9,793
+  code    crate toml_datetime             6,783
+  code    crate ruff_python_literal        4,768
+  code    crate allocator_api2            3,237

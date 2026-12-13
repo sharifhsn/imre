@@ -146,6 +146,7 @@ impl Summary {
                 operation @ (Binary::Add | Binary::Subtract | Binary::Multiply),
                 left,
                 right,
+                ..,
             ) => {
                 let left = self.expression(left, locals)?;
                 let right = self.expression(right, locals)?;

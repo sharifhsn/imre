@@ -1,0 +1,9 @@
+a leaf 0
+a leaf 1
+a leaf 2
+b leaf 0
+b leaf 1
+results 3298534883328 1099511627776
+c leaf 0
+c leaf 1
+direct 1099511627776

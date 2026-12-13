@@ -26,16 +26,16 @@ fn modes<K: Eq + Hash>(keys: impl Iterator<Item = K>, op: Statistic) -> Result<V
         .collect())
 }
 
-fn word_modes(op: Statistic, kind: u32, mut values: impl Iterator<Item = usize>) -> usize {
+fn word_modes(op: Statistic, kind: u32, mut values: impl Iterator<Item = Word>) -> Word {
     if op == Mode {
         return values.next().unwrap();
     }
     let mut out = Words::new(kind);
     out.values.extend(values);
-    crate::ObjectOwner::into_raw(out.into_object()) as usize
+    crate::ObjectOwner::into_raw(out.into_object()) as Word
 }
 
-pub(super) fn string_modes(data: &Words, op: Statistic) -> Result<usize> {
+pub(super) fn string_modes(data: &Words, op: Statistic) -> Result<Word> {
     let hits = modes(data.strings().map(|(_, s)| s.as_str()), op)?;
     let words = hits.into_iter().map(|i| {
         // SAFETY: data.strings checked the layout and the list still owns each string.
@@ -44,14 +44,14 @@ pub(super) fn string_modes(data: &Words, op: Statistic) -> Result<usize> {
     Ok(word_modes(op, 3, words))
 }
 
-fn numeric_modes(data: Data<'_>, op: Statistic) -> Result<usize> {
+fn numeric_modes(data: Data<'_>, op: Statistic) -> Result<Word> {
     match data {
         Data::Ints(xs) => {
             let hits = modes(xs.iter().cloned().map(IntKey), op)?;
             if op == Mode {
                 return Ok(xs[hits[0]].clone().into_raw());
             }
-            Ok(crate::new_list(hits.into_iter().map(|i| xs[i].clone()).collect()) as usize)
+            Ok(crate::new_list(hits.into_iter().map(|i| xs[i].clone()).collect()) as Word)
         }
         Data::Floats(xs) => {
             let hits = modes(
@@ -66,7 +66,7 @@ fn numeric_modes(data: Data<'_>, op: Statistic) -> Result<usize> {
     }
 }
 
-pub(super) fn numeric(data: Data<'_>, op: Statistic, extra: usize) -> Result<usize> {
+pub(super) fn numeric(data: Data<'_>, op: Statistic, extra: Word) -> Result<Word> {
     // A native float slot preserves bits but has no object identity. NaNs
     // can compare unequal even to themselves and offer no total ordering.
     if let Data::Floats(xs) = data
@@ -104,7 +104,7 @@ pub(super) fn numeric(data: Data<'_>, op: Statistic, extra: usize) -> Result<usi
         let interval = f64::from_bits(extra as u64);
         let lower = data.float(middle)? - interval / 2.0;
         let grouped = lower + interval * (len as f64 / 2.0 - i as f64) / f as f64;
-        return Ok(grouped.to_bits() as usize);
+        return Ok(grouped.to_bits() as Word);
     }
     if op == Median && len.is_multiple_of(2) {
         return match data {
@@ -113,7 +113,7 @@ pub(super) fn numeric(data: Data<'_>, op: Statistic, extra: usize) -> Result<usi
                 &Int::from(2),
             )?)),
             Data::Floats(_) => {
-                Ok(((data.float(low)? + data.float(middle)?) / 2.0).to_bits() as usize)
+                Ok(((data.float(low)? + data.float(middle)?) / 2.0).to_bits() as Word)
             }
         };
     }
@@ -125,7 +125,7 @@ pub(super) fn numeric(data: Data<'_>, op: Statistic, extra: usize) -> Result<usi
     })
 }
 
-fn quantiles(data: Data<'_>, order: &[usize], op: Statistic, count: &Int) -> Result<usize> {
+fn quantiles(data: Data<'_>, order: &[usize], op: Statistic, count: &Int) -> Result<Word> {
     if count.cmp(&Int::from(1)).is_lt() {
         return Err(error("n must be at least 1"));
     }
@@ -144,7 +144,7 @@ fn quantiles(data: Data<'_>, order: &[usize], op: Statistic, count: &Int) -> Res
         .map_err(|_| Error::memory_error())?;
     if order.len() == 1 {
         out.values
-            .resize(n as usize - 1, data.float(0)?.to_bits() as usize);
+            .resize(n as usize - 1, data.float(0)?.to_bits() as Word);
     } else {
         // Exclusive cuts may extrapolate beyond either endpoint.
         let exclusive = op == Quantiles;
@@ -168,15 +168,15 @@ fn quantiles(data: Data<'_>, order: &[usize], op: Statistic, count: &Int) -> Res
                     (data.float(a)? * (n - delta) as f64 + data.float(b)? * delta as f64) / n as f64
                 }
             };
-            out.values.push(q.to_bits() as usize);
+            out.values.push(q.to_bits() as Word);
         }
     }
-    Ok(crate::ObjectOwner::into_raw(out.into_object()) as usize)
+    Ok(crate::ObjectOwner::into_raw(out.into_object()) as Word)
 }
 
 #[test]
 fn reject_nan_ordering_and_identity() {
-    let words = [0.0, -2.0, f64::NAN, f64::NAN].map(|x| x.to_bits() as usize);
+    let words = [0.0, -2.0, f64::NAN, f64::NAN].map(|x| x.to_bits() as Word);
     for op in [
         Median,
         MedianLow,

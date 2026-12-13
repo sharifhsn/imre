@@ -178,6 +178,12 @@ pub(crate) enum Type {
     CodecWriter,
     TextOutput,
     Hash,
+    /// A dense float32 matrix from the `_imre_tensor` provider.
+    Thread,
+    ThreadLock,
+    ThreadPool,
+    Future(usize),
+    Tensor,
     Poll,
     JsonDecoder,
     JsonEncoder,
@@ -290,8 +296,19 @@ pub(crate) enum TypingOperation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SocketOp {
     Constant(&'static str),
-    ControlSize { padded: bool },
+    ControlSize {
+        padded: bool,
+    },
     GetFqdn,
+    GetHostByName,
+    /// `(host, port)` rows; the result is `list[tuple[int, int, int, str, tuple[str, int]]]`.
+    GetAddrInfo,
+    /// `timed`: a timeout operand follows the address; otherwise it stays blocking.
+    CreateConnection {
+        timed: bool,
+    },
+    SetTimeout,
+    ClearTimeout,
     New,
     Bind,
     Listen,
@@ -474,6 +491,11 @@ impl std::fmt::Display for Type {
             Self::CodecWriter => "codecs.StreamWriter",
             Self::TextOutput => "writable text stream",
             Self::Hash => "hashlib hash",
+            Self::Thread => "threading.Thread",
+            Self::ThreadLock => "threading.Lock",
+            Self::ThreadPool => "concurrent.futures.ThreadPoolExecutor",
+            Self::Future(_) => "concurrent.futures.Future",
+            Self::Tensor => "_imre_tensor.Tensor",
             Self::JsonDecoder => "json.decoder.JSONDecoder",
             Self::JsonEncoder => "json.encoder.JSONEncoder",
             Self::ZipFile => "zipfile.ZipFile",
@@ -791,7 +813,7 @@ impl Expr {
 
     /// Only two native strings can contribute fragments without running another operation.
     pub(crate) fn string_addends(&self) -> Option<(&Self, &Self)> {
-        if let ExprKind::Binary(Binary::Add, left, right) = &self.kind
+        if let ExprKind::Binary(Binary::Add, left, right, ..) = &self.kind
             && self.ty == Type::Str
             && left.ty == Type::Str
             && right.ty == Type::Str
@@ -831,7 +853,7 @@ impl Expr {
         }
         match &self.kind {
             ExprKind::Local(slot) => Some((*slot, 0)),
-            ExprKind::Binary(Binary::Add, left, right) => match (&left.kind, &right.kind) {
+            ExprKind::Binary(Binary::Add, left, right, ..) => match (&left.kind, &right.kind) {
                 (ExprKind::Local(slot), _) => Some((*slot, right.tagged_integer_literal()?)),
                 (_, ExprKind::Local(slot)) => Some((*slot, left.tagged_integer_literal()?)),
                 _ => None,
@@ -1060,7 +1082,7 @@ pub(crate) enum ExprKind {
     Present(Box<Expr>),
     Absent(Box<Expr>),
     Unwrap(Box<Expr>),
-    Binary(Binary, Box<Expr>, Box<Expr>),
+    Binary(Binary, Box<Expr>, Box<Expr>, Option<crate::tir::Origin>),
     Compare(Vec<Expr>, Vec<CmpOp>),
     Boolean(bool, Vec<Expr>),
     /// Returns the short-circuit operand, narrowed by its selected truth value,
@@ -1108,6 +1130,26 @@ pub(crate) enum Binary {
     RightShift,
     Power,
     MatrixMultiply,
+}
+
+impl Binary {
+    pub(crate) fn protocol(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Subtract => "-",
+            Self::Multiply => "*",
+            Self::Divide => "/",
+            Self::FloorDivide => "//",
+            Self::Modulo => "%",
+            Self::BitAnd => "&",
+            Self::BitOr => "|",
+            Self::BitXor => "^",
+            Self::LeftShift => "<<",
+            Self::RightShift => ">>",
+            Self::Power => "**",
+            Self::MatrixMultiply => "@",
+        }
+    }
 }
 
 impl From<ruff_python_ast::Operator> for Binary {
@@ -1593,6 +1635,8 @@ pub(crate) enum Builtin {
     },
     DocCaptureStart,
     DocCaptureTake,
+    /// An `_imre_tensor` kernel call.
+    Tensor(TensorOp),
     AsciiEscape,
     MarkMockCallList,
     SystemExitNew {
@@ -2314,6 +2358,8 @@ impl Builtin {
             Self::Process(
                 ProcessOperation::Coroutine { .. }
                     | ProcessOperation::IndirectCoroutine { .. }
+                    | ProcessOperation::ThreadNew { .. }
+                    | ProcessOperation::PoolSubmit { .. }
                     | ProcessOperation::ContextNew { .. },
                 _
             )
@@ -2866,6 +2912,49 @@ pub(crate) enum LogOperation {
     Emit,
 }
 
+/// Operations of the `_imre_tensor` provider: dense row-major float32
+/// matrices whose kernels live in the runtime (`objects/tensor.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TensorOp {
+    /// `zeros(rows, cols)`
+    Zeros,
+    /// `from_bytes(data, rows, cols)`: little-endian float32 values.
+    FromBytes,
+    /// `get(t, row, col)`
+    Get,
+    /// `set(t, row, col, value)`
+    Set,
+    /// `rows(t)` and `cols(t)`
+    Rows,
+    Cols,
+    /// `matmul(a, b)`, `add(a, b)` (b may be one row, broadcast) and `relu(a)`.
+    Matmul,
+    Add,
+    Relu,
+    /// `argmax_row(t, row)`
+    ArgmaxRow,
+    /// `from_u8(data, rows, cols)`: one byte per value.
+    FromU8,
+    /// `reshape(t, rows, cols)`: same values, new shape.
+    Reshape,
+    /// `div_scalar(t, x)`: float32 division by `x`.
+    DivScalar,
+    /// `linear(x, w, b)`: `x @ w.T + b`, with `w` (out, in) and `b` (1, out).
+    Linear,
+    /// `softmax_rows(t)`: softmax along each row.
+    SoftmaxRows,
+    /// `argmax_rows(t)`: (1, rows) of each row's first largest column.
+    ArgmaxRows,
+    /// `max_rows(t)`: (1, rows) of each row's largest value.
+    MaxRows,
+    /// `eq(a, b)`: 1.0 where equal, else 0.0; same shapes.
+    Eq,
+    /// `sum(t)`: the sum of every value, accumulated in float64.
+    Sum,
+    /// `slice_cols(t, start, stop)`: columns `start..stop` (clamped).
+    SliceCols,
+}
+
 /// Kernel readiness for exact integer descriptors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Readiness {
@@ -3009,6 +3098,50 @@ pub(crate) enum ProcessOperation {
         signature: Type,
         result: Type,
     },
+    /// threading.Thread: a frame of (target, args...) plus optional name and
+    /// target-name strings and a daemon flag. The target runs on start().
+    ThreadNew {
+        signature: Type,
+        result: Type,
+        named: bool,
+        target_named: bool,
+    },
+    ThreadStart,
+    ThreadJoin,
+    ThreadIsAlive,
+    ThreadName,
+    ThreadDaemon,
+    ThreadIdent {
+        native: bool,
+    },
+    ThreadCurrent,
+    ThreadGetIdent,
+    ThreadActiveCount,
+    LockNew {
+        reentrant: bool,
+    },
+    LockAcquire,
+    LockRelease,
+    LockLocked,
+    /// concurrent.futures.ThreadPoolExecutor(max_workers, thread_name_prefix):
+    /// operands are max_workers (an int, 0 for the default) and, when
+    /// `prefixed`, the prefix string.
+    PoolNew {
+        prefixed: bool,
+    },
+    /// executor.submit(fn, *args): a frame of (fn, args...) like ThreadNew,
+    /// then the executor. Returns a Future of `result`.
+    PoolSubmit {
+        signature: Type,
+        result: Type,
+    },
+    /// executor.shutdown(wait=...); a `with` exit waits.
+    PoolShutdown {
+        wait: bool,
+    },
+    /// future.result(timeout): the result, or the call's exception re-raised.
+    FutureResult,
+    FutureDone,
     Await,
     RunLoop,
     NewLoop,
@@ -3431,6 +3564,11 @@ impl Statement {
             cause: cause.map(Box::new),
             origin: origin.map(Box::new),
         }))
+    }
+
+    #[cfg(feature = "managed-dotnet")]
+    pub(crate) fn operands<'a>(&'a self, mut visit: impl FnMut(&'a Expr)) {
+        statement_children!(self, visit, |_| {});
     }
 
     /// Visits nested suites in source order, excluding suites owned by expressions.
@@ -3923,7 +4061,7 @@ macro_rules! expression_children {
                 }
                 $visit(right);
             }
-            ExprKind::Binary(_, left, right) => {
+            ExprKind::Binary(_, left, right, ..) => {
                 $visit(left);
                 $visit(right);
             }

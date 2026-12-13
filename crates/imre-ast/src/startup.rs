@@ -16,10 +16,13 @@ pub fn parse_context_flag(raw: &OsStr) -> Option<bool> {
 }
 
 /// An explicit Python hash seed, or None for the default random key.
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "wasi"))]
 pub fn environment_hash_seed() -> Result<Option<u32>, &'static str> {
     use std::ffi::CString;
+    #[cfg(unix)]
     use std::os::unix::ffi::OsStrExt;
+    #[cfg(target_os = "wasi")]
+    use std::os::wasi::ffi::OsStrExt;
 
     let Some(raw) = std::env::var_os("PYTHONHASHSEED") else {
         return Ok(None);

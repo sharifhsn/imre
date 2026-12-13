@@ -162,10 +162,7 @@ pub(super) fn select(f: &Function, emitter: &mut Emitter<'_, '_>) -> (Vec<bool>,
     if !safe
         || (predicate.is_some() && needs_bytes)
         || slots.iter().zip(uses).any(|(&chosen, n)| chosen && n != 0)
-        || (strip.is_some()
-            && (needs_bytes
-                || predicate.is_some()
-                || !crate::split_fields::no_identity_observers(emitter.module)))
+        || (strip.is_some() && (needs_bytes || predicate.is_some() || !emitter.unobserved_identity))
     {
         slots.fill(false);
         return (slots, Read::Bytes);

@@ -80,6 +80,40 @@ impl Emitter<'_, '_> {
         self.decode_word(word, result)
     }
 
+    pub(super) fn json_field_index(
+        &mut self,
+        key: &str,
+        required: bool,
+        args: &[Operand],
+    ) -> Value {
+        let key = self.json_key(key);
+        Value {
+            ty: Type::Int,
+            operand: self.checked_int_word(format!(
+                "call i64 @imre_json_field_index(ptr {}, {key}, i32 {})",
+                args[0].value.operand,
+                u32::from(required)
+            )),
+            small_integer: true,
+        }
+    }
+
+    pub(super) fn json_project_index(&mut self, result: Type, args: &[Operand]) -> Value {
+        let mode = self.json_mode(result, args.len() > 2);
+        let literal = args.get(2).map_or("null", |arg| arg.value.operand.as_str());
+        let call = format!(
+            "call i64 @imre_json_project_index(ptr {}, i64 {}, i32 {mode}, ptr {literal})",
+            args[0].value.operand, args[1].value.operand,
+        );
+        // String handles and tagged integers reserve zero for a pending error.
+        let word = if matches!(result, Type::Str | Type::Int) {
+            self.checked_int_word(call)
+        } else {
+            self.checked_instruction(call)
+        };
+        self.decode_word(word, result)
+    }
+
     pub(super) fn json_select(&mut self, path: &[String], result: Type, args: &[Operand]) -> Value {
         // Each literal has its UTF-8 byte length followed by its bytes, so
         // empty names and embedded NULs need no escaping or runtime allocation.

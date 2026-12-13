@@ -41,6 +41,14 @@ The extra run shows how the selection algorithm and eager key formatting
 affect time and memory. The JSON records it as `rust_grouped`. Only the
 streaming Rust run counts toward the performance goal.
 
+After those measurements, a separate comparison alternates the
+[typed streaming Python port](../../examples/python_catalog/README.md)
+compiled with Imre and the streaming Rust reference. Both process the
+same plain index and must match the same empty and full output checks.
+The `streaming_port` results include wall time and peak RSS. They help
+distinguish the cost of retaining and grouping candidates from the cost
+of executing a streaming algorithm. Only unchanged uv is scored.
+
 The runner verifies source and fixture hashes, builds each Rust reference with
 `cargo build --locked --release`, and times one Imre build with `--no-cache
 --opt-level 3 --reachable-only`. Build time excludes compiling the toolchain

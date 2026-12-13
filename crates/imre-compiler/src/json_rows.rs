@@ -1,14 +1,14 @@
-//! Replace records in a private JSON accumulator with immutable snapshots.
+//! Optimize private JSON rows while keeping observable reads and errors in place.
 use crate::ir::{self, Builtin, DocumentOp, Expr, ExprKind, Module, Node, Statement, Type};
 use crate::types::Types;
 use std::collections::{HashMap, HashSet};
 
-/// Require one empty initializer, one insertion site, and one encoder.
-/// The capture slot belongs to the encoder's argument scope. Neither local
-/// can have a Python reader that observes the representation of a row.
 pub(crate) fn specialize(module: &mut Module) {
     let types = &module.types;
     for f in &mut module.functions {
+        bind_scalar_fields(f, types);
+        // Require one empty initializer, one insertion site, and one encoder.
+        // Neither the accumulator nor the encoder's capture can expose a row.
         if !f
             .locals
             .iter()
@@ -86,6 +86,77 @@ pub(crate) fn specialize(module: &mut Module) {
     }
 }
 
+/// An immutable object parameter roots the entire arena through the last
+/// use. Keep the index for fields read only by scalar projections. Lookup
+/// still checks for missing keys immediately. Type checks stay at each use.
+fn bind_scalar_fields(f: &mut ir::Function, types: &Types) {
+    if !f.params.iter().any(|&p| f.locals[p] == Type::JsonObject) {
+        return;
+    }
+    let (mut reads, writes) = f.local_uses();
+    ir::walk_nodes(&f.body, &mut |node, _| {
+        if let Node::Expression(e) = node
+            && let ExprKind::Builtin(Builtin::JsonSelect(path), args) = &e.kind
+            && path.is_empty()
+            && let ExprKind::Local(slot) = args[0].kind
+            && matches!(
+                types.payload(e.ty).unwrap_or(e.ty),
+                Type::Str | Type::Int | Type::Bool | Type::Float
+            )
+        {
+            reads[slot] -= 1;
+        }
+    });
+    let mut bindings = HashMap::new();
+    ir::rewrite_statements(&mut f.body, &mut |stmt| {
+        let Statement::Assign(slot, e) = stmt else {
+            return;
+        };
+        if writes[*slot] != 1 || reads[*slot] != 0 || f.locals[*slot] != Type::JsonValue {
+            return;
+        }
+        let ExprKind::Builtin(op, args) = &mut e.kind else {
+            return;
+        };
+        let (key, required) = match (&*op, args.as_slice()) {
+            (Builtin::JsonSelect(path), [_]) if path.len() == 1 => (&path[0], true),
+            (Builtin::JsonGet { key, .. }, [_, default])
+                if matches!(default.kind, ExprKind::None) =>
+            {
+                (key, false)
+            }
+            _ => return,
+        };
+        if let ExprKind::Local(root) = args[0].kind
+            && f.locals[root] == Type::JsonObject
+            && f.params.contains(&root)
+            && writes[root] == 1
+        {
+            *op = Builtin::JsonFieldIndex {
+                key: key.clone(),
+                required,
+            };
+            args.truncate(1);
+            e.ty = Type::Int;
+            f.locals[*slot] = Type::Int;
+            bindings.insert(*slot, root);
+        }
+    });
+    if bindings.is_empty() {
+        return;
+    }
+    ir::walk_expressions_mut(&mut f.body, &mut |e| {
+        if let ExprKind::Builtin(op @ Builtin::JsonSelect(_), args) = &mut e.kind
+            && let ExprKind::Local(slot) = args[0].kind
+            && let Some(&root) = bindings.get(&slot)
+        {
+            *op = Builtin::JsonProjectIndex;
+            args[0].ty = Type::Int;
+            args.insert(0, Expr::local(root, Type::JsonObject));
+        }
+    });
+}
+
 /// Values are evaluated once in display order. Only distinct constant keys
 /// can become field metadata. A spread or repeated key retains its mapping.
 fn pack_row(expr: &mut Expr, types: &Types) -> bool {
@@ -153,6 +224,21 @@ fn unbox(value: &mut Expr, types: &Types) {
             };
         }
         _ => {}
+    }
+}
+
+#[test]
+fn bind_fields_only_for_stable_roots_and_scalar_consumers() {
+    let source = include_str!("../../../tests/fixtures/json_records/indexed_fields.py");
+    for plain_native in [false, true] {
+        let options = crate::CompileOptions {
+            plain_native,
+            ..Default::default()
+        };
+        let llvm = crate::compile(source, &options).unwrap();
+        // Two in read and four in scalars. rebind and alias need ordinary views.
+        let binds = llvm.matches("call i64 @imre_json_field_index(").count();
+        assert_eq!(binds, if plain_native { 0 } else { 6 });
     }
 }
 

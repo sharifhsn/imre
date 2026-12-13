@@ -53,6 +53,31 @@ def checked_run(cmd, work, expected, output=None):
         check(hashlib.sha256(result.stdout).hexdigest(), expected, cmd)
 
 
+def build_native(a, source, module_root, imre):
+    start = time.perf_counter_ns()
+    subprocess.run(
+        [
+            a.compiler.resolve(),
+            "build",
+            source,
+            "--module-root",
+            module_root,
+            "--reachable-only",
+            "--runtime",
+            a.runtime,
+            "--clang",
+            a.clang,
+            "--no-cache",
+            "--opt-level",
+            "3",
+            "-o",
+            imre,
+        ],
+        check=True,
+    )
+    return time.perf_counter_ns() - start
+
+
 def build(a, work, source, crate, name):
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     subprocess.run(
@@ -73,29 +98,8 @@ def build(a, work, source, crate, name):
     )
     rust = target / "release" / name
     imre = work / "native"
-    start = time.perf_counter_ns()
-    subprocess.run(
-        [
-            a.compiler.resolve(),
-            "build",
-            source,
-            "--module-root",
-            source.parent,
-            "--reachable-only",
-            "--runtime",
-            a.runtime,
-            "--clang",
-            a.clang,
-            "--no-cache",
-            "--opt-level",
-            "3",
-            "-o",
-            imre,
-        ],
-        check=True,
-    )
     info = {
-        "compile_ns": time.perf_counter_ns() - start,
+        "compile_ns": build_native(a, source, source.parent, imre),
         "binary_bytes": {"imre": imre.stat().st_size, "rust": rust.stat().st_size},
         "binary_sha256": {"imre": sha256(imre), "rust": sha256(rust)},
     }
@@ -196,9 +200,14 @@ def uv(a, work):
     output = work / "download-metadata.json"
     release_index.touch()
     cmds["rust_grouped"] = [*cmds["rust"], "--grouped"]
+    port = work / "streaming"
+    info["port_compile_ns"] = build_native(a, example / "__main__.py", EXAMPLES, port)
+    info["binary_sha256"]["imre_port"] = sha256(port)
+    info["binary_bytes"]["imre_port"] = port.stat().st_size
+    cmds["imre_port"] = [port]
     for engine, cmd in cmds.items():
         cmd.append(release_index)
-        if engine in ("rust", "rust_grouped"):
+        if engine in ("rust", "rust_grouped", "imre_port"):
             cmd.append(output)
         checked_run(cmd, work, hashlib.sha256(b"{}\n").hexdigest(), output)
     with gzip.open(archive) as src, release_index.open("wb") as dst:
@@ -221,7 +230,7 @@ def stream(a, work, chunk, count, damaged, exception):
     for engine, cmd in cmds.items():
         checked_run([*cmd, empty], work, count_sha(0))
         proc = subprocess.run(
-            [*cmd, bad], cwd=work, env=ENV, capture_output=True, timeout=120
+            [*cmd, bad], check=False, cwd=work, env=ENV, capture_output=True, timeout=120
         )
         error = b"Error:" if engine == "rust" else exception
         if proc.returncode <= 0 or proc.stdout or error not in proc.stderr:
@@ -266,7 +275,7 @@ def fastq(a, work):
     return stream(a, work, path.read_bytes(), 1_359_440, damaged, b"UnicodeDecodeError")
 
 
-def measure(cmds, expected, output, work, launcher, samples, small=None):
+def time_programs(cmds, expected, output, work, launcher, samples, small=None):
     times = {engine: [] for engine in cmds}
     peaks = {}
     metrics = work / "metrics"
@@ -298,24 +307,45 @@ def measure(cmds, expected, output, work, launcher, samples, small=None):
             else:
                 times[engine].append(ns)
     wall = {engine: median(values) for engine, values in times.items()}
+    result = {"samples_ns": times, "median_ns": wall, "peak_rss_kib": peaks}
+    if small:
+        result["small_peak_rss_kib"] = small_peaks
+    return result
+
+
+def measure(cmds, expected, output, work, launcher, samples, small=None):
+    cmds = dict(cmds)
+    port = cmds.pop("imre_port", None)
+    result = time_programs(cmds, expected, output, work, launcher, samples, small)
+    wall = result["median_ns"]
     speedup = wall["cpython"] / wall["imre"]
     ratio = wall["imre"] / wall["rust"]
-    result = {
-        "samples_ns": times,
-        "median_ns": wall,
-        "peak_rss_kib": peaks,
-        "output_sha256": expected,
-        "cpython_speedup": speedup,
-        "rust_ratio": ratio,
-        "goal_met": speedup >= (10 if small else 5) and ratio <= 1.5,
-    }
+    result.update(
+        output_sha256=expected,
+        cpython_speedup=speedup,
+        rust_ratio=ratio,
+        goal_met=speedup >= (10 if small else 5) and ratio <= 1.5,
+    )
     if small:
+        peaks = result["peak_rss_kib"]
+        small_peaks = result["small_peak_rss_kib"]
         growth = peaks["imre"] - small_peaks["imre"]
-        result["small_peak_rss_kib"] = small_peaks
         result["imre_rss_growth_kib"] = growth
         result["goal_met"] &= peaks["imre"] <= peaks["rust"] + 8192 and growth <= 2048
     if "rust_grouped" in wall:
         result["rust_grouped_ratio"] = wall["imre"] / wall["rust_grouped"]
+    if port:
+        # Preserve the upstream sample order and compare both streaming programs separately.
+        pair = time_programs(
+            {"imre": port, "rust": cmds["rust"]},
+            expected,
+            output,
+            work,
+            launcher,
+            samples,
+        )
+        pair["rust_ratio"] = pair["median_ns"]["imre"] / pair["median_ns"]["rust"]
+        result["streaming_port"] = pair
     return result
 
 
@@ -342,18 +372,28 @@ def report(rows, streaming=False):
         size = " | ".join(f"{n / 2**20:.2f}" for n in row["binary_bytes"].values())
         print(f"| {name} | {rss} | {row['compile_ns'] / 1e9:.2f} | {size} |")
     if streaming:
-        print("\nThe goal also limits Imre peak RSS to Rust + 8 MiB and growth to 2 MiB.")
+        print(
+            "\nThe goal also limits Imre peak RSS to Rust + 8 MiB and growth to 2 MiB."
+        )
         for name, row in rows.items():
             growth = row["imre_rss_growth_kib"] / 1024
             print(f"- {name} RSS changed by {growth:+.2f} MiB on 8× input.")
         return
     uv = rows["uv"]
+    pair = uv["streaming_port"]
     print(
         "\nThe separate grouped uv Rust run took "
         f"{uv['median_ns']['rust_grouped'] / 1e6:.2f} ms with "
         f"{uv['peak_rss_kib']['rust_grouped'] / 1024:.2f} MiB peak RSS. "
         f"Imre took {uv['rust_grouped_ratio']:.2f}× that time. "
-        "The goal above uses streaming Rust."
+        "The goal above uses unchanged uv and streaming Rust."
+    )
+    print(
+        "\nThe typed Python streaming port took "
+        f"{pair['median_ns']['imre'] / 1e6:.2f} ms with "
+        f"{pair['peak_rss_kib']['imre'] / 1024:.2f} MiB peak RSS, "
+        f"{pair['rust_ratio']:.2f}× the paired streaming Rust time. "
+        "This separate program is excluded from the uv goal."
     )
 
 
@@ -413,7 +453,9 @@ def main():
         streams = {}
         for work, (cmds, expected, output, info) in cases.items():
             small = info.get("small_output_sha256")
-            info.update(measure(cmds, expected, output, work, launcher, a.samples, small))
+            info.update(
+                measure(cmds, expected, output, work, launcher, a.samples, small)
+            )
             (streams if small else rows)[work.name] = info
     if streams:
         result["streams"] = streams

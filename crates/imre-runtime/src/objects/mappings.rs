@@ -42,11 +42,12 @@ impl PartialEq for IntKey {
 impl Eq for IntKey {}
 impl Hash for IntKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        if let Some(value) = self.0.as_small() {
-            0_u8.hash(state);
-            value.hash(state);
+        // Every immediate already carries a low tag bit. Zero introduces
+        // a boxed integer without misaligning later tuple fields.
+        if self.0.as_small().is_some() {
+            self.word().hash(state);
         } else {
-            1_u8.hash(state);
+            0_usize.hash(state);
             self.0.big().hash(state);
         }
     }
@@ -154,11 +155,14 @@ unsafe fn hash_tuple<H: Hasher>(value: *const usize, state: &mut H) -> Result<()
                     2 => IntKey::borrow(word).hash(state),
                     3 => {
                         let text = StrOwner::borrow(word);
-                        if text.len() < crate::string_cache::MIN_HASH_BYTES {
+                        if let Some(packed) = packed_key(text.as_bytes()) {
+                            packed.hash(state);
+                        } else if text.len() < crate::string_cache::MIN_HASH_BYTES {
+                            // Neither marker can encode a short UTF-8 key.
+                            u64::MAX.hash(state);
                             text.hash(state);
                         } else {
-                            // Delimit a digest from inline UTF-8 fields.
-                            state.write_u8(0xfe);
+                            (u64::MAX - 1).hash(state);
                             text.table_hash().hash(state);
                         }
                     }
@@ -237,10 +241,7 @@ impl InfallibleKey for IntKey {
         // An immediate already includes its tag. Feed SipHash one full word
         // instead of a tag byte and an unaligned payload.
         if self.0.as_small().is_some() {
-            static KEYS: LazyLock<(u64, u64)> =
-                LazyLock::new(|| (HASHER.hash_one(0_u64), HASHER.hash_one(1_u64)));
-            let (k0, k1) = *KEYS;
-            siphasher::sip::SipHasher13::new_with_keys(k0, k1).hash(&self.word().to_le_bytes())
+            word_hasher().hash(&self.word().to_le_bytes())
         } else {
             HASHER.hash_one(self)
         }
@@ -324,7 +325,7 @@ impl TableKey for TupleKey {
     type Error = Error;
 
     fn try_hash(&self) -> Result<u64, Self::Error> {
-        let mut state = HASHER.build_hasher();
+        let mut state = word_hasher();
         // SAFETY: the key roots an immutable checked tuple throughout hashing.
         unsafe { hash_tuple(self.0, &mut state) }?;
         Ok(state.finish())
@@ -451,6 +452,15 @@ impl ScalarKey for TupleKey {
 // All tables share a randomized SipHash key, like dictionaries in one Python
 // process. Immutable entries can pass their hash to another table or a resize.
 static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+/// SipHash with native word writes and process-random keys.
+#[inline]
+fn word_hasher() -> siphasher::sip::SipHasher13 {
+    static KEYS: LazyLock<(u64, u64)> =
+        LazyLock::new(|| (HASHER.hash_one(0_u64), HASHER.hash_one(1_u64)));
+    let (k0, k1) = *KEYS;
+    siphasher::sip::SipHasher13::new_with_keys(k0, k1)
+}
 
 struct Entry<K, V> {
     hash: u64,
@@ -2177,17 +2187,12 @@ impl Set {
         1 << (bytes % u64::BITS as usize)
     }
 
-    /// Keep the lengths of newly inserted string keys in the membership summary.
-    fn insert(&mut self, key: OwnedWord) -> Result<Option<(OwnedWord, ())>, Error> {
-        let bit = if key.kind.raw() == 3 {
-            // SAFETY: a string word owns a live native string.
-            Self::length_bit(unsafe { (&*(key.word as *const Str)).len() })
-        } else {
-            0
+    fn contains_text(&self, text: &str) -> bool {
+        let Tables::Str(table) = &self.tables else {
+            unreachable!("borrowed text probe requires a string set")
         };
-        let old = self.mutable_tables("add")?.insert(key, ())?;
-        self.string_lengths |= bit;
-        Ok(old)
+        self.string_lengths & Self::length_bit(text.len()) != 0
+            && table.position(string_hash(text), text).is_some()
     }
 
     /// Build a small string set's ASCII lookup on its first character scan.
@@ -3466,6 +3471,66 @@ pub unsafe extern "C" fn imre_dict_try_get(
     unsafe { out.write(owned.into_word()) };
     1
 }
+
+/// Repeat a group lookup without hashing when the last successful slot
+/// still contains this key. The hint holds an index, never a stale owner.
+///
+/// # Safety
+/// As for imre_dict_try_get. Both keys must be tuples of immutable,
+/// hashable scalars. The hint is initialized, writable, and independent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_dict_try_group(
+    value: *const Object,
+    key: usize,
+    out: *mut usize,
+    hint: *mut usize,
+) -> u32 {
+    // Identical scalar words suffice. Avoid comparing long strings or
+    // integers on a failed hint, where we still need to hash the probe.
+    let same = |a: &TupleKey, b: &TupleKey| {
+        if a.0 == b.0 {
+            return true;
+        }
+        // SAFETY: both keys own complete scalar tuple payloads. Equal
+        // descriptors give the same concrete kind at each field.
+        unsafe {
+            let layout = super::records::descriptor(a.0);
+            std::ptr::eq(layout, super::records::descriptor(b.0))
+                && (0..layout.length).all(|i| {
+                    let kind = WordKind::new(*layout.kinds.add(i));
+                    kind.read_record_field(a.0.add(i)) == kind.read_record_field(b.0.add(i))
+                })
+        }
+    };
+    // SAFETY: the live mapping and probe root both operands. Exact scalar
+    // tuple comparison cannot reenter the mapping or invoke Python.
+    let result = unsafe {
+        object(value).0.with(|s| {
+            let mapping = s.dictionary();
+            let Tables::Tuple(table) = &mapping.tables else {
+                unreachable!("tuple bucket keys")
+            };
+            let key = TupleKey::borrow(key);
+            let entry = if let Some(Some(entry)) = table.entries.get(*hint)
+                && same(&entry.key, &key)
+            {
+                entry
+            } else {
+                let (_, position) = table.locate(&key)?;
+                let Some(position) = position else {
+                    *hint = table.entries.len();
+                    return Ok(0);
+                };
+                *hint = position;
+                table.entries[position].as_ref().unwrap()
+            };
+            out.write(mapping.value_kind.acquire(entry.value).into_word());
+            Ok(1)
+        })
+    };
+    crate::finish(result, 0)
+}
+
 /// # Safety
 /// The eagerly evaluated default has the dictionary's exact value kind and is
 /// rooted alongside both other inputs. Success always transfers one owned value.
@@ -3994,8 +4059,8 @@ pub unsafe extern "C" fn imre_key_union(
         Storage::Set(TableOwner::new(Set::new(result, false)).into()),
     ))))
 }
-/// Builds an intersection directly from two key views or sets. The output owns
-/// each selected key, including when the inputs alias each other.
+/// Intersect two key views or sets, or a string set with a list of strings.
+/// The output owns each selected key, including when the operands alias.
 ///
 /// # Safety
 /// Both operands must remain rooted and share the same immutable key type.
@@ -4037,6 +4102,22 @@ unsafe fn key_filter(
             };
             let result = crate::ObjectOwner::from_raw(imre_set_new(kind));
             object(right).0.with(|right| {
+                // set[str].intersection(list[str]) retains the first
+                // matching key from the iterable, including its identity.
+                if let Storage::Sequence(_) = right {
+                    debug_assert!(keep_present && kind == 3);
+                    let set = left.set().full()?;
+                    let target = crate::ObjectOwner::as_ptr(&result);
+                    for (key, text) in right.sequence()?.strings() {
+                        if set.contains_text(text.as_str()) {
+                            set_add(target, key)?;
+                            if object(target).0.with(|s| s.set().len()) == set.tables.len() {
+                                break;
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
                 let select = |key| {
                     let present = match right {
                         Storage::Dictionary(dict) => dict.tables.try_lookup(key)?.is_some(),
@@ -4066,6 +4147,59 @@ unsafe fn key_filter(
 pub unsafe extern "C" fn imre_set_len(value: *const Object) -> usize {
     // SAFETY: only the copied length escapes storage.
     Int::from_usize(unsafe { object(value).0.with(|s| s.set().len()) }).into_raw()
+}
+
+/// Test a private split without constructing its fields or intersecting set.
+/// The first three flag bytes are ASCII separators (duplicates are harmless).
+/// The fourth folds an outer strip when the first separator is whitespace.
+///
+/// # Safety
+/// The operands must root an exact string set and a string for the whole call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_set_split_overlap(
+    set: *const Object,
+    text: *const Str,
+    flags: u32,
+) -> u32 {
+    let [sep, a, b, strip] = flags.to_le_bytes();
+    // SAFETY: the caller roots the source and the unmodified set.
+    let (set, text) = unsafe { (object(set), (*text).as_str()) };
+    let text = if strip != 0 {
+        text.trim_matches(|c| {
+            c == char::from(a) || c == char::from(b) || super::python_whitespace(c)
+        })
+    } else {
+        text
+    };
+    // SAFETY: immutable string hashing cannot reenter user code.
+    u32::from(unsafe {
+        set.0.with(|storage| {
+            let set = storage.set().table.get().unwrap();
+            text.split([char::from(sep), char::from(a), char::from(b)])
+                .any(|field| set.contains_text(field))
+        })
+    })
+}
+
+/// # Safety
+/// The input owns the indexed spans. The set has exact string keys.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_field_in_set(
+    text: *const Str,
+    fields: *const usize,
+    index: u32,
+    set: *const Object,
+) -> i32 {
+    // SAFETY: the table covers index when present and both operands are rooted.
+    let (text, range, set) = unsafe { (&*text, super::field_range(fields, index), object(set)) };
+    let Some(range) = range else {
+        return Error::index().returning(-1);
+    };
+    // SAFETY: exact string probes never invoke user code.
+    i32::from(unsafe {
+        set.0
+            .with(|s| s.set().table.get().unwrap().contains_text(&text[range]))
+    })
 }
 
 /// Join whitespace-delimited words, replacing or omitting those absent from a set.
@@ -4376,25 +4510,23 @@ pub unsafe extern "C" fn imre_set_sorted_snapshot(
 /// # Safety
 /// The rooted container and words must have the exact declared kinds.
 pub(super) unsafe fn set_add(value: *const Object, key: usize) -> Result<(), Error> {
-    // SAFETY: immediate integer keys need no ownership transfers.
-    let kind = unsafe {
+    // SAFETY: the caller roots the exact key through this non-reentrant
+    // operation. Only a new table entry acquires the key.
+    unsafe {
         object(value).0.with_mut(|s| {
             let set = s.set_mut();
-            (!set.insert_small(key)).then(|| WordKind::new(set.key_kind()))
+            if set.insert_small(key) {
+                return Ok(());
+            }
+            let set = set.full_mut()?;
+            let tables = set.mutable_tables("add")?;
+            let (_, inserted) = table!(&mut *tables, t => t.store_borrowed::<false>(key, ()))?;
+            if inserted && matches!(tables, Tables::Str(_)) {
+                set.string_lengths |= Set::length_bit((&*(key as *const Str)).len());
+            }
+            Ok(())
         })
-    };
-    let Some(kind) = kind else {
-        return Ok(());
-    };
-    // SAFETY: the caller roots this exact scalar key until acquisition completes.
-    let key = unsafe { kind.acquire(key) };
-    // SAFETY: unused incoming owners leave mutation before dropping.
-    let old = unsafe {
-        object(value)
-            .0
-            .with_mut(|s| s.set_mut().full_mut()?.insert(key))
-    };
-    old.map(drop)
+    }
 }
 /// # Safety
 /// Root the set and exact key. Missing is a no-op; removed owners drop afterward.

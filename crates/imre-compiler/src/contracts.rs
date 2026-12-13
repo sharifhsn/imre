@@ -82,6 +82,7 @@ impl Builtin {
             | Self::SplitTextSource { .. }
             | Self::SplitTextGap(..)
             | Self::SplitTextLen
+            | Self::SetSplitOverlap(..)
             | Self::CountAscii(_)
             | Self::StringSliceEqual => Contract::new(false, PreservesLists),
             Self::SplitTextField(..) => Contract::new(true, PreservesLists),
@@ -573,6 +574,8 @@ impl Builtin {
             | Self::JsonSortedField(_)
             | Self::JsonLen
             | Self::JsonSelect(_)
+            | Self::JsonFieldIndex { .. }
+            | Self::JsonProjectIndex
             | Self::TupleGet
             | Self::ListGet(_)
             | Self::ListGetBounded { .. }
@@ -1147,6 +1150,12 @@ impl Builtin {
                     && (1..=16).contains(count)
                     && signature(&[Type::Str], Type::Str)
             }
+            Self::SetSplitOverlap(separators, strip) => {
+                separators.is_ascii()
+                    && (!strip || imre_ast::strings::python_whitespace(char::from(separators[0])))
+                    && result == Type::Bool
+                    && matches!(args, [set, text] if types.set_element(set.ty) == Some(Type::Str) && text.ty == Type::Str)
+            }
             Self::SplitTextLen => {
                 matches!(
                     args,
@@ -1584,6 +1593,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_regex_groupdict"
                 | "imre_bytes_decode_splitlines"
                 | "imre_str_splitlines"
+                | "imre_str_list_concat"
                 | "imre_splitlines_joined_tail"
                 | "imre_str_splitlines_options"
                 | "imre_str_translate"
@@ -1729,6 +1739,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_zip_namelist"
                 | "imre_zip_close"
                 | "imre_int_str"
+                | "imre_int_str_repeated"
                 | "imre_decimal_int_text"
                 | "imre_int_parse"
                 | "imre_int_parse_hex"

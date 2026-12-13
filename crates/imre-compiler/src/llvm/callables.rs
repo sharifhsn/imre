@@ -426,6 +426,11 @@ impl Emitter<'_, '_> {
         };
         let result = match (&target, &args.site, plain) {
             (NativeCallTarget::Function(id), _, _)
+                if self.label_calls.contains(&std::ptr::from_ref(args)) =>
+            {
+                self.private_label_call(*id, &inputs, args, returns)
+            }
+            (NativeCallTarget::Function(id), _, _)
             | (_, ir::CallSite::SavedFunction(_, id), _)
             | (_, _, Some(id)) => self.user_call(
                 *id,

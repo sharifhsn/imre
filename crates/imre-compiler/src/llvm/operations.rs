@@ -303,6 +303,17 @@ impl Emitter<'_, '_> {
     }
 
     fn emit_builtin(&mut self, op: &Builtin, args: &[Expr], returns: Type) -> Value {
+        if self.unobserved_identity
+            && let (Builtin::Str, [arg]) = (op, args)
+            && arg.ty == Type::Int
+            && let ExprKind::Local(slot) = arg.kind
+            && self.borrowed_params[slot]
+        {
+            let integer = self.operand(arg);
+            let text = self.call("imre_int_str_repeated", Type::Str, &[&integer.value]);
+            self.release_operand(&integer);
+            return text;
+        }
         if !self.plain_native
             && let (Builtin::Print, [line]) = (op, args)
             && let ExprKind::Builtin(Builtin::FormatJoin, parts) = &line.kind

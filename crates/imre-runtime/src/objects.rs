@@ -1512,6 +1512,22 @@ pub unsafe extern "C" fn imre_str_field_eq(
     i32::from(&source.as_bytes()[range] == literal.as_bytes())
 }
 
+/// # Safety
+/// The input owns the requested field in the initialized span table.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_field_int(
+    value: *const Str,
+    fields: *const usize,
+    index: u32,
+) -> usize {
+    // SAFETY: index is below the table capacity and value is rooted.
+    let (source, range) = unsafe { (&*value, field_range(fields, index)) };
+    let Some(range) = range else {
+        return Error::index().returning(1);
+    };
+    crate::finish(crate::decimal_word(&source[range]), 1)
+}
+
 /// Materialize a split field at the original subscription, preserving its bounds error.
 ///
 /// # Safety
@@ -1573,50 +1589,57 @@ pub unsafe extern "C" fn imre_str_field_gap(
     }
 }
 
-/// Bytes in 0x20..=0x7f contain no Python line break. Reducing fixed-size
-/// blocks lets LLVM check long ASCII lines without branching on each byte.
-fn plain_ascii_line(bytes: &[u8]) -> bool {
-    let (blocks, tail) = bytes.as_chunks::<32>();
-    blocks.iter().all(|block| {
-        block
-            .iter()
-            .fold(0_u8, |bits, &byte| bits | byte | byte.wrapping_sub(32))
-            & 0x80
-            == 0
-    }) && tail.iter().all(|byte| (32..128).contains(byte))
+/// Skip printable ASCII blocks with a reduction the compiler can vectorize.
+fn plain_ascii_prefix(bytes: &[u8]) -> usize {
+    let mut at = 0;
+    for block in bytes.as_chunks::<64>().0 {
+        if !block.iter().fold(true, |ok, b| ok & (32..128).contains(b)) {
+            break;
+        }
+        at += 64;
+    }
+    let (blocks, tail) = bytes[at..].as_chunks::<8>();
+    for block in blocks {
+        // A subtraction can borrow only after a byte below 0x20. The first
+        // high bit therefore identifies the first control or non-ASCII byte.
+        let word = u64::from_le_bytes(*block);
+        let mask = (word | word.wrapping_sub(0x2020_2020_2020_2020)) & 0x8080_8080_8080_8080;
+        if mask != 0 {
+            return at + mask.trailing_zeros() as usize / 8;
+        }
+        at += 8;
+    }
+    at + tail.iter().take_while(|&&b| (32..128).contains(&b)).count()
 }
 
-/// Python line offsets computed once per delimiter, with the common physical
-/// ASCII-line and ordinary CR/LF inputs staying on byte-oriented paths.
+/// Scan printable ASCII lines in one pass. Only classify the remaining
+/// input when another control or a multibyte character first appears.
+#[derive(Default)]
 struct LineOffsets {
     start: usize,
     boundaries: Boundaries,
 }
 
+#[derive(Default)]
 enum Boundaries {
-    Single(usize),
+    #[default]
+    Ascii,
     CrLf,
     Unicode,
 }
 
 impl LineOffsets {
+    /// Bulk operations need to know in advance whether only CR/LF can split.
     fn new(value: &str) -> Self {
-        let single = value
-            .strip_suffix("\r\n")
-            .or_else(|| value.strip_suffix(['\r', '\n']))
-            .unwrap_or(value);
         let bytes = value.as_bytes();
-        let boundaries = if plain_ascii_line(single.as_bytes()) {
-            Boundaries::Single(single.len())
-        } else if memchr::memchr3(0x0b, 0x0c, 0x1c, bytes).is_none()
+        let boundaries = if memchr::memchr3(0x0b, 0x0c, 0x1c, bytes).is_none()
             && memchr::memchr2(0x1d, 0x1e, bytes).is_none()
             && !memchr::memchr2_iter(0xc2, 0xe2, bytes).any(|at| {
                 matches!(
                     &bytes[at..],
                     [0xc2, 0x85, ..] | [0xe2, 0x80, 0xa8 | 0xa9, ..]
                 )
-            })
-        {
+            }) {
             Boundaries::CrLf
         } else {
             Boundaries::Unicode
@@ -1634,9 +1657,17 @@ impl LineOffsets {
         }
         let remaining = &value[start..];
         let boundary = match self.boundaries {
-            Boundaries::Single(end) => {
-                self.start = value.len();
-                return Some(start..end);
+            Boundaries::Ascii => {
+                let at = plain_ascii_prefix(remaining.as_bytes());
+                match remaining.as_bytes().get(at) {
+                    None => None,
+                    Some(b'\r' | b'\n') => Some((at, 1)),
+                    Some(_) => {
+                        self.boundaries = Self::new(&remaining[at..]).boundaries;
+                        self.start += at;
+                        return self.next(value).map(|line| start..line.end);
+                    }
+                }
             }
             Boundaries::CrLf => {
                 memchr::memchr2(b'\r', b'\n', remaining.as_bytes()).map(|at| (at, 1))
@@ -1745,7 +1776,7 @@ impl LineIterator {
 pub unsafe extern "C" fn imre_str_splitlines_iter(value: *const Str) -> *const Object {
     // SAFETY: acquire a strong reference while the caller still roots the input.
     let owner: StrOwner = unsafe { crate::StrOwner::acquire_word(value as usize) };
-    let offsets = LineOffsets::new(&owner);
+    let offsets = LineOffsets::default();
     crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
         Storage::LineIterator(LineIterator { owner, offsets }),
     ))))
@@ -1817,7 +1848,7 @@ pub(crate) fn visit_line_fields<'a>(
     keep_ends: bool,
     mut visit: impl FnMut(&'a str),
 ) {
-    let mut offsets = LineOffsets::new(value);
+    let mut offsets = LineOffsets::default();
     while let Some(mut range) = offsets.next(value) {
         if keep_ends {
             range.end = offsets.start;
@@ -1830,7 +1861,7 @@ fn split_lines(
     value: &str,
     own: impl Fn(std::ops::Range<usize>) -> Result<StrOwner, Error>,
 ) -> Result<*const Object, Error> {
-    let mut offsets = LineOffsets::new(value);
+    let mut offsets = LineOffsets::default();
     let mut result = Words::new(3);
     while let Some(range) = offsets.next(value) {
         result
@@ -2856,7 +2887,7 @@ mod tests {
     fn one_complete_line_retains_the_input_in_both_split_paths() {
         let source = StrOwner::new(Str::from("line".repeat(1024)));
         let mut cursor = LineIterator {
-            offsets: LineOffsets::new(&source),
+            offsets: LineOffsets::default(),
             owner: StrOwner::clone(&source),
         };
         let Ok(Some((word, _))) = cursor.next() else {
@@ -2871,6 +2902,23 @@ mod tests {
             imre_object_release(parts);
             assert!(StrOwner::ptr_eq(&source, &listed));
             assert!(StrOwner::ptr_eq(&source, &streamed));
+        }
+    }
+
+    #[test]
+    fn printable_prefix_ends_on_first_exception_in_every_byte_lane() {
+        let mut bytes = [b' '; 143];
+        for at in 0..bytes.len() {
+            for byte in 0..=255 {
+                bytes[at] = byte;
+                let expected = if (32..128).contains(&byte) {
+                    bytes.len()
+                } else {
+                    at
+                };
+                assert_eq!(plain_ascii_prefix(&bytes), expected);
+            }
+            bytes[at] = b' ';
         }
     }
 

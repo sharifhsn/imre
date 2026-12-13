@@ -1017,6 +1017,7 @@ impl Analyzer {
                         Interval::bounded(0, 63)
                     }
                     Builtin::BytesGet => Interval::bounded(0, 255),
+                    Builtin::JsonFieldIndex { .. } => Interval::bounded(-1, MAX_LIST_LEN),
                     Builtin::TryDigitSums(_) => Interval::bounded(-1, MAX_SMALL),
                     Builtin::ListGetI32(_) => {
                         Interval::bounded(i128::from(i32::MIN), i128::from(i32::MAX))

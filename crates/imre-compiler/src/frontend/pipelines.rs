@@ -1687,7 +1687,8 @@ impl<'s> Checker<'s> {
             iterable,
             items: false,
         } = &input
-            && iterable.ty == receiver.ty
+            && (iterable.ty == receiver.ty
+                || (element == Type::Str && self.types.element(iterable.ty) == Some(Type::Str)))
         {
             return Ok(Expr {
                 ty: receiver.ty,

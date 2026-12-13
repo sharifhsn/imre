@@ -406,7 +406,20 @@ impl View {
         self.project(index, mode, literal)
     }
 
+    #[inline]
     fn project(&self, index: usize, mode: u32, literal: Option<&Str>) -> Result<usize, Error> {
+        if let (2 | 258, Node::String(text)) = (mode, &self.nodes[index]) {
+            return Ok(StrOwner::into_raw(text.clone()) as usize);
+        }
+        self.project_other(index, mode, literal)
+    }
+
+    fn project_other(
+        &self,
+        index: usize,
+        mode: u32,
+        literal: Option<&Str>,
+    ) -> Result<usize, Error> {
         let node = &self.nodes[index];
         if mode & 256 != 0 && matches!(node, Node::Null) {
             return Ok(0);
@@ -421,7 +434,6 @@ impl View {
             .into_handle()
                 as usize),
             (0, _) | (1, Node::Object(_)) => Ok(Self::handle(&self.nodes, index) as usize),
-            (2, Node::String(text)) => Ok(StrOwner::into_raw(StrOwner::clone(text)) as usize),
             (3, Node::Integer(integer)) => Ok(integer.clone().into_raw()),
             (4, _) => Ok(usize::from(
                 matches!(node, Node::String(text) if Some(text.as_ref()) == literal),
@@ -964,6 +976,61 @@ pub unsafe extern "C" fn imre_json_select(
                 mode,
                 literal.as_ref(),
             )
+        })
+    };
+    finish(result, 0)
+}
+
+/// Bind a field without allocating an intermediate view. The immutable
+/// document remains rooted by the caller. Missing optional fields use -1.
+///
+/// # Safety
+/// The caller roots a JSON object and supplies a literal UTF-8 key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_json_field_index(
+    value: *const Object,
+    key: *const u8,
+    len: usize,
+    required: u32,
+) -> usize {
+    // SAFETY: both inputs remain live and immutable throughout the lookup.
+    let result = unsafe {
+        with_view(value, |view| {
+            let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, len));
+            let index = if required != 0 {
+                view.nodes[view.index].field(key)? as i64
+            } else {
+                view.get_index(key)?.map_or(-1, |index| index as i64)
+            };
+            // The index is bounded by isize::MAX / size_of::<Node>().
+            Ok(Int::small(index).expect("arena index").into_raw())
+        })
+    };
+    finish(result, 0)
+}
+
+/// # Safety
+/// The caller roots the same immutable object used to obtain the tagged
+/// index, the optional literal and the checked scalar selection mode.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_json_project_index(
+    value: *const Object,
+    index: usize,
+    mode: u32,
+    literal: *const Str,
+) -> usize {
+    // SAFETY: the index comes from imre_json_field_index and the owner
+    // cannot be rebound between selection and projection.
+    let result = unsafe {
+        with_view(value, |view| {
+            let index = Int::borrow(index).as_small().expect("arena index");
+            if index == -1 {
+                if mode & 256 != 0 {
+                    return Ok(0);
+                }
+                return View::single(Node::Null).project(0, mode, literal.as_ref());
+            }
+            view.project(index as usize, mode, literal.as_ref())
         })
     };
     finish(result, 0)

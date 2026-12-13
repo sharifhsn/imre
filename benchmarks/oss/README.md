@@ -16,6 +16,7 @@ python3.14 benchmarks/oss/run.py --latency-only --output benchmarks/local/latenc
 python3.14 benchmarks/oss/run.py --workload sra-tools --output benchmarks/local/sra.json
 python3.14 benchmarks/oss/run.py --workload graphaligner --output benchmarks/local/graph.json
 python3.14 benchmarks/oss/run.py --workload odgi --output benchmarks/local/odgi.json
+python3.14 benchmarks/oss/run.py --workload verkko --output benchmarks/local/verkko.json
 ```
 
 Use a new output path each time. The first full run needs curl and GitHub access
@@ -58,7 +59,7 @@ revision and toolchain, and check the input pins and CPU.
 | LLDB language enum | Read LLVM's pinned DWARF definitions and generate a header in a new directory. |
 | OpenMP microtasks | Generate switch cases for zero through 16 arguments. |
 | ESPnet manifest splitting | Balance 25,000 generated utterances with tied fractional durations across four files. Verify every partition, including Unicode paths. |
-| Verkko read selection | Filter 40,000 generated graph alignments by selection, gap membership, cut nodes and mapping quality. |
+| Verkko read selection | Filter generated graph alignments by selection, gap membership, cut nodes and mapping quality. Check two sizes and path distributions. |
 | MicroPython firmware embedding | Escape the generator's own source as a C string. |
 
 The Kaldi inputs are proxies. The filter's Wall Street Journal recipe uses a
@@ -97,19 +98,21 @@ per-character formatting at scale. Meson does not embed the larger header.
 
 ### Native CLI latency
 
-Full runs also measure Binaryen, CMake and systemd through the native CLI.
-Use `--latency-only` to select just these three jobs, or `--workload cmake`
+Full runs also measure Binaryen, CMake, systemd and the original Verkko job through the native CLI.
+Use `--latency-only` to select just these four jobs, or `--workload cmake`
 to run one. Use Imre's bundled toolchain or a Linux installation with
 `/usr/bin/clang-18` that supports Imre's build cache. The optional
 `--clang` override disables executable caching, so it skips CLI latency.
 
-Each sample uses a fresh temporary `IMRE_CACHE_DIR` and three timed steps.
+Each sample uses temporary cache directories and four timed steps.
 
 1. **Empty cache build** measures `imre build`, including publication to the
    cache. Run the resulting executable outside the timer and verify its outputs.
-2. **Cached run** measures `imre run` on the unchanged source, including
-   cache validation, process startup, script execution and shutdown.
-3. **Edit + run** appends one print statement to the temporary source at the
+2. **Empty cache run** measures `imre run` with a separate empty cache.
+   This includes compilation, linking, cache publication and execution.
+3. **Cached run** measures `imre run` on the unchanged source using the
+   cache from step 1, including validation, execution and shutdown.
+4. **Edit + run** appends one print statement to the temporary source at the
    same path. Time the next `imre run`, including the rebuild. Require the
    extra line on stdout and the same file outputs, then restore the source.
 
@@ -138,16 +141,25 @@ order. Neither input is replicated or renumbered during preparation.
 | [MineGraph Poales chloroplast subgraph](https://github.com/hubner-lab/MineGraph/tree/b8c9ebfd7511d968d8f2ce763a39a83f2242d473/data) | 95,866 | 125,142 | Sparse IDs, interleaved segments and links, 21 paths |
 | [PHI human MHC](https://github.com/at-cg/PHI/blob/910f42890ff79837d6a89a504cb04fd4b553b0b8/test/MHC_4.gfa.gz) | 111,805 | 151,740 | Consecutive IDs, five walks |
 
-The runner compiles the [GraphAligner](graphaligner.rs) and [ODGI](odgi.rs)
-references with `rustc -O`. The former emits the map in first-seen order.
-The latter sorts and deduplicates flat arrays of 64-bit node IDs and edges.
-They process the same inputs and must pass the same output checks as Python.
+Verkko uses synthetic GAF records. The original job has 40,000 reads, two
+nodes per walk and one cut node. `verkko-walks` has 120,000 reads and
+overlapping walks of 4 to 20 nodes from a pool of 4,096 with 133 cut nodes.
+Both exercise the quality threshold and exclude reads used to patch gaps.
+The expected outputs contain 16,622 and 45,781 alignments respectively.
+
+The runner compiles three Rust references with `rustc -O`.
+[GraphAligner](graphaligner.rs) emits the map in first-seen order.
+[ODGI](odgi.rs) sorts and deduplicates flat arrays of 64-bit node IDs and
+edges. [Verkko](verkko.rs) removes excluded reads from the eligible set and
+streams the alignments, stopping at the first cut node in each candidate
+path. Each reference must pass the same output checks as Python.
 Every six samples cover all six execution orders. Throughput divides input
-size in decimal MB by median wall seconds. Compare rates within a job,
+size in decimal MB by median wall seconds. For Verkko the size includes
+all four input files. Compare rates within a job,
 since the small GraphAligner input includes 13 large path records. Lower
 Imre / Rust time is better. The report flags speedups below 3× CPython
-on the larger graphs, ESPnet transcript cleanup, vg, the larger SRA job,
-`glib-gunibreak` and both Kaldi jobs.
+on the larger graphs, both Verkko jobs, ESPnet transcript cleanup, vg,
+the larger SRA job, `glib-gunibreak` and both Kaldi jobs.
 It also flags any larger ODGI job taking over 1.5× the Rust runtime.
 
 ## Compilation survey

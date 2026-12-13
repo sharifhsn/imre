@@ -33,7 +33,7 @@ class Job:
     outputs: dict[str, str]
     stdin: Path | None = None
     in_place: tuple[Path, bytes] | None = None
-    graph: Path | None = None
+    graph_files: tuple[Path, ...] = ()
 
 
 def graph_inputs(work, name, cache):
@@ -153,17 +153,26 @@ def transcripts(source, dest):
                     print(text, file=out)
 
 
-def verkko_alignments(work):
+def verkko_alignments(work, long_paths=False):
     def gaf(i, path, quality):
         return f"r{i}\t100\t0\t100\t+\t{path}\t100\t0\t100\t99\t100\t{quality}\n"
 
-    reads = range(40_000)
+    reads = range(120_000 if long_paths else 40_000)
     (work / "selected").write_text("".join(f"r{i}\n" for i in reads if i % 11))
     (work / "gaps").write_text("".join(f"r{i}\t>A<B\n" for i in reads[::7]))
-    (work / "patched").write_text(gaf(1, ">A>B_cut", 60))
-    (work / "original").write_text(
-        "".join(gaf(i, ">A<C" if i % 3 else ">A<B", 19 + i % 5) for i in reads)
-    )
+    if long_paths:
+        # Overlapping walks of 4 to 20 nodes, with a cut every 31 nodes.
+        nodes = [f"{'<' if n % 3 else '>'}n{n}" for n in range(4096)]
+        walks = ["".join(nodes[i : i + 4 + i % 17]) for i in range(len(nodes) - 19)]
+        patched = "".join(
+            gaf(n + 1, nodes[n] + "_cut1", 60) for n in range(0, len(nodes), 31)
+        )
+    else:
+        walks = [">A<B", ">A<C", ">A<C"]
+        patched = gaf(1, ">A>B_cut", 60)
+    (work / "patched").write_text(patched)
+    with (work / "original").open("w") as out:
+        out.writelines(gaf(i, walks[i % len(walks)], 19 + i % 5) for i in reads)
 
 
 def utterance_manifest(work):
@@ -195,7 +204,7 @@ def prepare(spec, work, cache):
                 else ["-a", path.name]
             )
             hashes = {"stdout": sha256(b"").hexdigest(), **spec[key]}
-            yield Job(label, [args], hashes, graph=path)
+            yield Job(label, [args], hashes, graph_files=(path,))
         return
 
     for item in spec.get("input", []):
@@ -222,8 +231,12 @@ def prepare(spec, work, cache):
         kaldi_scores(work)
         job.calls = [["ratio"]]
     elif name == "verkko":
-        verkko_alignments(work)
-        job.calls = [["selected", "gaps", "patched", "original", "20"]]
+        files = ("selected", "gaps", "patched", "original")
+        paths = tuple(work / file for file in files)
+        for label, key in [(name, "stdout"), (name + "-walks", "walks_stdout")]:
+            verkko_alignments(work, long_paths=label != name)
+            yield Job(label, [[*files, "20"]], {"stdout": spec[key]}, graph_files=paths)
+        return
     elif name == "systemd-gperf":
         (work / "names").write_text("".join(f"CODE_{i}\n" for i in range(1000)))
         job.calls = [["error", "ERR_", "names", "<stddef.h>", '"errors.h"']]

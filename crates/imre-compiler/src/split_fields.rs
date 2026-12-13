@@ -7,6 +7,7 @@ use crate::ir::{
 use crate::reductions::count_writes;
 
 mod edit;
+mod overlap;
 mod text;
 pub(crate) use text::no_identity_observers;
 
@@ -69,7 +70,8 @@ pub(crate) fn specialize(module: &mut Module) {
             };
             value.kind = ExprKind::Builtin(op, vec![input]);
         });
-        text::specialize(function, &reads, &writes);
+        text::specialize(function, &reads, &writes, reusable);
+        overlap::specialize(function, &reads, &writes);
         if reusable {
             text::private_splits(function, &reads, &writes);
             edit::specialize(function);
@@ -220,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn replaces_only_the_private_straight_line_projections() {
+    fn replaces_only_private_projections_with_bounded_indices() {
         assert_eq!(
             operations(
                 "def row(s: str) -> str:\n    a, b = s.rstrip().split()\n    return a + b\n"
@@ -249,10 +251,17 @@ mod tests {
             ),
             (0, 0, 0, 2)
         );
+        // A borrowed integer parse can reuse a field's span across loop iterations.
+        assert_eq!(
+            operations(
+                "def repeated(s: str) -> int:\n    f = s.split()\n    n = 0\n    for i in range(3):\n        n += int(f[0])\n    return n\n"
+            ),
+            (0, 0, 0, 1)
+        );
         for body in [
             "f = s.split()\n    a = f\n    a[0] = '9'\n    return int(f[0])",
             "f = s.split()\n    f = s.split(', ')\n    return int(f[0])",
-            "f = s.split()\n    n = 0\n    for i in range(3):\n        n += int(f[0])\n    return n",
+            "f = s.split()\n    n = 0\n    for i in range(3):\n        n += len(f[0])\n    return n",
             "f = s.split()\n    return int(f[100])",
             "f = s.split()\n    return int(f[-1])",
         ] {

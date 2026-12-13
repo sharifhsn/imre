@@ -334,7 +334,7 @@ impl Words {
         if let Some(rows) = self.rows_mut() {
             *self = rows.take_boxed();
         } else if let Some(plan) = self.plan() {
-            *self = plan.ordered()?.copy_strings()?;
+            *self = Self::copy_strings([plan.ordered()?])?;
         }
         Ok(())
     }
@@ -391,19 +391,31 @@ impl Words {
         Ok(result)
     }
 
-    pub(super) fn copy_strings(&self) -> Result<Self, super::exceptions::Error> {
-        debug_assert!(self.plan().is_none());
-        self.check_kind(3);
+    pub(super) fn copy_strings<const N: usize>(
+        sources: [&Self; N],
+    ) -> Result<Self, super::exceptions::Error> {
+        let length = sources.iter().map(|words| words.values.len()).sum();
+        if length > super::MAX_LIST_LEN {
+            return Err(super::Error::memory_error());
+        }
         let mut result = Self::new(3);
         result
             .values
-            .try_reserve_exact(self.values.len())
+            .try_reserve_exact(length)
             .map_err(|_| super::exceptions::Error::memory_error())?;
-        for &word in &self.values {
-            // SAFETY: the source independently owns this exact string.
-            result
-                .values
-                .push(unsafe { self.kind.acquire(word) }.into_word());
+        for source in sources {
+            debug_assert!(source.plan().is_none());
+            source.check_kind(3);
+            for part in source.values.chunks(4096) {
+                if N > 1 {
+                    super::stdlib::check_interrupt()?;
+                }
+                for &word in part {
+                    // SAFETY: each resolved list roots these exact strings.
+                    unsafe { crate::StrOwner::increment_strong_count(word as *const Str) };
+                    result.values.push(word);
+                }
+            }
         }
         result.update_header();
         Ok(result)

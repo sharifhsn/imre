@@ -165,6 +165,7 @@ name = "llvm-microtasks"
 [[script]]
 name = "verkko"
 stdout = "61def0c000711523b4e1c477c923f6eb99d78eceeb9f20e735d7697006b5a08a"
+walks_stdout = "b46c50a0db8cea751a262551327421f0e91ba331fb16028ac1e2c43d5a17d761"
 
 [[script]]
 name = "micropython"

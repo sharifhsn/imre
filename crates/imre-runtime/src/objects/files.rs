@@ -536,7 +536,22 @@ pub(super) fn decode_utf8_text(bytes: Vec<u8>) -> Result<Str> {
     decode_text(bytes, false, false)
 }
 
+/// Combine UTF-8 validation and the search for newlines to translate.
+/// Reducing fixed-size blocks lets the compiler vectorize both tests.
+fn ascii_without_cr(bytes: &[u8]) -> bool {
+    let valid = |b: &u8| b.is_ascii() && *b != b'\r';
+    let (blocks, tail) = bytes.as_chunks::<64>();
+    blocks
+        .iter()
+        .all(|block| block.iter().fold(true, |ok, byte| ok & valid(byte)))
+        && tail.iter().all(valid)
+}
+
 fn decode_text(bytes: Vec<u8>, preserve_newlines: bool, backslash_replace: bool) -> Result<Str> {
+    if !preserve_newlines && bytes.len() >= 64 && ascii_without_cr(&bytes) {
+        // SAFETY: every byte in every block and the tail passed is_ascii().
+        return Ok(Str::from(unsafe { String::from_utf8_unchecked(bytes) }));
+    }
     let text = String::from_utf8(bytes).or_else(|error| {
         if backslash_replace {
             return super::codecs::Codec::Utf8 { signature: false }
@@ -1420,6 +1435,18 @@ mod tests {
         imre_exception_message, imre_exception_new,
     };
     use super::super::{imre_object_release, imre_seq_append, imre_seq_new};
+
+    #[test]
+    fn ascii_decode_requires_every_byte_to_be_ascii_and_none_to_be_cr() {
+        let mut bytes = [b'\n'; 131];
+        for at in 0..bytes.len() {
+            for byte in 0..=255 {
+                bytes[at] = byte;
+                assert_eq!(ascii_without_cr(&bytes), byte < 128 && byte != b'\r');
+            }
+            bytes[at] = b'\n';
+        }
+    }
 
     #[test]
     fn buffer_allocation_failure_is_distinct_from_os_enomem() {

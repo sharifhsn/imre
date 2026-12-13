@@ -508,6 +508,8 @@ fn emit_program(
         directory_slot_count: 0,
         borrowed_params: Vec::new(),
         resource_types,
+        unobserved_identity: !plain_native && crate::split_fields::no_identity_observers(module),
+        label_calls: HashSet::new(),
         borrowed_locals: Vec::new(),
         struct_locals: Vec::new(),
         rooted_locals: Vec::new(),
@@ -555,10 +557,15 @@ fn emit_program(
     } else {
         " align 64"
     };
-    let label_parsers = if plain_native {
-        Default::default()
+    let label_parsers = if emitter.unobserved_identity {
+        labels::parsers(
+            module,
+            &emitter.resource_types,
+            &repr_methods,
+            &mut emitter.label_calls,
+        )
     } else {
-        labels::parsers(module)
+        Default::default()
     };
     for (id, function) in module.functions.iter().chain([&module.entry]).enumerate() {
         let entry = id == module.functions.len();
@@ -591,13 +598,7 @@ fn emit_program(
             frame,
             borrows.as_ref().map(|facts| &facts[id]),
             stack_layout.as_deref(),
-            (label_parsers.contains(&id)
-                && frame.is_none()
-                && function
-                    .params
-                    .iter()
-                    .all(|&p| !emitter.resource_types.contains(&function.locals[p])))
-            .then_some(id),
+            label_parsers.contains(&id).then_some(id),
         );
         emitter
             .output
@@ -794,6 +795,8 @@ struct Emitter<'a, 'units> {
     directory_slot_count: usize,
     borrowed_params: Vec<bool>,
     resource_types: HashSet<Type>,
+    unobserved_identity: bool,
+    label_calls: HashSet<*const CallArgs>,
     borrowed_locals: Vec<bool>,
     struct_locals: Vec<bool>,
     rooted_locals: Vec<bool>,
@@ -3142,6 +3145,29 @@ impl Emitter<'_, '_> {
     /// string. The completed result is published only after allocation succeeds.
     /// Unique entry-block scratch avoids loop stack growth and nested overwrite.
     fn concat(&mut self, expressions: Vec<&Expr>) -> Value {
+        if self.unobserved_identity
+            && let [left, right] = expressions.as_slice()
+            && matches!(left.kind, ExprKind::Call(..) | ExprKind::Scope { .. })
+            && let ExprKind::Str(suffix) = &right.kind
+            && suffix.len() <= INLINE_CONCAT_LITERAL
+        {
+            // A literal cannot alias the call's writable result. The runtime
+            // copies a shared string and reuses capacity only for a unique owner.
+            let left = self.expr(left);
+            let data = self.byte_array(suffix.as_bytes().to_vec());
+            let operand = self.checked_pointer(format!(
+                "call ptr @imre_str_append_utf8_owned(ptr {}, ptr @{data}, i64 {})",
+                left.operand,
+                suffix.len()
+            ));
+            // Failed appends restore the input owner for error-path cleanup.
+            self.forget(&left);
+            return self.owned(Value {
+                ty: Type::Str,
+                operand,
+                small_integer: false,
+            });
+        }
         if let [left, right] = expressions.as_slice()
             && !matches!(left.kind, ExprKind::Str(_))
             && !matches!(right.kind, ExprKind::Str(_))
@@ -4498,6 +4524,11 @@ impl Emitter<'_, '_> {
         if let Some(v) = self.at_builtin_origin(builtin, |e| e.line_builtin(builtin, expressions)) {
             return v;
         }
+        if matches!(builtin, Builtin::Int(_) | Builtin::SetContains)
+            && let Some(v) = self.borrowed_field(builtin, expressions)
+        {
+            return v;
+        }
         if let Builtin::RegexCompile {
             supplied_flags,
             pattern,
@@ -5790,6 +5821,10 @@ impl Emitter<'_, '_> {
                 &[&args[0].value, &args[1].value],
             ),
             Builtin::JsonSelect(path) => self.json_select(path, returns, &args),
+            Builtin::JsonFieldIndex { key, required } => {
+                self.json_field_index(key, *required, &args)
+            }
+            Builtin::JsonProjectIndex => self.json_project_index(returns, &args),
             Builtin::JsonSortedField(field) => {
                 let name = self.byte_array(field.as_bytes().to_vec());
                 let reverse = self.instruction(format!("zext i1 {} to i32", args[1].value.operand));
@@ -8819,6 +8854,14 @@ impl Emitter<'_, '_> {
                 )),
                 small_integer: false,
             },
+            Builtin::SetSplitOverlap([sep, a, b], strip) => {
+                let flags = u32::from_le_bytes([*sep, *a, *b, u8::from(*strip)]);
+                let matches = self.instruction(format!(
+                    "call i32 @imre_set_split_overlap(ptr {}, ptr {}, i32 {flags})",
+                    args[0].value.operand, args[1].value.operand,
+                ));
+                Value::condition(self.instruction(format!("icmp ne i32 {matches}, 0")))
+            }
             Builtin::KeyUnion
             | Builtin::KeySet
             | Builtin::KeyIntersection
@@ -9568,10 +9611,32 @@ impl Emitter<'_, '_> {
     ) -> Value {
         let key = self.mapping_read_key(args[0].value.ty, &args[1].value);
         self.mapping_words = self.mapping_words.max(1);
-        let call = format!(
-            "call i32 @{function}(ptr {}, i64 {key}, ptr %mapping_key_word)",
-            args[0].value.operand
-        );
+        let dict = &args[0].value.operand;
+        // Consecutive appends often group by an unchanged immutable key.
+        // Keep one slot hint per setdefault site and validate it on each use.
+        let call = if insert.is_some()
+            && matches!(args[1].value.ty, Type::Tuple(_))
+            && self
+                .module
+                .types
+                .fields(args[1].value.ty)
+                .is_some_and(|fields| {
+                    TUPLE_PROBE_ARITY.contains(&fields.len())
+                        && fields.iter().all(|ty| {
+                            matches!(
+                                ty,
+                                Type::Bool | Type::Int | Type::Str | Type::Bytes | Type::None
+                            )
+                        })
+                }) {
+            let hint = self.body.name("%group_slot");
+            self.body.entry_slot(&hint, "i64", Some("0"));
+            format!(
+                "call i32 @imre_dict_try_group(ptr {dict}, i64 {key}, ptr %mapping_key_word, ptr {hint})"
+            )
+        } else {
+            format!("call i32 @{function}(ptr {dict}, i64 {key}, ptr %mapping_key_word)")
+        };
         let byte = self.instruction(call);
         // An earlier defaultdict layer can allocate while resolving a later hit.
         if matches!(args[0].value.ty, Type::ChainMap(_)) {
@@ -11483,6 +11548,8 @@ declare ptr @imre_json_get_receiver(ptr)
 declare ptr @imre_json_add_fields(ptr, ptr, i64, i64, ptr, i64, i64)
 declare i32 @imre_json_is_int(ptr)
 declare i64 @imre_json_select(ptr, ptr, i64, i32, ptr)
+declare i64 @imre_json_field_index(ptr, ptr, i64, i32)
+declare i64 @imre_json_project_index(ptr, i64, i32, ptr)
 declare i32 @imre_json_truth(ptr)
 declare i32 @imre_json_null(ptr)
 declare ptr @imre_toml_decode(ptr, ptr)
@@ -11524,6 +11591,7 @@ declare ptr @imre_struct_row_checked(ptr, i64)
 declare i32 @imre_struct_append(ptr, ptr, ptr)
 declare i32 @imre_struct_list_contains(ptr, ptr) nounwind
 declare ptr @imre_seq_new(i32)
+declare ptr @imre_str_list_concat(ptr, ptr)
 declare i1 @imre_seq_mock_call_list(ptr, i1) nounwind
 declare i64 @imre_seq_borrow(ptr, i64)
 declare i64 @imre_seq_get(ptr, i64)
@@ -11602,6 +11670,7 @@ declare i32 @imre_counter_subset(ptr, ptr, i32)
 declare ptr @imre_key_union(ptr, ptr)
 declare ptr @imre_key_difference(ptr, ptr)
 declare ptr @imre_key_intersection(ptr, ptr)
+declare i32 @imre_set_split_overlap(ptr, ptr, i32)
 declare ptr @imre_sorted_string_keys(ptr, i64)
 declare ptr @imre_sorted_record_rows(ptr, i64, ptr, ptr)
 declare i64 @imre_dict_len(ptr)
@@ -11612,6 +11681,7 @@ declare i64 @imre_dict_get_enum_int(ptr, i64, i64)
 declare ptr @imre_dict_gather_str_int(ptr, ptr)
 declare ptr @imre_dict_gather_bytes_int(ptr, ptr)
 declare i32 @imre_dict_try_get(ptr, i64, ptr)
+declare i32 @imre_dict_try_group(ptr, i64, ptr, ptr)
 declare i32 @imre_dict_try_pop(ptr, i64, ptr)
 declare i64 @imre_dict_pop(ptr, i64, i64, i32)
 declare void @imre_dict_popitem(ptr, ptr, ptr)
@@ -11661,6 +11731,8 @@ declare ptr @imre_str_split_whitespace(ptr)
 declare void @imre_str_field_spans(ptr, ptr, i32, i32, i1)
 declare ptr @imre_str_field_at(ptr, ptr, i32)
 declare i32 @imre_str_field_eq(ptr, ptr, i32, ptr)
+declare i32 @imre_str_field_in_set(ptr, ptr, i32, ptr)
+declare i64 @imre_str_field_int(ptr, ptr, i32)
 declare void @imre_str_field_gap(ptr, ptr, i32, i32, ptr)
 declare i64 @imre_str_split_int_field(ptr, i32)
 declare ptr @imre_str_split_int_list(ptr, i32, i32)
@@ -11755,6 +11827,7 @@ declare double @llvm.fabs.f64(double)
 declare double @llvm.copysign.f64(double, double)
 declare double @llvm.trunc.f64(double)
 declare ptr @imre_int_str(i64)
+declare ptr @imre_int_str_repeated(i64)
 declare ptr @imre_decimal_int_text(i64)
 declare ptr @imre_bool_str(i32)
 declare ptr @imre_none_str()
@@ -12813,6 +12886,22 @@ print(show("x"))
         let formatted = body("f'{a}{b}{later()}'");
         let (_, suffix) = formatted.split_once("call ptr @fn_1(").unwrap();
         assert!(suffix.contains("call ptr @imre_str_concat_parts("));
+    }
+
+    #[test]
+    fn computed_strings_can_keep_their_buffer_for_a_literal_suffix() {
+        let source = "import json\nprint(json.dumps([123], indent=2) + '\\n')\n";
+        for plain_native in [true, false] {
+            let options = CompileOptions {
+                plain_native,
+                ..CompileOptions::default()
+            };
+            let llvm = compile(source, &options).unwrap();
+            assert_eq!(
+                llvm.contains("call ptr @imre_str_append_utf8_owned("),
+                !plain_native
+            );
+        }
     }
 
     #[test]

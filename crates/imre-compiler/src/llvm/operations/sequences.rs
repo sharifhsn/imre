@@ -114,6 +114,9 @@ impl Emitter<'_, '_> {
         right: &Value,
         element: Type,
     ) -> Value {
+        if element == Type::Str && !self.plain_native {
+            return self.call("imre_str_list_concat", left.ty, &[left, right]);
+        }
         let result = self.display_mutable(left.ty);
         self.extend_display(&result, &[left, right], element);
         result

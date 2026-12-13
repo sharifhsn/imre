@@ -34,3 +34,28 @@ def group() -> None:
 
 
 group()
+
+
+def mutate_buckets() -> None:
+    first = ("tag", 1 << 90)
+    other = ("tag", 1 << 91)
+    groups: dict[tuple[str, int], list[int]] = {}
+    for i in range(9):
+        if i == 1:
+            groups[first] = [100]
+        if i == 2:
+            del groups[first]
+        if i == 4:
+            groups.clear()
+            groups[other] = [200]
+        if i == 6:
+            groups = {other: [300]}
+        # The final equal key can have different heap owners.
+        key = ("tag", 1 << (82 + i)) if i == 8 else first
+        bucket = groups.setdefault(key, [])
+        bucket.append(i)
+        print(groups[first] is bucket, bucket, len(groups))
+    print(groups[other])
+
+
+mutate_buckets()

@@ -15,6 +15,38 @@ thread_local! {
     static CACHE: std::cell::RefCell<[Option<Entry>; 256]> =
         const { std::cell::RefCell::new([const { None }; 256]) };
     static HASH: hashbrown::DefaultHashBuilder = hashbrown::DefaultHashBuilder::default();
+    static DECIMAL: std::cell::RefCell<(usize, Option<StrOwner>)> =
+        const { std::cell::RefCell::new((0, None)) };
+}
+
+/// Repeated parameters often label a batch of records. Keep one decimal
+/// spelling, taking an extra owner only after a small integer repeats.
+///
+/// # Safety
+/// The argument is a rooted tagged integer. String identity is unobserved.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_int_str_repeated(value: usize) -> *const Str {
+    // SAFETY: boxed integers stay rooted and always take the checked path.
+    if unsafe { Int::borrow(value) }.as_small().is_none() {
+        // SAFETY: the original root lasts through the conversion.
+        return unsafe { crate::imre_int_str(value) };
+    }
+    DECIMAL.with_borrow_mut(|(last, owner)| {
+        if *last == value
+            && let Some(text) = owner
+        {
+            return StrOwner::into_raw(text.clone());
+        }
+        // SAFETY: this integer is immediate. A successful conversion gives
+        // the caller one owner and permits acquiring a second for the cache.
+        unsafe {
+            let text = crate::imre_int_str(value);
+            *owner =
+                (*last == value && !text.is_null()).then(|| StrOwner::acquire_word(text as usize));
+            *last = value;
+            text
+        }
+    })
 }
 
 impl Operation {
@@ -24,12 +56,15 @@ impl Operation {
 
     fn get(self, slot: u8, source: &Str) -> Option<usize> {
         CACHE.with_borrow(|slots| {
-            let (previous, op, owner) = slots[usize::from(slot)].as_ref()?;
-            if self != *op || **previous != *source {
-                return None;
+            // Two adjacent choices avoid churn when hot labels collide.
+            for i in [slot, slot ^ 1] {
+                let (previous, op, owner) = slots[usize::from(i)].as_ref()?;
+                if self == *op && **previous == *source {
+                    // SAFETY: the entry owns this nonzero word of the stored kind.
+                    return Some(unsafe { owner.kind.acquire(owner.word) }.into_word());
+                }
             }
-            // SAFETY: the entry owns this nonzero word of the stored kind.
-            Some(unsafe { owner.kind.acquire(owner.word) }.into_word())
+            None
         })
     }
 
@@ -48,7 +83,13 @@ impl Operation {
                 kind.acquire(result),
             )
         };
-        CACHE.with_borrow_mut(|slots| slots[usize::from(slot)] = Some(entry));
+        CACHE.with_borrow_mut(|slots| {
+            let mut i = usize::from(slot);
+            if slots[i].is_some() && slots[i ^ 1].is_none() {
+                i ^= 1;
+            }
+            slots[i] = Some(entry);
+        });
     }
 }
 
@@ -97,7 +138,8 @@ pub unsafe extern "C" fn imre_label_lookup(parser: *const (), value: *const Str)
 }
 
 /// # Safety
-/// A nonzero result must be a rooted immutable record of the parser's layout.
+/// A nonzero result must be a rooted record of the parser's layout. All
+/// fields are immutable values or string lists proven private and read-only.
 /// Missing and failed parses leave no cache entry.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_label_store(parser: *const (), value: *const Str, result: usize) {

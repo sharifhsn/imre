@@ -52,7 +52,7 @@ enum Entries {
 /// in source order, into a contiguous span in the completed arena.
 pub(super) struct FieldArena {
     pub pending: Fields,
-    entries: Fields,
+    pub(super) entries: Fields,
     packed: Shared<Packed>,
 }
 
@@ -76,10 +76,14 @@ impl FieldArena {
             .try_reserve(self.pending.len() - start)
             .map_err(|_| AllocError)?;
         self.entries.extend(self.pending.drain(start..));
-        Ok(ObjectFields(Entries::Span(
+        Ok(self.span(first))
+    }
+
+    pub(super) fn span(&self, first: usize) -> ObjectFields {
+        ObjectFields(Entries::Span(
             self.packed.clone(),
             first..self.entries.len(),
-        )))
+        ))
     }
 
     /// No view can read a span until the completed arena is installed.

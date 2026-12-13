@@ -695,22 +695,27 @@ pub unsafe extern "C" fn imre_record_release(payload: *const usize) {
     if payload.is_null() {
         return;
     }
+    // SAFETY: the caller transfers a live record. An active queue may
+    // contain siblings that must release before this owner.
+    if !unsafe { release_in_place(payload, PENDING_RELEASES.get().is_null()) } {
+        release(Release::Record(payload));
+    }
+}
+
+/// Consume an owner only when no recursive work is needed.
+#[inline]
+unsafe fn release_in_place(payload: *const usize, first: bool) -> bool {
     // SAFETY: the caller transfers a live owner to the record after this header.
     let header = unsafe { &*payload.cast::<Header>().sub(1) };
     let count = header.references.get();
-    // A function's last external owner can expose a cycle. An active release
-    // queue must also keep the order of its outstanding owners.
-    if PENDING_RELEASES.get().is_null() {
-        if count > 1 && (count > 2 || !wrappers::is_function(header.descriptor())) {
-            header.references.set(count - 1);
-            return;
-        }
-        // SAFETY: this final owner has no earlier siblings waiting for release.
-        if count == 1 && unsafe { release_scalar_record(payload) } {
-            return;
-        }
+    // A function's last external owner can expose a cycle.
+    if first && count > 1 && (count > 2 || !wrappers::is_function(header.descriptor())) {
+        header.references.set(count - 1);
+        return true;
     }
-    release(Release::Record(payload));
+    // SAFETY: a sole owner without weak observers or resource-bearing
+    // fields cannot be reached by any queued sibling or invoke callbacks.
+    count == 1 && unsafe { release_scalar_record(payload) }
 }
 
 /// A container can start an acyclic release traversal without a record root.
@@ -810,11 +815,12 @@ unsafe fn release_record_owner(payload: *const usize, pending: &ReleaseQueue) {
     }
 }
 
-/// Drop one independently owned scalar record in place. Weak callbacks and nested
-/// owners use the ordinary worklist, which preserves their destruction order.
+/// Drop the sole owner of an unobserved scalar record in place. Weak
+/// callbacks and nested owners require the ordered worklist.
 unsafe fn release_scalar_record(payload: *const usize) -> bool {
-    // SAFETY: the caller transfers a live owner with this header.
+    // SAFETY: the caller offers the final live owner with this header.
     let header = unsafe { &*payload.cast::<Header>().sub(1) };
+    debug_assert_eq!(header.references.get(), 1);
     let descriptor = header.descriptor();
     // SAFETY: this record roots its immutable layout and semantic metadata.
     if !unsafe { descriptor.semantics.as_ref() }
@@ -822,12 +828,7 @@ unsafe fn release_scalar_record(payload: *const usize) -> bool {
     {
         return false;
     }
-    let count = header.references.get();
-    if count > 1 {
-        header.references.set(count - 1);
-        return true;
-    }
-    if count != 1 || header.has_weak_anchor() {
+    if header.has_weak_anchor() {
         return false;
     }
     header.references.set(0);
@@ -862,7 +863,7 @@ fn release_sequence_batch(kind: WordKind, mut values: Vec<usize>, pending: &Rele
         // Stop before any owner whose children must precede its siblings.
         while let Some(&word) = values.last() {
             // SAFETY: a nonzero word owns a record until the matching pop.
-            if word != 0 && !unsafe { release_scalar_record(word as *const usize) } {
+            if word != 0 && !unsafe { release_in_place(word as *const usize, true) } {
                 break;
             }
             values.pop();
@@ -947,6 +948,9 @@ unsafe fn release_fields<const PACKED: bool>(
     // element first. Both kinds use the same native record layout.
     // SAFETY: semantic metadata, when present, lives as long as the descriptor.
     let is_tuple = unsafe { descriptor.semantics.as_ref() }.is_some_and(|value| value.kind == 1);
+    // Leading shared children can drop one owner in place. Once a field
+    // can queue work, delay all later children until that subtree finishes.
+    let mut first = true;
     for field in fields {
         let index = if is_tuple {
             descriptor.length - 1 - field
@@ -967,7 +971,17 @@ unsafe fn release_fields<const PACKED: bool>(
                 2 => drop(crate::Int(word)),
                 3 if PACKED => strings::release(StrOwner::from_raw(word as *const crate::Str)),
                 3 | 11 => StrOwner::decrement_strong_count(word as *const crate::Str),
-                _ => kind.release(word),
+                6 => {
+                    let child = word as *const usize;
+                    if !release_in_place(child, first) {
+                        first = false;
+                        release(Release::Record(child));
+                    }
+                }
+                _ => {
+                    first = false;
+                    kind.release(word);
+                }
             }
         }
     }
@@ -1121,6 +1135,13 @@ mod tests {
         let shared = new_record(&scalar);
         // SAFETY: keep one independent owner after the sequence releases its tail.
         unsafe { imre_record_retain(shared) };
+        // SAFETY: each probe offers one live owner. Neither an observed
+        // target nor a shared child after an earlier sibling may skip the queue.
+        unsafe {
+            assert!(!release_in_place(observed, true));
+            assert!(!release_in_place(shared, false));
+            assert!(release_in_place(new_record(&scalar), false));
+        }
         words.extend([shared as usize, new_record(&scalar) as usize]);
         let kind = WordKind::new(6 | crate::objects::words::NULLABLE);
         let queue = ReleaseQueue::default();

@@ -26,7 +26,7 @@ import workloads
 from benchmark import executable, pin_cpu, sha256
 
 HERE = Path(__file__).resolve().parent
-LATENCY = {"binaryen", "cmake", "systemd"}
+LATENCY = {"binaryen", "cmake", "systemd", "verkko"}
 HIT = (b"imre cache hit",)
 MISS = (b"imre cache miss", b"imre cache store")
 
@@ -132,17 +132,20 @@ def invoke(job, command, work, *, env=None, trace=()):
 
 
 def measure_latency(args, job, work, source, flags):
-    """Time a fresh build, cached run and observable edit at the same path."""
+    """Time independent cold builds and runs, then a cache hit and an edit."""
     original = source.read_bytes()
-    samples = {"cold_build": [], "cached_run": [], "edit_run": []}
+    samples = {"cold_build": [], "cold_run": [], "cached_run": [], "edit_run": []}
     run = [args.compiler, "run", *flags, source, "--"]
     for _ in range(args.samples):
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(environment(work), IMRE_CACHE_DIR=tmp, IMRE_CACHE_TRACE="1")
+            env = dict(
+                environment(work), IMRE_CACHE_DIR=tmp + "/build", IMRE_CACHE_TRACE="1"
+            )
             binary = work / "cold"
             start = time.perf_counter_ns()
             proc = subprocess.run(
                 [args.compiler, "build", *flags, source, "-o", binary],
+                check=False,
                 cwd=work,
                 env=env,
                 capture_output=True,
@@ -151,6 +154,8 @@ def measure_latency(args, job, work, source, flags):
             samples["cold_build"].append(time.perf_counter_ns() - start)
             check_status(proc, MISS)
             invoke(job, [binary], work)
+            fresh = dict(env, IMRE_CACHE_DIR=tmp + "/run")
+            samples["cold_run"].append(invoke(job, run, work, env=fresh, trace=MISS))
             samples["cached_run"].append(invoke(job, run, work, env=env, trace=HIT))
 
             # Require new behavior, so stale executable or object reuse fails.
@@ -185,10 +190,11 @@ def measure(args, spec, work, cache):
     )
     compile_ns = time.perf_counter_ns() - start
     commands = {"cpython": [sys.executable, "-I", source], "imre": [binary]}
-    metadata = {}
+    rustc = None
     for job in workloads.prepare(spec, work, cache):
-        if job.graph:
-            if "rust" not in commands:
+        metadata = {}
+        if job.graph_files:
+            if rustc is None:
                 reference = HERE / (spec["name"] + ".rs")
                 rust = work / "reference"
                 subprocess.run(
@@ -197,12 +203,16 @@ def measure(args, spec, work, cache):
                     timeout=120,
                 )
                 commands["rust"] = [rust]
-                metadata["rustc"] = subprocess.check_output(
+                rustc = subprocess.check_output(
                     ["rustc", "--version"], text=True
                 ).strip()
-            metadata["input_bytes"] = job.graph.stat().st_size
-            metadata["input_sha256"] = sha256(job.graph)
-            metadata["speedup_goal"] = 3 if job.name != spec["name"] else 1
+            metadata["rustc"] = rustc
+            metadata["input_bytes"] = sum(p.stat().st_size for p in job.graph_files)
+            if len(job.graph_files) == 1:
+                metadata["input_sha256"] = sha256(job.graph_files[0])
+            else:
+                metadata["inputs_sha256"] = {p.name: sha256(p) for p in job.graph_files}
+            metadata["speedup_goal"] = 1 if job.name in ("graphaligner", "odgi") else 3
             if spec["name"] == "odgi" and job.name != "odgi":
                 metadata["rust_time_goal"] = 1.5
         elif job.name in (
@@ -237,6 +247,8 @@ def measure(args, spec, work, cache):
             wall_ns=wall,
             **metadata,
         )
+        if args.latency_only:
+            break
 
 
 def link(source, label):
@@ -281,18 +293,18 @@ def report(result):
             "Wall medians in ms. The edit adds one line of output to a temporary copy.\n"
         )
         print(
-            "| Job | CPython | Empty cache build | Cached run | Edit + run | Binary MiB |"
+            "| Job | CPython | Empty cache build | Empty cache run | Cached run | Edit + run | Binary MiB |"
         )
-        print("|---|---:|---:|---:|---:|---:|")
+        print("|---|---:|---:|---:|---:|---:|---:|")
         for job in cli:
             cp = median(job["wall_ns"]["cpython"]) / 1e6
-            cold, hot, edit = (
+            build, cold, hot, edit = (
                 median(job["latency_ns"][key]) / 1e6
-                for key in ("cold_build", "cached_run", "edit_run")
+                for key in ("cold_build", "cold_run", "cached_run", "edit_run")
             )
             cached = f"{hot:.2f}" if hot < cp else f"**{hot:.2f} (no speedup)**"
             print(
-                f"| {job['name']} | {cp:.2f} | {cold:.2f} | {cached} | {edit:.2f} | "
+                f"| {job['name']} | {cp:.2f} | {build:.2f} | {cold:.2f} | {cached} | {edit:.2f} | "
                 f"{job['executable_bytes'] / 2**20:.2f} |"
             )
     elif any(job["name"] in LATENCY for job in result["jobs"]):
@@ -374,7 +386,7 @@ def main():
     subset.add_argument(
         "--latency-only",
         action="store_true",
-        help="Only run Binaryen, CMake and systemd",
+        help="Only run jobs with native CLI latency measurements",
     )
     p.add_argument("--cache", type=Path, default=HERE.parent / "local/oss")
     p.add_argument(

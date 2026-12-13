@@ -338,7 +338,7 @@ mod tests {
             let eager = body.matches("call i64 @imre_dict_setdefault(").count();
             assert_eq!(eager, if plain_native { 2 } else { 1 });
             if !plain_native {
-                let (_, lookup) = body.split_once("call i32 @imre_dict_try_get(").unwrap();
+                let (_, lookup) = body.split_once("call i32 @imre_dict_try_group(").unwrap();
                 let (_, miss) = lookup.split_once("call ptr @imre_seq_new(").unwrap();
                 assert!(miss.contains("call i32 @imre_dict_set("));
             }

@@ -145,42 +145,73 @@ fn uses(following: &[Statement], slot: usize) -> (usize, u16, u8) {
     (count, seen, length)
 }
 
-/// Require every binding to produce a split and every use to follow its own producer.
-pub(super) fn specialize(f: &mut Function, reads: &[usize], writes: &[usize]) {
+/// Every binding must refresh the span table. Multiple reads of a field
+/// can materialize distinct strings, so require unobservable identity there.
+pub(super) fn specialize(f: &mut Function, reads: &[usize], writes: &[usize], reusable: bool) {
     #[derive(Clone, Default)]
     struct Uses {
         reads: usize,
         writes: usize,
         mask: u16,
         length: u8,
+        probe: bool,
+        assigned: bool,
     }
     let mut uses_by_slot = vec![Uses::default(); reads.len()];
-    // Fixed unpacks release the private list before binding their targets and
-    // again on scope exit. Both resets release a string just as well. The
-    // projection scan stops at either boundary, excluding reads after a reset.
-    crate::ir::walk_statements(&f.body, &mut |stmt| match stmt {
-        Statement::Clear(slot) => uses_by_slot[*slot].writes += 1,
-        Statement::Scope { clear, .. } => {
+    crate::ir::walk_nodes(&f.body, &mut |node, parent| match node {
+        // Fixed unpacks release the list before binding targets and again on
+        // scope exit. Both operations can release a string just as well.
+        Node::Statement(Statement::Clear(slot)) => uses_by_slot[*slot].writes += 1,
+        Node::Statement(Statement::Scope { clear, .. }) => {
             for &slot in clear {
                 uses_by_slot[slot].writes += 1;
             }
         }
+        Node::Expression(value) if reusable => {
+            let Some((slot, index)) = projection(value) else {
+                return;
+            };
+            let entry = &mut uses_by_slot[slot];
+            entry.reads += 1;
+            if let Some(index) = index {
+                entry.mask |= 1 << index;
+                entry.probe |= matches!(
+                    parent.map(|p| &p.kind),
+                    Some(ExprKind::Builtin(Builtin::SetContains | Builtin::Int(_), _))
+                );
+            } else {
+                entry.length = entry.length.max(length_needed(parent));
+            }
+        }
         _ => {}
     });
+    // Repeated materialization may cost more than building a list once.
+    // Keep the whole-function counts only for slots used by borrowed probes.
+    for entry in &mut uses_by_slot {
+        if !entry.probe {
+            *entry = Uses {
+                writes: entry.writes,
+                ..Uses::default()
+            };
+        }
+    }
     super::capture(&mut f.body, &mut |slot, value, following| {
         if !split(value) && value.byte_split().is_none() {
             return None;
         }
-        let (count, mask, length) = uses(following, slot);
         let entry = &mut uses_by_slot[slot];
+        entry.assigned = true;
         entry.writes += 1;
-        entry.reads += count;
-        entry.mask |= mask;
-        entry.length = entry.length.max(length);
+        if !entry.probe {
+            let (count, mask, length) = uses(following, slot);
+            entry.reads += count;
+            entry.mask |= mask;
+            entry.length = entry.length.max(length);
+        }
         None
     });
     for (slot, entry) in uses_by_slot.iter_mut().enumerate() {
-        if entry.writes != writes[slot] || entry.reads != reads[slot] {
+        if !entry.assigned || entry.writes != writes[slot] || entry.reads != reads[slot] {
             entry.mask = 0;
         }
     }

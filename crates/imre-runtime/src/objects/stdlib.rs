@@ -11,6 +11,29 @@ use smallvec::SmallVec;
 use super::words::WordKind;
 use super::{Bytes, Error, Kind, List, Object, Storage, StorageCell, Str, Words, fail, object};
 
+/// # Safety
+/// Both operands are rooted lists of exact strings. They may alias.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_list_concat(
+    left: *const Object,
+    right: *const Object,
+) -> *const Object {
+    // SAFETY: no mutation or callback occurs while borrowing the operands.
+    let copy = unsafe {
+        object(left).0.with(|left| {
+            object(right)
+                .0
+                .with(|right| Words::copy_strings([left.sequence()?, right.sequence()?]))
+        })
+    };
+    let result = copy.and_then(|words| {
+        crate::ObjectOwner::try_new(Object(StorageCell::new(words.into_storage())))
+            .map(crate::ObjectOwner::into_raw)
+            .map_err(|_| Error::memory_error())
+    });
+    crate::finish(result, std::ptr::null())
+}
+
 /// Sorts original indices instead of moving key owners. Reversing comparison,
 /// rather than the finished sequence, preserves the order of equal keys.
 pub(super) fn ordered_indices(

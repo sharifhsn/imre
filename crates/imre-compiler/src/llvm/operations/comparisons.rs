@@ -16,6 +16,62 @@ impl Value {
 }
 
 impl Emitter<'_, '_> {
+    /// Native integer parsing and string-set probes accept borrowed text.
+    /// Only a local set read is safe to move before the bounds check.
+    pub(in crate::llvm) fn borrowed_field(
+        &mut self,
+        op: &Builtin,
+        expressions: &[Expr],
+    ) -> Option<Value> {
+        let ExprKind::Builtin(Builtin::SplitTextField(index, origin), args) =
+            &expressions.first()?.kind
+        else {
+            return None;
+        };
+        let ExprKind::Local(slot) = args[0].kind else {
+            unreachable!()
+        };
+        let source = self.borrow_slot(slot);
+        let field = format!(
+            "ptr {}, ptr %text_fields{slot}, i32 {index}",
+            source.operand
+        );
+        match (op, expressions) {
+            (Builtin::Int(conversion), [_]) => {
+                let origins = crate::ir::SplitFieldOrigins {
+                    index: origin.clone(),
+                    conversion: conversion.clone(),
+                };
+                let operand = self.at_builtin_origin(
+                    &Builtin::SplitIntField(u32::from(*index), Box::new(origins)),
+                    |e| e.checked_instruction(format!("call i64 @imre_str_field_int({field})")),
+                );
+                Some(Value {
+                    ty: Type::Int,
+                    operand,
+                    small_integer: false,
+                })
+            }
+            (Builtin::SetContains, [_, set])
+                if matches!(set.kind, ExprKind::Local(_))
+                    && self.module.types.set_element(set.ty) == Some(Type::Str) =>
+            {
+                let set = self.operand(set);
+                let status = self.instruction(format!(
+                    "call i32 @imre_str_field_in_set({field}, ptr {})",
+                    set.value.operand
+                ));
+                let failed = self.instruction(format!("icmp slt i32 {status}, 0"));
+                self.check_failed_at(&failed, origin.as_deref());
+                self.release_operand(&set);
+                Some(Value::condition(
+                    self.instruction(format!("icmp eq i32 {status}, 1")),
+                ))
+            }
+            _ => None,
+        }
+    }
+
     /// Only an immutable literal can be moved across the checked subscription.
     pub(in crate::llvm) fn split_field_equal(
         &mut self,

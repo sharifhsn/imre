@@ -81,12 +81,57 @@ impl From<Failure> for Problem {
     }
 }
 
+#[inline]
 fn push<T>(items: &mut Vec<T>, value: T) -> Result<(), Problem> {
     items
         .try_reserve(1)
         .map_err(|_| Problem::Parse(Error::allocation()))?;
     items.push(value);
     Ok(())
+}
+
+/// Read consecutive compact text fields directly into the arena. The caller
+/// ruled out escapes and controls. Stop at the first field with different
+/// syntax, leaving nested values and diagnostics to the ordinary frame loop.
+fn string_fields(
+    cursor: &mut Cursor<'_>,
+    nodes: &mut Vec<Node>,
+    fields: &mut FieldArena,
+) -> Result<Option<Node>, Problem> {
+    fn quoted(text: &str) -> Option<(&str, &str)> {
+        let end = memchr::memchr(b'"', text.as_bytes())?;
+        Some((&text[..end], &text[end + 1..]))
+    }
+    let first = fields.entries.len();
+    let mut rest = &cursor.source[cursor.pos..];
+    while let Some((key, field)) = rest.strip_prefix('"').and_then(quoted) {
+        let Some((value, tail)) = field.strip_prefix(":\"").and_then(quoted) else {
+            break;
+        };
+        if tail.starts_with(",\"") {
+            rest = &tail[1..];
+        } else if tail.starts_with('}') {
+            rest = tail;
+        } else {
+            break;
+        }
+        let key = Str::try_new(key).map_err(|_| Problem::Parse(Error::allocation()))?;
+        let value = Str::try_new(value).map_err(|_| Problem::Parse(Error::allocation()))?;
+        push(&mut fields.entries, (key, nodes.len()))?;
+        push(nodes, Node::String(StrOwner::try_new(value)?))?;
+    }
+    cursor.pos = cursor.source.len() - rest.len();
+    if rest.starts_with('}') {
+        cursor.pos += 1;
+        return Ok(Some(Node::Object(fields.span(first))));
+    }
+    // A child could add its own span before this object closes.
+    fields
+        .pending
+        .try_reserve(fields.entries.len() - first)
+        .map_err(|_| Problem::Parse(Error::allocation()))?;
+    fields.pending.extend(fields.entries.drain(first..));
+    Ok(None)
 }
 
 /// Upper bound for valid JSON. Each container adds at most one first
@@ -102,14 +147,24 @@ fn node_bound(bytes: &[u8]) -> usize {
 /// nested arrays keep their lazy spans.
 pub(super) fn compact(text: &str) -> Option<ArenaHint> {
     let bytes = text.as_bytes();
-    if !(4096..=128 * 1024).contains(&bytes.len())
-        || bytes[0] != b'{'
-        || bytes.contains(&b'\\')
-        || bytes.iter().copied().min()? < 32
-    {
+    if !(4096..=128 * 1024).contains(&bytes.len()) || bytes[0] != b'{' {
         return None;
     }
-    let nodes = node_bound(bytes);
+    // Short, fixed-size blocks let LLVM count in vector byte lanes while
+    // checking for escapes and controls in the same pass.
+    let mut nodes = 1;
+    for chunk in bytes.chunks(128) {
+        let mut count = 0u8;
+        let mut invalid = false;
+        for &b in chunk {
+            count += u8::from(matches!(b, b'{' | b'[' | b','));
+            invalid |= b < 32 || b == b'\\';
+        }
+        if invalid {
+            return None;
+        }
+        nodes += usize::from(count);
+    }
     (nodes <= 2048).then_some(ArenaHint {
         nodes,
         fields: nodes,
@@ -182,21 +237,26 @@ fn parse<const PLAIN: bool>(
                 }
                 cursor.pos += 1;
                 cursor.space();
-                let mut frame = if open == b'[' {
-                    Frame::Array(Vec::new())
+                let start = fields.pending.len();
+                if PLAIN
+                    && open == b'{'
+                    && let Some(node) = string_fields(cursor, &mut nodes, &mut fields)?
+                {
+                    node
                 } else {
-                    Frame::Object {
-                        start: fields.pending.len(),
-                        key: None,
+                    let mut frame = if open == b'[' {
+                        Frame::Array(Vec::new())
+                    } else {
+                        Frame::Object { start, key: None }
+                    };
+                    if cursor.peek() != Some(frame.close()) {
+                        frame.key::<PLAIN>(cursor)?;
+                        push(&mut frames, frame)?;
+                        continue;
                     }
-                };
-                if cursor.peek() != Some(frame.close()) {
-                    frame.key::<PLAIN>(cursor)?;
-                    push(&mut frames, frame)?;
-                    continue;
+                    cursor.pos += 1;
+                    frame.finish(&mut fields)?
                 }
-                cursor.pos += 1;
-                frame.finish(&mut fields)?
             }
             Some(b'"') => Node::String(StrOwner::try_new(string::<PLAIN>(cursor)?)?),
             _ => match cursor.scalar()? {
@@ -348,6 +408,33 @@ mod tests {
             err.json_decode_fields(),
             Some(("Unterminated string starting at", truncated, 17))
         );
+    }
+
+    #[test]
+    fn compact_fields_preserve_nested_spans_duplicate_keys_and_errors() {
+        let source = r#"{"a":"first","child":{"a":"π","a":"é"},"a": "last"}"#;
+        let mut cursor = Cursor { source, pos: 0 };
+        let nodes = parse::<true>(&mut cursor, Default::default(), &KeyMemo::default(), 0)
+            .ok()
+            .unwrap();
+        let root = nodes.last().unwrap();
+        let child = &nodes[root.lookup("child").unwrap()];
+        let field = |n: &Node| match &nodes[n.lookup("a").unwrap()] {
+            Node::String(text) => text.as_str(),
+            _ => panic!(),
+        };
+        assert_eq!(field(root), "last");
+        assert_eq!(field(child), "é");
+        for source in [
+            r#"{"a":"π",}"#,
+            r#"{"a":"π","b":"c"}x"#,
+            r#"{"a":"π","b":}"#,
+        ] {
+            let owner = || Some(StrOwner::new(Str::new(source)));
+            let compact = loads::<true>(source, owner, Default::default()).unwrap_err();
+            let ordinary = loads::<false>(source, owner, Default::default()).unwrap_err();
+            assert_eq!(compact.json_decode_fields(), ordinary.json_decode_fields());
+        }
     }
 
     #[test]

@@ -41,9 +41,22 @@ def rebound(text: str, suffix: str) -> str:
     return text
 
 
+def first(values: list[str]) -> str:
+    return values[0]
+
+
 original = "heap-sized original with Unicode é😀 and " + str(123)
 print(snapshots(original))
 print(original)
 print(borrowed(original, original))
 print(rebound(original, original))
 print(original)
+
+held = [original]
+print(first(held) + "🦀")
+print(held[0])
+print(borrowed(original, original) + "!")
+try:
+    print(first([]) + "?")
+except IndexError:
+    print("empty")

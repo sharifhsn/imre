@@ -82,7 +82,6 @@ impl Builtin {
             | Self::SplitTextSource { .. }
             | Self::SplitTextGap(..)
             | Self::SplitTextLen
-            | Self::SetSplitOverlap(..)
             | Self::CountAscii(_)
             | Self::StringSliceEqual => Contract::new(false, PreservesLists),
             Self::SplitTextField(..) => Contract::new(true, PreservesLists),
@@ -227,12 +226,14 @@ impl Builtin {
                 },
                 PreservesLists,
             ),
+            Self::SetSplitDisjoint { .. } => Contract::new(false, PreservesOwners),
             Self::PosixPath(_) => Contract::new(true, PreservesLists),
             Self::DictContains
             | Self::ChainMapContains
             | Self::DictGetDefault
             | Self::DictTryGet(_)
             | Self::SetContains
+            | Self::SetStrDisjoint
             | Self::SetCaseLengthPossible
             | Self::SetCasePrefixPossible(_) => Contract::new(true, PreservesLists),
             Self::Socket(op) => Contract::new(
@@ -1150,11 +1151,14 @@ impl Builtin {
                     && (1..=16).contains(count)
                     && signature(&[Type::Str], Type::Str)
             }
-            Self::SetSplitOverlap(separators, strip) => {
-                separators.is_ascii()
-                    && (!strip || imre_ast::strings::python_whitespace(char::from(separators[0])))
+            Self::SetSplitDisjoint { mask, .. } => {
+                *mask != [0; 2]
                     && result == Type::Bool
                     && matches!(args, [set, text] if types.set_element(set.ty) == Some(Type::Str) && text.ty == Type::Str)
+            }
+            Self::SetStrDisjoint => {
+                result == Type::Bool
+                    && matches!(args, [set, list] if types.set_element(set.ty) == Some(Type::Str) && types.element(list.ty) == Some(Type::Str))
             }
             Self::SplitTextLen => {
                 matches!(

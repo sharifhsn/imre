@@ -58,7 +58,7 @@ impl Emitter<'_, '_> {
             {
                 let set = self.operand(set);
                 let status = self.instruction(format!(
-                    "call i32 @imre_str_field_in_set({field}, ptr {})",
+                    "call i32 @imre_set_contains_field({field}, ptr {})",
                     set.value.operand
                 ));
                 let failed = self.instruction(format!("icmp slt i32 {status}, 0"));

@@ -4,10 +4,9 @@ use crate::ir::{
     Builtin, ChildMut, Expr, ExprKind, FixedOrigin, Module, SplitFieldOrigins, Statement, Type,
     statement_children_mut, walk_expressions, walk_expressions_mut,
 };
-use crate::reductions::count_writes;
 
+mod disjoint;
 mod edit;
-mod overlap;
 mod text;
 pub(crate) use text::no_identity_observers;
 
@@ -16,22 +15,19 @@ pub(crate) use text::no_identity_observers;
 pub(crate) fn specialize(module: &mut Module) {
     let reusable = no_identity_observers(module);
     for function in module.functions.iter_mut().chain([&mut module.entry]) {
+        let mut disjoint = false;
         let mut splits = false;
-        let mut reads = vec![0; function.locals.len()];
         walk_expressions(&function.body, &mut |value| {
-            if let ExprKind::Local(slot) = value.kind {
-                reads[slot] += 1;
-            }
+            disjoint |= matches!(value.kind, ExprKind::Builtin(Builtin::KeyIntersection, _));
             splits |= split(value) || value.byte_split().is_some();
         });
+        if disjoint {
+            disjoint::emptiness_tests(function, &module.types);
+        }
         if !splits {
             continue;
         }
-        let mut writes = vec![0; reads.len()];
-        count_writes(&function.body, &mut writes);
-        for &slot in &function.params {
-            writes[slot] += 1;
-        }
+        let (reads, writes) = function.local_uses();
         let mut masks = vec![0u8; reads.len()];
         capture(&mut function.body, &mut |slot, value, following| {
             if !split(value) || writes[slot] != 1 || reads[slot] == 0 {
@@ -71,7 +67,9 @@ pub(crate) fn specialize(module: &mut Module) {
             value.kind = ExprKind::Builtin(op, vec![input]);
         });
         text::specialize(function, &reads, &writes, reusable);
-        overlap::specialize(function, &reads, &writes);
+        if disjoint {
+            disjoint::specialize(function, &reads, &writes);
+        }
         if reusable {
             text::private_splits(function, &reads, &writes);
             edit::specialize(function);
@@ -219,6 +217,33 @@ mod tests {
             });
         }
         counts
+    }
+
+    #[test]
+    fn repeated_set_keys_and_nested_record_loops_share_column_spans() {
+        let records = r#"selected = {"read"}
+missing = {"gap"}
+for row in ["read|a b"]:
+    fields = row.split("|")
+    for node in fields[1].split(" "):
+        if "cut" in node:
+            missing.add(fields[0])
+for row in ["read|5"]:
+    fields = row.split("|")
+    if int(fields[1]) > 2 and fields[0] in selected and fields[0] not in missing:
+        print(row)
+"#;
+        assert_eq!(operations(records).3, 2);
+        for extra in [
+            "alias = fields",
+            "fields[0] = row",
+            "fields = [row, row]",
+            "print(row is fields[0])",
+            "for i in range(2):\n        print(fields[1])",
+        ] {
+            let changed = records.replace("    if int", &format!("    {extra}\n    if int"));
+            assert_eq!(operations(&changed).3, 0, "{extra}");
+        }
     }
 
     #[test]

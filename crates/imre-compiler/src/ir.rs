@@ -2230,8 +2230,6 @@ pub(crate) enum Builtin {
     KeyUnion,
     KeySet,
     KeyIntersection,
-    /// Does an exact string set contain any fields of a private byte split?
-    SetSplitOverlap([u8; 3], bool),
     KeyDifference,
     /// Produces sorted unique string keys from a small union of local dictionaries.
     SortedStringKeys,
@@ -2268,6 +2266,12 @@ pub(crate) enum Builtin {
     DictIter(bool),
     /// Arguments are the element then set, matching membership evaluation order.
     SetContains,
+    /// An exact string set receiver followed by an exact list of strings.
+    SetStrDisjoint,
+    SetSplitDisjoint {
+        mask: [u64; 2],
+        strip: bool,
+    },
     SetCaseLengthPossible,
     SetCasePrefixPossible(SetCasePrefix),
     SetAdd,

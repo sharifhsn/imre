@@ -33,7 +33,7 @@ class Job:
     outputs: dict[str, str]
     stdin: Path | None = None
     in_place: tuple[Path, bytes] | None = None
-    graph_files: tuple[Path, ...] = ()
+    rust_inputs: tuple[Path, ...] = ()
 
 
 def graph_inputs(work, name, cache):
@@ -204,7 +204,7 @@ def prepare(spec, work, cache):
                 else ["-a", path.name]
             )
             hashes = {"stdout": sha256(b"").hexdigest(), **spec[key]}
-            yield Job(label, [args], hashes, graph_files=(path,))
+            yield Job(label, [args], hashes, rust_inputs=(path,))
         return
 
     for item in spec.get("input", []):
@@ -235,7 +235,7 @@ def prepare(spec, work, cache):
         paths = tuple(work / file for file in files)
         for label, key in [(name, "stdout"), (name + "-walks", "walks_stdout")]:
             verkko_alignments(work, long_paths=label != name)
-            yield Job(label, [[*files, "20"]], {"stdout": spec[key]}, graph_files=paths)
+            yield Job(label, [[*files, "20"]], {"stdout": spec[key]}, rust_inputs=paths)
         return
     elif name == "systemd-gperf":
         (work / "names").write_text("".join(f"CODE_{i}\n" for i in range(1000)))

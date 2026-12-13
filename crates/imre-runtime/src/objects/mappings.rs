@@ -2187,12 +2187,22 @@ impl Set {
         1 << (bytes % u64::BITS as usize)
     }
 
-    fn contains_text(&self, text: &str) -> bool {
+    /// A substring can probe an exact string table without becoming an owned key.
+    fn contains_str(&self, key: &str) -> bool {
         let Tables::Str(table) = &self.tables else {
-            unreachable!("borrowed text probe requires a string set")
+            unreachable!("string membership requires string keys")
         };
-        self.string_lengths & Self::length_bit(text.len()) != 0
-            && table.position(string_hash(text), text).is_some()
+        if self.string_lengths & Self::length_bit(key.len()) == 0 {
+            return false;
+        }
+        if table.entries.len() <= 2 {
+            return table
+                .entries
+                .iter()
+                .flatten()
+                .any(|entry| entry.key.as_bytes() == key.as_bytes());
+        }
+        table.position(string_hash(key), key).is_some()
     }
 
     /// Build a small string set's ASCII lookup on its first character scan.
@@ -4109,7 +4119,7 @@ unsafe fn key_filter(
                     let set = left.set().full()?;
                     let target = crate::ObjectOwner::as_ptr(&result);
                     for (key, text) in right.sequence()?.strings() {
-                        if set.contains_text(text.as_str()) {
+                        if set.contains_str(text.as_str()) {
                             set_add(target, key)?;
                             if object(target).0.with(|s| s.set().len()) == set.tables.len() {
                                 break;
@@ -4149,57 +4159,57 @@ pub unsafe extern "C" fn imre_set_len(value: *const Object) -> usize {
     Int::from_usize(unsafe { object(value).0.with(|s| s.set().len()) }).into_raw()
 }
 
-/// Test a private split without constructing its fields or intersecting set.
-/// The first three flag bytes are ASCII separators (duplicates are harmless).
-/// The fourth folds an outer strip when the first separator is whitespace.
-///
 /// # Safety
-/// The operands must root an exact string set and a string for the whole call.
+/// Both handles are rooted. The set and list contain only exact strings.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_set_split_overlap(
-    set: *const Object,
-    text: *const Str,
-    flags: u32,
-) -> u32 {
-    let [sep, a, b, strip] = flags.to_le_bytes();
-    // SAFETY: the caller roots the source and the unmodified set.
-    let (set, text) = unsafe { (object(set), (*text).as_str()) };
-    let text = if strip != 0 {
-        text.trim_matches(|c| {
-            c == char::from(a) || c == char::from(b) || super::python_whitespace(c)
+pub unsafe extern "C" fn imre_set_str_disjoint(keys: *const Object, fields: *const Object) -> u32 {
+    // SAFETY: neither operand can invoke user code. The sequence roots its strings.
+    unsafe {
+        object(fields).0.with(|storage| {
+            let fields = match storage.sequence() {
+                Ok(fields) => fields,
+                Err(error) => return error.returning(0),
+            };
+            object(keys).0.with(|storage| {
+                let set = storage.set().table.get().unwrap();
+                u32::from(
+                    !fields
+                        .values
+                        .iter()
+                        .any(|&key| set.contains_str(&*(key as *const Str))),
+                )
+            })
         })
-    } else {
-        text
-    };
-    // SAFETY: immutable string hashing cannot reenter user code.
-    u32::from(unsafe {
-        set.0.with(|storage| {
-            let set = storage.set().table.get().unwrap();
-            text.split([char::from(sep), char::from(a), char::from(b)])
-                .any(|field| set.contains_text(field))
-        })
-    })
+    }
 }
 
 /// # Safety
-/// The input owns the indexed spans. The set has exact string keys.
+/// Both the exact string set and immutable source remain rooted.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_field_in_set(
-    text: *const Str,
-    fields: *const usize,
-    index: u32,
-    set: *const Object,
-) -> i32 {
-    // SAFETY: the table covers index when present and both operands are rooted.
-    let (text, range, set) = unsafe { (&*text, super::field_range(fields, index), object(set)) };
-    let Some(range) = range else {
-        return Error::index().returning(-1);
+pub unsafe extern "C" fn imre_set_split_disjoint(
+    keys: *const Object,
+    source: *const Str,
+    low: u64,
+    high: u64,
+    strip: u32,
+) -> u32 {
+    // SAFETY: the compiler supplies rooted owners throughout the scan.
+    let (keys, mut text) = unsafe { (object(keys), (*source).as_str()) };
+    let separator = |c: char| {
+        let mask = if (c as u32) < 64 { low } else { high };
+        c.is_ascii() && (mask >> (c as u32 & 63)) & 1 != 0
     };
-    // SAFETY: exact string probes never invoke user code.
-    i32::from(unsafe {
-        set.0
-            .with(|s| s.set().table.get().unwrap().contains_text(&text[range]))
-    })
+    if strip != 0 {
+        text = text.trim_matches(|c| separator(c) || super::python_whitespace(c));
+    }
+    // SAFETY: exact string probes cannot mutate the borrowed set.
+    unsafe {
+        keys.0.with(|storage| {
+            let set = storage.set().table.get().unwrap();
+            // Explicit split keeps empty fields, even for an empty source.
+            u32::from(!text.split(separator).any(|field| set.contains_str(field)))
+        })
+    }
 }
 
 /// Join whitespace-delimited words, replacing or omitting those absent from a set.
@@ -4385,6 +4395,29 @@ pub unsafe extern "C" fn imre_set_case_length_possible(
                 || !text.is_ascii()
         }))
     }
+}
+
+/// # Safety
+/// Root the string set and source and supply the source's initialized span
+/// table. The index must be below the number of requested spans.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_set_contains_field(
+    source: *const Str,
+    fields: *const usize,
+    index: u32,
+    value: *const Object,
+) -> i32 {
+    // SAFETY: the span table covers this index, including missing fields.
+    let Some(range) = (unsafe { super::field_range(fields, index) }) else {
+        return Error::index().returning(-1);
+    };
+    // SAFETY: split offsets are UTF-8 boundaries and both operands remain live.
+    i32::from(unsafe {
+        let key = &(&*source)[range];
+        object(value)
+            .0
+            .with(|storage| storage.set().table.get().unwrap().contains_str(key))
+    })
 }
 
 /// # Safety

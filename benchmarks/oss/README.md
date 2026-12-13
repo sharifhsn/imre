@@ -123,7 +123,7 @@ Compare the cached run with CPython to see if
 launching through Imre saves time. The standalone payback calculation uses
 the separate `--no-cache` build and direct executable timings.
 
-### Genome graphs
+### Genome graphs and alignments
 
 ODGI's [LPA fixture](https://github.com/pangenome/odgi/blob/fb43f0817d8f3b81ce854f111d6daed8c4c8cbf4/test/LPA.gfa)
 has 3,751 nodes and 5,195 links. The `-64x` jobs keep the topology of 64
@@ -144,7 +144,8 @@ order. Neither input is replicated or renumbered during preparation.
 Verkko uses synthetic GAF records. The original job has 40,000 reads, two
 nodes per walk and one cut node. `verkko-walks` has 120,000 reads and
 overlapping walks of 4 to 20 nodes from a pool of 4,096 with 133 cut nodes.
-Both exercise the quality threshold and exclude reads used to patch gaps.
+The reference expects GAF records with oriented nodes, no spaces in the
+paths, and mapping quality in 0–255. Both inputs exercise the quality threshold and exclude reads used to patch gaps.
 The expected outputs contain 16,622 and 45,781 alignments respectively.
 
 The runner compiles three Rust references with `rustc -O`.
@@ -158,9 +159,9 @@ size in decimal MB by median wall seconds. For Verkko the size includes
 all four input files. Compare rates within a job,
 since the small GraphAligner input includes 13 large path records. Lower
 Imre / Rust time is better. The report flags speedups below 3× CPython
-on the larger graphs, both Verkko jobs, ESPnet transcript cleanup, vg,
-the larger SRA job, `glib-gunibreak` and both Kaldi jobs.
-It also flags any larger ODGI job taking over 1.5× the Rust runtime.
+on the larger graphs, both Verkko jobs, ESPnet transcript cleanup, vg, the larger
+SRA job, `glib-gunibreak` and both Kaldi jobs.
+It also flags either Verkko job or any larger ODGI job taking over 1.5× the Rust runtime.
 
 ## Compilation survey
 

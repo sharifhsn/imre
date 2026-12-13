@@ -102,8 +102,26 @@ fn length_needed(parent: Option<&Expr>) -> u8 {
     }
 }
 
-/// A second read of a field could observe its identity. A loop could repeat a single read.
-fn uses(following: &[Statement], slot: usize) -> (usize, u16, u8) {
+/// Repeated integer parses and set probes can consume the span directly. Keep the materialized
+/// list for loops that would keep allocating strings for ordinary reads.
+fn borrowable_only(stmt: &Statement, slot: usize) -> bool {
+    all_nodes(std::slice::from_ref(stmt), &mut |node, parent| {
+        if let Node::Expression(value) = node
+            && matches!(projection(value), Some((source, Some(_))) if source == slot)
+        {
+            return matches!(
+                parent.map(|e| &e.kind),
+                Some(ExprKind::Builtin(
+                    Builtin::SetContains | Builtin::SetAdd | Builtin::Int(_),
+                    _
+                ))
+            );
+        }
+        true
+    })
+}
+
+fn uses(following: &[Statement], slot: usize, reusable: bool) -> (usize, u16, u8) {
     let mut seen = 0_u16;
     let mut count = 0;
     let mut length = 0;
@@ -112,6 +130,19 @@ fn uses(following: &[Statement], slot: usize) -> (usize, u16, u8) {
         let safe = all_nodes(std::slice::from_ref(stmt), &mut |node, parent| {
             let value = match node {
                 Node::Statement(Statement::Assign(target, _)) => return *target != slot,
+                Node::Statement(Statement::Clear(target)) => return reusable && *target != slot,
+                Node::Statement(Statement::Scope { clear, .. }) => {
+                    return reusable && !clear.contains(&slot);
+                }
+                Node::Statement(s @ (Statement::While(..) | Statement::For { .. })) => {
+                    return reusable && borrowable_only(s, slot);
+                }
+                Node::Statement(
+                    Statement::IterNext { .. }
+                    | Statement::Exhaust
+                    | Statement::Break
+                    | Statement::Continue,
+                ) => return reusable,
                 Node::Statement(
                     Statement::Return(_)
                     | Statement::Expr(_)
@@ -126,7 +157,13 @@ fn uses(following: &[Statement], slot: usize) -> (usize, u16, u8) {
             {
                 if let Some(index) = index {
                     let bit = 1 << index;
-                    if seen & bit != 0 {
+                    if seen & bit != 0
+                        && !(reusable
+                            && matches!(
+                                parent.map(|e| &e.kind),
+                                Some(ExprKind::Builtin(Builtin::SetContains | Builtin::Int(_), _))
+                            ))
+                    {
                         return false;
                     }
                     seen |= bit;
@@ -135,7 +172,7 @@ fn uses(following: &[Statement], slot: usize) -> (usize, u16, u8) {
                 }
                 found += 1;
             }
-            !matches!(value.kind, ExprKind::Scope { .. })
+            !matches!(&value.kind, ExprKind::Scope { clear, .. } if !reusable || clear.contains(&slot))
         });
         if !safe {
             break;
@@ -145,8 +182,7 @@ fn uses(following: &[Statement], slot: usize) -> (usize, u16, u8) {
     (count, seen, length)
 }
 
-/// Every binding must refresh the span table. Multiple reads of a field
-/// can materialize distinct strings, so require unobservable identity there.
+/// Require every binding to produce a split and every use to follow its own producer.
 pub(super) fn specialize(f: &mut Function, reads: &[usize], writes: &[usize], reusable: bool) {
     #[derive(Clone, Default)]
     struct Uses {
@@ -154,64 +190,34 @@ pub(super) fn specialize(f: &mut Function, reads: &[usize], writes: &[usize], re
         writes: usize,
         mask: u16,
         length: u8,
-        probe: bool,
-        assigned: bool,
     }
     let mut uses_by_slot = vec![Uses::default(); reads.len()];
-    crate::ir::walk_nodes(&f.body, &mut |node, parent| match node {
-        // Fixed unpacks release the list before binding targets and again on
-        // scope exit. Both operations can release a string just as well.
-        Node::Statement(Statement::Clear(slot)) => uses_by_slot[*slot].writes += 1,
-        Node::Statement(Statement::Scope { clear, .. }) => {
+    // Fixed unpacks release the private list before binding their targets and
+    // again on scope exit. Both resets release a string just as well. The
+    // projection scan stops at either boundary, excluding reads after a reset.
+    crate::ir::walk_statements(&f.body, &mut |stmt| match stmt {
+        Statement::Clear(slot) => uses_by_slot[*slot].writes += 1,
+        Statement::Scope { clear, .. } => {
             for &slot in clear {
                 uses_by_slot[slot].writes += 1;
             }
         }
-        Node::Expression(value) if reusable => {
-            let Some((slot, index)) = projection(value) else {
-                return;
-            };
-            let entry = &mut uses_by_slot[slot];
-            entry.reads += 1;
-            if let Some(index) = index {
-                entry.mask |= 1 << index;
-                entry.probe |= matches!(
-                    parent.map(|p| &p.kind),
-                    Some(ExprKind::Builtin(Builtin::SetContains | Builtin::Int(_), _))
-                );
-            } else {
-                entry.length = entry.length.max(length_needed(parent));
-            }
-        }
         _ => {}
     });
-    // Repeated materialization may cost more than building a list once.
-    // Keep the whole-function counts only for slots used by borrowed probes.
-    for entry in &mut uses_by_slot {
-        if !entry.probe {
-            *entry = Uses {
-                writes: entry.writes,
-                ..Uses::default()
-            };
-        }
-    }
     super::capture(&mut f.body, &mut |slot, value, following| {
         if !split(value) && value.byte_split().is_none() {
             return None;
         }
+        let (count, mask, length) = uses(following, slot, reusable);
         let entry = &mut uses_by_slot[slot];
-        entry.assigned = true;
         entry.writes += 1;
-        if !entry.probe {
-            let (count, mask, length) = uses(following, slot);
-            entry.reads += count;
-            entry.mask |= mask;
-            entry.length = entry.length.max(length);
-        }
+        entry.reads += count;
+        entry.mask |= mask;
+        entry.length = entry.length.max(length);
         None
     });
     for (slot, entry) in uses_by_slot.iter_mut().enumerate() {
-        if !entry.assigned || entry.writes != writes[slot] || entry.reads != reads[slot] {
+        if entry.writes != writes[slot] || entry.reads != reads[slot] {
             entry.mask = 0;
         }
     }

@@ -37,6 +37,7 @@ impl Emitter<'_, '_> {
             .iter()
             .any(|class| !class.http_members.is_empty());
         for class in &module.class_metadata {
+            self.enum_bases.push(self.enum_members.len() + 1);
             for (index, (name, value)) in class.enum_members.iter().enumerate() {
                 if has_http {
                     let row = class.http_members.get(index).map(|http| {
@@ -56,11 +57,7 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn enum_tag(&self, class: usize, member: usize) -> usize {
-        1 + member
-            + self.module.class_metadata[..class]
-                .iter()
-                .map(|class| class.enum_members.len())
-                .sum::<usize>()
+        self.enum_bases[class] + member
     }
 
     pub(super) fn enum_table(&mut self) {

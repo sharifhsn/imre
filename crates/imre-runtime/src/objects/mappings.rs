@@ -469,8 +469,15 @@ struct Entry<K, V> {
     key: K,
     value: V,
 }
+
+#[derive(Default)]
+struct Iterators {
+    positions: Vec<Weak<Cell<usize>>>,
+    until_prune: usize,
+}
+
 enum Cursors {
-    Iterators(Vec<Weak<Cell<usize>>>),
+    Iterators(Iterators),
     Oldest(usize),
 }
 
@@ -672,7 +679,7 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
         Self {
             index: HashTable::new(),
             entries: Vec::new(),
-            cursors: Cursors::Iterators(Vec::new()),
+            cursors: Cursors::Iterators(Iterators::default()),
             prefix: Prefix::new(),
         }
     }
@@ -1035,7 +1042,7 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
         // Each cursor points just past the last entry it examined. After
         // compaction only the occupied slots in that prefix remain before it.
         match &mut self.cursors {
-            Cursors::Iterators(iterators) => iterators.retain(|iterator| {
+            Cursors::Iterators(iterators) => iterators.positions.retain(|iterator| {
                 let Some(position) = iterator.upgrade() else {
                     return false;
                 };
@@ -1132,16 +1139,24 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
         let Cursors::Iterators(iterators) = &mut self.cursors else {
             unreachable!("function cache tables are private");
         };
-        iterators.retain(|iterator| iterator.strong_count() != 0);
+        // Charge each scan to the registrations since the previous one.
+        // Compaction can also drop stale positions between scans.
+        if iterators.until_prune == 0 {
+            iterators
+                .positions
+                .retain(|iterator| iterator.strong_count() != 0);
+            iterators.until_prune = iterators.positions.len().max(1);
+        }
+        iterators.until_prune -= 1;
         let position = Rc::new(Cell::new(0));
-        iterators.push(Rc::downgrade(&position));
+        iterators.positions.push(Rc::downgrade(&position));
         position
     }
 
     fn eviction_key(&mut self) -> OwnedWord {
         let start = match &self.cursors {
             Cursors::Iterators(iterators) => {
-                debug_assert!(iterators.is_empty());
+                debug_assert!(iterators.positions.is_empty());
                 0
             }
             Cursors::Oldest(position) => *position,
@@ -2023,7 +2038,7 @@ impl Mapping {
             empty.keys_changed();
         }
         let cursors = table!(&mut self.tables, table => {
-            std::mem::replace(&mut table.cursors, Cursors::Iterators(Vec::new()))
+            std::mem::replace(&mut table.cursors, Cursors::Iterators(Iterators::default()))
         });
         if matches!(cursors, Cursors::Iterators(_)) {
             table!(&mut empty.tables, table => table.cursors = cursors);

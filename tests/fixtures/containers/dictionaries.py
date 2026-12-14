@@ -606,3 +606,26 @@ def pop_and_store(key: int, delta: int) -> None:
 
 compact_during_iteration()
 pop_and_store(3, 1 << 90)
+
+
+def nested_cursors(d: dict[int, int], depth: int) -> int:
+    total = 0
+    for key in d:
+        if key == 0:
+            if depth:
+                total += nested_cursors(d, depth - 1)
+            else:
+                # Mix short-lived cursors with suspended ones before compaction.
+                for _ in range(100):
+                    for first in d:
+                        total += first + 1
+                        break
+                for i in range(1, 80):
+                    del d[i]
+                for i in range(100, 179):
+                    d[i] = i
+        total += key
+    return total
+
+
+print(nested_cursors({i: i for i in range(100)}, 32))

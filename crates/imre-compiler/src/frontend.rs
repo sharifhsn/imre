@@ -76,6 +76,7 @@ mod function_caches;
 pub(crate) mod function_scope;
 mod function_text;
 mod functools;
+mod generics;
 mod hash_file;
 mod hashlib;
 mod heapq;
@@ -239,6 +240,7 @@ struct ClassInfo<'a> {
     setup_fields: unittest_setup::Slots,
     generators: HashSet<usize>,
     producer_items: HashMap<usize, Type>,
+    generic_functions: HashMap<DefinitionId, &'a ast::StmtFunctionDef>,
     contexts: HashSet<usize>,
 }
 
@@ -497,6 +499,7 @@ impl<'a> ClassInfo<'a> {
             setup_fields,
             generators: HashSet::new(),
             producer_items: HashMap::new(),
+            generic_functions: HashMap::new(),
             contexts: HashSet::new(),
             declarations,
             fields,
@@ -733,6 +736,16 @@ fn lower_graph(
                 }
                 ast::Stmt::FunctionDef(function) => {
                     if !graph.includes(owner) {
+                        continue;
+                    }
+                    if function.type_params.is_some()
+                        && module.is_program_source()
+                        && !module.overloads.contains(&statement_id)
+                        && module.bindings.get(function.name.as_str())
+                            == Some(&Binding::Definition(owner))
+                        && generics::is_list_template(graph, owner, function)
+                    {
+                        classes.generic_functions.insert(owner, function);
                         continue;
                     }
                     let cached = function_caches::policy(graph, module_id, function)?;
@@ -1217,6 +1230,9 @@ fn lower_graph(
         locals: checker.locals,
         body,
     };
+    if !classes.generic_functions.is_empty() {
+        generics::lower_instances(graph, &classes, &helpers, checker_for)?;
+    }
     let functions = &mut completed;
     let first_initializer = functions.len() + factories.len();
     let initializer_ids = first_initializer..first_initializer + initializations.len();
@@ -3120,7 +3136,9 @@ impl<'a> Checker<'a> {
                     bound && !self.module_scope
                 }
                 Some(Binding::Definition(id)) => {
-                    (bound || matches!(ty, Type::Callable(_))) && self.functions.contains_key(id)
+                    (bound || matches!(ty, Type::Callable(_)))
+                        && (self.functions.contains_key(id)
+                            || self.classes.generic_functions.contains_key(id))
                 }
                 _ => false,
             }
@@ -13035,6 +13053,9 @@ impl<'a> Checker<'a> {
             };
             if self.graph.is_unittest_main(definition) {
                 return self.unittest_main(call, definition.module);
+            }
+            if let Some(template) = self.classes.generic_functions.get(&definition) {
+                return self.generic_call(call, definition, template);
             }
             let signature = self
                 .functions

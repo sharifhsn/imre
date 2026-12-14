@@ -112,6 +112,34 @@ at each call. An annotation constrains callers. For example, a function with
 `value: int | None = None` accepts an integer or `None`, and passing a
 string is a build error. Mutable aliases must agree on element storage.
 
+### Generic list helpers
+
+An explicit type parameter lets the same function work with lists of different
+element types. Imre checks the body for each concrete type and emits one native
+function per definition and element type.
+
+```python
+def first[T](xs: list[T]) -> T:
+    return xs[0]
+
+print(first([7]) + 1)             # 8
+print(first([(10, 20)])[1])       # 20
+print(first(xs=[41]) + 1)         # 42, reuses the integer version
+```
+
+Use a synchronous, undecorated module function with one unbounded type
+parameter, one required `list[T]` argument and a `T` result. Calls must be
+direct. Imported helpers and calls between helpers work. Recursive generic
+calls, using the function as a value, and referring to `T` in the body are
+unsupported. The default check needs at least one concrete call per helper.
+Use `--reachable-only` to omit unused definitions.
+
+List storage and indexing follow the ordinary rules. A call with an empty
+list annotated as `list[tuple[int, int]]` uses the pair version above and
+raises `IndexError` at `xs[0]`.
+
+### List operations
+
 `list()` creates an empty list with the contextual element type, defaulting to `list[int]`. `list(source)` makes a shallow copy of a concrete list, string, bytes, dictionary keys/items, set, range, enumeration, or fixed tuple. All copied elements must fit one supported destination type; an existing source container retains its own layout and alias behavior.
 
 `left + right` evaluates both lists before copying their elements into a fresh list. Both inputs have the same element type. If an element is a nested list or a record, the result shares that object with the input lists.

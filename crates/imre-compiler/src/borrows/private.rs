@@ -2,20 +2,21 @@
 //! projections from incoming parameters. A fresh constructor must also keep its
 //! receiver private throughout initialization.
 
-use super::{written, written_except};
+use super::written_except;
 use crate::ir::{self, Builtin, Expr, ExprKind, Function, Module, Statement, Type};
 
-pub(super) fn analyze(module: &Module) -> Vec<Vec<bool>> {
+pub(super) fn analyze(module: &Module, writes: &[Vec<bool>]) -> Vec<Vec<bool>> {
     let functions = module.functions.iter().chain([&module.entry]);
     let confined = functions.clone().map(confined_locals).collect::<Vec<_>>();
     let private_receiver = functions
         .clone()
         .zip(&confined)
-        .map(|(function, confined)| {
+        .zip(writes)
+        .map(|((function, confined), written)| {
             function
                 .params
                 .first()
-                .is_some_and(|&slot| confined[slot] && !written(function)[slot])
+                .is_some_and(|&slot| confined[slot] && !written[slot])
         })
         .collect::<Vec<_>>();
     functions

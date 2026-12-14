@@ -21,27 +21,15 @@ pub(crate) struct FunctionBorrows {
 /// Computes closed-callgraph edge preservation before deriving local roots.
 /// The separate initializer summary applies only to a newly allocated receiver.
 pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows> {
-    let private = private::analyze(module);
-    let (preserves, initializes) = summaries(module, true, targets, &private);
-    let (readonly, readonly_initializes) = summaries(module, false, targets, &private);
+    let functions = module.functions.iter().chain([&module.entry]);
+    let writes = functions.clone().map(written).collect::<Vec<_>>();
+    let private = private::analyze(module, &writes);
+    let summaries = summaries(module, targets, &private, &writes);
     let mut result = Vec::with_capacity(private.len());
-    for (id, function) in module.functions.iter().chain([&module.entry]).enumerate() {
-        // Named callees have settled summaries. Entry is outside the call graph.
-        let safe = |summaries: &[bool], initializers: &[bool], append| {
-            summaries.get(id).copied().unwrap_or_else(|| {
-                preserves_edges(
-                    function,
-                    summaries,
-                    initializers,
-                    false,
-                    append,
-                    targets,
-                    &private[id],
-                )
-            })
-        };
-        let mut facts = if safe(&preserves, &initializes, true) {
-            local_roots(function, &module.types, &module.functions)
+    for (id, function) in functions.enumerate() {
+        let summary = summaries[id];
+        let mut facts = if summary.owners {
+            local_roots(function, &module.types, &module.functions, &writes[id])
         } else {
             FunctionBorrows {
                 rooted: vec![false; function.locals.len()],
@@ -49,7 +37,7 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
                 length_roots: vec![None; function.locals.len()],
             }
         };
-        if safe(&readonly, &readonly_initializes, false) {
+        if summary.storage {
             facts.length_roots = length_roots(function, &facts, &module.types);
         }
         result.push(facts);
@@ -57,47 +45,74 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
     result
 }
 
-/// Appending preserves element owners. Incoming lengths and buffers also stay
-/// intact when an append or reserve targets a freshly allocated private list.
+/// Appends can move list storage while preserving all existing owners.
+#[derive(Clone, Copy, Default)]
+struct Summary {
+    owners: bool,
+    storage: bool,
+    requires_fresh: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Caller {
+    id: usize,
+    constructs: bool,
+}
+
+/// Every call is a required dependency in both modes. Settle each function
+/// once, after all its callees. Cycles and their callers never become ready,
+/// so they keep the same conservative result as an unknown target.
 fn summaries(
     module: &Module,
-    append: bool,
     targets: &Targets,
     private: &[Vec<bool>],
-) -> (Vec<bool>, Vec<bool>) {
-    // Unknown callees and recursive cycles retain ordinary owners.
-    let mut preserves = vec![false; module.functions.len()];
-    let mut initializes = preserves.clone();
-    loop {
-        let mut changed = false;
-        for (id, function) in module.functions.iter().enumerate() {
-            let safe = preserves_edges(
-                function,
-                &preserves,
-                &initializes,
-                false,
-                append,
-                targets,
-                &private[id],
-            );
-            let fresh = preserves_edges(
-                function,
-                &preserves,
-                &initializes,
-                true,
-                append,
-                targets,
-                &private[id],
-            );
-            changed |= preserves[id] != safe || initializes[id] != fresh;
-            preserves[id] = safe;
-            initializes[id] = fresh;
-        }
-        if !changed {
-            break;
+    writes: &[Vec<bool>],
+) -> Vec<Summary> {
+    // Entry may call named functions but is never a valid callee.
+    let mut callers = vec![Vec::new(); module.functions.len()];
+    let mut pending = vec![0usize; module.functions.len() + 1];
+    let mut ready = Vec::new();
+    let mut summaries = Vec::with_capacity(pending.len());
+    for (id, function) in module.functions.iter().chain([&module.entry]).enumerate() {
+        let summary = local_summary(
+            function,
+            &private[id],
+            &writes[id],
+            targets,
+            |callee, constructs| {
+                if let Some(edges) = callers.get_mut(callee) {
+                    edges.push(Caller { id, constructs });
+                    pending[id] += 1;
+                    true
+                } else {
+                    false
+                }
+            },
+        );
+        summaries.push(summary);
+        if id < callers.len() && pending[id] == 0 {
+            ready.push(id);
         }
     }
-    (preserves, initializes)
+    while let Some(callee) = ready.pop() {
+        let summary = summaries[callee];
+        for &Caller { id, constructs } in &callers[callee] {
+            // Even a bound initializer is an ordinary call on an existing object.
+            let allowed = constructs || !summary.requires_fresh;
+            summaries[id].owners &= allowed && summary.owners;
+            summaries[id].storage &= allowed && summary.storage;
+            pending[id] -= 1;
+            if id < callers.len() && pending[id] == 0 {
+                ready.push(id);
+            }
+        }
+    }
+    for (summary, pending) in summaries.iter_mut().zip(pending) {
+        if pending != 0 || summary.requires_fresh {
+            *summary = Summary::default();
+        }
+    }
+    summaries
 }
 
 /// Records every local writer, including cleanup and hidden iterator outputs.
@@ -113,66 +128,69 @@ pub(crate) fn written_except(function: &Function, permitted: impl Fn(&Expr) -> b
     written
 }
 
-/// Appends can move sequence storage, but preserve every existing element owner.
-/// Borrowed values are object words, never pointers into movable storage.
-fn preserves_edges(
+fn local_summary(
     function: &Function,
-    calls: &[bool],
-    constructors: &[bool],
-    fresh: bool,
-    append: bool,
-    targets: &Targets,
     private: &[bool],
-) -> bool {
-    let written = written(function);
+    written: &[bool],
+    targets: &Targets,
+    mut require: impl FnMut(usize, bool) -> bool,
+) -> Summary {
     let receiver = function
         .params
         .first()
         .copied()
-        .filter(|&slot| fresh && !written[slot]);
+        .filter(|&slot| !written[slot]);
     let mut safe = true;
+    let mut requires_fresh = false;
     ir::walk_statements(&function.body, &mut |statement| {
         safe &= match statement {
             Statement::SetItem(..) | Statement::AugmentItem(..) => false,
             Statement::AugmentField(value, _, _, _) => {
                 matches!(value.kind, ExprKind::Local(slot) if private[slot])
             }
-            Statement::SetField(value, _, _) => {
-                matches!(value.kind, ExprKind::Local(slot) if Some(slot) == receiver || private[slot])
-            }
+            Statement::SetField(value, _, _) => match value.kind {
+                ExprKind::Local(slot) if private[slot] => true,
+                ExprKind::Local(slot) if Some(slot) == receiver => {
+                    requires_fresh = true;
+                    true
+                }
+                _ => false,
+            },
             _ => true,
         };
     });
+    let mut storage = true;
     ir::walk_expressions(&function.body, &mut |expression| {
         safe &= match &expression.kind {
-            ExprKind::Call(id, _) => calls.get(*id).copied().unwrap_or(false),
+            ExprKind::Call(id, _) => require(*id, false),
             ExprKind::Invoke { callable, .. } => {
                 let candidates = targets.get(callable.ty);
-                // Even a bound initializer is an ordinary call on an existing
-                // receiver; only Construct may use the fresh-object summary.
                 !candidates.is_empty()
                     && candidates
                         .iter()
-                        .all(|target| calls.get(target.function).copied().unwrap_or(false))
+                        .all(|target| require(target.function, false))
             }
-            ExprKind::Construct { initializer, .. } => {
-                constructors.get(*initializer).copied().unwrap_or(false)
-            }
+            ExprKind::Construct { initializer, .. } => require(*initializer, true),
             ExprKind::Builtin(operation, args) => {
                 let contract = operation.contract(args);
-                contract.preserves_list_storage()
+                let stable = contract.preserves_list_storage()
                     || (matches!(
                         operation,
                         Builtin::SetAdd | Builtin::Append | Builtin::ListReserveRange
-                    ) && matches!(args[0].kind, ExprKind::Local(slot) if private[slot]))
-                    || (append && contract.preserves_owners())
+                    ) && matches!(args[0].kind, ExprKind::Local(slot) if private[slot]));
+                storage &= stable;
+                stable || contract.preserves_owners()
             }
             // A binding can replace an earlier borrowed operand during evaluation.
             ExprKind::Bind(..) => false,
             _ => true,
         };
     });
-    safe
+    Summary {
+        owners: safe,
+        storage: safe && storage,
+        requires_fresh,
+    }
 }
 
 /// Returns the local anchoring a nonallocating projection, independently of
@@ -207,8 +225,12 @@ pub(crate) fn projection_root(
 
 /// A local is borrowed only if all its definitions preserve an incoming root.
 /// Elimination rejects mixed owned definitions; reachability rejects rootless cycles.
-fn local_roots(function: &Function, types: &Types, functions: &[Function]) -> FunctionBorrows {
-    let written = written(function);
+fn local_roots(
+    function: &Function,
+    types: &Types,
+    functions: &[Function],
+    written: &[bool],
+) -> FunctionBorrows {
     let mut parameters = vec![false; function.locals.len()];
     let mut roots = parameters.clone();
     for &slot in &function.params {
@@ -793,7 +815,14 @@ def stored(rows: list[Row]) -> Row:
                 Statement::Return(Expr::local(1, ty)),
             ],
         );
-        assert!(!private::analyze(&module(vec![initializer, caller]))[1][1]);
+        let module = module(vec![initializer, caller]);
+        let writes = module
+            .functions
+            .iter()
+            .chain([&module.entry])
+            .map(written)
+            .collect::<Vec<_>>();
+        assert!(!private::analyze(&module, &writes)[1][1]);
     }
 
     #[test]

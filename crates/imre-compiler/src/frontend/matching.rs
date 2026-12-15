@@ -119,7 +119,7 @@ impl Checker<'_> {
             return Err(error(
                 self.source,
                 &*branch.subject,
-                "match requires an exact type selected from JSON",
+                "match requires an exact type selected from a parsed document",
             ));
         }
         let subject = self.hidden(value.ty);
@@ -870,7 +870,7 @@ impl Checker<'_> {
                         "class patterns require a declared field",
                     )
                 })?;
-            let ty = self.classes.fields[id][field];
+            let ty = self.read_field_type(id, field)?;
             let slot = self.hidden(ty);
             let mut child = self.pattern(&keyword.pattern, self.local(slot), success)?;
             child.body.insert(

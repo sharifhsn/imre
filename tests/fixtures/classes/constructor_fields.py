@@ -55,3 +55,17 @@ try:
     Missing(4)
 except KeyError as exc:
     print(str(exc))
+
+
+class Totals:
+    def __init__(self, items: list[int]):
+        self.values = [0]
+        for divisor in items:
+            self.values.append(self.values[-1] + 12 // divisor)
+
+
+print(Totals([]).values, Totals([3, 2]).values)
+try:
+    Totals([1, 0])
+except ZeroDivisionError:
+    print("failed during initialization")

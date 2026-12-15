@@ -139,6 +139,17 @@ impl Iterator for SliceIndices {
 
 impl ExactSizeIterator for SliceIndices {}
 
+/// # Safety
+/// Both bounds must be omitted (zero) or rooted canonical integers.
+pub(super) unsafe fn decimal_slice(data: &[u8], start: Word, stop: Word) -> &[u8] {
+    if start == 0 && stop == 0 {
+        return data;
+    }
+    // SAFETY: both bounds remain rooted and the unit step is nonzero.
+    let indices = unsafe { SliceIndices::with_step(data.len(), start, stop, 1) };
+    &data[indices.at..][..indices.len()]
+}
+
 /// Returns an independently owned one-code-point string.
 ///
 /// # Safety

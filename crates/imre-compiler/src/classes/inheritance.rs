@@ -268,39 +268,6 @@ pub(crate) fn direct_base_init(
         })
 }
 
-/// Infer scalar field storage without changing how the constructor evaluates its value.
-fn scalar_field_annotation(
-    graph: &SourceGraph,
-    module: usize,
-    value: &ast::Expr,
-) -> Option<ast::Expr> {
-    let name = match value {
-        ast::Expr::BooleanLiteral(_) => "bool",
-        ast::Expr::StringLiteral(_) => "str",
-        ast::Expr::Call(call)
-            if let ast::Expr::Attribute(method) = &*call.func
-                && method.attr.as_str() == "format"
-                && matches!(&*method.value, ast::Expr::StringLiteral(_)) =>
-        {
-            "str"
-        }
-        _ if graph.session.has_string_layout(module, value) => "str",
-        _ if graph.session.scalar_type(module, value) == Some(Type::Float) => "float",
-        _ => return None,
-    };
-    let annotation = ast::Expr::Name(ast::ExprName {
-        node_index: ast::AtomicNodeIndex::NONE,
-        range: value.range(),
-        id: name.into(),
-        ctx: ast::ExprContext::Load,
-    });
-    // An inferred builtin must not resolve to a user-defined class or type alias.
-    graph
-        .resolve_type(module, &annotation)
-        .is_none()
-        .then_some(annotation)
-}
-
 /// Fold a constructor attribute annotation into the fixed layout. Python does not
 /// evaluate this annotation, so the checked method subsequently performs a normal store.
 pub(super) fn annotated_fields(
@@ -350,7 +317,7 @@ pub(super) fn annotated_fields(
             fields.push(Field {
                 module,
                 name: name.to_owned(),
-                annotation: annotation.clone(),
+                ty: annotation.clone().into(),
                 weak_proxy: proxy_arg.is_some(),
                 default: None,
                 kw_only: false,
@@ -361,18 +328,17 @@ pub(super) fn annotated_fields(
     }
 }
 
-/// Returns whether an unannotated argument supplies an instance field.
-pub(super) fn infer_fields(
-    graph: &SourceGraph,
-    module: usize,
-    init: &ast::StmtFunctionDef,
-    fields: &mut Vec<Field>,
-) -> bool {
-    let mut open_parameter_field = false;
+/// Reserve straight-line stores before checking bodies. Known annotations supply
+/// literal context, while other slots wait for their exact initializer operand.
+pub(super) fn reserve_fields(module: usize, init: &ast::StmtFunctionDef, fields: &mut Vec<Field>) {
+    let Some(receiver) = init.parameters.iter_non_variadic_params().next() else {
+        return;
+    };
+    let receiver = receiver.name().as_str();
     let params = init
         .parameters
         .iter_non_variadic_params()
-        .map(|p| (p.name().as_str(), p.annotation()))
+        .filter_map(|p| Some((p.name().as_str(), p.annotation()?)))
         .collect::<HashMap<_, _>>();
     for stmt in &init.body {
         let ast::Stmt::Assign(assign) = stmt else {
@@ -382,84 +348,37 @@ pub(super) fn infer_fields(
             [ast::Expr::Attribute(target)] => target,
             // Python evaluates one RHS and then stores the field and local in
             // order. The initializer validator already checks both targets.
-            [ast::Expr::Attribute(target), ast::Expr::Name(local)] if local.id != "self" => target,
+            [ast::Expr::Attribute(target), ast::Expr::Name(local)] if local.id != receiver => {
+                target
+            }
             _ => continue,
         };
-        if !matches!(&*target.value, ast::Expr::Name(name) if name.id == "self")
+        if !matches!(&*target.value, ast::Expr::Name(name) if name.id == receiver)
             || fields
                 .iter()
                 .any(|field| field.name == target.attr.as_str())
         {
             continue;
         }
-        let ann = match &*assign.value {
-            ast::Expr::Name(name) if let Some(annotation) = params.get(name.id.as_str()) => {
-                open_parameter_field |= annotation.is_none();
-                annotation.cloned()
-            }
-            value if let Some(annotation) = scalar_field_annotation(graph, module, value) => {
-                Some(annotation)
-            }
-            ast::Expr::Call(call)
-                if matches!(&*call.func, ast::Expr::Name(name) if name.id == "list")
-                    && graph.resolve(module, &call.func).is_none()
-                    && call.arguments.keywords.is_empty() =>
-            {
-                let [ast::Expr::Name(input)] = call.arguments.args.as_ref() else {
-                    continue;
-                };
-                let Some(ast::Expr::Subscript(annotated)) =
-                    params.get(input.id.as_str()).copied().flatten()
-                else {
-                    continue;
-                };
-                let mut list = annotated.clone();
-                list.value.clone_from(&call.func);
-                Some(ast::Expr::Subscript(list))
-            }
-            ast::Expr::ListComp(comp) => {
-                let [generator] = comp.generators.as_slice() else {
-                    continue;
-                };
-                let (ast::Expr::Attribute(input), ast::Expr::Name(item)) =
-                    (&generator.iter, &generator.target)
-                else {
-                    continue;
-                };
-                if !matches!(&*input.value, ast::Expr::Name(name) if name.id == "self") {
-                    continue;
-                }
-                let Some(field) = fields
-                    .iter()
-                    .find(|field| field.name == input.attr.as_str())
-                else {
-                    continue;
-                };
-                let ast::Expr::Subscript(list) = &field.annotation else {
-                    continue;
-                };
-                let preserving = matches!(&*comp.elt, ast::Expr::Name(name) if name.id == item.id)
-                    || matches!(&*comp.elt, ast::Expr::Subscript(slice) if matches!(&*slice.slice, ast::Expr::Slice(_))
-                        && matches!(&*slice.value, ast::Expr::Name(name) if name.id == item.id)
-                        && matches!(&*list.slice, ast::Expr::Name(ty) if matches!(ty.id.as_str(), "str" | "bytes")));
-                preserving.then(|| field.annotation.clone())
-            }
-            _ => None,
-        };
-        if let Some(annotation) = ann {
-            fields.push(Field {
-                module,
-                name: target.attr.to_string(),
-                annotation,
-                weak_proxy: false,
-                default: None,
-                kw_only: false,
-                repr: true,
-                compare: true,
-            });
-        }
+        let ty = assign
+            .value
+            .as_name_expr()
+            .and_then(|name| params.get(name.id.as_str()))
+            .copied()
+            .cloned()
+            .map(FieldType::from)
+            .unwrap_or(FieldType::InitialStore(target.range()));
+        fields.push(Field {
+            module,
+            name: target.attr.to_string(),
+            ty,
+            weak_proxy: false,
+            default: None,
+            kw_only: false,
+            repr: true,
+            compare: true,
+        });
     }
-    open_parameter_field
 }
 
 #[cfg(test)]
@@ -487,13 +406,28 @@ print(Coordinate(2).total())
                 .collect::<Vec<_>>(),
             ["x", "y"]
         );
-        assert!(class.fields.iter().all(|field| {
-            matches!(&field.annotation, ast::Expr::Name(name) if name.id == "float")
-        }));
+        let fixed = crate::checked_lower(&mut SourceGraph::single(source).unwrap()).unwrap();
+        assert_eq!(fixed.ir.0.class_fields[0], [Type::Float, Type::Float]);
         let llvm = crate::compile(source, &crate::CompileOptions::default()).unwrap();
         assert!(!llvm.lines().any(|line| {
             line.contains("call ") && (line.contains("@imre_dyn_") || line.contains("@imre_boxed_"))
         }));
+    }
+
+    #[test]
+    fn unresolved_field_keeps_its_declaring_store_in_subclasses() {
+        let source = "class Base:\n    def __init__(self, arg): self.key = len(arg)\nclass Child(Base): pass\n";
+        let graph = SourceGraph::single(source).unwrap();
+        let classes = Classes::collect(&graph).unwrap();
+        for class in &classes.definitions {
+            let [field] = class.fields.as_slice() else {
+                panic!("missing key")
+            };
+            let FieldType::InitialStore(range) = field.ty else {
+                panic!("expected deferred field")
+            };
+            assert_eq!(&source[range], "self.key");
+        }
     }
 
     #[test]
@@ -504,8 +438,12 @@ print(Coordinate(2).total())
                 "literal string",
             ),
             (
-                "class Open:\n    def __init__(self, value): self.value = value\n",
-                "Annotate",
+                "from dataclasses import dataclass\nclass Open:\n    def __init__(self, value): self.value = value\n@dataclass\nclass Child(Open): pass\n",
+                "dataclass fields require an explicit annotation",
+            ),
+            (
+                "class Shadow:\n    def __init__(self, value): self.read = value\n    def read(self): pass\n",
+                "shadow a method",
             ),
             (
                 "class Stream:\n    async def __aiter__(self): yield 1\n",

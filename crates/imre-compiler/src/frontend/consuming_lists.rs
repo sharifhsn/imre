@@ -3,6 +3,13 @@
 use super::*;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 
+/// Indirect reads invalidate a local list's single-consumer proof.
+pub(super) fn may_observe_locals(expr: &ast::Expr) -> bool {
+    matches!(expr, ast::Expr::Lambda(_))
+        || matches!(expr, ast::Expr::Name(n) if matches!(n.id.as_str(), "locals" | "vars" | "eval" | "exec"))
+        || matches!(expr, ast::Expr::Attribute(a) if matches!(a.attr.as_str(), "_getframe" | "currentframe" | "f_locals"))
+}
+
 struct Candidate {
     init: (usize, TextRange),
     consume: Option<(usize, TextRange)>,
@@ -108,10 +115,7 @@ impl<'ast> Visitor<'ast> for Uses<'_> {
     fn visit_expr(&mut self, expr: &'ast ast::Expr) {
         self.shadows_sorted |= matches!(expr, ast::Expr::Name(name) if name.id.as_str() == "sorted" && name.ctx != ast::ExprContext::Load);
 
-        if matches!(expr, ast::Expr::Lambda(_))
-            || matches!(expr, ast::Expr::Name(n) if matches!(n.id.as_str(), "locals" | "vars" | "eval" | "exec"))
-            || matches!(expr, ast::Expr::Attribute(a) if matches!(a.attr.as_str(), "_getframe" | "currentframe" | "f_locals"))
-        {
+        if may_observe_locals(expr) {
             self.indirect = true;
         } else if let ast::Expr::Name(name) = expr
             && let Some(use_) = self.names.get_mut(name.id.as_str())

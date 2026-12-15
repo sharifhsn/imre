@@ -684,6 +684,11 @@ impl OptionSpec {
     }
 
     fn error_name(&self) -> String {
+        if self.positional()
+            && let Some(Metavar::Text(label)) = &self.metavar
+        {
+            return label.clone();
+        }
         self.flags().collect::<Vec<_>>().join("/")
     }
 }

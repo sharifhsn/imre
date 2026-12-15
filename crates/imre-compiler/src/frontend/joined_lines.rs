@@ -85,9 +85,7 @@ impl<'ast> Visitor<'ast> for Uses<'_> {
     }
 
     fn visit_expr(&mut self, expr: &'ast ast::Expr) {
-        if matches!(expr, ast::Expr::Lambda(_))
-            || matches!(expr, ast::Expr::Call(call) if matches!(&*call.func, ast::Expr::Name(n) if matches!(n.id.as_str(), "locals" | "vars" | "eval" | "exec")))
-        {
+        if consuming_lists::may_observe_locals(expr) {
             self.escapes = true;
             return;
         }
@@ -176,9 +174,19 @@ pub(super) fn find(stmts: &[ast::Stmt]) -> Plan {
     if method.attr.as_str() != "join" || !call.arguments.keywords.is_empty() {
         return Plan::default();
     }
-    let Some(init) = prefix.iter().position(|stmt|
-        matches!(binding(stmt), Some((var, ast::Expr::List(list))) if var == out && list.elts.is_empty())
-    ) else { return Plan::default() };
+    let Some((init, value)) =
+        prefix
+            .iter()
+            .enumerate()
+            .find_map(|(i, stmt)| match binding(stmt)? {
+                (var, ast::Expr::List(list)) if var == out && list.elts.is_empty() => {
+                    Some((i, list.range()))
+                }
+                _ => None,
+            })
+    else {
+        return Plan::default();
+    };
     let mut scan = Uses {
         out,
         escapes: false,
@@ -197,15 +205,12 @@ pub(super) fn find(stmts: &[ast::Stmt]) -> Plan {
     let separator = separator.value.to_str();
     // The checker enables these sites only after confirming the initializer is an
     // exact list[str]. All of the collector's other uses are writes to this instance.
-    let buffer = match &prefix[init] {
-        ast::Stmt::AnnAssign(assignment) if !scan.writes.is_empty() => Some(Buffer {
-            init: assignment.value.as_ref().unwrap().range(),
-            finish: call.range(),
-            writes: scan.writes,
-            separator: separator.to_owned(),
-        }),
-        _ => None,
-    };
+    let buffer = (!scan.writes.is_empty()).then(|| Buffer {
+        init: value,
+        finish: call.range(),
+        writes: scan.writes,
+        separator: separator.to_owned(),
+    });
     let splits = scan
         .sources
         .into_iter()
@@ -221,6 +226,23 @@ pub(super) fn find(stmts: &[ast::Stmt]) -> Plan {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn indirect_reads_keep_the_original_list() {
+        for read in [
+            "locals",
+            "sys._getframe()",
+            "inspect.currentframe()",
+            "frame.f_locals",
+        ] {
+            let text = format!(
+                "def f():\n    rows = []\n    rows.append('x')\n    saved = {read}\n    return ''.join(rows)\n"
+            );
+            let parsed = ruff_python_parser::parse_module(&text).unwrap();
+            let function = parsed.suite()[0].as_function_def_stmt().unwrap();
+            assert!(super::find(&function.body).buffer.is_none(), "{read}");
+        }
+    }
+
     #[test]
     fn only_the_unobserved_collector_can_transfer_its_joined_string() {
         let text = include_str!("../../../../tests/fixtures/containers/joined_strings.py");

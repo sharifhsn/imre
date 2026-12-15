@@ -1,10 +1,8 @@
-//! Infer ordinary native containers from TOML literals. A declared result
-//! type also lets a program project a field from a runtime configuration.
+//! Use concrete containers when a literal or declaration proves their layout.
+//! Runtime tables of unknown shape use the native read-only document tree.
 
 use super::*;
 use toml::de::{DeTable, DeValue};
-
-const NEED_SCHEMA: &str = "cannot infer the tomllib result. Annotate the dictionary or a field selected with literal keys";
 
 /// Only schemas whose Python representations agree with tomllib. In
 /// particular, never turn a table into a record or a date into a string.
@@ -39,14 +37,14 @@ fn infer(
         DeValue::Integer(_) => Layer::Scalar(Type::Int),
         DeValue::Float(_) => Layer::Scalar(Type::Float),
         DeValue::Boolean(_) => Layer::Scalar(Type::Bool),
-        DeValue::Datetime(_) => return Err("tomllib date and time values cannot be exposed"),
+        DeValue::Datetime(_) => return Err("typed TOML containers cannot hold dates or times"),
         DeValue::Array(_) => Layer::List,
         DeValue::Table(_) => Layer::Dict,
     };
     if layers.len() == depth {
         layers.push(layer);
     } else if layers[depth] != layer {
-        return Err("tomllib requires homogeneous containers. Select a field with literal keys");
+        return Err("typed TOML containers require homogeneous values");
     }
     match value {
         DeValue::Array(values) => {
@@ -69,11 +67,11 @@ fn literal_type(
     text: &str,
     path: &[String],
     hint: Option<Type>,
-) -> StdResult<Type, &'static str> {
+) -> StdResult<Option<Type>, &'static str> {
     // A malformed document or missing key raises at runtime. It has no
     // successful result from which to infer a layout.
     let Ok(table) = DeTable::parse(text) else {
-        return hint.ok_or(NEED_SCHEMA);
+        return Ok(hint);
     };
     let root = DeValue::Table(table.into_inner());
     let mut value = &root;
@@ -82,16 +80,24 @@ fn literal_type(
             return Err("tomllib literal key paths require tables");
         };
         let Some(child) = table.get(key.as_str()) else {
-            return hint.ok_or(NEED_SCHEMA);
+            return Ok(hint);
         };
         value = child.get_ref();
     }
     let mut layers = Vec::new();
-    infer(value, &mut layers, 0)?;
+    if let Err(reason) = infer(value, &mut layers, 0) {
+        return if hint.is_some() {
+            Err(reason)
+        } else {
+            Ok(None)
+        };
+    }
     let Some(&Layer::Scalar(mut ty)) = layers.last() else {
         // The deepest containers are all empty. Check that the declared
         // schema agrees with every container we could observe.
-        let annotation = hint.ok_or(NEED_SCHEMA)?;
+        let Some(annotation) = hint else {
+            return Ok(None);
+        };
         let mut ty = annotation;
         for layer in layers {
             ty = match layer {
@@ -101,7 +107,7 @@ fn literal_type(
             }
             .ok_or("empty TOML container does not match annotation")?;
         }
-        return Ok(annotation);
+        return Ok(hint);
     };
     layers.pop();
     for layer in layers.into_iter().rev() {
@@ -111,7 +117,7 @@ fn literal_type(
             Layer::Scalar(_) => unreachable!(),
         }
     }
-    Ok(ty)
+    Ok(Some(ty))
 }
 
 impl Checker<'_> {
@@ -197,10 +203,21 @@ impl Checker<'_> {
             _ => None,
         };
         let ty = match literal {
-            Some(s) => literal_type(self.types, &s, &path, hint),
-            None => hint.ok_or(NEED_SCHEMA),
-        }
-        .map_err(|msg| error(self.source, call, msg))?;
+            Some(s) => literal_type(self.types, &s, &path, hint)
+                .map_err(|msg| error(self.source, call, msg))?,
+            None => hint,
+        };
+        let Some(ty) = ty else {
+            let root = documents::op(ir::DocumentOp::ParseTomllib, Type::JsonObject, vec![text]);
+            return Ok(if path.is_empty() {
+                root
+            } else {
+                Expr {
+                    ty: Type::JsonValue,
+                    kind: ExprKind::Builtin(Builtin::JsonSelect(path), vec![root]),
+                }
+            });
+        };
         if !supported(self.types, ty) || (path.is_empty() && !matches!(ty, Type::Dict(_))) {
             return Err(error(
                 self.source,

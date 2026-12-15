@@ -120,7 +120,7 @@ fn bind_scalar_fields(f: &mut ir::Function, types: &Types) {
         };
         let (key, required) = match (&*op, args.as_slice()) {
             (Builtin::JsonSelect(path), [_]) if path.len() == 1 => (&path[0], true),
-            (Builtin::JsonGet { key, .. }, [_, default])
+            (Builtin::JsonGet { key: Some(key), .. }, [_, default])
                 if matches!(default.kind, ExprKind::None) =>
             {
                 (key, false)

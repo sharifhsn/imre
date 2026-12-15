@@ -25,7 +25,7 @@ impl Deferred {
         source: Source<'_>,
     ) -> Result<Option<Rc<Self>>, serde_json::Error> {
         // Sealing small arrays immediately avoids an extra owner on ordinary rows.
-        if raw.len() < 4096 {
+        if raw.len() < super::super::MIN_DEFERRED_ARRAY_BYTES {
             return Ok(None);
         }
         let original = source.token(raw);

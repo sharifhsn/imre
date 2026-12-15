@@ -347,7 +347,7 @@ pub(super) fn install_argument_slot(c: &mut Class, module: &SourceModule) {
             "<exception message>"
         }
         .into(),
-        annotation,
+        ty: annotation.into(),
         default: None,
         weak_proxy: false,
         kw_only: false,

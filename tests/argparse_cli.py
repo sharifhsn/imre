@@ -53,6 +53,7 @@ CASES = {
         ["hidden", "--help"], ["hidden", "--param1"], ["hidden", "--param1", "--param2"],
     ],
     "blank_help": [[], ["format"], ["print"], ["parse"]],
+    "display_labels": [[], ["--help"], ["bad"], ["5"], ["2", "a", "b"]],
     "counts": [
         [], ["a"], ["a", "b"], ["a", "b", "c", "d", "e"],
         ["--", "a", "b"], ["a", "--", "--", "b"], ["a", "b", "-v", "c"],

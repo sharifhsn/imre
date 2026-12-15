@@ -16,3 +16,10 @@ try:
     print(first("", ""))
 except ValueError as error:
     print(str(error))
+
+for text in ["", "one", " \t\n", "\u2003π\x1c🙂\u3000tail "]:
+    try:
+        print(text.split()[0])
+        print(text.split()[1])
+    except IndexError as error:
+        print(error)

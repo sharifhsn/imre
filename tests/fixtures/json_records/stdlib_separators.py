@@ -39,6 +39,24 @@ with open("sorted.json", "w") as sink:
 with open("sorted.json") as source:
     print(source.read())
 
+# Escaped duplicates replace values at the first key's position, even
+# when the object is large enough to need a key index.
+wide = json.loads(r'{"z":NaN,"b":2,"c":3,"d":4,"e":5,"f":6,"a":1,"\u007a":{"y":0,"x":1,"y":8},"b":9}')
+print(json.dumps(wide, allow_nan=False))
+print(json.dumps(wide, allow_nan=False, sort_keys=True))
+partial = json.loads(r'{"z":0,"b":2,"c":3,"d":4,"e":5,"f":6,"a":1,"b":9,"\u0063":NaN}')
+with open("partial.json", "w") as sink:
+    try:
+        json.dump(partial, sink, allow_nan=False, sort_keys=True)
+    except ValueError:
+        print("ValueError")
+with open("partial.json") as source:
+    print(repr(source.read()))
+try:
+    json.dump(partial, sink, allow_nan=False)
+except ValueError as exc:
+    print(str(exc))
+
 indents: list[int | None] = [None, 2]
 for doc in ["[]", "[1]", "[1,2]", "[1,NaN]", '{"x":1}', '{"x":[1,2]}']:
     for indentation in indents:

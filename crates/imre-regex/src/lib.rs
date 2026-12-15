@@ -42,6 +42,14 @@ pub struct FixedPattern {
     pub verbose: bool,
     pub may_match_empty: bool,
     pub groups: Vec<Capture>,
+    pub ascii_repeat: Option<AsciiRepeat>,
+}
+
+/// One repeated ASCII atom. For a full match, greediness cannot affect acceptance.
+pub struct AsciiRepeat {
+    pub members: Box<[u8; 256]>,
+    pub min: u32,
+    pub max: Option<u32>,
 }
 
 /// CPython's regex flag bits, shared by checked patterns and the registered re module.
@@ -278,14 +286,35 @@ pub enum Collection {
     Rows { fields: usize, program: Vec<u8> },
 }
 
-fn run_class(atom: &regex_syntax::hir::Hir, bytes: bool) -> Option<Vec<u8>> {
-    use regex_syntax::hir::Class;
+fn ascii_repeat(hir: &Hir) -> Option<AsciiRepeat> {
+    let HirKind::Repetition(repeat) = hir.kind() else {
+        return None;
+    };
+    // In text mode a single-byte scalar is ASCII, so byte and repetition
+    // counts coincide and every non-ASCII UTF-8 byte fails the lookup.
+    if repeat.sub.properties().maximum_len() != Some(1) {
+        return None;
+    }
+    let members = class_members(&repeat.sub, false)?;
+    Some(AsciiRepeat {
+        members: members.into_boxed_slice().try_into().ok()?,
+        min: repeat.min,
+        max: repeat.max,
+    })
+}
+
+fn run_class(atom: &Hir, bytes: bool) -> Option<Vec<u8>> {
     let HirKind::Repetition(repeat) = atom.kind() else {
         return None;
     };
     if !repeat.greedy || repeat.min != 1 || repeat.max.is_some() {
         return None;
     }
+    class_members(&repeat.sub, bytes)
+}
+
+fn class_members(atom: &Hir, bytes: bool) -> Option<Vec<u8>> {
+    use regex_syntax::hir::Class;
     let mut members = vec![0; 256];
     let mut add = |start: char, end: char| {
         let start = start as u32;
@@ -307,7 +336,7 @@ fn run_class(atom: &regex_syntax::hir::Hir, bytes: bool) -> Option<Vec<u8>> {
             }
         }
     };
-    match repeat.sub.kind() {
+    match atom.kind() {
         HirKind::Class(Class::Bytes(class)) if bytes => {
             for range in class.ranges() {
                 add(char::from(range.start()), char::from(range.end()));
@@ -992,6 +1021,11 @@ fn fixed_pattern(
         verbose: parsed.verbose,
         source: parsed.source,
         may_match_empty: may_match_empty(&hir),
+        ascii_repeat: if !bytes && parsed.groups.len() == 1 {
+            ascii_repeat(&hir)
+        } else {
+            None
+        },
         groups: parsed
             .groups
             .into_iter()

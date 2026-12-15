@@ -725,6 +725,35 @@ impl Checker<'_> {
                         vec![value, receiver, key],
                     ));
                 }
+                if matches!(receiver.ty, Type::JsonObject | Type::JsonValue) {
+                    return Err(error(
+                        self.source,
+                        subscript,
+                        "cannot assign a field or item of a read-only document view. Construct a typed dict or list",
+                    ));
+                }
+                let json_index =
+                    if receiver.ty == Type::JsonRoot && !subscript.slice.is_slice_expr() {
+                        let index = self.expr(&subscript.slice)?;
+                        if matches!(index.ty, Type::Str | Type::StrLiteral(_)) {
+                            if !matches!(receiver.kind, ExprKind::Local(_)) {
+                                return Err(error(self.source, subscript, json::UPDATE_TARGET));
+                            }
+                            let key = self.coerce(index, Type::Str, &*subscript.slice)?;
+                            let value =
+                                self.coerce(value, Type::JsonValue, value_site.unwrap_or(target))?;
+                            break 'place Statement::Expr(Expr {
+                                ty: Type::None,
+                                kind: ExprKind::Builtin(
+                                    Builtin::JsonSetField(subscript.range()),
+                                    vec![value, receiver, key],
+                                ),
+                            });
+                        }
+                        Some(index)
+                    } else {
+                        None
+                    };
                 let receiver = self.json_mutation_receiver(receiver, subscript)?;
                 if matches!(receiver.ty, Type::ListInt | Type::List(_))
                     && let ast::Expr::Slice(slice) = &*subscript.slice
@@ -759,7 +788,9 @@ impl Checker<'_> {
                 {
                     return Err(error);
                 }
-                let index = if matches!(receiver.ty, Type::Deque(_)) {
+                let index = if let Some(index) = json_index {
+                    self.coerce(index, Type::Int, &*subscript.slice)?
+                } else if matches!(receiver.ty, Type::Deque(_)) {
                     self.integer_index(&subscript.slice)?
                 } else if let Some(owner) = owner
                     && self.types.mapping(receiver.ty).is_some()
@@ -1056,13 +1087,8 @@ impl Checker<'_> {
                 let mock_effect = self.native_mock_instance(receiver.ty)
                     && attribute.attr.as_str() == "side_effect";
                 let (receiver, field, mut ty) = self.writable_field_value(attribute, receiver)?;
-                if let Some(inference) = self.inference
-                    && let Type::Class(class) = receiver.ty
-                    && ty == Type::JsonObject
-                    && matches!(value.ty, documents::ANY | documents::MAP)
-                {
-                    inference.document_field(class, field);
-                    ty = documents::MAP;
+                if let Type::Class(class) = receiver.ty {
+                    ty = self.field_store_type(class, field, attribute, value.ty)?;
                 }
                 let value = self.coerce(value, ty, target).map_err(|error| {
                     if mock_effect {
@@ -1668,6 +1694,16 @@ impl Checker<'_> {
 #[cfg(test)]
 mod tests {
     use crate::CompileOptions;
+
+    #[test]
+    fn nested_json_assignment_names_the_read_only_view_and_the_store() {
+        let source = "import json\ndef write(doc):\n    doc['child']['key'] = doc['value']\nwrite(json.loads('{}'))\n";
+        let error = crate::check(source).unwrap_err();
+        assert!(
+            error.contains("cannot assign a field or item of a read-only document view"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn annotated_list_parameter_keeps_its_element_contract() {

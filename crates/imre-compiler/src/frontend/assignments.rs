@@ -571,6 +571,7 @@ impl Checker<'_> {
                 probe
                     .writable_field_value(attribute, receiver)
                     .ok()
+                    .filter(|(_, _, ty)| *ty != Type::Unrepresented)
                     .map(|(_, _, ty)| (ty, None))
             }
             ast::Expr::Subscript(subscript) => {

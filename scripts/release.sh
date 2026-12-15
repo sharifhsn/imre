@@ -16,5 +16,5 @@ uv run --locked --python 3.12 --only-group release rooster release "$@"
 cargo update --workspace
 version=$(workspace_version)
 git checkout -b "release/$version"
-git add CHANGELOG.md Cargo.toml Cargo.lock
+git add CHANGELOG.md Cargo.toml Cargo.lock crates/imre-compiler/src/wheel/setuptools/pyproject.toml
 git commit -m "Bump version to $version"

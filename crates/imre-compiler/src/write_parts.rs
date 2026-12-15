@@ -13,7 +13,13 @@ struct Write {
 /// has no observable frame and the receiver already precedes the text.
 pub(crate) fn specialize(module: &mut Module) {
     for function in module.functions.iter_mut().chain([&mut module.entry]) {
-        crate::ir::walk_expressions_mut(&mut function.body, &mut fixed_join);
+        crate::ir::walk_expressions_mut(&mut function.body, &mut |expr| {
+            if let Some(parts) = percent_fragments(expr) {
+                expr.kind = ExprKind::Builtin(Builtin::FormatJoin, parts);
+            } else {
+                fixed_join(expr);
+            }
+        });
     }
     let writes: Vec<_> = module
         .functions
@@ -32,6 +38,61 @@ pub(crate) fn specialize(module: &mut Module) {
             rewrite_statements(&mut function.body, &mut |stmt| fuse(stmt, &writes));
         }
     }
+}
+
+/// Exact text needs no conversion for %s. Allow a decimal integer as
+/// the last operand only, since its digit limit check must run *after*
+/// evaluating all tuple items. Leave general formatting and errors intact.
+fn percent_fragments(expr: &Expr) -> Option<Vec<Expr>> {
+    let ExprKind::Builtin(Builtin::PercentFormat, args) = &expr.kind else {
+        return None;
+    };
+    let [template, tuple] = args.as_slice() else {
+        return None;
+    };
+    let (ExprKind::Str(template), ExprKind::Tuple(items)) = (&template.kind, &tuple.kind) else {
+        return None;
+    };
+    if !(2..=32).contains(&items.len()) {
+        return None;
+    }
+    let mut inputs = items.iter();
+    let mut parts = Vec::new();
+    let mut text = String::new();
+    let mut chars = template.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            text.push(ch);
+            continue;
+        }
+        let conversion = chars.next()?;
+        if conversion == '%' {
+            text.push('%');
+            continue;
+        }
+        if !text.is_empty() {
+            parts.push(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Str(std::mem::take(&mut text)),
+            });
+        }
+        let item = inputs.next()?;
+        parts.push(match (conversion, item.ty) {
+            ('s', Type::Str) => item.clone(),
+            ('d' | 'i' | 'u', Type::Int) if inputs.len() == 0 => Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(Builtin::Str, vec![item.clone()]),
+            },
+            _ => return None,
+        });
+    }
+    if !text.is_empty() {
+        parts.push(Expr {
+            ty: Type::Str,
+            kind: ExprKind::Str(text),
+        });
+    }
+    (inputs.len() == 0).then_some(parts)
 }
 
 /// A literal separator has no effects and a fixed list cannot escape the
@@ -151,6 +212,25 @@ fn fuse(statement: &mut Statement, writes: &[Option<Write>]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn percent_rows_preserve_argument_order_and_checked_conversions() {
+        let source = "def row(a: str, b: str, n: int) -> None:\n    print('%% %s %s' % (a, b))\n    print('%s %d' % (a, n))\n    print('%d %s' % (n, b))\n    print('%s %3d' % (a, n))\n";
+        for plain_native in [false, true] {
+            let llvm = crate::compile(
+                source,
+                &crate::CompileOptions {
+                    plain_native,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                llvm.matches("call ptr @imre_str_percent_tuple(").count(),
+                if plain_native { 4 } else { 2 }
+            );
+        }
+    }
 
     #[test]
     fn fixed_rows_print_fragments_without_a_temporary_list() {

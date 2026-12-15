@@ -5,6 +5,7 @@ use crate::Word;
 use std::rc::Rc;
 
 use super::super::ArenaHint;
+use super::super::matcher::Markers;
 use super::super::syntax::{self, Cursor, Failure};
 use super::keys::FieldArena;
 use super::{Error, KeyMemo, Kind, Node, Nodes, Object, Str, View, Words, number};
@@ -119,7 +120,7 @@ fn string_fields(
         let key = Str::try_new(key).map_err(|_| Problem::Parse(Error::allocation()))?;
         let value = Str::try_new(value).map_err(|_| Problem::Parse(Error::allocation()))?;
         push(&mut fields.entries, (key, nodes.len()))?;
-        push(nodes, Node::String(StrOwner::try_new(value)?))?;
+        push(nodes, Node::string(StrOwner::try_new(value)?))?;
     }
     cursor.pos = cursor.source.len() - rest.len();
     if rest.starts_with('}') {
@@ -183,17 +184,29 @@ fn string<const PLAIN: bool>(cursor: &mut Cursor<'_>) -> Result<Str, Problem> {
         cursor.pos += end + 2;
         return Str::try_new(&rest[..end]).map_err(|_| Problem::Parse(Error::allocation()));
     }
-    let token = cursor.scalar()?;
-    if !token.as_bytes().contains(&b'\\') {
-        return Str::try_new(&token[1..token.len() - 1])
-            .map_err(|_| Problem::Parse(Error::allocation()));
+    cursor.pos += 1;
+    Markers::default()
+        .scan(cursor)
+        .ok_or((start, "Unterminated string starting at"))?;
+    if cursor.peek() == Some(b'"') {
+        let content = &cursor.source[start + 1..cursor.pos];
+        cursor.pos += 1;
+        return Str::try_new(content).map_err(|_| Problem::Parse(Error::allocation()));
     }
-    serde_json::from_str::<String>(token)
+    cursor.pos = start;
+    serde_json::from_str::<String>(cursor.scalar()?)
         .map(Str::from)
         .map_err(|e| Problem::String(start, e))
 }
 
 const MAX_RESERVE: usize = 1 << 16;
+
+pub(super) fn arena_hint(text: &str) -> ArenaHint {
+    let sample = &text.as_bytes()[..text.len().min(MAX_RESERVE)];
+    let nodes = node_bound(sample);
+    let fields = if sample.contains(&b'{') { nodes } else { 0 };
+    ArenaHint { nodes, fields }
+}
 
 /// Materialize an already validated span with the parent document's key
 /// identities. Numeric limits were applied when the document was read.
@@ -207,9 +220,7 @@ pub(super) fn flat_array(text: &str, keys: &KeyMemo) -> Result<Option<View>, Err
         source: text,
         pos: 0,
     };
-    let nodes = node_bound(&bytes[..bytes.len().min(MAX_RESERVE)]);
-    let fields = if bytes.contains(&b'{') { nodes } else { 0 };
-    let nodes = parse::<true>(&mut cursor, ArenaHint { nodes, fields }, keys, 0)
+    let nodes = parse::<true>(&mut cursor, arena_hint(text), keys, 0)
         .map_err(|problem| problem.finish(text, || None))?;
     Ok(Some(View {
         index: nodes.len() - 1,
@@ -259,7 +270,18 @@ fn parse<const PLAIN: bool>(
                     frame.finish(&mut fields)?
                 }
             }
-            Some(b'"') => Node::String(StrOwner::try_new(string::<PLAIN>(cursor)?)?),
+            Some(b'"') => {
+                if !PLAIN
+                    && let Some((value, len)) =
+                        super::strings::JsonString::quoted(&cursor.source[cursor.pos..])
+                            .map_err(Problem::Parse)?
+                {
+                    cursor.pos += len;
+                    Node::String(value)
+                } else {
+                    Node::string(StrOwner::try_new(string::<PLAIN>(cursor)?)?)
+                }
+            }
             _ => match cursor.scalar()? {
                 "true" => Node::Bool(true),
                 "false" => Node::Bool(false),
@@ -331,17 +353,17 @@ impl Problem {
     }
 }
 
-pub(super) fn loads<const PLAIN: bool>(
+pub(super) fn validated_nodes<const PLAIN: bool>(
     text: &str,
     owner: impl FnOnce() -> Option<StrOwner>,
     hint: ArenaHint,
-) -> Result<*const Object, Error> {
+) -> Result<Vec<Node>, Error> {
     let mut cursor = Cursor {
         source: text,
         pos: 0,
     };
     cursor.space();
-    let mut nodes = parse::<PLAIN>(
+    parse::<PLAIN>(
         &mut cursor,
         hint,
         &KeyMemo::default(),
@@ -355,7 +377,15 @@ pub(super) fn loads<const PLAIN: bool>(
             Err((cursor.pos, "Extra data").into())
         }
     })
-    .map_err(|problem| problem.finish(text, owner))?;
+    .map_err(|problem| problem.finish(text, owner))
+}
+
+pub(super) fn loads<const PLAIN: bool>(
+    text: &str,
+    owner: impl FnOnce() -> Option<StrOwner>,
+    hint: ArenaHint,
+) -> Result<*const Object, Error> {
+    let mut nodes = validated_nodes::<PLAIN>(text, owner, hint)?;
     let index = nodes.len() - 1;
     // A standard root list, unlike its nested views, may be mutated by its caller.
     if let Node::Array(children) = &mut nodes[index] {
@@ -389,6 +419,36 @@ pub(super) fn loads<const PLAIN: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escaped_strings_across_scan_blocks() {
+        for pad in 0..130 {
+            let prefix = format!(r#""{}{}"#, "x".repeat(pad), r#"\\\"β\"\""#.repeat(10));
+            for tail in [r#"\"""#, r#"\\é""#, r#"\t\uD834\uDD1E""#] {
+                let token = format!("{prefix}{tail}");
+                let source = format!("{token},0");
+                let mut cursor = Cursor {
+                    source: &source,
+                    pos: 0,
+                };
+                let decoded = string::<false>(&mut cursor).ok().unwrap();
+                assert_eq!(cursor.pos, token.len());
+                assert_eq!(decoded, serde_json::from_str::<String>(&token).unwrap());
+            }
+            for tail in ["", "\\", "\t\"", r#"\q""#, r#"\u12""#] {
+                let source = format!("{prefix}{tail}");
+                let mut cursor = Cursor {
+                    source: &source,
+                    pos: 0,
+                };
+                let expected = cursor.scalar().unwrap_err();
+                cursor.pos = 0;
+                assert!(
+                    matches!(string::<false>(&mut cursor), Err(Problem::Syntax(e)) if e == expected)
+                );
+            }
+        }
+    }
 
     #[test]
     fn compact_scan_only_admits_bounded_unescaped_records() {
@@ -476,7 +536,7 @@ mod tests {
         };
         assert_eq!(&text[cursor.pos..], "   tail");
         assert_eq!(nodes.last().unwrap().lookup("x"), Some(4));
-        assert!(matches!(nodes[0], Node::ConstantNan));
+        assert!(matches!(nodes[0], Node::Nan(None)));
         assert!(matches!(nodes[1], Node::Float(f64::INFINITY)));
         assert!(matches!(nodes[2], Node::Float(f64::NEG_INFINITY)));
         assert!(matches!(nodes[3], Node::Float(f64::INFINITY)));

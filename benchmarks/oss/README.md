@@ -8,7 +8,7 @@ each script by Git commit and SHA-256 and track four separate measures.
 | [Independent sample](sample.toml) | Imre accepts the script in the indicated check mode. |
 | [Previously blocked scripts](survey.toml) | Imre accepts a script that failed both modes in Milestone 7. |
 | [Milestone 17 challenge](challenge.toml) | Imre accepts a script that failed both modes in Milestone 16. We count output verification separately. |
-| [Workload catalog](workloads.toml) | Both the standalone executable and CPython reproduce the expected outputs. |
+| [Workload catalog](workloads.toml) | Both the standalone executable and CPython reproduce the expected outputs. Imported modules are counted separately. |
 
 ## Run on Linux
 
@@ -23,7 +23,8 @@ python3.14 benchmarks/oss/run.py --workload odgi --output benchmarks/local/odgi.
 python3.14 benchmarks/oss/run.py --workload verkko --output benchmarks/local/verkko.json
 ```
 
-The ESP-IDF job requires GNU `as` and `objdump`. Use a new output path each time. The first full run needs curl and GitHub access
+The ESP-IDF job requires GNU `as` and `objdump`. Use a new output path each time.
+The first full run needs curl and access to GitHub and Maven Central
 (about 130 MiB). The runner caches and verifies the downloads, including both
 GPU source archives, in `benchmarks/local/oss`. Use `--cache DIR` to share
 the files between revisions. A changed checksum stops the run, even offline.
@@ -43,6 +44,9 @@ revision and toolchain, and check the input pins and CPU.
 |---|---|
 | llama.cpp OpenCL embedding | 297 kernels in CMake order, including Adreno. Compare each generated header with an independent C++ raw string encoding. OpenCL is optional. |
 | HarfBuzz shader embedding | 16 inputs in Meson order. Compare the headers and copies with those committed upstream. |
+| uv and Ruff release checksums | Run the [uv](https://github.com/astral-sh/uv/blob/0c1b869685cb586f0eca1fcaeb91721732fe9c4f/.github/workflows/release.yml#L198) and [Ruff](https://github.com/astral-sh/ruff/blob/d2d83ab1b059d55a9e2a9255ed14d1ef5ac19b55/.github/workflows/release.yml#L229) release steps against 18 and 17 executable archive sidecars. Require the published manifests byte for byte. |
+| uv trampoline versions | Run the [version check](https://github.com/astral-sh/uv/blob/0c1b869685cb586f0eca1fcaeb91721732fe9c4f/.github/workflows/test-windows-trampolines.yml#L37) on both workspaces’ lockfiles. Both pin `windows` 0.61.3. Substituting the trampoline lockfile from uv 0.6.0 (0.59.0) must report the mismatch on stderr and exit 1. |
+| uv lockfile changes | Run the [fork PR check](https://github.com/astral-sh/uv/blob/0c1b869685cb586f0eca1fcaeb91721732fe9c4f/.github/workflows/ci.yml#L170) on a local Git history of three upstream `Cargo.lock` snapshots. Accept [#23527](https://github.com/astral-sh/uv/pull/23527), which reuses `indexmap`, and an empty diff. Reject the `reflink-copy` upgrade in [#23754](https://github.com/astral-sh/uv/pull/23754) with the package diagnostic on stdout and exit 1. |
 | BEDTools genome coverage test | The upstream generator writes a million SAM records to a file. |
 | ESPnet transcript cleanup | Prepare a proxy for TED-LIUM from 2,542 public TED transcripts. Split suffixes and sentence boundaries into 265,628 lines without timing metadata. |
 | vg FASTQ generation | Extract the 20,000 sequence lines from vg's simulated FASTQ fixture and format them with names and quality scores. |
@@ -50,6 +54,7 @@ revision and toolchain, and check the input pins and CPU.
 | NCBI SRA Tools quality counter | Read 10,126 alignments from vg's SAM fixture. Repeat the body 32 times with a single header for a second measurement. |
 | Binaryen name stripper | Process the 18,543-line WebAssembly text fixture for the MVP instruction optimizer, including its CHECK comments. |
 | Bazel SHA-256 wrapper | Hash the same pip wheel as the CPython installer job, using 65,536-byte reads. Check the digest file. |
+| Bazel Log4j cache merger (imported module) | A [local driver](bazel-log4j-merge.py) uses Bazel’s reader and writer to merge 249 plugins from the Log4j Core and JSON Template Layout 2.24.3 JARs from Maven Central. Verify the entire 24,557-byte cache. The independent sample checks Bazel’s CLI separately. |
 | Blender tab formatter | Read 2,048 generated functions with indentation, internal tabs and Unicode comments from stdin. |
 | ESP-IDF library placement | Assemble an ELF object with three required symbols and 4,096 helpers. Run GNU objdump to check their sections. The object is never executed. |
 | Godot CI log | Scan a generated build log for leaks. Check the warning for two suppressed reports. |
@@ -72,6 +77,9 @@ revision and toolchain, and check the input pins and CPU.
 | systemd gperf generator | For `systemd-arphrd`, run the [ARPHRD build step](https://github.com/systemd/systemd/blob/781d9d0789379d1ea1f2ecefb804d41e9c8b6c38/src/basic/meson.build#L126). Extract 68 hardware type names from Linux's pinned `if_arp.h` in Clang's macro order. The `systemd-gperf` job converts 1,000 generated names using two include arguments. |
 | GraphAligner graph renumbering | Verify the renumbered segments and links and the separate name map on four graph inputs. |
 | ODGI adjacency list conversion | Extract each graph's directed links and verify the sorted graph on stdout. |
+| Keon Fenwick tree (imported module) | A [local driver](keon-crossings.py) counts edge crossings between two layers ordered by node ID. It uses the same directed links as ODGI on Poales and MHC. Expected counts are 10,672,446 and 25,870 respectively. |
+| Merging tables | Run a standalone union-find exercise on PHI's MHC graph. Use each segment's sequence length as its initial table size and each link, in source order, as a merge. Verify the entire series of 151,740 running maxima. The final component contains 5,180,039 bases. |
+| Substring equality | Run a standalone hashing exercise on the first 250,000 bases of PHI's CHM13 MHC walk. Generate 198,744 comparisons of 16, 32 or 64 bases between successive occurrences of an eight-base sequence. Direct byte comparisons verify every answer, including 2,853 matches. |
 | V8 inline assembly | Convert LLVM's pinned x86-64 assembler test to C++. |
 | LLDB language enum | Read LLVM's pinned DWARF definitions and generate a header in a new directory. |
 | OpenMP microtasks | Generate switch cases for zero through 16 arguments. |
@@ -88,21 +96,39 @@ We generate scores of both signs with one music utterance per three speech
 utterances.
 
 Both CPython and Imre must return the expected exit status and stderr and reproduce
-every expected digest, including stdout, even in warmup. The digests outside
-the GPU and Arrow jobs come from CPython 3.14.5. Data preparation and output
+every expected digest, including stdout, even in warmup. Most digests come
+from CPython 3.14.5. Data preparation and output
 hashing are outside the timer.
 The compiler checks each unchanged script and produces a standalone native
 executable at O3. Only the CLI edit measurement below changes a temporary copy.
 
+For entries with a `driver`, the runner copies that file next to the pinned
+upstream module. It compiles the driver with `--reachable-only` and runs CPython
+with `-Es` so the driver can import its sibling. Timings include the driver.
+The JSON records both file hashes. These jobs do not count toward standalone
+script coverage.
+
 ## Reading the timings
 
-Each job uses one warmup and six samples per implementation on a pinned
-CPU. The order alternates. Wall time includes process startup, file
-I/O and shutdown. The GPU jobs launch a **fresh process for each header**
+Jobs use one warmup and six samples per implementation on a pinned CPU.
+The short uv and Ruff release checksum jobs use 30 samples. Use `--samples`
+to override these defaults. Wall time includes process
+startup, file I/O and shutdown. The GPU jobs launch a **fresh process for each header**
 in sequence. A parallel or incremental build can save much less elapsed time.
 The LLVM job exercises all three formats in sequence. A typical LLVM build
 uses only its target platform's format. The table covers these steps alone.
 It does not measure a full project build.
+
+The runner waits for process exit and uses a separate alarm for the timeout.
+Earlier versions used CPython's timed wait, which could sleep for an extra
+millisecond after stderr closed. Rerun both revisions with the same harness
+when comparing short jobs or jobs that launch many processes.
+
+Three-engine jobs cycle through `ABC CBA ACB BAC CAB BCA`, where A is
+CPython, B is Imre and C is Rust. Warmup uses `BCA`. Every six samples,
+each engine follows itself and each of its peers twice, counting transitions
+between samples. This keeps any slowdown after a long process from
+consistently favoring one engine. Use multiples of six for balanced runs.
 
 Speedup divides CPython's median by Imre's. Payback estimates how many
 identical jobs save enough time to cover one uncached compilation. A dash
@@ -115,6 +141,44 @@ Use `--workload glib-data` to run all three GLib inputs and
 `--workload systemd-gperf` for both gperf inputs. Use `glib-gconstructor`
 to estimate savings in a normal build and `glib-gunibreak` to measure
 per-character formatting at scale. Meson does not embed the larger header.
+
+Use `--workload uv-trampoline` or `--workload uv-lock-changes` for the uv checks.
+The second job needs Git. Setup creates a temporary repository with no
+remote, hooks or inherited Git configuration. Both changed diffs replay
+the fork policy on merged changes. The lockfile after #23754 is identical
+to the one immediately before #23527. Each changed diff launches three Git subprocesses
+and parses two 740-package lockfiles. The unchanged case launches only
+`git diff` and skips TOML parsing. Timings include the subprocesses.
+The [Rust reference](uv-locks.rs) uses the same Git commands, parses
+complete TOML documents into typed package records and compares hash sets.
+Each of the five cases checks stdout, stderr and exit status for all three
+implementations. Each job's JSON `input_pins` identifies the revision,
+path and SHA-256 of both lockfiles by role. Compare elapsed time in the
+“Standalone wall time against Rust” table. For offline runs,
+first cache the Rust dependencies with `cargo fetch --locked --manifest-path
+benchmarks/oss/Cargo.toml`.
+
+### Release manifests
+
+Use `--workload uv-checksums` or `--workload ruff-checksums`. The runner
+fetches `dist-manifest.json` and `sha256.sum` from the pinned
+[uv 0.13.15](https://github.com/astral-sh/uv/releases/tag/0.13.15) and
+[Ruff 0.17.7](https://github.com/astral-sh/ruff/releases/tag/0.17.7) releases.
+It removes executable checksums from each manifest and reconstructs the
+individual `.sha256` files from the checksum list. The `sidecars_sha256`
+pin hashes GitHub's binary SHA-256 asset digests for those files in sorted
+archive-name order. Empty archive markers satisfy Ruff's presence check.
+Neither script reads the archives.
+
+Only reconstruction is timed. The [Rust reference](dist-checksums.rs),
+CPython and Imre must all reproduce the complete published file. Untimed
+cases in the JSON `checks` verify a stale digest, an empty directory and a
+malformed final checksum. They also cover uv's warning for an unknown
+sidecar and Ruff's distinction between an omitted archive and a missing
+sidecar. Failures must leave the original file unchanged. For explicit
+`ValueError` exceptions, Imre must reproduce CPython's full traceback.
+For a missing file, only the final exception line is compared. Rust must
+report the same final diagnostic and exit status.
 
 ### Native CLI latency
 
@@ -168,10 +232,21 @@ The reference expects GAF records with oriented nodes, no spaces in the
 paths, and mapping quality in 0–255. Both inputs exercise the quality threshold and exclude reads used to patch gaps.
 The expected outputs contain 16,622 and 45,781 alignments respectively.
 
-The runner compiles three Rust references with `rustc -O`.
+For these graphs, the runner compiles six Rust references with `rustc -O`.
 [GraphAligner](graphaligner.rs) emits the map in first-seen order.
 [ODGI](odgi.rs) sorts and deduplicates flat arrays of 64-bit node IDs and
-edges. [Verkko](verkko.rs) removes excluded reads from the eligible set and
+edges. The [crossing counter](keon-crossings.rs) mirrors the Python driver
+and Keon's `construct()`. Both sort edge pairs, build a Fenwick tree by
+adding each destination frequency, then query and remove each edge.
+[Merging tables](merging-tables.rs) uses union by rank,
+path halving and machine-sized unsigned integers. Like the Python script's
+`input()` loop, it flushes each answer before reading the next query. This
+I/O can dominate the cost of merging. The startup control uses the first link
+between the first two segments.
+[Substring equality](substring-equality.rs) computes the same two polynomial
+prefix hashes and powers as the upstream script, using 64-bit unsigned
+integers. It reads the query file at once and buffers its answers.
+[Verkko](verkko.rs) removes excluded reads from the eligible set and
 streams the alignments, stopping at the first cut node in each candidate
 path. Each reference must pass the same output checks as Python.
 Every six samples cover all six execution orders. Throughput divides input
@@ -179,8 +254,9 @@ size in decimal MB by median wall seconds. For Verkko the size includes
 all four input files. Compare rates within a job,
 since the small GraphAligner input includes 13 large path records. Lower
 Imre / Rust time is better. The report flags speedups below 3× CPython
-on the larger graphs, both Verkko jobs, ESPnet transcript cleanup, vg, the larger
-SRA job, `glib-gunibreak` and both Kaldi jobs.
+on the larger graphs, substring equality, both Verkko jobs, ESPnet
+transcript cleanup, vg, the larger SRA job, `glib-gunibreak` and both
+Kaldi jobs.
 It also flags either Verkko job or any larger ODGI job taking over 1.5× the Rust runtime.
 
 ## Independent compilation sample
@@ -195,11 +271,34 @@ Its projects, paths, revisions and checksums are unchanged.
 | [Milestone 15](https://github.com/astral-experiments/imre/commit/4b90bc882f4a2983e306d8206725b7a589347723) | 3/100 | 3/100 | 1/100 |
 | Milestone 16 | 19/100 | 19/100 | 14/100 |
 | Milestone 17 | 19/100 | 19/100 | 14/100 |
+| Milestone 18 | 23/100 | 23/100 | 20/100 |
+| Milestone 20 | 25/100 | 25/100 | 25/100 |
 
-Five passes have no runtime checks in CI. They include two gRPC
-repository checks, NumPy's release script, a SciPy tool that lists
-submodule paths and a U-Boot installation stub. Even an output match
-establishes behavior only for the inputs exercised.
+Milestone 18 adds six runtime checks from the frozen sample. The original
+projects, revisions, paths and script checksums are unchanged.
+
+| Tool | Inputs and checks |
+|---|---|
+| Zstd version extractor | Read `lib/zstd.h` pinned at the same revision and print `1.6.0`. |
+| Godot .NET formatter | Find the matching nested project, skip a hidden one and generate the props file. A temporary `dotnet` stub prints its environment flag and each argument, including a filename with a space. |
+| gRPC banned functions | Walk over 18,000 hard-linked synthetic C++ files and a header containing an allowed use of a logging function. Verify the reported file count. |
+| gRPC deprecated headers | Run the system `diff` on headers generated from the script's own template. Check removal of the temporary files and require exit status 1 with a diagnostic for one invalid include among the synthetic sources. |
+| Meson file copier | Copy a text file and a subdirectory containing a binary file with a Unicode name. Check both digests in a new output tree. |
+| OpenSSL fuzz helper | A temporary stub checks the corpus, crash and seed directories and writes its first argument to a file. Verify the printed command, replacing exactly five instances of the absolute temporary directory prefix before hashing. |
+
+The Godot and OpenSSL checks exercise the wrappers without installing the
+.NET SDK or running a fuzzer. Timings include the child processes.
+
+Milestone 20 adds runtime checks for the three scripts that previously passed
+compilation alone.
+
+| Tool | Inputs and checks |
+|---|---|
+| NumPy release notes | Copy synthetic Unicode release notes using the system `cp`. A local Pandoc stub requires the copied file and records its arguments in place of Markdown. Check both output files. |
+| SciPy submodule paths | Read a synthetic `.gitmodules` with mixed line endings, spaces and Unicode. Verify all four paths in order after checking and normalizing the temporary directory prefix. |
+| U-Boot patman stub | Require empty stdout, the exact installation notice on stderr and exit status 1. The script installs nothing and exercises no patch-management logic. |
+
+An output match establishes behavior only for the inputs exercised.
 
 We chose 20 projects new to the benchmark, covering build
 tools, databases, embedded systems, graphics, networking and scientific
@@ -271,9 +370,10 @@ set its `workload` name in `survey.toml` and add the corresponding job
 in `workloads.toml` with reviewed inputs and output checks. The runner
 reuses the original source pin for the timed job.
 
-Both modes accept 18/30 survey scripts. The catalog runs 77 jobs from
-66 distinct scripts. Eighteen come from the survey, fourteen from the
-independent sample, 27 from the challenge and seven appear only in the catalog.
+Both modes accept 18/30 survey scripts. The catalog runs 107 timed jobs
+covering 83 standalone scripts and two modules imported by local drivers.
+Of the standalone scripts, 18 come from the survey, 25 from the independent
+sample, 27 from the challenge and 13 appear only in the catalog.
 
 ## Milestone 17 challenge
 
@@ -301,7 +401,7 @@ links the script to its timing and output checks.
 
 The ESP-IDF, GCC parameter and gRPC include jobs must exit with status 1.
 ESP-IDF must identify both forbidden helpers on stderr. gRPC must rewrite
-the include despite its failure status. All other jobs require empty stderr. Two upstream regex literals trigger a CPython syntax warning
+the include despite its failure status. All other challenge jobs require empty stderr. Two upstream regex literals trigger a CPython syntax warning
 which the runner suppresses for those scripts. DuckDB and both Zephyr
 generators include an absolute path in the output. We verify the temporary
 directory prefix occurs exactly once and replace it with `./` before hashing.
@@ -312,3 +412,117 @@ Five tools still fail compilation. The first blockers are gRPC's custom
 `defaultdict` factory, a possible empty match in libvirt's export generator,
 an untyped LLDB lambda, an integer passed to a float parameter in Zephyr's
 thermistor tool and the UART generator's `w+b` mode.
+
+## Milestone 18 throughput on larger inputs
+
+Four Milestone 17 tools also have Rust references. Use `--workload` followed
+by a script name to run all its input sizes. The `-64x` jobs repeat the
+original input 64 times. All implementations read the same bytes and must
+produce identical outputs, including on the minimum-input startup controls.
+
+| Script | Large input | Rust reference |
+|---|---|---|
+| `galaxy-fastq` | 524,288 four-base reads and 64 malformed rows. The separate `-150bp` job uses 262,144 distinct read names, 150-base reads and one malformed row. | Select the requested columns as borrowed fields. Skip incomplete rows. |
+| `galaxy-length` | 524,288 multiline FASTA records. | Count sequence characters and write the first word of each title with its length. |
+| `ucsc-bed12` | 524,288 one- and two-block records. | Parse coordinates as signed 64-bit integers and compute relative block starts. |
+| `duckdb-html` | 4,553,984 bytes of repeated template data. | Read the binary input, append a NUL, then stream a header using a table of decimal spellings for all 256 bytes. |
+
+The sequence and BED data are synthetic. The Rust programs use buffered
+output and target the input domains and options exercised here. The two
+large FASTQ jobs each target at least 2× CPython's speed and at most
+1.5× Rust's wall time. All large jobs should beat CPython. Timing goals
+are advisory on shared CI runners.
+
+The report separates uncached Imre and `rustc -O` build times from execution.
+Minimum-input latency includes startup, basic I/O and shutdown. It uses an
+empty input except for FASTA, where a title is required. The JSON stores this
+control under `startup` on each original job. Controls do not count toward
+catalog totals. Throughput divides input size by the full median wall time
+without subtracting startup. The warmup uses a [small Linux launcher](../catalog_process_usage.c)
+built with `cc` to measure peak resident memory via `wait4`. Timed runs
+launch the program directly.
+
+## Milestone 19 header generators
+
+Run `--workload duckdb-html` or `--workload pytorch-hsa` to reproduce
+these checks. Each generator writes an entire C++ header. CI verifies
+stdout and the complete header on every invocation.
+
+- For `duckdb-html-64x`, the goals are at most 2× the streaming Rust
+  median wall time and 40 MiB peak RSS. An additional control runs the
+  same Rust formatter with `--buffered`. It assembles the header in a
+  preallocated vector and writes it to disk in one call. The JSON records
+  this control as `rust_buffered`.
+- For `pytorch-hsa-64x`, we repeat the bytes of each of four synthetic
+  GPU code objects 64 times. PyTorch formats 2,099,328 bytes as hexadecimal
+  literals in an 11,154,038-byte header. We measure time and peak RSS
+  against CPython. This job needs no GPU.
+
+The CI summary and JSON (`goals_met`) report whether the large DuckDB
+and both large FASTQ jobs met their targets on that run. A performance
+miss is advisory. An output mismatch fails the run.
+
+DuckDB finishes formatting before it opens the destination file. Imre
+keeps that order. The local `lines` list is used only for appends and
+the final join, so Imre can write each decimal row directly into the
+joined string. It reads contiguous bytearray slices while formatting
+each row and reuses the finished string for the enclosing template
+when it has a single owner. An alias that reads individual list items
+keeps the ordinary native list.
+
+## Unannotated constructors
+
+The two standalone programs come from the same
+[algorithms repository](https://github.com/roctubre/data-structures-algorithms/tree/396bde5da4c26dff6a044db94f6f7483ba47d3f6/data_structures).
+Both keep their upstream source and filenames. Their constructors illustrate
+two common ways a field acquires a type. The union-find caller supplies
+a list of row counts. The substring solver builds integer lists in its
+initializer, then fills them in a loop.
+
+| Program and input | CPython (ms) | Imre (ms) | Rust (ms) |
+| --- | ---: | ---: | ---: |
+| Table merges, 151,740 MHC links | 279.81 | 87.66 | 52.57 |
+| Substring equality, 198,744 CHM13 queries | 365.46 | 49.12 | 11.88 |
+| Imported Keon tree, Poales crossings | 405.18 | 44.25 | 9.52 |
+| Imported Keon tree, MHC crossings | 270.44 | 32.71 | 7.36 |
+| Imported Bazel merger, two Log4j JARs | 29.70 | 2.54 | — |
+
+These are median process wall times from six runs per implementation on
+one AMD EPYC core with CPython 3.14.5. The
+[CI run](https://github.com/astral-experiments/imre/actions/runs/49326656557)
+records input and output hashes, individual samples, and compilation cost
+in its `upstream-python` artifact. Timings include startup and I/O.
+Compilation took 225 ms for table merges and 250 ms for substring equality.
+On these inputs, the runtime savings repay compilation after two executions
+for table merges and one for substring equality.
+
+The Bazel Log4j result measures a short-lived build tool invocation. It gives
+little information about sustained plugin-processing throughput. The
+standalone Log4j CLI still fails compilation. These workloads leave the
+Milestone 20 independent sample score unchanged.
+
+## Milestone 20 JSON tools
+
+Both scripts now compile unchanged. They read data pinned to the same upstream revision as the script.
+Use `--workload bazel-lock` or `--workload esp-rom` to replay them.
+
+- **Bazel** merges its 700,054-byte checked-in `MODULE.bazel.lock` into
+  a simulated fresh resolution. The fresh lock has one fewer registry
+  entry, stale extension facts and no version map. The merge must keep
+  the changed registry, replace the facts and insert the empty version
+  map. A minimum-input control checks missing and null overrides, Unicode
+  keys and nested values. The `-32x` stress job repeats each of the five
+  extensions' facts 32 times under distinct IDs. Both inputs total
+  20,323,086 bytes. We check the complete output, including indentation,
+  key order and trailing newline.
+- **ESP-IDF** generates GDB commands for all 11 targets in `roms.json`
+  and a warning for an unknown target. We use a Unicode directory name
+  for the symbol files and verify all 12 invocations' combined stdout.
+  Neither GDB nor firmware is needed.
+
+The [Bazel reference](bazel-lock.rs) parses both documents with
+`serde_json` insertion order enabled, moves the selected fields and
+pretty-prints to a buffered file. Its Rust build time includes dependencies
+built from the [locked versions](Cargo.lock) in a fresh target directory.
+The advisory goals on `bazel-lock-32x` are at least 2× CPython's speed
+and at most 2× Rust's wall time.

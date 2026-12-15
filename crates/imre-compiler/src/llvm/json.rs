@@ -52,17 +52,22 @@ impl Emitter<'_, '_> {
 
     pub(super) fn json_get(
         &mut self,
-        key: &str,
+        key: Option<&str>,
         empty_list: bool,
         result: Type,
         args: &[Operand],
     ) -> Value {
-        let key = self.json_key(key);
+        let (key, defaults) = if let Some(key) = key {
+            (self.json_key(key), &args[1..])
+        } else {
+            let (data, len) = self.string_bytes(&args[1].value.operand);
+            (format!("ptr {data}, i64 {len}"), &args[2..])
+        };
         let mode = self.json_mode(result, false);
         let (kind, fallback) = if empty_list {
             (1, "0".to_owned())
         } else {
-            let value = &args[1].value;
+            let value = &defaults[0].value;
             let kind = match value.ty {
                 Type::None => 0,
                 Type::Int => 2,

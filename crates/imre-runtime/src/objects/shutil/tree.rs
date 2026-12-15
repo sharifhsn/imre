@@ -65,13 +65,19 @@ struct Frame {
 /// # Safety
 /// Name and the integer mode are rooted for the entire recursive operation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_os_makedirs(path: *const (), tag: u32, mode: Word, existing: u32) {
+pub unsafe extern "C" fn imre_os_mkdir(
+    path: *const (),
+    tag: u32,
+    mode: Word,
+    parents: u32,
+    existing: u32,
+) {
     // SAFETY: the compiler supplies the exact spelling and its tag.
     let dst = unsafe { Name::from_handle(path, tag) };
-    finish(makedirs(&dst, Some(mode), existing != 0), ());
+    finish(makedirs(&dst, Some(mode), parents != 0, existing != 0), ());
 }
 
-fn makedirs(dst: &Name, mode: Option<Word>, existing: bool) -> Result<()> {
+fn makedirs(dst: &Name, mode: Option<Word>, parents: bool, existing: bool) -> Result<()> {
     let spelling = dst.path().as_os_str().as_bytes();
     let mut path = spelling;
     let mut pending = smallvec::SmallVec::<[&[u8]; 4]>::new();
@@ -82,7 +88,11 @@ fn makedirs(dst: &Name, mode: Option<Word>, existing: bool) -> Result<()> {
         } else {
             (head, tail)
         };
-        if head.is_empty() || tail.is_empty() || Path::new(OsStr::from_bytes(head)).exists() {
+        if !parents
+            || head.is_empty()
+            || tail.is_empty()
+            || Path::new(OsStr::from_bytes(head)).exists()
+        {
             pending.push(path);
             break;
         }
@@ -133,7 +143,7 @@ fn open(src: &Name, dst: &Name, existing: bool, ignore: Option<Ignore>) -> TreeR
         .and_then(|it| it.collect::<io::Result<Vec<_>>>())
         .map_err(|e| src.error(e))?;
     let ignored = ignore.map(|f| f.apply(src, &entries)).transpose()?;
-    makedirs(dst, None, existing)?;
+    makedirs(dst, None, true, existing)?;
     Ok(Frame {
         src: src.path().into(),
         dst: dst.path().into(),

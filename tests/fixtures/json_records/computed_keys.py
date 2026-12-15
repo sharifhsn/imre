@@ -41,3 +41,17 @@ for raw in ['1', 'true', 'null', '3.5', '[]', '{}']:
         print("missing", exc)
     except TypeError as exc:
         print(exc)
+
+for field in json.loads('["0xFE", "-abc", "not hex", 2, true, null, ["π"], {"a": 0}]'):
+    print(f"field={field}")
+    try:
+        print(int(field, base=16))
+    except ValueError as exc:
+        print(exc)
+    except TypeError as exc:
+        print(exc)
+
+try:
+    print(int(table["missing"], base=16))
+except KeyError as exc:
+    print(exc)

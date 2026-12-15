@@ -667,12 +667,7 @@ pub(super) fn byte_parts<'a>(
 }
 
 /// Converts maxsplit before testing the separator, matching CPython precedence.
-fn split_text(
-    source: &StrOwner,
-    separator: Option<&str>,
-    maxsplit: &Int,
-    reverse: bool,
-) -> Result<Words> {
+pub(super) fn split_limit(maxsplit: &Int) -> Result<usize> {
     let maxsplit = maxsplit
         .as_small()
         .map(|value| value as isize)
@@ -683,11 +678,16 @@ fn split_text(
                 "Python int too large to convert to C ssize_t",
             )
         })?;
-    let limit = if maxsplit < 0 {
-        usize::MAX
-    } else {
-        maxsplit as usize
-    };
+    Ok(usize::try_from(maxsplit).unwrap_or(usize::MAX))
+}
+
+fn split_text(
+    source: &StrOwner,
+    separator: Option<&str>,
+    maxsplit: &Int,
+    reverse: bool,
+) -> Result<Words> {
+    let limit = split_limit(maxsplit)?;
     let mut parts = Words::new(3);
     split_parts(source, separator, limit, reverse, |s| {
         push_part(&mut parts, source, s)

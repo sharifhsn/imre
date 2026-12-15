@@ -1,4 +1,69 @@
 [[script]]
+name = "uv-checksums"
+samples = 30
+source = "astral-sh/uv/0c1b869685cb586f0eca1fcaeb91721732fe9c4f/scripts/patch-dist-manifest-checksums.py"
+sha256 = "3c20c9b25b86353907a5ec62c4d8462ad16e8d2675e595a7c95fe6cf9a816adf"
+cargo_bin = "dist-checksums"
+sidecars_sha256 = "675e25e1b2e36c0a8d19ddd3b1f54274b23fc94de038f138a757345233d123b2"
+[script.manifest]
+source = "https://github.com/astral-sh/uv/releases/download/0.13.15/dist-manifest.json"
+sha256 = "ec6eb13ef0416ffabc95f5a41bcef6a3bb97231529b9c8751f442ae5e43bb758"
+[script.sums]
+source = "https://github.com/astral-sh/uv/releases/download/0.13.15/sha256.sum"
+sha256 = "61f32dc9c534687c49562f1d033fdf4cb5e00792ed38661b4f160a55971a65ac"
+
+[[script]]
+name = "ruff-checksums"
+samples = 30
+source = "astral-sh/ruff/d2d83ab1b059d55a9e2a9255ed14d1ef5ac19b55/scripts/patch-dist-manifest-checksums.py"
+sha256 = "72326f9f9e4093d29d598a2d43538648f739151d9c4eb0f65bb4aa8bdcda533c"
+cargo_bin = "dist-checksums"
+sidecars_sha256 = "468e43774a7c481051328186ed20b91b1604a17df59e9b0fa4ffad7432c2d1d7"
+[script.manifest]
+source = "https://github.com/astral-sh/ruff/releases/download/0.17.7/dist-manifest.json"
+sha256 = "5353dccb51e7328999bedbe404f657d3c68710c9c9846c0f859438715db4fcbb"
+[script.sums]
+source = "https://github.com/astral-sh/ruff/releases/download/0.17.7/sha256.sum"
+sha256 = "d473062b98ad815c7d1f609bf11a678bea05e692ae41ebff1b2f2aa2fc82c73e"
+
+[[script]]
+name = "uv-trampoline"
+cargo_bin = "uv-locks"
+source = "astral-sh/uv/0c1b869685cb586f0eca1fcaeb91721732fe9c4f/scripts/check-trampoline-version-consistency.py"
+sha256 = "29e5fca6ffdda841f8f12b124a65fed992b1a593523261062ff7c62230b405bf"
+in_tree = true
+stdout = "d31efa624425fc18e3cc517341d86a253996abc942c7fc3a03ebdb3d36374ec3"
+mismatch_stdout = "f1ca9c2f4611f2722ef0d757d0053729a6fde9a5ca825c1e9c3c261192be1e14"
+mismatch_stderr = "\n::error::windows crate version mismatch! workspace uses 0.61.3 but uv-trampoline uses 0.59.0\n"
+[[script.input]]
+source = "astral-sh/uv/0c1b869685cb586f0eca1fcaeb91721732fe9c4f/Cargo.lock"
+sha256 = "b64f347102e482405817a5922e8853cbb3ecdb655d14fa59f1e18d9fc0e793f3"
+[[script.input]]
+source = "astral-sh/uv/0c1b869685cb586f0eca1fcaeb91721732fe9c4f/crates/uv-trampoline/Cargo.lock"
+sha256 = "90a94c5f2a452bc0dd11031b65353cd6612239952a1eef5703e49a7cd8f1300d"
+[[script.input]]
+source = "astral-sh/uv/591f38c25e577d29bb4fd0dde7cdb614f3129bfc/crates/uv-trampoline/Cargo.lock"
+sha256 = "250352000ed38ffd3d7087b0f7fa9bbac94e2c7b7b94d81753cc9818cc03b8e8"
+
+[[script]]
+name = "uv-lock-changes"
+cargo_bin = "uv-locks"
+source = "astral-sh/uv/0c1b869685cb586f0eca1fcaeb91721732fe9c4f/scripts/check-cargo-lock-changes.py"
+sha256 = "72b2ba18baf2735bf52bf577c502bdbbb1a67843a85a64c11361215f24d73a7c"
+in_tree = true
+rejected_stdout = "ace002bb03b9451022abf5ea7d9bc55feafb088ed24edb4b2e854bed56196129"
+# Chronological snapshots bracketing PRs #23754 and #23527.
+[[script.input]]
+source = "astral-sh/uv/89f38182698a8808c53100f5213b3e3672f89c3f/Cargo.lock"
+sha256 = "05637ee3c93f62de529fd9b75c730024266c623e09bfa0b7e794478f96f3052b"
+[[script.input]]
+source = "astral-sh/uv/43755f5278ad798d87065bf4ae83b21ec9510f78/Cargo.lock"
+sha256 = "527cdac553a3d50e9b8b43700addfce71da537fc88b915dba2471d06602c4967"
+[[script.input]]
+source = "astral-sh/uv/0c1b869685cb586f0eca1fcaeb91721732fe9c4f/Cargo.lock"
+sha256 = "b64f347102e482405817a5922e8853cbb3ecdb655d14fa59f1e18d9fc0e793f3"
+
+[[script]]
 name = "harfbuzz"
 source = "harfbuzz/harfbuzz/455633725467978788ac9742984d4fa23675aa44/src/gen-gpu-shader-artifacts.py"
 sha256 = "ac9abe2d6ad65339c9822279be1c67e0ac5e5c0aec29ad35ceb57565b798fb2c"
@@ -134,6 +199,30 @@ stdout = "251457a3293e5b5014d48068c47e47cc2a55e0476082a9b5d6a6fa454c39bdd0"
 stdout = "6e02f12fada1096e3b1984b20104215043d32f759fb0e1323a9121e878707eda"
 
 [[script]]
+name = "substring-equality"
+source = "roctubre/data-structures-algorithms/396bde5da4c26dff6a044db94f6f7483ba47d3f6/data_structures/3.4_substring_equality.py"
+sha256 = "6cdb5ee909cc36219bd519222cf8b5a44ce7676eba62ff32ef97f6457b0349ba"
+stdout = "051e283e73edb80bbdebf973688b435a600872c944e851fc242486b6935999d5"
+
+[[script]]
+name = "merging-tables"
+source = "roctubre/data-structures-algorithms/396bde5da4c26dff6a044db94f6f7483ba47d3f6/data_structures/2.3_merging_tables.py"
+sha256 = "be85caa6327389e8afe50dd1bfe3fad65ffcbc9b6687361aff3fec1b134bc1c2"
+stdout = "042023b12530cc958d0af11a86bc6345145b17160e57d9252f2296d32fff2e9a"
+[script.minimum]
+stdout = "603ac6078c962211cf4c5cfea4328600fc7abeaa1ab104a67f03cb3947f60a51"
+
+[[script]]
+name = "keon-crossings"
+source = "keon/algorithms/bd1d152f9ec7331c69be662831610b003b10fc7a/algorithms/data_structures/fenwick_tree.py"
+sha256 = "414ce0c86bc585f419532523b454f086260441ee5b4cc51c244b8c66d05d6846"
+driver = "keon-crossings.py"
+[script.poales]
+stdout = "1fb110e5f40ce0562ac398816f7fed83d60afd82da841cdf17c0e02d04f3e18c"
+[script.mhc]
+stdout = "3348134b159e3e97fbff0888f23cf422b389a0eabe33ffbe562846fb518d5f56"
+
+[[script]]
 name = "glib-data"
 [script.files]
 "out.c" = "50cc2620f550ab69ab08536513cfb512762e86802d2e7694101861e627c98f2d"
@@ -201,6 +290,22 @@ name = "redis-fmtargs"
 stdout = "27236ef3898fa153d06c92ae8c4ba07e5f8f5ac6a92d5f14a1e8364d6a3bb6d5"
 
 [[script]]
+name = "bazel-lock"
+cargo_bin = "bazel-lock"
+args = ["generated", "checked", "out"]
+[script.files]
+"out" = "359344c47852a888b141eae4eb1654548b4f245aa31fd8af65783d68a8c6fa9d"
+[[script.input]]
+source = "bazelbuild/bazel/241f456ccc8c3114e1459b4e915d8a2573e27221/MODULE.bazel.lock"
+sha256 = "73bc3a3cb4a9bd5cc3fbc621954b82ce48aec3796edc60390ae812c719dfa4f8"
+[script.minimum]
+stdout = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+"out" = "900195256f5b59472ca73974c6b031c571740d60c9e6f20dafbde36c013abb58"
+[script.large]
+stdout = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+"out" = "63d97709b24b86cb64cfb62c5cf0135b6e6a83089d133efd8a08a19e15370ac0"
+
+[[script]]
 name = "bazel-sha256"
 [script.files]
 "digest" = "25f332ccb115c500b5051880de589140fd537c1a174007de37561af8ae0426ac"
@@ -209,8 +314,30 @@ source = "python/cpython/5607950ef232dad16d75c0cf53101d9649d89115/Lib/ensurepip/
 sha256 = "99cb1c2899893b075ff56e4ed0af55669a955b49ad7fb8d8603ecdaf4ed653fb"
 
 [[script]]
+name = "bazel-log4j-merge"
+driver = "bazel-log4j-merge.py"
+source = "bazelbuild/bazel/241f456ccc8c3114e1459b4e915d8a2573e27221/src/tools/singlejar/data/log4j2_plugins_gen.py"
+sha256 = "e2866f715810ab4c2f7c40d4d5f57458edac2cfcceaa4964fb275c1b4a9206b0"
+args = ["merged.dat", "log4j-core-2.24.3.jar", "log4j-layout-template-json-2.24.3.jar"]
+[script.files]
+"merged.dat" = "bbb719f1a1e7388cdf422fb2b82bb3137b429ab438d05e838d160a422052d0de"
+[[script.input]]
+source = "https://repo.maven.apache.org/maven2/org/apache/logging/log4j/log4j-core/2.24.3/log4j-core-2.24.3.jar"
+sha256 = "7eb4084596ae25bd3c61698e48e8d0ab65a9260758884ed5cbb9c6e55c44a56a"
+[[script.input]]
+source = "https://repo.maven.apache.org/maven2/org/apache/logging/log4j/log4j-layout-template-json/2.24.3/log4j-layout-template-json-2.24.3.jar"
+sha256 = "53e89d35be783d0d47de319dcfeed5b2ea16b0b39929a302f2b7e681efaf18ec"
+
+[[script]]
 name = "blender-tabs"
 stdout = "2319ac8ad33cf654216d45a8931e437433ae88cfdc7853a8e5dab33226793322"
+
+[[script]]
+name = "esp-rom"
+stdout = "3a2d78d7830a6e57191d57a82fe89dd422540fa329b497502bffeaf9e0ebc216"
+[[script.input]]
+source = "espressif/esp-idf/2ef4b3a9efb42740056f535aa2ff3312f8434c38/components/esp_rom/roms.json"
+sha256 = "967c12f8217fbb27a7c7a48b1b2be5c579bbba102e57925cb3d40cdb425a3008"
 
 [[script]]
 name = "esp-libgcc"
@@ -312,6 +439,12 @@ stdout = "efd85f05149059e81913f8edf621e24f11d740df2f492f3943640d75e4d3f1ab"
 [[script.input]]
 source = "duckdb/duckdb/bdceff3c1f15dae2dff269d4fb7fcc41e09ab206/src/common/tree_renderer/html_template.html"
 sha256 = "eeab226695db2f14254109ffa311a05e2c82a68c22cfa2ae3240e3ff07e47bfa"
+[script.minimum]
+stdout = "4b80ec8dde8a0686e0ca330c5da4725dc636d62a77761af2c63ed97db0e77192"
+"src/include/duckdb/common/tree_renderer/html_template.hpp" = "57b4fc64a0799270c2fea91476ec609c062d408c50e7061c3402049f479b7b88"
+[script.large]
+stdout = "879ff255bf297f8dd2d38f27cac61db7203a0c1155925a41ed37500ee1146a91"
+"src/include/duckdb/common/tree_renderer/html_template.hpp" = "f3595b443d4f708a51df1e992a1bf3c8fc287b4b510bd08f0943fb8ace91808f"
 
 [[script]]
 name = "esp-softfloat"
@@ -335,12 +468,27 @@ args = ["in", "out", "1", "2", "3"]
 stdout = "86113ac0a2cfb4fc93018849e7726d4672734c9c348ac98b42e9fff96e0499f8"
 [script.files]
 "out" = "5af008f9be12714417c024d4b35c91089ebee3388991a9ed4c4428d77c6f205c"
+[script.minimum]
+stdout = "194773338cdc80c08f2bd3e0ee487398892624bef4254fa23d9034f52d986f0f"
+"out" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+[script.large]
+stdout = "30844200f8e39025743cf5b36f2919d94f389cf3a7c659f9086c4b9a9e87aeea"
+"out" = "661c31f36c97ee8f3af482ef08bc1b0a26e489a6ba4bde5ef87af19d4d141126"
+[script.long]
+stdout = "33a1286007f742aa71ae8ea76f19df95d86d54f2fbc820a20a791fdcfc6a32a4"
+"out" = "93b2291e81840f1f2cc30a849572e42e4f4c60bd1978f6c0d55223d6bd208524"
 
 [[script]]
 name = "galaxy-length"
 args = ["in", "out", "0", "id_only"]
 [script.files]
 "out" = "d223320ab609b5aa56b2726c2ad7a257457d07aaac0eccf33f8f909705c44118"
+[script.minimum]
+stdout = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+"out" = "acc68a6e44f98a49ef7863ee45311922ca637517c52d5bdf9f2cae9cea0d5a7a"
+[script.large]
+stdout = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+"out" = "91a4fbb3e6d61991ab327db655cd08fc34ea10accc048290fd0d497761ffc03a"
 
 [[script]]
 name = "gcc-param"
@@ -391,6 +539,9 @@ args = ["--hsa-dir", "hsa", "--output", "out/aiter.h"]
 stdout = "1939234d30278b8db8673ce2bf02223e3d35ed06fb2ab111d5de723ad57999ea"
 [script.files]
 "out/aiter.h" = "7d18478f911c93d8083e37b7a54b54eea2520fddf92a460677dcc62771850df0"
+[script.large]
+stdout = "1939234d30278b8db8673ce2bf02223e3d35ed06fb2ab111d5de723ad57999ea"
+"out/aiter.h" = "d8d9d2bb2c494a52b31808488eaefb64144d9231feb15d0d087cd27c4562af67"
 
 [[script]]
 name = "pytorch-ref"
@@ -414,6 +565,10 @@ stdout = "efa3c4e55b22fdabee41dc8a53191be929d93192ca5728a4268be898c3b44958"
 [[script]]
 name = "ucsc-bed12"
 stdout = "86bd149ab59025cda333603a92576549d8a2e2097b5d8e6e33edde230c303e7a"
+[script.minimum]
+stdout = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+[script.large]
+stdout = "4f714cf3bd4dc1217362f64753957fe871a5ccda1532936f203cddab10732281"
 
 [[script]]
 name = "wireshark-ignore"
@@ -440,3 +595,70 @@ args = ["-i", "posix_signal.h", "-o", "build/out.h"]
 [[script.input]]
 source = "zephyrproject-rtos/zephyr/1b0463223f6dba7e7ad7ceffb3bc8070219b794e/include/zephyr/posix/posix_signal.h"
 sha256 = "6e6b002a06e9704d2f5d6023dd518494ae20c52abca1627981c39f93777b52d9"
+
+[[script]]
+name = "godot-dotnet"
+args = ["cs/src/A.cs", "cs/src/B C.cs", "cs/.hidden/H.cs"]
+stdout = "de5671a5f0df49ed992c0f8244f0b4e111790808699fcc991a319ba4c22eaf6a"
+[script.files]
+"modules/mono/SdkPackageVersions.props" = "400b35829b2a391f4048da02e1108b98db09431b2947e806a184743bd1b33c3a"
+
+[[script]]
+name = "grpc-banned"
+in_tree = true
+stdout = "62b010b0316f501c338049ef310ecf608e190cf73c0b77456d3d0ba2ba25932a"
+
+[[script]]
+name = "grpc-deprecated"
+in_tree = true
+exit_status = 1
+stdout = "9ad92e2a3764b5c4c17ade6edc61da4afa988c4638a4ea093961af05a9c9626b"
+
+[[script]]
+name = "meson-copy"
+args = ["-C", "inputs", "--output-dir", "out", "name.txt", "sub"]
+[script.files]
+"out/name.txt" = "78d487c2fe5c297beddd1ec721aa2f2e765267c705812c3b94d70574dd38f136"
+"out/sub/π.bin" = "7daca2095d0438260fa849183dfc67faa459fdf4936e1bc91eec6b281b27e4c2"
+
+[[script]]
+name = "openssl-helper"
+args = ["probe", "-runs=1"]
+stdout = "53ceb8416634faef75e99ed3db1adede535d40b174dac359bcc5b0ed9984202a"
+[script.files]
+"corpora/probe/called" = "8b621bf211f1cc155e343ac64d7abc6e0b45fa674ace82c6ba2b539c04cee13f"
+
+[[script]]
+name = "zstd-version"
+args = ["zstd.h"]
+stdout = "cb1d9a30bc4ab8a397f39b7d786bb82aca0b816077eefc35d7c822017d75f6a5"
+[[script.input]]
+source = "facebook/zstd/2a704a1c0f13a427081651d3e0e1380adbab3999/lib/zstd.h"
+sha256 = "8cac87a578a1e28275f25b2ec1f41d228b9f48bbb434ed92dc085571fcd85ef8"
+
+[[script]]
+name = "numpy-release"
+args = ["2.3.2"]
+[script.files]
+"release/README.rst" = "e3f10e930057ec46b58e2ab9de9f41e7ae8ef2f88db3476c673addc91e762e0a"
+"release/README.md" = "97f6e7cc3dd9fdd99da9d4dbfc985af62da2a6053a47a8c8dedeec693c5de776"
+
+[[script]]
+name = "scipy-submodules"
+in_tree = true
+stdout = "22a7293da19482f9088ee78695f2fb0a7ffb31ad39b13c8366adaa3391fec848"
+
+[[script]]
+name = "uboot-patman-stub"
+exit_status = 1
+stderr = """
+patman is no longer part of U-Boot. It is now maintained as a
+separate package called 'patch-manager'.
+
+Install it with:
+
+    pip install patch-manager
+
+Documentation: https://deinde.dev/patman
+
+"""

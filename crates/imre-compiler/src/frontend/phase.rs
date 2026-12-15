@@ -48,12 +48,20 @@ pub(crate) struct Diagnostic<M = String> {
     following: Box<[Diagnostic<M>]>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dependency {
+    Signature {
+        id: usize,
+        missing_callable_parameters: bool,
+    },
+    Field,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Failure<M = String> {
     Diagnostic(Box<Diagnostic<M>>),
-    PendingSignature {
-        signature: usize,
-        missing_callable_parameters: bool,
+    Pending {
+        dependency: Dependency,
         module: ModuleId,
         range: TextRange,
     },
@@ -308,10 +316,20 @@ impl Failure {
     pub(super) fn terminal_in(self, graph: &SourceGraph, module: ModuleId) -> Diagnostic {
         match self {
             Self::Diagnostic(d) => d.in_module(graph, module),
-            Self::PendingSignature { module, range, .. } => Diagnostic::at(
+            Self::Pending {
+                module,
+                range,
+                dependency,
+            } => Diagnostic::at(
                 &graph.modules[module].source,
                 &range,
-                "inference is waiting for a function return type".to_owned(),
+                match dependency {
+                    Dependency::Signature { .. } => {
+                        "inference is waiting for a function return type"
+                    }
+                    Dependency::Field => "inference is waiting for a field type",
+                }
+                .to_owned(),
             )
             .in_module(graph, module),
         }

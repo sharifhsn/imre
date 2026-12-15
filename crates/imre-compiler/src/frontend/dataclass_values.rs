@@ -250,19 +250,19 @@ pub(super) fn validate(
             let module = &graph.modules[field.module];
             if options.eq && field.compare && types.contains_module_spec(ty) {
                 return Err(module.error(
-                    &field.annotation,
+                    &field.ty,
                     "generated equality for ModuleSpec requires dynamic attribute protocol support",
                 ));
             }
             if options.eq && field.compare && has_container_float(ty, false, types) {
                 return Err(module.error(
-                    &field.annotation,
+                    &field.ty,
                     "generated dataclass equality cannot compare float-containing containers; use field(compare=False) or dataclass(eq=False)",
                 ));
             }
             if options.eq && field.compare && contains_opaque(ty, types) {
                 return Err(module.error(
-                    &field.annotation,
+                    &field.ty,
                     "generated dataclass equality cannot compare opaque standard-library objects; use field(compare=False) or dataclass(eq=False)",
                 ));
             }
@@ -276,7 +276,7 @@ pub(super) fn validate(
                 && !repr_supported(ty, types)
             {
                 return Err(module.error(
-                    &field.annotation,
+                    &field.ty,
                     "generated dataclass repr does not support resource or callable fields; use field(repr=False) or dataclass(repr=False)",
                 ));
             }

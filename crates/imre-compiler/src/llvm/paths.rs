@@ -18,14 +18,33 @@ impl Emitter<'_, '_> {
                 ));
                 none()
             }
-            PathOperation::Makedirs => {
+            PathOperation::GlobNames { recursive, hidden } => {
+                let operand = self.checked_pointer(format!(
+                    "call ptr @imre_glob_names(ptr {}, ptr {}, i32 {}, i32 {})",
+                    args[0].value.operand,
+                    args[1].value.operand,
+                    u32::from(recursive),
+                    u32::from(hidden)
+                ));
+                self.owned(Value {
+                    ty: returns,
+                    operand,
+                    small_integer: false,
+                })
+            }
+            PathOperation::MakeDirectory { parents } => {
                 let path = &args[0].value;
                 let bytes = u8::from(path.ty == Type::Bytes);
-                let exist_ok =
-                    self.instruction(format!("zext i1 {} to i32", args[2].value.operand));
+                let exist_ok = if parents {
+                    self.instruction(format!("zext i1 {} to i32", args[2].value.operand))
+                } else {
+                    "0".into()
+                };
                 self.checked_line(format!(
-                    "call void @imre_os_makedirs(ptr {}, i32 {bytes}, i64 {}, i32 {exist_ok})",
-                    path.operand, args[1].value.operand
+                    "call void @imre_os_mkdir(ptr {}, i32 {bytes}, i64 {}, i32 {}, i32 {exist_ok})",
+                    path.operand,
+                    args[1].value.operand,
+                    u32::from(parents)
                 ));
                 none()
             }
@@ -347,14 +366,20 @@ impl Emitter<'_, '_> {
             PathOperation::Iterdir | PathOperation::Glob { .. } => {
                 let path = &args[0].value.operand;
                 let call = if let PathOperation::Glob { recursive } = operation {
-                    let follow =
-                        self.instruction(format!("zext i1 {} to i32", args[3].value.operand));
-                    format!(
-                        "call ptr @imre_path_glob(ptr {path}, ptr {}, i64 {}, i32 {follow}, i32 {})",
-                        args[1].value.operand,
-                        args[2].value.operand,
-                        u32::from(recursive)
-                    )
+                    let pattern = &args[1].value.operand;
+                    let case = &args[2].value.operand;
+                    let follow = &args[3].value.operand;
+                    let recursive = u32::from(recursive);
+                    if case == "0" && follow == "0" {
+                        format!(
+                            "call ptr @imre_path_glob_default(ptr {path}, ptr {pattern}, i32 {recursive})"
+                        )
+                    } else {
+                        let follow = self.instruction(format!("zext i1 {follow} to i32"));
+                        format!(
+                            "call ptr @imre_path_glob(ptr {path}, ptr {pattern}, i64 {case}, i32 {follow}, i32 {recursive})"
+                        )
+                    }
                 } else {
                     format!("call ptr @imre_path_iterdir(ptr {path})")
                 };

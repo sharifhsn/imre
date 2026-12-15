@@ -332,7 +332,9 @@ impl ProgramPrefix {
 
 impl OptionSpec {
     fn prefix_label(&self) -> Result<Cow<'_, str>, Error> {
-        let metavar = if self.has_choices {
+        let metavar = if let Some(Metavar::Text(label)) = &self.metavar {
+            Cow::Borrowed(label.as_str())
+        } else if self.has_choices {
             let mut text = ProgramPrefix::default();
             match &self.range {
                 Some(range) => range.write_choices(&mut text),

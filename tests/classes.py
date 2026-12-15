@@ -82,10 +82,6 @@ REJECTED = {
     "inferred_field_invalid_format_arg": FORMAT_INIT.replace("v=1", "v=[1]"),
     "inferred_field_type_is_shadowed": "class str: pass\n" + FORMAT_INIT,
     "inferred_field_incompatible_store": FORMAT_INIT + "item = Formatted()\nitem.path = False\n",
-    "inferred_field_custom_format": (
-        "class Other:\n    def format(self) -> int: return 7\n"
-        "class C:\n    def __init__(self, other: Other): self.path = other.format()\n"
-    ),
     "partially_initialized_self_in_class_data_store": 'class C:\n    shared = [1]\n    n: int\n    def __init__(self):\n        self.shared = expose(self)\n        self.n = 0\ndef expose(v: C) -> list[int]: return [v.n]\nC()\n',
     "class_local_shadows_module_callable": 'def make() -> int: return 1\nclass C:\n    make = [1]\n    wrong = make()\n',
     "read_computed_class_data_before_definition": 'def get() -> list[int]: return Later.items\nvalue = get()\nclass Later:\n    items = [1]\n',

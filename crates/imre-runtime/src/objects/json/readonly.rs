@@ -10,6 +10,8 @@ mod deep;
 mod deep_values;
 pub(in crate::objects) mod document;
 mod keys;
+mod strings;
+mod update;
 mod values;
 mod writer;
 
@@ -36,9 +38,10 @@ pub(super) enum Node {
     Bool(bool),
     Integer(Int),
     Float(f64),
-    /// The default decoder reuses a single NaN object, observable in container equality.
-    ConstantNan,
-    String(StrOwner),
+    /// JSON shares one NaN (None). TOML creates a fresh NaN for each token.
+    /// Keep its identity across slices and concatenation for container equality.
+    Nan(Option<crate::shared::Shared<f64>>),
+    String(strings::JsonString),
     Datetime(Str),
     Array(Vec<usize>),
     Deferred(Rc<arrays::Deferred>),
@@ -71,10 +74,14 @@ fn append_copy(nodes: &mut Vec<Node>, node: Node) -> Result<usize, Error> {
 }
 
 impl Node {
+    fn string(owner: StrOwner) -> Self {
+        Self::String(strings::JsonString::Plain(owner))
+    }
+
     fn truth(&self) -> bool {
         match self {
             Self::Null => false,
-            Self::Datetime(_) | Self::ConstantNan => true,
+            Self::Datetime(_) | Self::Nan(_) => true,
             Self::Bool(value) => *value,
             Self::Array(items) => !items.is_empty(),
             Self::Deferred(array) => array.truth(),
@@ -85,13 +92,16 @@ impl Node {
         }
     }
 
-    fn kind(&self) -> &'static str {
+    pub(super) fn kind(&self) -> &'static str {
         match self {
             Self::Null => "NoneType",
-            Self::Datetime(_) => "datetime",
+            // TOML stores the normalized Python ISO representation.
+            Self::Datetime(v) if v.contains(' ') => "datetime.datetime",
+            Self::Datetime(v) if v.contains(':') => "datetime.time",
+            Self::Datetime(_) => "datetime.date",
             Self::Bool(_) => "bool",
             Self::Integer(_) => "int",
-            Self::Float(_) | Self::ConstantNan => "float",
+            Self::Float(_) | Self::Nan(_) => "float",
             Self::String(_) => "str",
             Self::Array(_) | Self::Deferred(_) => "list",
             Self::Object(_) => "dict",
@@ -193,11 +203,12 @@ pub(in crate::objects) struct View {
 }
 
 impl View {
-    pub(in crate::objects) fn as_string(&self) -> Option<&str> {
-        if let Node::String(s) = &self.nodes[self.index] {
-            Some(s.as_str())
-        } else {
-            None
+    /// Top-level str() differs from repr() for these scalars.
+    pub(in crate::objects) fn display_text(&self) -> Option<&str> {
+        match &self.nodes[self.index] {
+            Node::String(s) => Some(s.as_str()),
+            Node::Datetime(t) => Some(t.as_str()),
+            _ => None,
         }
     }
 
@@ -323,7 +334,7 @@ impl View {
         };
         let float = |node: &Node| match node {
             Node::Float(v) => Some(Ok(*v)),
-            Node::ConstantNan => Some(Ok(f64::NAN)),
+            Node::Nan(v) => Some(Ok(v.as_deref().copied().unwrap_or(f64::NAN))),
             _ => integer(node).map(|v| crate::floats::int_to_float(&v)),
         };
         let node = if let (Some(a), Some(b)) = (integer(left), integer(right)) {
@@ -334,7 +345,7 @@ impl View {
         } else if let (Node::String(a), Node::String(b)) = (left, right) {
             let mut s = a.as_ref().clone();
             s.push_str(b);
-            Node::String(StrOwner::new(s))
+            Node::string(StrOwner::new(s))
         } else if let (Node::Array(a), Node::Array(b)) = (left, right) {
             let mut nodes = Vec::new();
             let len = a.len().checked_add(b.len()).ok_or_else(Error::allocation)?;
@@ -418,7 +429,7 @@ impl View {
     #[inline]
     fn project(&self, index: usize, mode: u32, literal: Option<&Str>) -> Result<Word, Error> {
         if let (2 | 258, Node::String(text)) = (mode, &self.nodes[index]) {
-            return Ok(StrOwner::into_raw(text.clone()) as Word);
+            return Ok(StrOwner::into_raw(StrOwner::clone(text)) as Word);
         }
         self.project_other(index, mode, literal)
     }
@@ -455,9 +466,10 @@ impl View {
                 Ok(items as Word)
             }
             (7, Node::Bool(value)) => Ok(Word::from(*value) + Word::from(optional)),
-            (8, Node::Float(_) | Node::ConstantNan) => {
+            (8, Node::Float(_) | Node::Nan(_)) => {
                 let value = match node {
                     Node::Float(v) => *v,
+                    Node::Nan(Some(v)) => **v,
                     _ => f64::NAN,
                 };
                 Ok(if optional {
@@ -480,7 +492,7 @@ impl View {
                 ][mode as usize];
                 Err(Error::new(
                     Kind::TypeError,
-                    format!("expected {expected}, got {} from JSON", node.kind()),
+                    format!("expected {expected}, got {} from document", node.kind()),
                 ))
             }
             _ => unreachable!("checked JSON selection mode"),
@@ -545,14 +557,7 @@ fn string(raw: &RawValue, source: Source<'_>) -> Result<Str, serde_json::Error> 
     while let Some((plain, escaped)) = rest.split_once('\\') {
         out.push_str(plain);
         let (ch, used) = match escaped.as_bytes()[0] {
-            b'"' => ('"', 1),
-            b'\\' => ('\\', 1),
             b'/' => ('/', 1),
-            b'b' => ('\x08', 1),
-            b'f' => ('\x0c', 1),
-            b'n' => ('\n', 1),
-            b'r' => ('\r', 1),
-            b't' => ('\t', 1),
             b'u' => {
                 let first = u16::from_str_radix(&escaped[1..5], 16).unwrap();
                 if (0xd800..=0xdbff).contains(&first) {
@@ -565,7 +570,10 @@ fn string(raw: &RawValue, source: Source<'_>) -> Result<Str, serde_json::Error> 
                     (char::from_u32(u32::from(first)).unwrap(), 5)
                 }
             }
-            _ => unreachable!("validated JSON escape"),
+            b => (
+                char::from(super::quoted::short_escape(b).expect("validated JSON escape")),
+                1,
+            ),
         };
         out.push(ch);
         rest = &escaped[used..];
@@ -595,7 +603,7 @@ fn push_node(
             Some(array) => Node::Deferred(array),
             None => push_array(nodes, raw, source)?,
         },
-        b'"' => Node::String(
+        b'"' => Node::string(
             StrOwner::try_new(string(token, source)?)
                 .map_err(|_| allocation_error::<serde_json::Error>(source.refused))?,
         ),
@@ -611,7 +619,7 @@ fn push_node(
 
 fn number(raw: &str) -> Node {
     match raw {
-        "NaN" => Node::ConstantNan,
+        "NaN" => Node::Nan(None),
         "Infinity" => Node::Float(f64::INFINITY),
         "-Infinity" => Node::Float(f64::NEG_INFINITY),
         _ if raw.contains(['.', 'e', 'E']) => {
@@ -846,16 +854,19 @@ pub(crate) fn json_bom_error(doc: StrOwner) -> Error {
 pub unsafe extern "C" fn imre_json_loads(text: *const Str) -> *const Object {
     // SAFETY: text is a live immutable string for the entire parse.
     let source = unsafe { &*text };
-    // The str entry rejects its BOM before scanning. The binary entry already
-    // consumed its encoding marker; a second one is ordinary invalid JSON.
     // SAFETY: the caller roots this immutable string while the error takes its own reference.
     let owner = || unsafe { StrOwner::acquire_word(text as Word) };
-    let result = if source.starts_with('\u{feff}') {
-        Err(json_bom_error(owner()))
-    } else {
-        loads(source, || Some(owner()))
-    };
+    let result = reject_text_bom(source, owner).and_then(|()| loads(source, || Some(owner())));
     finish(result, std::ptr::null())
+}
+
+/// Apply only to str. Binary decoding has already consumed its encoding marker.
+fn reject_text_bom(source: &str, retain: impl FnOnce() -> StrOwner) -> Result<(), Error> {
+    if source.starts_with('\u{feff}') {
+        Err(json_bom_error(retain()))
+    } else {
+        Ok(())
+    }
 }
 
 thread_local! {
@@ -1152,7 +1163,7 @@ pub unsafe extern "C" fn imre_json_is_int(value: *const Object) -> u32 {
 }
 
 /// # Safety
-/// The compiler roots the checked receiver, static UTF-8 key, and tagged fallback.
+/// The compiler roots the receiver, UTF-8 key bytes, and tagged fallback.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_json_get(
     value: *const Object,
@@ -1177,7 +1188,7 @@ pub unsafe extern "C" fn imre_json_get(
                 3 => {
                     let text = word as *const Str;
                     StrOwner::increment_strong_count(text);
-                    Node::String(StrOwner::from_raw(text))
+                    Node::string(StrOwner::from_raw(text))
                 }
                 4 => Node::Bool(word != 0),
                 5 => Node::Float(f64::from_bits(word as u64)),
@@ -1260,7 +1271,7 @@ fn collect_keys<const STRINGS: bool>(fields: &ObjectFields) -> Result<*const Obj
         items.values.push(if STRINGS {
             crate::StrOwner::into_raw(owner) as Word
         } else {
-            View::single(Node::String(owner)).into_handle() as Word
+            View::single(Node::string(owner)).into_handle() as Word
         });
     }
     Ok(crate::ObjectOwner::into_raw(items.into_object()))
@@ -1277,7 +1288,7 @@ pub unsafe extern "C" fn imre_json_object_keys(value: *const Object) -> *const O
             Node::Object(fields) => collect_keys::<true>(fields),
             node => Err(Error::new(
                 Kind::TypeError,
-                format!("expected dict, got {} from JSON", node.kind()),
+                format!("expected dict, got {} from document", node.kind()),
             )),
         })
     };
@@ -1297,7 +1308,7 @@ pub unsafe extern "C" fn imre_json_iter(value: *const Object) -> *const Object {
                 Node::Array(children) => return view.array(children),
                 Node::Object(fields) => return collect_keys::<false>(fields),
                 Node::String(text) => items.values.extend(text.chars().map(|ch| {
-                    View::single(Node::String(StrOwner::new(Str::new(
+                    View::single(Node::string(StrOwner::new(Str::new(
                         ch.encode_utf8(&mut [0; 4]),
                     ))))
                     .into_handle() as Word
@@ -1418,7 +1429,7 @@ pub unsafe extern "C" fn imre_json_slice(
                     if ptr.is_null() {
                         return Ok(std::ptr::null()); // The slice already raised.
                     }
-                    View::single(Node::String(StrOwner::from_raw(ptr)))
+                    View::single(Node::string(StrOwner::from_raw(ptr)))
                 }
                 Node::Array(children) => {
                     // A projected root list may have changed since parsing.
@@ -1496,7 +1507,7 @@ fn integer_index(view: &View, key: &Int) -> Result<*const Object, Error> {
             Node::String(text) => {
                 let index = crate::index(at()?, text.chars().count())
                     .map_err(|_| Error::new(Kind::IndexError, "string index out of range"))?;
-                Ok(View::single(Node::String(StrOwner::new(Str::new(
+                Ok(View::single(Node::string(StrOwner::new(Str::new(
                     text.chars().nth(index).unwrap().encode_utf8(&mut [0; 4]),
                 ))))
                 .into_handle())
@@ -1607,6 +1618,25 @@ pub unsafe extern "C" fn imre_json_contains(key: *const Str, value: *const Objec
         })
     };
     u32::from(finish(result, false))
+}
+
+/// # Safety
+/// The caller roots a JSON view through the integer conversion.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_json_int_parse_hex(value: *const Object) -> Word {
+    // SAFETY: only the parsed integer or conversion error escapes the borrow.
+    let result = unsafe {
+        with_view(value, |view| {
+            let Node::String(text) = &view.nodes[view.index] else {
+                return Err(Error::new(
+                    Kind::TypeError,
+                    "int() can't convert non-string with explicit base",
+                ));
+            };
+            crate::integer_text::parse_radix(text.as_str(), 16)
+        })
+    };
+    finish(result.map(Int::into_raw), 1)
 }
 
 /// # Safety

@@ -19,6 +19,7 @@ IMPORT = "from imre.json import decode\n"
 ITEM = "class Item:\n    value: int\n    def __init__(self, value: int) -> None:\n        self.value = value\n"
 
 REJECTED = {
+    "non_string_get_key": 'import json\nprint(json.loads("{}").get(1))\n',
     "asdict_mutable": (
         "from dataclasses import asdict, dataclass\n@dataclass\nclass Row:\n"
         "    items: list[int]\nprint(asdict(Row([1])))\n"
@@ -42,6 +43,37 @@ REJECTED = {
     "sort_json_alias": 'from typing import Any\ndef mutate(rows: list[dict[str, Any]]) -> None:\n    rows.sort(key=lambda row: 1)\ndef pass_alias(rows: list[dict[str, Any]]) -> None:\n    alias = rows\n    mutate(alias)\n',
     "append_json_rows": 'from typing import Any\ndef mutate(rows: list[dict[str, Any]]) -> None:\n    rows.append(rows[0])\n',
     "write_json_object": 'from typing import Any\ndef write(row: dict[str, Any]) -> None:\n    row["field"] = 1\n',
+    "alias_updated_root": (
+        'import json\ndef change() -> None:\n    row = json.loads("{}")\n'
+        '    alias = row\n    row["x"] = json.loads("[1]")[0]\n'
+        '    print(json.dumps(row), json.dumps(alias))\nchange()\n'
+    ),
+    "read_updated_root": (
+        'import json\ndef change() -> None:\n    row = json.loads("{}")\n'
+        '    row["x"] = json.loads("[1]")[0]\n'
+        '    print(json.dumps(row), json.dumps(row["x"]))\nchange()\n'
+    ),
+    "non_string_setdefault_key": (
+        "import json\ndef change() -> None:\n    doc = json.loads('{\"part\":{}}')\n"
+        '    doc["part"].setdefault(1, {})\nchange()\n'
+    ),
+    "detached_setdefault_alias": (
+        "import json\ndef change() -> None:\n    doc = json.loads('{\"part\":{}}')\n"
+        '    default = json.loads("{}")\n'
+        '    doc["part"].setdefault("saved", default)["x"] = 1\n'
+        '    print(json.dumps(default))\nchange()\n'
+    ),
+    "detached_null_map_alias": (
+        "import json\ndef change() -> None:\n    doc = json.loads('{\"part\":{}}')\n"
+        '    default: dict[str, None] = {"old": None}\n'
+        '    doc["part"].setdefault("saved", default)["new"] = None\n'
+        '    print(default)\nchange()\n'
+    ),
+    "setdefault_read_only_row": (
+        "import json\nfrom typing import Any\ndef change(row: dict[str, Any]) -> None:\n"
+        '    row.setdefault("key", {})["x"] = 1\nchange(json.loads("{}"))\n'
+    ),
+    "temporary_updated_root": 'import json\njson.loads("{}")["x"] = json.loads("[1]")[0]\n',
     "unknown_intrinsic": "from imre.json import loads\n",
     "bytes_input": IMPORT + ITEM + 'item = decode(b"{}", Item)\n',
     "missing_schema": IMPORT + 'item = decode("{}")\n',

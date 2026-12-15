@@ -52,6 +52,7 @@ pub enum Heap {
 }
 
 pub mod comprehension;
+pub mod document;
 #[cfg(target_os = "linux")]
 pub mod epoll;
 pub mod exceptions;

@@ -1,4 +1,5 @@
 import errno
+import os
 from pathlib import Path
 
 
@@ -53,6 +54,8 @@ for raw, expected in [
     path = Path(raw)
     alias = path
     actual = path.resolve()
+    assert os.path.realpath(raw) == str(actual)
+    assert os.path.realpath(filename=path) == str(actual)
     assert (base / raw).resolve() == actual
     print(repr((raw, actual == base / expected, actual.is_absolute(), alias == Path(raw))))
 assert (base / "input.txt").resolve(strict=True) == base / "input.txt"

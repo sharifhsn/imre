@@ -7,6 +7,7 @@ use crate::ir::{
 
 mod disjoint;
 mod edit;
+mod output;
 mod text;
 pub(crate) use text::no_identity_observers;
 
@@ -66,6 +67,7 @@ pub(crate) fn specialize(module: &mut Module) {
             };
             value.kind = ExprKind::Builtin(op, vec![input]);
         });
+        output::specialize(function, &reads, &writes);
         text::specialize(function, &reads, &writes, reusable);
         if disjoint {
             disjoint::specialize(function, &reads, &writes);

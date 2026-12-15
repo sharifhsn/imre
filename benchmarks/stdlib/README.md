@@ -12,7 +12,7 @@ python3.14 benchmarks/stdlib/run.py --output stdlib.json
 
 ## What counts
 
-| Sample | Total | [Milestone 11](https://github.com/astral-experiments/imre/commit/552b7be6baeaa320dea2409d1b52ce096cdf5995) | [Milestone 12](https://github.com/astral-experiments/imre/commit/f99d5351870b344349a562ce8065ec7b1180148e) | Milestones 13–14 | Milestones 15–17 |
+| Sample | Total | [Milestone 11](https://github.com/astral-experiments/imre/commit/552b7be6baeaa320dea2409d1b52ce096cdf5995) | [Milestone 12](https://github.com/astral-experiments/imre/commit/f99d5351870b344349a562ce8065ec7b1180148e) | Milestones 13–14 | Milestones 15–18 |
 |---|---:|---:|---:|---:|---:|
 | Bare imports | 194 | 96 | 98 | 98 | 99 |
 | [Calls](calls.toml) | 125 | 46 | 117 | 122 | 122 |

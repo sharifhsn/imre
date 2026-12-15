@@ -214,7 +214,7 @@ impl View {
             Node::Bool(v) => append(out, &[if *v { "true" } else { "false" }])?,
             Node::Integer(i) => integer(i, out)?,
             Node::Float(f) => append(out, &[&crate::floats::render(*f)])?,
-            Node::ConstantNan => append(out, &["nan"])?,
+            Node::Nan(_) => append(out, &["nan"])?,
             Node::String(s) => quoted(s, out)?,
             Node::Datetime(date) => append(out, &[date])?,
             Node::Array(items) => {

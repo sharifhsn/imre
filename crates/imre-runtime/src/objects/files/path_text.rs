@@ -140,6 +140,11 @@ pub(super) fn read(
     newline: Option<&str>,
 ) -> Result<Str> {
     check_open_strings(encoding, errors, newline)?;
+    // Known-valid options need no codec lookup or buffered stream. Resolve
+    // locale-dependent defaults and report invalid options after open as usual.
+    if encoding == Some("utf-8") && matches!(errors, None | Some("strict")) && newline.is_none() {
+        return super::read_path(path, |data| super::decode_text(data, false, false));
+    }
     with_path_file(path, 0, true, |file| {
         let codec = options(encoding, newline)?;
         let data = file.input()?.read_bytes(None)?;

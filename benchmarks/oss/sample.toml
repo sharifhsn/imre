@@ -1,29 +1,34 @@
 # Pinned independently of compiler results. Reproduce with select_sample.py.
 
 # These scripts must continue to pass both checks.
-accepted = [
-    "grpc/grpc/tools/run_tests/sanity/banned_functions.py",
-    "grpc/grpc/tools/run_tests/sanity/check_deprecated_grpc++.py",
-    "numpy/numpy/tools/write_release.py",
-    "scipy/scipy/tools/linting/get_submodule_paths.py",
-    "u-boot/u-boot/tools/patman/__main__.py",
-]
+accepted = []
 
 # Reviewed programs that must also match the workload catalog's expected output.
 [workloads]
 "apache/arrow/cpp/src/parquet/chunker_internal_codegen.py" = "arrow-gearhash"
+"bazelbuild/bazel/scripts/merge_dist_lockfile.py" = "bazel-lock"
 "bazelbuild/bazel/tools/build_defs/hash/sha256.py" = "bazel-sha256"
 "blender/blender/tools/utils_ide/qtcreator/externaltools/qtc_expand_tabmix.py" = "blender-tabs"
 "espressif/esp-idf/components/esp_libc/test_apps/libgcc_iram/check_libgcc_placement.py" = "esp-libgcc"
+"espressif/esp-idf/components/esp_rom/gen_gdbinit.py" = "esp-rom"
+"facebook/zstd/build/meson/GetZstdLibraryVersion.py" = "zstd-version"
 "godotengine/godot/misc/scripts/check_ci_log.py" = "godot-ci"
 "godotengine/godot/misc/scripts/copyright_headers.py" = "godot-copyright"
+"godotengine/godot/misc/scripts/dotnet_format.py" = "godot-dotnet"
 "godotengine/godot/misc/scripts/file_format.py" = "godot-format"
 "godotengine/godot/misc/scripts/header_guards.py" = "godot-headers"
 "grpc/grpc/tools/debug/core/error_ref_leak.py" = "grpc-leaks"
+"grpc/grpc/tools/run_tests/sanity/banned_functions.py" = "grpc-banned"
+"grpc/grpc/tools/run_tests/sanity/check_deprecated_grpc++.py" = "grpc-deprecated"
 "mesonbuild/meson/mesonbuild/scripts/delwithsuffix.py" = "meson-clean"
 "mesonbuild/meson/mesonbuild/scripts/vcstagger.py" = "meson-tag"
 "mesonbuild/meson/tools/ac_converter.py" = "meson-config"
+"mesonbuild/meson/tools/copy_files.py" = "meson-copy"
+"numpy/numpy/tools/write_release.py" = "numpy-release"
+"openssl/openssl/fuzz/helper.py" = "openssl-helper"
+"scipy/scipy/tools/linting/get_submodule_paths.py" = "scipy-submodules"
 "u-boot/u-boot/lib/lwip/lwip/.github/workflows/fail_on_error.py" = "lwip-sarif"
+"u-boot/u-boot/tools/patman/__main__.py" = "uboot-patman-stub"
 "zephyrproject-rtos/zephyr/scripts/ci/errno.py" = "zephyr-errno"
 
 [projects."Z3Prover/z3/67ab3505fd1c54cd2bdfae9f8aa3c93e6d5a3a11"]

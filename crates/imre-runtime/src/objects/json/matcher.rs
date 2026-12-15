@@ -21,19 +21,19 @@ fn mask(block: &[u8; 16]) -> u16 {
 }
 
 #[derive(Default)]
-struct Markers {
+pub(super) struct Markers {
     #[cfg(target_arch = "x86_64")]
     base: usize,
     pending: u64,
 }
 
 impl Markers {
-    /// After a closing quote, pending contains every remaining marker in
-    /// the block. The next opening quote has already been consumed. Drop
-    /// one bit and check that the following marker is inside the string.
-    /// Tabs/newlines between tokens can introduce additional markers.
+    /// Find the next quote, backslash or control. To reuse the bitmap the
+    /// caller must have skipped at least one marker since the previous scan:
+    /// an opening quote or an escaped quote/backslash. Drop that bit and
+    /// restart if additional markers (e.g. tabs) still precede the cursor.
     #[inline]
-    fn scan(&mut self, c: &mut Cursor<'_>) -> Option<()> {
+    pub(super) fn scan(&mut self, c: &mut Cursor<'_>) -> Option<()> {
         let bytes = c.source.as_bytes();
         #[cfg(target_arch = "x86_64")]
         {

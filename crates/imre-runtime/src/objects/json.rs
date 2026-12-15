@@ -24,6 +24,7 @@ mod binary;
 mod decoder;
 mod encode;
 mod matcher;
+mod quoted;
 pub(crate) use matcher::try_match;
 
 #[cfg(test)]
@@ -41,6 +42,7 @@ const LIST: u32 = 6;
 const RECORD: u32 = 7;
 const OPTIONAL: u32 = 8;
 const DICTIONARY: u32 = 9;
+const MIN_DEFERRED_ARRAY_BYTES: usize = 4096;
 const MAX_DEPTH: usize = 128;
 
 /// Compiler-owned metadata. `kind` selects the scalar/container schema; `word_kind` selects the
@@ -608,34 +610,29 @@ fn check_depth(text: &str) -> Result<Option<ArenaHint>, &'static str> {
     }
     let mut depth = 0_usize;
     let mut root_array = false;
-    let mut nested_array = false;
+    // Only measure the outermost nested array. Any array it contains
+    // necessarily spans fewer bytes than that candidate.
+    let mut candidate = None;
+    let mut can_defer = false;
     let mut roots = 1;
     let mut fields = 0;
     let mut remaining = text.as_bytes();
     while let Some((&byte, rest)) = remaining.split_first() {
         remaining = rest;
         match byte {
-            b'"' => loop {
-                // Long names dominate report JSON. Skip ordinary string bytes
-                // in vectorized spans, retaining the early limit on containers.
-                let Some(index) = memchr::memchr2(b'"', b'\\', remaining) else {
-                    // The parser reports unterminated strings and escapes.
-                    return Ok(None);
+            b'"' => {
+                let Some(index) = quoted::closing_quote(remaining) else {
+                    return Ok(None); // The parser diagnoses malformed strings.
                 };
-                let closed = remaining[index] == b'"';
                 remaining = &remaining[index + 1..];
-                if closed {
-                    break;
-                }
-                remaining = remaining.get(1..).unwrap_or(&[]);
-            },
+            }
             b'[' | b'{' => {
                 if byte == b'[' {
                     if depth == 0 {
                         root_array = true;
                         roots += 1;
-                    } else {
-                        nested_array = true;
+                    } else if candidate.is_none() && !can_defer {
+                        candidate = Some((depth, remaining.len() + 1));
                     }
                 }
                 depth += 1;
@@ -645,11 +642,19 @@ fn check_depth(text: &str) -> Result<Option<ArenaHint>, &'static str> {
             }
             b':' => fields += 1,
             b',' if depth == 1 && root_array => roots += 1,
-            b']' | b'}' => depth = depth.saturating_sub(1),
+            b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                if let Some((parent, start)) = candidate
+                    && depth == parent
+                {
+                    can_defer = start - remaining.len() >= MIN_DEFERRED_ARRAY_BYTES;
+                    candidate = None;
+                }
+            }
             _ => {}
         }
     }
-    Ok((!nested_array).then_some(ArenaHint {
+    Ok((!can_defer).then_some(ArenaHint {
         nodes: roots + fields,
         fields,
     }))
@@ -744,7 +749,14 @@ mod tests {
                 fields: 3 * MAX_DEPTH
             }))
         );
-        assert_eq!(check_depth(&format!("[{rows}{{\"items\":[]}}]")), Ok(None));
+        for (size, lazy) in [
+            (MIN_DEFERRED_ARRAY_BYTES - 1, false),
+            (MIN_DEFERRED_ARRAY_BYTES, true),
+        ] {
+            let pad = " ".repeat(size - 4);
+            let text = format!(r#"[{rows}{{"items":[{pad}[]]}}]"#);
+            assert_eq!(check_depth(&text).unwrap().is_none(), lazy);
+        }
         assert_eq!(check_depth("[]"), Ok(None));
         assert!(check_depth(&"[".repeat(MAX_DEPTH + 1)).is_err());
     }

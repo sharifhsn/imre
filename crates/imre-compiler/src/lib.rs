@@ -1330,7 +1330,7 @@ print(is_number(3))
 "#;
         let llvm = super::compile(source, &CompileOptions::default()).unwrap();
         assert!(llvm.contains("call i32 @imre_system_exit_code_kind("));
-        assert!(llvm.contains("call i64 @imre_document("));
+        assert!(llvm.contains("call i64 @imre_document_v2_ParseToml("));
     }
 
     #[test]

@@ -589,6 +589,24 @@ fn collect_runs(
     crate::ObjectOwner::into_raw(parts.into_object())
 }
 
+/// Test a full match of one repeated ASCII class without constructing a match object.
+///
+/// # Safety
+/// The caller roots the string and a table with zero entries for bytes 128..=255.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_regex_ascii_fullmatch(
+    text: *const Str,
+    members: *const [u8; 256],
+    min: Word,
+    max: Word,
+) -> bool {
+    // SAFETY: both operands stay live throughout the scan.
+    let (text, members) = unsafe { (&*text, &*members) };
+    // Every accepted character takes one UTF-8 byte.
+    (min..=max).contains(&(text.len() as Word))
+        && text.bytes().all(|b| members[usize::from(b)] != 0)
+}
+
 /// Collect a greedy class whose membership is uniform for all non-ASCII scalars.
 ///
 /// # Safety
@@ -1471,6 +1489,22 @@ pub unsafe extern "C" fn imre_regex_bound(
 mod tests {
     use super::*;
     use crate::objects::exceptions::{imre_error_pending, imre_error_take, imre_exception_matches};
+
+    #[test]
+    fn ascii_fullmatch_observes_both_bounds_and_rejects_multibyte_text() {
+        let members = std::array::from_fn(|i| u8::from((i as u8).is_ascii_hexdigit()));
+        // SAFETY: the temporary string and complete table outlive each call.
+        let matches =
+            |s: &str, lo, hi| unsafe { imre_regex_ascii_fullmatch(&Str::new(s), &members, lo, hi) };
+        assert!(matches("", 0, 0));
+        assert!(!matches("", 1, Word::MAX));
+        assert!(matches("f0A", 3, 3));
+        assert!(matches("f0A", 1, Word::MAX));
+        assert!(!matches("f0A", 0, 2));
+        assert!(!matches("f0A", 4, 8));
+        assert!(!matches("éA", 2, 3));
+        assert!(!matches("a\n", 0, Word::MAX));
+    }
 
     #[test]
     fn wide_and_long_capture_snapshots_preserve_exact_offsets() {

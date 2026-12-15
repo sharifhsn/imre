@@ -55,8 +55,28 @@ pub(super) fn static_type(modules: &[SourceModule], module: ModuleId, value: &as
                 matches!(n.id.as_str(), "tuple" | "list" | "set" | "dict" | "type")
                     && !modules[module].bindings.contains_key(n.id.as_str())
             });
+            let binding = resolve_binding(modules, module, &s.value);
+            if binding == Some(Binding::Intrinsic(Intrinsic::Union)) {
+                // Unlike list[T], Union evaluates and validates its parameters.
+                // Limit aliases to concrete names and None. Avoid forward
+                // references, calls and invalid forms such as Union[()].
+                let ast::Expr::Tuple(items) = &*s.slice else {
+                    return false;
+                };
+                return items.elts.len() > 1
+                    && items.elts.iter().all(|value| {
+                        match resolve_binding(modules, module, value) {
+                            Some(Binding::Intrinsic(Intrinsic::Path)) => true,
+                            None => {
+                                value.is_none_literal_expr()
+                                    || value.is_name_expr() && static_type(modules, module, value)
+                            }
+                            _ => false,
+                        }
+                    });
+            }
             let sealed = matches!(
-                resolve_binding(modules, module, &s.value),
+                binding,
                 Some(Binding::Intrinsic(
                     Intrinsic::Iterable
                         | Intrinsic::Iterator

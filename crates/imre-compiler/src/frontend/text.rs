@@ -5,6 +5,13 @@ use super::*;
 use crate::ir::TextOperation;
 use ruff_python_ast::CmpOp;
 
+pub(super) fn split_parameters(optional_sep: Type) -> Vec<Parameter> {
+    vec![
+        parameter("sep", optional_sep, Some(Expr::absent(optional_sep))),
+        parameter("maxsplit", Type::Int, Some(Expr::integer(-1))),
+    ]
+}
+
 /// A contiguous slice has no fallible stride or user-defined indexing operation.
 fn unit_string_slice(value: &Expr) -> bool {
     let ExprKind::Builtin(Builtin::Slice, parts) = &value.kind else {
@@ -764,10 +771,7 @@ impl Checker<'_> {
                     private: false,
                 },
                 self.types.list(Type::Str),
-                vec![
-                    parameter("sep", optional_string, Some(Expr::absent(optional_string))),
-                    parameter("maxsplit", Type::Int, Some(Expr::integer(-1))),
-                ],
+                split_parameters(optional_string),
             ),
             "strip" | "lstrip" | "rstrip" => (
                 TextOperation::Strip(match name {

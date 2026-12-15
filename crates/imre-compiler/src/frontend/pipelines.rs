@@ -2727,7 +2727,7 @@ impl<'s> Checker<'s> {
         generator: &ast::ExprGenerator,
         element: Option<Type>,
         zip_sum: Option<&mut Option<zip_sums::Sum>>,
-        constructor: Option<&mut Option<(usize, Expr)>>,
+        decimal_bytes: Option<&mut Option<Expr>>,
     ) -> Result<Prepared, String> {
         let plan = Plan::generator(generator);
         // A synchronous consumer cannot resume an asynchronous generator.
@@ -2741,16 +2741,18 @@ impl<'s> Checker<'s> {
         let lists = zip_sum
             .as_ref()
             .and_then(|_| zip_sums::lists(self, generator));
-        let mut first = self.expansion_input(plan.outer, None)?;
-        if let Some(constructor) = constructor
-            && let Iteration::Container {
+        let first = self.expansion_input(plan.outer, None)?;
+        let bytes = match &first {
+            Iteration::Container {
                 iterable,
                 items: false,
-            } = &mut first
-        {
-            let slot = self.hidden(iterable.ty);
-            *constructor = Some((slot, std::mem::replace(iterable, self.local(slot))));
-        }
+            } if decimal_bytes.is_some()
+                && matches!(iterable.ty, Type::Bytes | Type::ByteArray) =>
+            {
+                Some(iterable.clone())
+            }
+            _ => None,
+        };
         let mut first = self.prepare_iteration(first, generator, false)?;
         let first_private = self.locals.len();
         let scope = self.enter_comprehension(plan.collect_target_names::<Vec<_>>());
@@ -2774,6 +2776,18 @@ impl<'s> Checker<'s> {
         // The nested scopes finish inside out. Resume PCs are numbered in source order.
         pulls.reverse();
         let value = self.hidden(yielded.ty);
+        // Only a direct, checked conversion of the private loop target can
+        // omit the per-item calls. The outer expression still runs once.
+        if let (Some(out), Some(bytes)) = (decimal_bytes, bytes)
+            && let [clause] = plan.clauses
+            && clause.ifs.is_empty()
+            && let Some(name) = clause.target.as_name_expr()
+            && let ExprKind::Builtin(Builtin::Str, args) = &yielded.kind
+            && matches!(args.as_slice(), [arg] if arg.ty == Type::Int
+                && matches!(arg.kind, ExprKind::Local(i) if self.names.get(name.id.as_str()) == Some(&i)))
+        {
+            *out = Some(bytes);
+        }
         if let (Some(out), Some((lists, targets))) = (zip_sum, lists)
             && yielded.ty == Type::Int
         {
@@ -3480,13 +3494,13 @@ impl<'s> Checker<'s> {
             });
         }
         let mut default = None;
-        let input = match (call.arguments.args.as_ref(), call.arguments.keywords.as_ref()) {
-            ([source @ ast::Expr::Generator(_)], []) => {
+        let input = match (
+            call.arguments.args.as_ref(),
+            call.arguments.keywords.as_ref(),
+        ) {
+            ([source], []) if !matches!(source, ast::Expr::Starred(_)) => {
                 Some(self.expansion_input(source, Some(Type::Int))?)
             }
-            ([source], []) => self.pipeline_input(source, None, None)?.filter(|input| {
-                matches!(input, Iteration::Prepared(cursor) if self.locals[cursor.value] == Type::Int)
-            }),
             ([source], [keyword])
                 if keyword.arg.as_deref() == Some("default")
                     && !matches!(source, ast::Expr::Starred(_) | ast::Expr::Generator(_))
@@ -3510,7 +3524,7 @@ impl<'s> Checker<'s> {
             return Err(error(
                 self.source,
                 call,
-                &format!("{name} requires at least two integers or one integer generator"),
+                &format!("{name} requires at least two integers or one iterable of integers"),
             ));
         };
         let element = default.as_ref().map_or(Type::Int, |value| value.ty);

@@ -3,6 +3,27 @@
 use super::*;
 use crate::ir::SortKeys;
 
+/// Only elide a slice immediately consumed by decimal formatting. The
+/// separator, source and bounds must still evaluate once, in that order.
+fn decimal_join(separator: Expr, bytes: Expr, bound: Type) -> Expr {
+    let unit_step = |step: &Expr| {
+        crate::ir::omitted(step)
+            || matches!(&step.kind, ExprKind::Present(n) if n.tagged_integer_literal() == Some(1))
+    };
+    let args = match bytes.kind {
+        ExprKind::Builtin(Builtin::Slice, mut parts) if unit_step(&parts[3]) => {
+            parts.pop();
+            parts.insert(0, separator);
+            parts
+        }
+        _ => vec![separator, bytes, Expr::absent(bound), Expr::absent(bound)],
+    };
+    Expr {
+        ty: Type::Str,
+        kind: ExprKind::Builtin(Builtin::JoinDecimalBytes, args),
+    }
+}
+
 /// A private comprehension over range(len(...)) appending an invariant
 /// string can use checked sequence repetition. Keep the length expression
 /// first and require a bound local: even a zero-length repeat reads it.
@@ -935,6 +956,21 @@ impl Checker<'_> {
                 iterable,
                 items: false,
             }
+        } else if !self.graph.plain_native
+            && style == JoinStyle::Plain
+            && let ast::Expr::Generator(generator) = source
+        {
+            let mut bytes = None;
+            let input = self.generator_input(generator, Some(Type::Str), None, Some(&mut bytes))?;
+            if let Some(bytes) = bytes {
+                return Ok(decimal_join(
+                    receiver,
+                    bytes,
+                    self.types.optional(Type::Int),
+                ));
+            }
+            self.hint_empty_iteration(&input, Some(Type::Str));
+            Iteration::Prepared(input)
         } else {
             self.expansion_input(source, (style == JoinStyle::Plain).then_some(Type::Str))?
         };
@@ -1594,6 +1630,9 @@ impl Checker<'_> {
                 | Type::ObjectValue
                 | Type::ImportException
                 | Type::TimeoutExpired
+                | Type::JsonRoot
+                | Type::JsonObject
+                | Type::JsonValue
         ) {
             return Err(error(
                 self.source,
@@ -1723,6 +1762,55 @@ fn numeric_format(specification: &str) -> Option<(u32, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decimal_join_requires_an_unfiltered_direct_byte_conversion() {
+        for (items, plain_native, fused) in [
+            ("str(b) for b in data", false, true),
+            ("str(b) for b in data", true, false),
+            ("str(b) for b in data[::-1]", false, true),
+            ("str(b + 1) for b in data", false, false),
+            ("str(b) for b in data if b", false, false),
+            ("str(i) for b in data", false, false),
+            ("str(b) for b in data for j in data", false, false),
+        ] {
+            let src =
+                format!("def render(data: bytes, i: int) -> str:\n    return ', '.join({items})\n");
+            let opts = crate::CompileOptions {
+                plain_native,
+                ..Default::default()
+            };
+            let llvm = crate::compile(&src, &opts).unwrap();
+            assert_eq!(
+                llvm.contains("call ptr @imre_join_decimal_bytes_slice("),
+                fused,
+                "{items}"
+            );
+        }
+    }
+
+    #[test]
+    fn decimal_join_borrows_only_contiguous_slices() {
+        for ty in ["bytes", "bytearray"] {
+            for (bounds, copied) in [
+                ("i:-1", false),
+                (":i:1", false),
+                ("::i", true),
+                ("::-1", true),
+            ] {
+                let src = format!(
+                    "def render(data: {ty}, i: int) -> str:\n    return ', '.join(str(b) for b in data[{bounds}])\n"
+                );
+                let llvm = crate::compile(&src, &Default::default()).unwrap();
+                assert!(llvm.contains(&format!("call ptr @imre_join_decimal_{ty}_slice(")));
+                assert_eq!(
+                    llvm.contains(&format!("call ptr @imre_{ty}_slice(")),
+                    copied,
+                    "{src}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn repeat_join_only_for_an_invariant_string_and_bounded_count() {

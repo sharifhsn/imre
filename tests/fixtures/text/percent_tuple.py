@@ -76,3 +76,13 @@ for pattern in ["%r, %s", "%a, %r", "%d, %r", "%r, %c", "%r, %g"]:
         print(pattern % (["a'π", "b"], [1, 2]))
     except TypeError as exc:
         print("TypeError: " + str(exc))
+
+
+def render_word(n: int) -> str:
+    print("word", n)
+    return str(n)
+
+
+print("%%%s//%s!" % (render_word(1), render_word(2)))
+print("%s\t%d\n" % (render_word(1), operand(2)))
+print("%s%u" % ("数字", -(2**100)))

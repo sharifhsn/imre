@@ -11,7 +11,9 @@ fn source(e: &Expr) -> Option<usize> {
         ExprKind::Scope { body, value, clear } if body.is_empty() => {
             local(value).filter(|&s| clear.as_slice() == [s])
         }
-        ExprKind::Builtin(Builtin::SplitIntSource(_), args) => local(&args[0]),
+        ExprKind::Builtin(Builtin::SplitIntSource(_) | Builtin::SplitRowSource { .. }, args) => {
+            local(&args[0])
+        }
         _ => None,
     }
 }
@@ -143,6 +145,8 @@ pub(super) fn select(f: &Function, emitter: &mut Emitter<'_, '_>) -> (Vec<bool>,
             if matches!(
                 op,
                 Builtin::Bool
+                    | Builtin::SplitRowPart(_)
+                    | Builtin::SplitTextLen
                     | Builtin::CountAscii(_)
                     | Builtin::SplitIntField(_, _)
                     | Builtin::SplitIntCached(_, _)

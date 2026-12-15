@@ -105,7 +105,7 @@ pub(super) fn word_text(kind: WordKind, word: Word, repr: bool) -> Rendered {
     }
 }
 
-/// Write the string form of a rooted string, path or enum. Other values use their repr.
+/// Write the string form of a rooted value whose display differs from its repr.
 pub(super) fn write_string_value(
     out: &mut values::ReprWriter<'_>,
     kind: WordKind,
@@ -121,14 +121,14 @@ pub(super) fn write_string_value(
             // SAFETY: the object and its path text live throughout this borrow.
             return unsafe {
                 object(word as *const Object).0.with(|s| {
-                    if let Storage::Json(view) = s
-                        && let Some(text) = view.as_string()
-                    {
+                    let text = match s {
+                        Storage::Json(view) => view.display_text(),
+                        Storage::Document(value) => value.display_text(),
+                        Storage::Path { .. } | Storage::PurePath(_) => Some(s.path()),
+                        _ => None,
+                    };
+                    if let Some(text) = text {
                         out.write_str(text)?;
-                        return Ok(true);
-                    }
-                    if matches!(s, Storage::Path { .. } | Storage::PurePath(_)) {
-                        out.write_str(s.path())?;
                         Ok(true)
                     } else {
                         Ok(false)

@@ -1,4 +1,4 @@
-//! Lazy POSIX glob selectors. Directory snapshots own names and release the descriptor before yielding.
+//! POSIX glob selectors. Directory snapshots own names and release the descriptor before yielding.
 
 use crate::Word;
 use regex_automata::meta::Regex;
@@ -123,7 +123,7 @@ pub(in crate::objects) struct Glob {
 }
 
 impl Glob {
-    pub(super) fn new(
+    pub(super) fn new<const DEFAULT: bool>(
         root: Str,
         pattern: &str,
         case: Word,
@@ -150,6 +150,9 @@ impl Glob {
         if pattern.ends_with('/') || (recursive && pattern.is_empty()) {
             input.push("");
         }
+        // Default POSIX globs never compile a regex. Keep that constructor
+        // independently linkable so they don't pull in the regex engine.
+        let (case, follow) = if DEFAULT { (0, false) } else { (case, follow) };
         let sensitive = case != 1;
         let mut input = input.into_iter().peekable();
         let mut parts = Vec::new();
@@ -159,17 +162,15 @@ impl Glob {
                 ".." => Part::Parent,
                 "**" => {
                     while input.next_if(|s| *s == "**").is_some() {}
-                    let mut tail = vec!["**"];
-                    if follow {
+                    if follow && input.peek().is_some_and(|s| !matches!(*s, "" | "." | "..")) {
+                        let mut tail = vec!["**"];
                         while let Some(next) = input.next_if(|s| !matches!(*s, "" | "." | "..")) {
                             tail.push(next);
                         }
-                    }
-                    Part::Recursive(if tail.len() == 1 {
-                        None
+                        Part::Recursive(Some(glob_regex(&tail.join("/"), sensitive, true, '/')?))
                     } else {
-                        Some(glob_regex(&tail.join("/"), sensitive, true, '/')?)
-                    })
+                        Part::Recursive(None)
+                    }
                 }
                 literal if case == 0 && !literal.contains(['*', '?', '[']) => {
                     Part::Literal(literal.into())
@@ -290,4 +291,77 @@ impl Glob {
         }
         Ok(None)
     }
+}
+
+/// Module glob follows directory links, skips hidden names by default and
+/// preserves spelling (including "./"). Visit a directory's matches before
+/// descending into its children in scandir order.
+fn glob_names(
+    prefix: &str,
+    leaf: &str,
+    recursive: bool,
+    hidden: bool,
+) -> Result<crate::ObjectOwner> {
+    use crate::{StrOwner, objects::words::Words};
+    use rustix::fs::FileType;
+    let pattern = Pattern::component(leaf);
+    let literal = matches!(&pattern, Pattern::Literal(_));
+    let mut matches = Words::new(3);
+    let mut append = |path: String| {
+        matches
+            .values
+            .push(StrOwner::into_raw(StrOwner::new(Str::from(path))) as Word);
+    };
+    let mut stack = vec![prefix.to_owned()];
+    while let Some(prefix) = stack.pop() {
+        if literal {
+            // lexists includes broken links and avoids reading the directory.
+            let path = format!("{prefix}{leaf}");
+            if fs::symlink_metadata(&path).is_ok() {
+                append(path);
+            }
+            if !recursive {
+                continue;
+            }
+        }
+        let root = if prefix.is_empty() { "." } else { &prefix };
+        let start = stack.len();
+        super::check_directory_path(root)?;
+        let entries = crate::objects::os::directory_entry_types(root).unwrap_or_default();
+        for (name, kind) in entries {
+            let name = string_name(name)?;
+            let visible = hidden || !name.starts_with('.');
+            if !literal && (visible || leaf.starts_with('.')) && pattern.matches(&name) {
+                append(format!("{prefix}{name}"));
+            }
+            if recursive && visible {
+                let descend = match kind {
+                    FileType::Directory => true,
+                    FileType::Symlink | FileType::Unknown => {
+                        is_dir(&format!("{prefix}{name}"), true)
+                    }
+                    _ => false,
+                };
+                if descend {
+                    stack.push(format!("{prefix}{name}/"));
+                }
+            }
+        }
+        stack[start..].reverse();
+    }
+    Ok(matches.into_object())
+}
+
+/// # Safety
+/// Both operands borrow rooted strings. The prefix is empty or ends in '/'.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_glob_names(
+    prefix: *const Str,
+    leaf: *const Str,
+    recursive: u32,
+    hidden: u32,
+) -> *const super::Object {
+    // SAFETY: no callbacks can release the inputs during the directory scan.
+    let result = unsafe { glob_names(&*prefix, &*leaf, recursive != 0, hidden != 0) };
+    super::finish(result.map(crate::ObjectOwner::into_raw), std::ptr::null())
 }

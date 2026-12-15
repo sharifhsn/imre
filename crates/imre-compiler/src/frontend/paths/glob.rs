@@ -12,6 +12,52 @@ fn exception(kind: &str, message: Expr) -> Expr {
 }
 
 impl Checker<'_> {
+    /// Module globbing returns spellings without pathlib's lexical normalization.
+    pub(in crate::frontend) fn glob_names(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let flag = |name| {
+            ParameterKind::KeywordOnly.parameter(name, Type::Bool, Some(Expr::boolean(false)))
+        };
+        let params = [
+            parameter("pathname", Type::Str, None),
+            flag("recursive"),
+            flag("include_hidden"),
+        ];
+        let args = self.arguments(call, &params, None)?.into_formal_order();
+        let (ExprKind::Str(pattern), ExprKind::Bool(recursive), ExprKind::Bool(hidden)) =
+            (&args[0].kind, &args[1].kind, &args[2].kind)
+        else {
+            return Err(error(
+                self.source,
+                call,
+                "glob.glob requires a literal pathname and fixed boolean flags",
+            ));
+        };
+        let (prefix, leaf) = pattern.split_at(pattern.rfind('/').map_or(0, |at| at + 1));
+        let root = prefix
+            .strip_suffix("**/")
+            .filter(|root| *recursive && (root.is_empty() || root.ends_with('/')));
+        let prefix = root.unwrap_or(prefix);
+        if prefix.contains(['*', '?', '['])
+            || pattern.contains("//")
+            || leaf.is_empty()
+            || leaf == "**"
+        {
+            return Err(error(
+                self.source,
+                call,
+                "glob.glob supports a filename pattern after a fixed directory and optional **/ with recursive=True",
+            ));
+        }
+        Ok(operation(
+            PathOperation::GlobNames {
+                recursive: root.is_some(),
+                hidden: *hidden,
+            },
+            self.types.list(Type::Str),
+            vec![unpacking::string(prefix), unpacking::string(leaf)],
+        ))
+    }
+
     pub(super) fn glob_pattern(
         &mut self,
         args: &[Expr],

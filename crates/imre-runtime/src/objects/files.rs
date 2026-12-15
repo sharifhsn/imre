@@ -977,10 +977,13 @@ pub(crate) fn read_path_text(path: &str) -> Result<Str> {
 }
 
 pub(super) fn read_path_bytes(path: &str) -> Result<Bytes> {
-    let path = super::text::try_owned_string(path)?;
-    let (mut file, metadata) = open_file(&path, 0)?;
+    read_path(path, Ok)
+}
+
+fn read_path<T>(path: &str, decode: impl FnOnce(Bytes) -> Result<T>) -> Result<T> {
+    let (mut file, metadata) = open_file(path, 0)?;
     let mut bytes = Vec::new();
-    // Path.read_bytes owns the descriptor until close and consumes it to EOF.
+    // Path owns the descriptor until close and consumes it to EOF.
     // A regular file can fill the result directly without allocating a second
     // buffered-reader window (128 KiB even for an empty input).
     let result = if metadata.is_file() {
@@ -994,6 +997,7 @@ pub(super) fn read_path_bytes(path: &str) -> Result<Bytes> {
         file = input.into_file();
         result
     };
+    let result = result.and_then(decode);
     close_file(file).map_err(errno_error).and(result)
 }
 

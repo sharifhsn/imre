@@ -1078,7 +1078,7 @@ checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 
 [[package]]
 name = "imre-ast"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "cc",
  "compact_str",
@@ -1102,7 +1102,7 @@ dependencies = [
 
 [[package]]
 name = "imre-compiler"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "cilly",
@@ -1145,32 +1145,32 @@ dependencies = [
 
 [[package]]
 name = "imre-libc-compat"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "imre-opt-cjk"
-version = "0.1.5"
+version = "0.2.0"
 
 [[package]]
 name = "imre-opt-names"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "unicode_names2",
 ]
 
 [[package]]
 name = "imre-opt-normalization"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "unicode-normalization",
 ]
 
 [[package]]
 name = "imre-opt-parser"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "imre-ast",
  "ruff_python_ast",
@@ -1180,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "imre-regex"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "regex",
  "regex-syntax",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "imre-runtime"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "allocator-api2",
  "base64",
@@ -1245,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "imre-runtime-jemalloc"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "imre-runtime",
  "tikv-jemallocator",

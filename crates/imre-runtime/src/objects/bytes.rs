@@ -1,7 +1,10 @@
 //! Immutable byte values with exact ownership, Python repr, and strict UTF-8.
 use crate::{Word, usize_of};
 
+mod decimal;
 mod output_window;
+
+pub(super) use decimal::DecimalRow;
 
 use crate::StrOwner;
 
@@ -9,8 +12,8 @@ use num_traits::ToPrimitive;
 use ruff_python_literal::escape::{AsciiEscape, Escape};
 
 use super::exceptions::{Error, Kind, Result, finish};
-use super::sequences::SliceIndices;
-use super::words::{OwnedWord, WordKind};
+use super::sequences::{SliceIndices, decimal_slice};
+use super::words::{OwnedWord, WordKind, Words};
 use super::{Bytes, Int, List, Object, Storage, StorageCell, Str, fail};
 
 /// Reserves an entire immutable result before copying any bytes into it.
@@ -384,9 +387,9 @@ pub(crate) fn integer_from_bytes(bytes: &[u8], little: bool, signed: bool) -> In
 /// # Safety
 /// The caller roots the exact immutable byte string through the conversion.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_int_from_bytes(bytes: *const Bytes) -> Word {
+pub unsafe extern "C" fn imre_int_from_bytes_order(bytes: *const Bytes, little: u32) -> Word {
     // SAFETY: the immutable, rooted bytes are borrowed only during conversion.
-    integer_from_bytes(unsafe { &*bytes }, false, false).into_raw()
+    integer_from_bytes(unsafe { &*bytes }, little != 0, false).into_raw()
 }
 
 /// Encode an integer at a fixed width after Python argument conversion.
@@ -526,36 +529,37 @@ pub(super) fn write_quoted_repr(
     output.write_char(quote)
 }
 
-/// CPython gives the empty bytes literal and every possible one-byte slice a
-/// fixed identity. Build the complete alphabet together so all copies can use it.
-pub(super) fn copied_bytes(data: &[u8]) -> crate::BytesOwner {
-    fn alphabet() -> [crate::BytesOwner; 257] {
-        std::array::from_fn(|i| {
-            crate::BytesOwner::new(if i == 256 { Vec::new() } else { vec![i as u8] })
-        })
-    }
+/// CPython shares the empty byte string and each possible one-byte field.
+/// Publish each entry only after both its buffer and owner are allocated.
+fn try_copied_bytes(data: &[u8]) -> Result<crate::BytesOwner> {
+    use std::sync::OnceLock;
     #[cfg(target_pointer_width = "64")]
-    static ALPHABET: std::sync::LazyLock<[crate::BytesOwner; 257]> =
-        std::sync::LazyLock::new(alphabet);
-    // The 32-bit owner is not atomic, so each thread keeps its own alphabet.
+    static ALPHABET: [OnceLock<crate::BytesOwner>; 257] = [const { OnceLock::new() }; 257];
+    // The 32-bit owner uses non-atomic reference counts.
     #[cfg(target_pointer_width = "32")]
     thread_local! {
-        static ALPHABET: [crate::BytesOwner; 257] = alphabet();
+        static ALPHABET: [OnceLock<crate::BytesOwner>; 257] = const { [const { OnceLock::new() }; 257] };
     }
     let index = match data {
         [] => 256,
         [byte] => usize::from(*byte),
-        _ => {
-            let mut value = allocate(data.len())
-                .unwrap_or_else(|_| fail("MemoryError", "bytes allocation failed"));
-            value.extend_from_slice(data);
-            return crate::BytesOwner::new(value);
+        _ => return owned_input(data),
+    };
+    let get = |slot: &OnceLock<crate::BytesOwner>| {
+        if let Some(owner) = slot.get() {
+            return Ok(owner.clone());
         }
+        let fresh = owned_input(data)?;
+        Ok(slot.get_or_init(|| fresh).clone())
     };
     #[cfg(target_pointer_width = "64")]
-    return crate::BytesOwner::clone(&ALPHABET[index]);
+    return get(&ALPHABET[index]);
     #[cfg(target_pointer_width = "32")]
-    ALPHABET.with(|alphabet| crate::BytesOwner::clone(&alphabet[index]))
+    ALPHABET.with(|alphabet| get(&alphabet[index]))
+}
+
+pub(super) fn copied_bytes(data: &[u8]) -> crate::BytesOwner {
+    try_copied_bytes(data).unwrap_or_else(|_| fail("MemoryError", "bytes allocation failed"))
 }
 
 /// # Safety
@@ -592,6 +596,44 @@ pub unsafe extern "C" fn imre_bytes_release(value: *const Bytes) {
     if !value.is_null() {
         // SAFETY: the caller transfers one exact crate::BytesOwner reference.
         unsafe { crate::release_bytes(value) };
+    }
+}
+
+fn join_decimal(separator: &str, data: &[u8]) -> *const Str {
+    let joined = DecimalRow::new("", separator, data, "")
+        .ok_or_else(Error::memory_error)
+        .and_then(|row| row.materialize());
+    finish(joined.map(StrOwner::into_raw), std::ptr::null())
+}
+
+/// # Safety
+/// The caller roots the separator, bytes and both optional integer bounds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_join_decimal_bytes_slice(
+    separator: *const Str,
+    data: *const Bytes,
+    start: Word,
+    stop: Word,
+) -> *const Str {
+    // SAFETY: all inputs are rooted and no borrowed bytes escape.
+    unsafe { join_decimal(&*separator, decimal_slice(&*data, start, stop)) }
+}
+
+/// # Safety
+/// The caller roots the separator, bytearray and both optional integer bounds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_join_decimal_bytearray_slice(
+    separator: *const Str,
+    data: *const Object,
+    start: Word,
+    stop: Word,
+) -> *const Str {
+    // SAFETY: take the borrow after bound evaluation. Normalizing integers
+    // and formatting bytes cannot invoke callbacks or mutate this buffer.
+    unsafe {
+        super::object(data).0.with(|storage| {
+            join_decimal(&*separator, decimal_slice(storage.bytearray(), start, stop))
+        })
     }
 }
 
@@ -968,6 +1010,76 @@ pub(crate) fn owned_input(value: &[u8]) -> Result<crate::BytesOwner> {
     let mut bytes = allocate(value.len())?;
     bytes.extend_from_slice(value);
     crate::BytesOwner::try_new(bytes).map_err(|_| Error::memory_error())
+}
+
+fn split_bytes(source: &crate::BytesOwner, sep: Option<&[u8]>, limit: usize) -> Result<Words> {
+    let mut parts = Words::new(8);
+    let mut push = |field: &[u8]| -> Result<()> {
+        parts
+            .values
+            .try_reserve(1)
+            .map_err(|_| Error::memory_error())?;
+        let part = if field.len() == source.len() {
+            source.clone()
+        } else {
+            try_copied_bytes(field)?
+        };
+        parts.values.push(crate::BytesOwner::into_raw(part) as Word);
+        Ok(())
+    };
+    if let Some(sep) = sep {
+        if sep.is_empty() {
+            return Err(Error::new(Kind::ValueError, "empty separator"));
+        }
+        let mut start = 0;
+        for end in memchr::memmem::find_iter(source.as_slice(), sep).take(limit) {
+            push(&source[start..end])?;
+            start = end + sep.len();
+        }
+        push(&source[start..])?;
+    } else {
+        // Python's bytes whitespace includes vertical tab. At the limit,
+        // discard leading whitespace but preserve the entire remaining tail.
+        let space = |b: &u8| matches!(*b, b' ' | b'\t'..=b'\r');
+        let mut rest = source.as_slice();
+        let mut remaining = limit;
+        while let Some(start) = rest.iter().position(|b| !space(b)) {
+            rest = &rest[start..];
+            if remaining == 0 {
+                push(rest)?;
+                break;
+            }
+            let end = rest.iter().position(space).unwrap_or(rest.len());
+            push(&rest[..end])?;
+            rest = &rest[end..];
+            remaining -= 1;
+        }
+    }
+    Ok(parts)
+}
+
+/// # Safety
+/// Both byte handles and the integer stay rooted. A null separator means None.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytes_split(
+    value: *const Bytes,
+    separator: *const Bytes,
+    maxsplit: Word,
+) -> *const Object {
+    // SAFETY: These inputs are immutable and remain live through the split.
+    let (source, sep, maxsplit) = unsafe {
+        (
+            crate::acquire_bytes(value as Word),
+            separator.as_ref(),
+            Int::borrow(maxsplit),
+        )
+    };
+    finish(
+        super::text::split_limit(&maxsplit)
+            .and_then(|limit| split_bytes(&source, sep.map(Vec::as_slice), limit))
+            .map(|parts| crate::ObjectOwner::into_raw(parts.into_object())),
+        std::ptr::null(),
+    )
 }
 
 /// A borrowed slice must become the immutable byte object in the exception arguments.

@@ -10,7 +10,7 @@ def read():
     parser.add_argument("-v", action="store_true")
     unnamed = parser.add_argument_group()
     unnamed.add_argument("--alt", help="alternate source")
-    sources.add_argument("second", help="second source")
+    sources.add_argument("second", metavar="INPUT", help="second source")
     commands = parser.add_subparsers(dest="command", required=True)
     sub = commands.add_parser("check", help="check inputs")
     settings = sub.add_argument_group("settings", description="Settings for %(prog)s.")

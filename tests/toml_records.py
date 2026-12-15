@@ -20,11 +20,24 @@ ITEM = "class Item:\n    value: int\n    def __init__(self, value: int) -> None:
 
 REJECTED = {
     "tomllib_callback": 'import tomllib\ntomllib.loads("v=1.5", parse_float=str)\n',
-    "tomllib_untyped": 'import tomllib\ndef run(text: str) -> None:\n    print(tomllib.loads(text)["x"])\nrun("x=1")\n',
-    "tomllib_mixed_values": 'import tomllib\nprint(tomllib.loads("x=[true, 1]"))\n',
-    "tomllib_datetime": 'import tomllib\nprint(tomllib.loads("v=2020-01-01")["v"])\n',
     "tomllib_schema": 'import tomllib\ndef read(s: str) -> dict[str, bytes]:\n    return tomllib.loads(s)\nprint(read(""))\n',
     "tomllib_text_stream": 'import tomllib\nfrom io import StringIO\nx: dict[str, int] = tomllib.load(StringIO("x=1"))\n',
+    "tomllib_write_row": (
+        "import tomllib\ndef run(text: str) -> None:\n"
+        '    for row in tomllib.loads(text).get("items", []):\n'
+        '        row["name"] = "new"\nrun("[[items]]")\n'
+    ),
+    "tomllib_delete_row_key": (
+        "import tomllib\ndef run(text: str) -> None:\n"
+        '    for row in tomllib.loads(text).get("items", []):\n'
+        '        del row["name"]\nrun("[[items]]\\nname = \'old\'")\n'
+    ),
+    "tomllib_write_document": (
+        "import tomllib\ndef run(text: str) -> None:\n"
+        "    doc = tomllib.loads(text)\n"
+        '    for row in doc.get("items", []):\n'
+        '        doc["item"] = row\nrun("[[items]]")\n'
+    ),
     "unknown_intrinsic": "from imre.toml import loads\n",
     "encoding_unavailable": "from imre.toml import encode\n",
     "bytes_input": IMPORT + ITEM + 'decode(b"value=1", Item)\n',

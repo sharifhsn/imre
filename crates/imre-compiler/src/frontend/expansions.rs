@@ -891,7 +891,10 @@ impl Checker<'_> {
             ))
         } else {
             let iterable = if matches!(receiver.ty, Type::Document(_)) {
-                self.document_map(receiver)
+                self.document_map(documents::map_receiver(
+                    ir::DocumentOp::ItemsReceiver,
+                    receiver,
+                ))
             } else {
                 receiver
             };

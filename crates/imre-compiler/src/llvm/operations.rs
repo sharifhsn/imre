@@ -326,6 +326,17 @@ impl Emitter<'_, '_> {
     }
 
     fn emit_builtin(&mut self, op: &Builtin, args: &[Expr], returns: Type) -> Value {
+        // A single bare %s applied to exact text has no conversion effects.
+        // Escapes, flags, packs and dynamic templates use the normal formatter.
+        if let (Builtin::PercentFormat, [template, text]) = (op, args)
+            && let ExprKind::Str(template) = &template.kind
+            && let Some((prefix, suffix)) = template.split_once("%s")
+            && !prefix.contains('%')
+            && !suffix.contains('%')
+            && let Some(result) = self.surround_literal(prefix, text, suffix)
+        {
+            return result;
+        }
         if self.unobserved_identity
             && let (Builtin::Str, [arg]) = (op, args)
             && arg.ty == Type::Int
@@ -566,6 +577,18 @@ impl Emitter<'_, '_> {
     fn prepare_assignment(&mut self, slot: usize, expression: &Expr) -> Option<bool> {
         if let Some(cursor) = self.forward_cursors.get(&slot).cloned() {
             self.assign_forward_cursor(slot, expression, cursor);
+            return None;
+        }
+        if let ExprKind::Builtin(Builtin::SplitRowSource { byte, trim }, args) = &expression.kind {
+            let (data, len) = if self.line_slots[slot] {
+                self.assign_line(slot, expression);
+                self.line_data(slot)
+            } else {
+                let value = self.expr(&args[0]);
+                self.store(slot, &value);
+                (value.operand, "-1".to_owned())
+            };
+            self.line(format!("call void @imre_row_prepare(ptr {data}, i64 {len}, ptr %text_fields{slot}, i32 {byte}, i1 {trim})"));
             return None;
         }
         if self.line_slots[slot] {

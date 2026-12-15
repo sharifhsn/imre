@@ -79,12 +79,13 @@ impl Builtin {
                 }
             }
             Self::SplitIntSource(_)
+            | Self::SplitRowSource { .. }
             | Self::SplitTextSource { .. }
             | Self::SplitTextGap(..)
             | Self::SplitTextLen
             | Self::CountAscii(_)
             | Self::StringSliceEqual => Contract::new(false, PreservesLists),
-            Self::SplitTextField(..) => Contract::new(true, PreservesLists),
+            Self::SplitRowPart(_) | Self::SplitTextField(..) => Contract::new(true, PreservesLists),
             Self::StringTupleContains => Contract::new(false, PreservesLists),
             Self::SplitIntField(..)
             | Self::SplitIntList { .. }
@@ -296,7 +297,8 @@ impl Builtin {
                     | PathOperation::WriteUnion { .. }
                     | PathOperation::WriteTypeError
                     | PathOperation::WriteBytes
-                    | PathOperation::Makedirs
+                    | PathOperation::MakeDirectory { .. }
+                    | PathOperation::GlobNames { .. }
                     | PathOperation::DiskUsage
                     | PathOperation::Stat { .. }
                     | PathOperation::CheckStatPath
@@ -520,6 +522,7 @@ impl Builtin {
                 PreservesLists,
             ),
             Self::BytesGet
+            | Self::BytesSplit
             | Self::WrapperAttributes(_)
             | Self::Chr
             | Self::UnicodePropertyOfOrdinal(_)
@@ -533,6 +536,7 @@ impl Builtin {
             | Self::DecodeAscii
             | Self::DecodeLatin1
             | Self::FloatDivmod
+            | Self::JoinDecimalBytes
             | Self::BytesHex
             | Self::BytesInterpolate
             | Self::UrlsafeB64encode
@@ -702,7 +706,7 @@ impl Builtin {
             | Self::IntBitCount
             | Self::IntBitLength
             | Self::IntHash
-            | Self::IntFromBytes
+            | Self::IntFromBytes { .. }
             | Self::FloatIsInteger
             | Self::FrexpMantissa
             | Self::FrexpExponent
@@ -776,6 +780,7 @@ impl Builtin {
             | Self::FinishListAppends(_)
             | Self::GetInAppendWindow(..)
             | Self::GetBoundedInAppendWindow { .. }
+            | Self::JsonSetField(_)
             | Self::JoinBufferAppend
             | Self::SortByKeys(_) => Contract::new(true, PreservesOwners),
             Self::ListSpread
@@ -1029,6 +1034,9 @@ impl Builtin {
             Self::TupleGet => {
                 matches!(args, [tuple, index] if index.ty == Type::Int && types.homogeneous_tuple_element(tuple.ty) == Some(result))
             }
+            Self::JsonSetField(_) => {
+                signature(&[Type::JsonValue, Type::JsonRoot, Type::Str], Type::None)
+            }
             Self::JoinBufferNew => {
                 types.element(result) == Some(Type::Str)
                     && matches!(args, [separator] if separator.ty == Type::Str)
@@ -1140,7 +1148,7 @@ impl Builtin {
             Self::IntExtremum { .. } => {
                 result == Type::Int && args.len() >= 2 && args.iter().all(|arg| arg.ty == Type::Int)
             }
-            Self::IntFromBytes => signature(&[Type::Bytes], Type::Int),
+            Self::IntFromBytes { .. } => signature(&[Type::Bytes], Type::Int),
             Self::MathComb | Self::MathPerm => signature(&[Type::Int, Type::Int], Type::Int),
             Self::MathFactorial | Self::IntBitCount | Self::IntBitLength | Self::IntHash => {
                 signature(&[Type::Int], Type::Int)
@@ -1210,6 +1218,13 @@ impl Builtin {
             Self::SetStrDisjoint => {
                 result == Type::Bool
                     && matches!(args, [set, list] if types.set_element(set.ty) == Some(Type::Str) && types.element(list.ty) == Some(Type::Str))
+            }
+            Self::SplitRowSource { byte, .. } => {
+                byte.is_ascii() && signature(&[Type::Str], Type::Str)
+            }
+            Self::SplitRowPart(_) => {
+                signature(&[Type::Str, Type::Int], Type::Str)
+                    && matches!(args[0].kind, ExprKind::Local(_))
             }
             Self::SplitTextLen => {
                 matches!(
@@ -1532,6 +1547,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_json_index"
                 | "imre_json_key"
                 | "imre_json_subscript"
+                | "imre_json_int_parse_hex"
                 | "imre_json_text"
                 | "imre_json_slice"
                 | "imre_json_decoder_decode"

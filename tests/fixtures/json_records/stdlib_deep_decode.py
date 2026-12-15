@@ -1,6 +1,16 @@
 import json
 
 
+# Exercise serialization on both sides of the first string projection.
+payload = '["a"\\b]' * 200
+encoded = json.dumps({"payload": payload})
+document = json.loads(encoded)
+print(json.dumps(document) == encoded)
+first: str = document["payload"]
+second: str = document["payload"]
+print(first == payload, first is second)
+print(json.dumps(document, ensure_ascii=False) == encoded)
+
 # These inputs previously hit the typed schema parser's 128-container boundary.
 for depth in [129, 257]:
     text = ('{"key":[' * depth) + '315' + (']}' * depth)

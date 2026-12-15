@@ -24,6 +24,25 @@ def bounds(values: dict[str, int]) -> int:
 
 assert bounds({"first": 2, "second": 39, "third": 4}) == 37
 
+
+def list_bounds(values: list[int]) -> int:
+    return max(values) - min(values)
+
+
+assert list_bounds([-large, 5, large, large]) == 2 * large
+assert list_bounds([-4]) == 0
+assert max([3, 1, 2]) == 3
+assert min(range(5, -2, -1)) == -1
+empty: list[int] = []
+try:
+    min(empty)
+except ValueError as error:
+    print(str(error))
+try:
+    max([])
+except ValueError as error:
+    print(str(error))
+
 visits: list[int] = []
 print(min(observe(n, visits) for n in [large, -large, -large]))
 print(len(visits))

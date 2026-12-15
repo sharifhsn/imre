@@ -178,7 +178,7 @@ pub(super) fn infer(
         fields.push(Field {
             module,
             name: name.to_owned(),
-            annotation,
+            ty: annotation.into(),
             weak_proxy: false,
             default: None,
             kw_only: false,

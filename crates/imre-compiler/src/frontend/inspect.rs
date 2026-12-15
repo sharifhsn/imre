@@ -493,7 +493,7 @@ impl Checker<'_> {
                     .position(|field| field.name == name)
                 {
                     Expr {
-                        ty: self.classes.fields[class][index],
+                        ty: self.read_field_type(class, index)?,
                         kind: ExprKind::Field(Box::new(receiver), index),
                     }
                 } else {

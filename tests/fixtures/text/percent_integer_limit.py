@@ -25,3 +25,18 @@ except ValueError as error:
     print(str(error))
 
 print("%.8a/%a" % ("éπ💙", "éπ💙"))
+
+
+def marker() -> str:
+    print("marker")
+    return "value"
+
+
+try:
+    print("%s:%d" % (marker(), boundary))
+except ValueError as error:
+    print(error)
+try:
+    print("%d:%s" % (boundary, marker()))
+except ValueError as error:
+    print(error)

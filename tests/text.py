@@ -72,6 +72,7 @@ REJECTED = {
     "regex_dynamic_subscript": 'import re\ndef bad(i: int):\n    if m := re.match("(x)", "x"):\n        print(m[i])',
     "regex_optional_rows": 'import re\nprint(re.findall("(yes|no)?:(.*)", ":"))',
     "regex_optional_subscript": 'import re\ndef bad() -> str:\n    for m in re.finditer("(x)?y", "y"):\n        return m[1]\n    return ""',
+    "regex_rebound_compile": 'import re\ndef f(new: str) -> None:\n    pattern = "(a)"\n    pattern = new\n    re.compile(pattern)\nf("b")',
     "regex_non_pattern": 'import re\nre.compile(17)',
     "regex_flags": 'import re\nre.compile("x", re.IGNORECASE)',
     "regex_compiled_flags": 'import re\np = re.compile("x")\nre.search(p, "x", re.UNICODE)',

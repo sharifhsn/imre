@@ -1,16 +1,18 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use ruff_python_ast::token::{TokenKind, Tokens};
 use ruff_python_ast::visitor::{Visitor, walk_body, walk_expr, walk_stmt};
 use ruff_python_ast::{Comprehension, Expr, Number, Stmt, UnaryOp};
 use ruff_text_size::TextSize;
 
 const MAX_DEPTH: usize = 256;
+const MAX_TUPLE_SLOTS: usize = 16_384;
 
 /// A flat series of assignments can construct a type much deeper than any one
 /// expression. ty recursively maps inferred container types at generic calls.
-pub(super) fn check(body: &[Stmt], tokens: usize) -> Result<(), &'static str> {
-    if tokens <= MAX_DEPTH {
+pub(super) fn check<'a>(body: &'a [Stmt], tokens: &Tokens) -> Result<(), (&'a Expr, &'static str)> {
+    if tokens.len() <= MAX_DEPTH && !tokens.iter().any(|token| token.kind() == TokenKind::Class) {
         return Ok(());
     }
     let mut shapes = Shapes {
@@ -30,14 +32,12 @@ pub(super) fn check(body: &[Stmt], tokens: usize) -> Result<(), &'static str> {
             })
             .collect(),
         conditional: false,
-        exceeded: false,
+        receiver: None,
+        fields: HashMap::new(),
+        error: None,
     };
     shapes.visit_body(body);
-    if shapes.exceeded {
-        Err("Imre: inferred container nesting exceeds 256 levels")
-    } else {
-        Ok(())
-    }
+    shapes.error.map_or(Ok(()), Err)
 }
 
 fn scalar_annotation(expr: &Expr) -> bool {
@@ -60,7 +60,7 @@ enum Contents {
         key_depth: usize,
     },
     UniformTuple(usize),
-    Tuple(Rc<[Shape]>),
+    Tuple(Rc<[Shape]>, usize),
 }
 
 impl Shape {
@@ -78,6 +78,15 @@ impl Shape {
         }
     }
 
+    // ty can expand shared tuple types at every occurrence. Cache the
+    // expanded size so the guard never needs to walk shared subtrees.
+    fn tuple_slots(&self) -> usize {
+        match self.contents {
+            Contents::Tuple(_, slots) | Contents::UniformTuple(slots) => slots,
+            _ => 0,
+        }
+    }
+
     fn list_layers(&self) -> usize {
         match self.contents {
             Contents::List(layers) => layers,
@@ -87,7 +96,7 @@ impl Shape {
 
     fn item_list_layers(&self) -> usize {
         match &self.contents {
-            Contents::Tuple(fields) => fields.iter().map(Self::list_layers).min().unwrap_or(0),
+            Contents::Tuple(fields, _) => fields.iter().map(Self::list_layers).min().unwrap_or(0),
             _ => self.list_layers().saturating_sub(1),
         }
     }
@@ -101,7 +110,7 @@ impl Shape {
 
     fn captured_depth(&self, prefix: usize, suffix: usize) -> usize {
         match &self.contents {
-            Contents::Tuple(fields) => {
+            Contents::Tuple(fields, _) => {
                 if let Some(captured) = fields.get(prefix..fields.len().saturating_sub(suffix)) {
                     return captured.iter().map(|field| field.depth).max().unwrap_or(0);
                 }
@@ -113,7 +122,7 @@ impl Shape {
     }
 
     fn element(&self, index: Option<isize>) -> Self {
-        if let (Contents::Tuple(fields), Some(index)) = (&self.contents, index) {
+        if let (Contents::Tuple(fields, _), Some(index)) = (&self.contents, index) {
             let position = if index < 0 {
                 fields.len().checked_add_signed(index)
             } else {
@@ -187,7 +196,9 @@ struct Shapes<'a> {
     straight_line: HashMap<&'a str, Shape>,
     read_shapes: HashMap<TextSize, Shape>,
     conditional: bool,
-    exceeded: bool,
+    receiver: Option<&'a str>,
+    fields: HashMap<&'a str, Shape>,
+    error: Option<(&'a Expr, &'static str)>,
 }
 
 impl<'a> Shapes<'a> {
@@ -203,8 +214,19 @@ impl<'a> Shapes<'a> {
             .unwrap_or_default()
     }
 
+    fn field<'v>(&self, expr: &'v Expr) -> Option<&'v str> {
+        let attr = expr.as_attribute_expr()?;
+        let receiver = attr.value.as_name_expr()?.id.as_str();
+        (Some(receiver) == self.receiver).then_some(attr.attr.as_str())
+    }
+
     fn shape(&self, value: &Expr, locals: &[(&str, Shape)]) -> Shape {
         match value {
+            Expr::Attribute(_) => self
+                .field(value)
+                .and_then(|name| self.fields.get(name))
+                .cloned()
+                .unwrap_or_default(),
             Expr::Name(node) => locals
                 .iter()
                 .rev()
@@ -227,7 +249,10 @@ impl<'a> Shapes<'a> {
                 Shape {
                     depth: deepest + 1,
                     contents: if distinct {
-                        Contents::Tuple(fields.into())
+                        let slots = fields.iter().fold(fields.len(), |slots, field| {
+                            slots.saturating_add(field.tuple_slots())
+                        });
+                        Contents::Tuple(fields.into(), slots)
                     } else {
                         Contents::UniformTuple(fields.len())
                     },
@@ -413,7 +438,7 @@ impl<'a> Shapes<'a> {
         let rank = |e: &'v Expr| self.depth_in(e, locals);
         let max_depth = |items: &'v [Expr]| items.iter().map(rank).max().unwrap_or(0);
         match value {
-            Expr::Name(_) => self.shape(value, locals).depth,
+            Expr::Name(_) | Expr::Attribute(_) => self.shape(value, locals).depth,
             Expr::Tuple(node) => 1 + max_depth(&node.elts),
             Expr::List(node) => 1 + max_depth(&node.elts),
             Expr::Set(node) => 1 + max_depth(&node.elts),
@@ -433,15 +458,32 @@ impl<'a> Shapes<'a> {
         }
     }
 
+    fn check_depth(&mut self, target: &'a Expr, depth: usize) {
+        if depth > MAX_DEPTH {
+            self.error
+                .get_or_insert((target, "inferred container nesting exceeds 256 levels"));
+        }
+    }
+
     fn bind(&mut self, target: &'a Expr, shape: Shape, definite: bool) {
-        self.exceeded |= shape.depth > MAX_DEPTH;
+        self.check_depth(target, shape.depth);
+        if let Some(name) = self.field(target) {
+            if shape.tuple_slots() > MAX_TUPLE_SLOTS {
+                self.error.get_or_insert((
+                    target,
+                    "initializer field exceeds 16384 expanded tuple elements",
+                ));
+            }
+            self.fields.insert(name, shape);
+            return;
+        }
         bind_target(target, shape, &mut |name, shape| {
+            self.check_depth(target, shape.depth);
             self.bind_name(name, shape, definite)
         });
     }
 
     fn bind_name(&mut self, name: &'a str, shape: Shape, definite: bool) {
-        self.exceeded |= shape.depth > MAX_DEPTH;
         let old = self.scope_binding(name).cloned().unwrap_or_default();
         if self.conditional {
             if definite && (old.depth != 0 || shape.depth != 0) {
@@ -487,7 +529,7 @@ impl<'a> Visitor<'a> for Shapes<'a> {
     }
 
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if self.exceeded {
+        if self.error.is_some() {
             return;
         }
         match stmt {
@@ -508,7 +550,13 @@ impl<'a> Visitor<'a> for Shapes<'a> {
                 self.straight_line.clear();
                 self.scopes.push(HashMap::new());
                 let outer = std::mem::take(&mut self.conditional);
+                let receiver = self.receiver.take();
+                let fields = std::mem::take(&mut self.fields);
                 if let Stmt::FunctionDef(function) = stmt {
+                    if function.name.as_str() == "__init__" {
+                        self.receiver =
+                            function.parameters.iter().next().map(|p| p.name().as_str());
+                    }
                     for parameter in function.parameters.iter() {
                         let name = parameter.name().as_str();
                         if self.lookup(name).depth != 0 {
@@ -521,6 +569,8 @@ impl<'a> Visitor<'a> for Shapes<'a> {
                 }
                 walk_stmt(self, stmt);
                 self.conditional = outer;
+                self.fields = fields;
+                self.receiver = receiver;
                 self.scopes.pop();
             }
             _ => {
@@ -531,8 +581,9 @@ impl<'a> Visitor<'a> for Shapes<'a> {
                 );
                 if let Stmt::For(node) = stmt {
                     let (depth, names) = self.iteration_bindings(&node.target, &node.iter, &[]);
-                    self.exceeded |= depth > MAX_DEPTH;
+                    self.check_depth(&node.target, depth);
                     for (name, shape) in names {
+                        self.check_depth(&node.target, shape.depth);
                         self.bind_name(name, shape, false);
                     }
                 }
@@ -645,7 +696,27 @@ mod tests {
 
     fn limited(body: &str) -> bool {
         let parsed = parse_module(body).unwrap();
-        check(&parsed.syntax().body, parsed.tokens().len()).is_err()
+        check(&parsed.syntax().body, parsed.tokens()).is_err()
+    }
+
+    #[test]
+    fn initializer_fields_count_shared_tuple_elements_at_each_occurrence() {
+        let chain = |links: usize, shared: bool| {
+            let mut source = String::from("class C:\n    def __init__(obj):\n        obj.f0 = 0\n");
+            for i in 1..=links {
+                let previous = format!("obj.f{}", i - 1);
+                let second = if shared { previous.as_str() } else { "0" };
+                source.push_str(&format!("        obj.f{i} = ({previous}, {second})\n"));
+            }
+            source
+        };
+        assert!(!limited(&chain(13, true)));
+        assert!(!limited(&chain(128, false)));
+        let source = format!("if True:\n    {}", chain(14, true).replace('\n', "\n    "));
+        let parsed = parse_module(&source).unwrap();
+        let (target, reason) = check(&parsed.syntax().body, parsed.tokens()).unwrap_err();
+        assert_eq!(target.as_attribute_expr().unwrap().attr.as_str(), "f14");
+        assert!(reason.contains("expanded tuple elements"));
     }
 
     #[test]

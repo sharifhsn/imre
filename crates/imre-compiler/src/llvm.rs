@@ -28,6 +28,7 @@ mod callables;
 mod character_filters;
 mod conditionals;
 mod contextvars;
+mod decimal_rows;
 mod disabled_logging;
 mod finally;
 mod int_buffers;
@@ -1195,6 +1196,7 @@ impl Emitter<'_, '_> {
             | Builtin::ListGetBounded { origin, .. }
             | Builtin::GetInAppendWindow(_, origin)
             | Builtin::FormatField(ir::FieldFormat { origin, .. })
+            | Builtin::SplitRowPart(origin)
             | Builtin::SplitTextField(_, origin)
             | Builtin::SplitIntList { origin, .. }
             | Builtin::GetBoundedInAppendWindow { origin, .. } => {
@@ -2410,8 +2412,11 @@ impl Emitter<'_, '_> {
             },
             ir::Node::Statement(Statement::Assign(slot, value)) => match value.kind {
                 ExprKind::Builtin(Builtin::SplitIntSource(mask), _) => field_masks[*slot] |= mask,
+                ExprKind::Builtin(Builtin::SplitRowSource { .. }, _) => {
+                    text_fields[*slot] = text_fields[*slot].max(12);
+                }
                 ExprKind::Builtin(Builtin::SplitTextSource { fields: count, .. }, _) => {
-                    text_fields[*slot] = text_fields[*slot].max(count)
+                    text_fields[*slot] = text_fields[*slot].max(1 + count * 2)
                 }
                 _ => {}
             },
@@ -2484,12 +2489,9 @@ impl Emitter<'_, '_> {
                 ));
             }
         }
-        for (slot, fields) in text_fields.into_iter().enumerate() {
-            if fields != 0 {
-                self.line(format!(
-                    "%text_fields{slot} = alloca [{} x i64]",
-                    1 + fields * 2
-                ));
+        for (slot, words) in text_fields.into_iter().enumerate() {
+            if words != 0 {
+                self.line(format!("%text_fields{slot} = alloca [{words} x i64]"));
             }
         }
         if function.returns != Type::None {
@@ -3093,6 +3095,11 @@ impl Emitter<'_, '_> {
         self.owned(value)
     }
 
+    /// When all other parts are empty, Python returns this literal itself.
+    fn concat_needs_literal_handle(&self, value: &str) -> bool {
+        !self.unobserved_identity || value.len() > INLINE_CONCAT_LITERAL
+    }
+
     /// Transfers an overwritten string only after every suffix has evaluated.
     /// The local remains rooted on all RHS error paths. Expression-rebound
     /// locals use the ordinary path, since their first value may differ from
@@ -3121,7 +3128,7 @@ impl Emitter<'_, '_> {
         let left = self.borrow_slot(slot);
         let instruction = if let [_, suffix] = expressions.as_slice()
             && let ExprKind::Str(value) = &suffix.kind
-            && value.len() > INLINE_CONCAT_LITERAL
+            && self.concat_needs_literal_handle(value)
         {
             let id = self.intern_literal(value.as_bytes(), Type::Str);
             let root = self.output.literal_ref(id);
@@ -3159,6 +3166,54 @@ impl Emitter<'_, '_> {
         true
     }
 
+    /// The prefix and suffix are immutable literals. Only transfer a computed value,
+    /// leaving slot/projection borrows and specialized format fragments alone.
+    fn surround_literal(&mut self, prefix: &str, middle: &Expr, suffix: &str) -> Option<Value> {
+        // Default f-string formatting of an exact str is an identity operation.
+        let middle = match &middle.kind {
+            ExprKind::Builtin(Builtin::FormatField(_), args) if args.len() == 1 => &args[0],
+            _ => middle,
+        };
+        if !self.unobserved_identity
+            || middle.ty != Type::Str
+            || !matches!(
+                middle.kind,
+                ExprKind::Call(..)
+                    | ExprKind::Invoke { .. }
+                    | ExprKind::Scope { .. }
+                    | ExprKind::Binary(..)
+                    | ExprKind::Builtin(Builtin::StringJoin | Builtin::JoinBufferFinish, _)
+            )
+        {
+            return None;
+        }
+        let middle = self.expr(middle);
+        let after = self.byte_array(suffix.as_bytes().to_vec());
+        let instruction = if prefix.is_empty() {
+            format!(
+                "call ptr @imre_str_append_utf8_owned(ptr {}, ptr @{after}, i64 {})",
+                middle.operand,
+                suffix.len()
+            )
+        } else {
+            let before = self.byte_array(prefix.as_bytes().to_vec());
+            format!(
+                "call ptr @imre_str_surround_owned(ptr {}, ptr @{before}, i64 {}, ptr @{after}, i64 {})",
+                middle.operand,
+                prefix.len(),
+                suffix.len()
+            )
+        };
+        // On failure the original owner remains live for error-path cleanup.
+        let operand = self.checked_pointer(instruction);
+        self.forget(&middle);
+        Some(self.owned(Value {
+            ty: Type::Str,
+            operand,
+            small_integer: false,
+        }))
+    }
+
     /// Fuses only exact immutable string concatenation. Leaves are evaluated in
     /// source order and computed values stay owned across later mutation/errors;
     /// literal spans need no runtime string owner. Exact str(Int) conversions
@@ -3166,28 +3221,23 @@ impl Emitter<'_, '_> {
     /// string. The completed result is published only after allocation succeeds.
     /// Unique entry-block scratch avoids loop stack growth and nested overwrite.
     fn concat(&mut self, expressions: Vec<&Expr>) -> Value {
-        if self.unobserved_identity
-            && let [left, right] = expressions.as_slice()
-            && matches!(left.kind, ExprKind::Call(..) | ExprKind::Scope { .. })
-            && let ExprKind::Str(suffix) = &right.kind
-            && suffix.len() <= INLINE_CONCAT_LITERAL
-        {
-            // A literal cannot alias the call's writable result. The runtime
-            // copies a shared string and reuses capacity only for a unique owner.
-            let left = self.expr(left);
-            let data = self.byte_array(suffix.as_bytes().to_vec());
-            let operand = self.checked_pointer(format!(
-                "call ptr @imre_str_append_utf8_owned(ptr {}, ptr @{data}, i64 {})",
-                left.operand,
-                suffix.len()
-            ));
-            // Failed appends restore the input owner for error-path cleanup.
-            self.forget(&left);
-            return self.owned(Value {
-                ty: Type::Str,
-                operand,
-                small_integer: false,
-            });
+        let wrapped = match expressions.as_slice() {
+            [middle, end] if let ExprKind::Str(suffix) = &end.kind => {
+                self.surround_literal("", middle, suffix)
+            }
+            [start, middle] if let ExprKind::Str(prefix) = &start.kind => {
+                self.surround_literal(prefix, middle, "")
+            }
+            [start, middle, end]
+                if let (ExprKind::Str(prefix), ExprKind::Str(suffix)) =
+                    (&start.kind, &end.kind) =>
+            {
+                self.surround_literal(prefix, middle, suffix)
+            }
+            _ => None,
+        };
+        if let Some(result) = wrapped {
+            return result;
         }
         if let [left, right] = expressions.as_slice()
             && !matches!(left.kind, ExprKind::Str(_))
@@ -3253,6 +3303,20 @@ impl Emitter<'_, '_> {
                 continue;
             }
             let expression = group[0];
+            if let ExprKind::Builtin(op @ Builtin::SplitRowPart(_), args) = &expression.kind {
+                let ExprKind::Local(slot) = args[0].kind else {
+                    unreachable!()
+                };
+                let index = self.operand(&args[1]);
+                let status = self.instruction(format!(
+                    "call i32 @imre_row_part(ptr %text_fields{slot}, i64 {}, ptr {part})",
+                    index.value.operand
+                ));
+                let failed = self.instruction(format!("icmp eq i32 {status}, 0"));
+                self.at_builtin_origin(op, |e| e.check_failed(&failed));
+                self.release_operand(&index);
+                continue;
+            }
             if let ExprKind::Builtin(Builtin::SplitTextGap(left, right), args) = &expression.kind {
                 let ExprKind::Local(slot) = args[0].kind else {
                     unreachable!()
@@ -3315,7 +3379,7 @@ impl Emitter<'_, '_> {
                 continue;
             }
             let (data, length) = if let ExprKind::Str(value) = &expression.kind {
-                if value.len() <= INLINE_CONCAT_LITERAL {
+                if !self.concat_needs_literal_handle(value) {
                     let name = self.byte_array(value.as_bytes().to_vec());
                     (format!("@{name}"), value.len().to_string())
                 } else {
@@ -4413,6 +4477,42 @@ impl Emitter<'_, '_> {
         })
     }
 
+    /// A direct truth or None test cannot observe the match object. Only skip
+    /// the receiver if it is a checked literal, and keep wrong-subject errors.
+    fn regex_fullmatch_predicate(&mut self, result: &Expr, absent: bool) -> Option<Value> {
+        let ExprKind::Builtin(Builtin::RegexFullMatch, args) = &result.kind else {
+            return None;
+        };
+        let [receiver, text] = args.as_slice() else {
+            return None;
+        };
+        let ExprKind::Builtin(Builtin::RegexCompile { pattern, .. }, _) = &receiver.kind else {
+            return None;
+        };
+        if text.ty != Type::Str {
+            return None;
+        }
+        let repeat = pattern.ascii_repeat.as_ref()?;
+        let members = self.byte_array(repeat.members.to_vec());
+        let text = self.operand(text);
+        let matched = self.instruction(format!(
+            "call i1 @imre_regex_ascii_fullmatch(ptr {}, ptr @{members}, i64 {}, i64 {})",
+            text.value.operand,
+            repeat.min,
+            repeat.max.map_or(u64::MAX, u64::from),
+        ));
+        self.release_operand(&text);
+        Some(Value {
+            ty: Type::Bool,
+            operand: if absent {
+                self.instruction(format!("xor i1 {matched}, true"))
+            } else {
+                matched
+            },
+            small_integer: false,
+        })
+    }
+
     /// A native length can count regex runs without allocating the intermediate list.
     fn regex_run_count(&mut self, sequence: &Expr) -> Option<Value> {
         let ExprKind::Builtin(
@@ -4539,6 +4639,13 @@ impl Emitter<'_, '_> {
     }
 
     fn builtin(&mut self, builtin: &Builtin, expressions: &[Expr], returns: Type) -> Value {
+        // A singleton row with an empty decimal join may return the surrounding literal itself.
+        if self.unobserved_identity
+            && let (Builtin::JoinBufferAppend, [collector, row]) = (builtin, expressions)
+            && self.append_decimal_row(collector, row)
+        {
+            return none();
+        }
         // Fixed patterns have already passed syntax and engine validation.
         // An unread binding needs no matcher in the startup literal pool.
         if let (Builtin::GlobalSet(slot), [value]) = (builtin, expressions)
@@ -4564,6 +4671,13 @@ impl Emitter<'_, '_> {
         } = builtin
         {
             return self.regex_literal(&expressions[0], pattern, *supplied_flags);
+        }
+        if !self.plain_native
+            && let (Builtin::IsNone | Builtin::Bool, [result]) = (builtin, expressions)
+            && let Some(value) =
+                self.regex_fullmatch_predicate(result, matches!(builtin, Builtin::IsNone))
+        {
+            return value;
         }
         if !self.plain_native
             && let (Builtin::Len, [sequence]) = (builtin, expressions)
@@ -4786,7 +4900,10 @@ impl Emitter<'_, '_> {
             | Builtin::StringGet
             | Builtin::BytesGet
             | Builtin::DictGet => unreachable!("the checked body emits subscript reads"),
-            Builtin::SplitTextGap(..) | Builtin::FormatJoin => {
+            Builtin::SplitRowPart(_)
+            | Builtin::SplitRowSource { .. }
+            | Builtin::SplitTextGap(..)
+            | Builtin::FormatJoin => {
                 unreachable!("the checked body emits string joins")
             }
             Builtin::PairTable(ir::PairTableOp::ViewLen(slot)) => {
@@ -5671,8 +5788,8 @@ impl Emitter<'_, '_> {
                 }
                 let [a, b, c] = words;
                 let word = self.checked_instruction(format!(
-                    "call i64 @imre_document(i32 {}, i64 {a}, i64 {b}, i64 {c})",
-                    *operation as u32
+                    "call i64 @{}(i64 {a}, i64 {b}, i64 {c})",
+                    operation.symbol()
                 ));
                 self.unpack_word(word, returns)
             }
@@ -5888,11 +6005,20 @@ impl Emitter<'_, '_> {
                 self.call(function, returns, &[&args[0].value])
             }
             Builtin::JsonLen => self.call("imre_json_len", returns, &[&args[0].value]),
-            Builtin::JsonGet { key, empty_list } => self.json_get(key, *empty_list, returns, &args),
+            Builtin::JsonGet { key, empty_list } => {
+                self.json_get(key.as_deref(), *empty_list, returns, &args)
+            }
             Builtin::JsonAdd => {
                 self.call("imre_json_add", returns, &[&args[0].value, &args[1].value])
             }
             Builtin::JsonAddFields(a, b) => self.json_add_fields(a, b, &args),
+            Builtin::JsonSetField(_) => {
+                self.checked_status(format!(
+                    "call i32 @imre_json_set_field(ptr {}, ptr {}, ptr {})",
+                    args[1].value.operand, args[2].value.operand, args[0].value.operand
+                ));
+                none()
+            }
             Builtin::JsonGetReceiver => {
                 self.call("imre_json_get_receiver", returns, &[&args[0].value])
             }
@@ -6851,6 +6977,31 @@ impl Emitter<'_, '_> {
                 )),
                 small_integer: false,
             },
+            Builtin::JoinDecimalBytes => self.call(
+                if args[1].value.ty == Type::ByteArray {
+                    "imre_join_decimal_bytearray_slice"
+                } else {
+                    "imre_join_decimal_bytes_slice"
+                },
+                Type::Str,
+                &[
+                    &args[0].value,
+                    &args[1].value,
+                    &args[2].value,
+                    &args[3].value,
+                ],
+            ),
+            Builtin::BytesSplit => {
+                let separator = self.optional_object_pointer(&args[1].value);
+                Value {
+                    ty: returns,
+                    operand: self.checked_instruction(format!(
+                        "call ptr @imre_bytes_split(ptr {}, ptr {separator}, i64 {})",
+                        args[0].value.operand, args[2].value.operand,
+                    )),
+                    small_integer: false,
+                }
+            }
             Builtin::BytesHex => self.call("imre_bytes_hex", Type::Str, &[&args[0].value]),
             Builtin::Decode => self.call("imre_bytes_decode", Type::Str, &[&args[0].value]),
             Builtin::CsvWriter { delimiter, quote } => Value {
@@ -7408,7 +7559,15 @@ impl Emitter<'_, '_> {
                 self.void_call("imre_zip_close", &[&args[0].value]);
                 none()
             }
-            Builtin::IntFromBytes => self.call("imre_int_from_bytes", Type::Int, &[&args[0].value]),
+            Builtin::IntFromBytes { little } => Value {
+                ty: Type::Int,
+                operand: self.instruction(format!(
+                    "call i64 @imre_int_from_bytes_order(ptr {}, i32 {})",
+                    args[0].value.operand,
+                    u32::from(*little)
+                )),
+                small_integer: false,
+            },
             Builtin::IntToBytes => self.call(
                 "imre_int_to_bytes",
                 Type::Bytes,
@@ -7793,6 +7952,9 @@ impl Emitter<'_, '_> {
                         operand: self.instruction(format!("or i64 {tagged}, 1")),
                         small_integer: true,
                     }
+                }
+                Type::JsonRoot | Type::JsonValue if args.len() == 2 => {
+                    self.call("imre_json_int_parse_hex", Type::Int, &[&args[0].value])
                 }
                 Type::Str => {
                     let parser = if args.len() == 2 {
@@ -11049,6 +11211,9 @@ fn none() -> Value {
 // Declare every runtime entry here, including those used by optional templates,
 // so tests/runtime_abi.py can check the full interface from one emitted module.
 fn write_declarations(output: &mut String) {
+    for op in crate::ir::DocumentOp::ALL {
+        writeln!(output, "declare i64 @{}(i64, i64, i64)", op.symbol()).unwrap();
+    }
     output.push_str(
         r#"
 declare void @imre_on_call_stack(ptr, ptr)
@@ -11149,7 +11314,6 @@ declare void @imre_callable_init_cache(ptr, ptr, i64, i32) nounwind
 declare ptr @imre_callable_cache_parameter(ptr, i32)
 declare void @imre_cache_clear(ptr, i32, i32)
 declare ptr @imre_module_cache(i64, i32, i32)
-declare i64 @imre_document(i32, i64, i64, i64)
 declare i64 @imre_string_hash(ptr)
 declare i64 @imre_bytes_hash(ptr)
 declare void @imre_prepare_record_key(ptr)
@@ -11300,8 +11464,9 @@ declare ptr @imre_posix_join(ptr, i64, i32)
 declare ptr @imre_posix_join_error(i32)
 declare ptr @imre_posix_component(ptr, i32, i32)
 declare void @imre_posix_split(ptr, i32, i32, ptr)
-declare i32 @imre_posix_isfile(ptr, i32)
+declare i32 @imre_posix_is_kind(ptr, i32, i32)
 declare ptr @imre_posix_relpath(ptr, i32, ptr, i32)
+declare ptr @imre_posix_realpath(ptr)
 declare ptr @imre_posix_normalize(ptr, i32, i32)
 declare i64 @imre_posix_commonpath(ptr, i32)
 declare i32 @imre_path_is_absolute(ptr)
@@ -11317,7 +11482,8 @@ declare ptr @imre_union_path_text(i64)
 declare ptr @imre_sysconfig_scripts()
 declare i32 @imre_path_text_exists(ptr)
 declare ptr @imre_path_info(ptr)
-declare void @imre_os_makedirs(ptr, i32, i64, i32)
+declare void @imre_os_mkdir(ptr, i32, i64, i32, i32)
+declare ptr @imre_glob_names(ptr, ptr, i32, i32)
 declare void @imre_disk_usage(ptr, i32, ptr)
 declare ptr @imre_path_stat(ptr, i32, i32, ptr)
 declare void @imre_path_check_stat(ptr)
@@ -11360,6 +11526,7 @@ declare ptr @imre_tempdir_new(ptr, ptr, ptr)
 declare void @imre_tempdir_cleanup(ptr)
 declare ptr @imre_path_iterdir(ptr)
 declare ptr @imre_path_glob(ptr, ptr, i64, i32, i32)
+declare ptr @imre_path_glob_default(ptr, ptr, i32)
 declare ptr @imre_os_walk(ptr, i32, i32, ptr)
 declare ptr @imre_path_walk(ptr, i32, i32, ptr)
 declare ptr @imre_path_next(ptr)
@@ -11475,6 +11642,9 @@ declare ptr @imre_str_encode(ptr)
 declare ptr @imre_str_encode_options(ptr, ptr, ptr)
 declare ptr @imre_bytes_decode_splitlines(ptr)
 declare ptr @imre_bytes_hex(ptr)
+declare ptr @imre_join_decimal_bytes_slice(ptr, ptr, i64, i64)
+declare ptr @imre_join_decimal_bytearray_slice(ptr, ptr, i64, i64)
+declare ptr @imre_bytes_split(ptr, ptr, i64)
 declare ptr @imre_bytes_decode(ptr)
 declare ptr @imre_bytes_decode_ascii(ptr)
 declare ptr @imre_bytes_decode_latin1(ptr)
@@ -11656,7 +11826,7 @@ declare ptr @imre_zip_open(ptr)
 declare ptr @imre_zip_import_index(ptr)
 declare ptr @imre_zip_namelist(ptr)
 declare void @imre_zip_close(ptr)
-declare i64 @imre_int_from_bytes(ptr)
+declare i64 @imre_int_from_bytes_order(ptr, i32)
 declare ptr @imre_int_to_bytes(i64, i64, ptr, i1)
 declare ptr @imre_bytes_validate_utf8(ptr)
 declare ptr @imre_binary_open(ptr, i32)
@@ -11778,6 +11948,7 @@ declare ptr @imre_json_index(ptr, i64)
 declare ptr @imre_json_key(ptr, ptr)
 declare ptr @imre_json_subscript(ptr, ptr)
 declare i32 @imre_json_contains(ptr, ptr)
+declare i64 @imre_json_int_parse_hex(ptr)
 declare ptr @imre_json_text(ptr)
 declare ptr @imre_json_slice(ptr, i64, i64, i64)
 declare ptr @imre_json_iter(ptr)
@@ -11787,6 +11958,7 @@ declare i64 @imre_json_len(ptr)
 declare i64 @imre_json_get(ptr, ptr, i64, i32, i32, i64)
 declare ptr @imre_json_add(ptr, ptr)
 declare i32 @imre_json_equal(ptr, ptr)
+declare i32 @imre_json_set_field(ptr, ptr, ptr)
 declare ptr @imre_json_get_receiver(ptr)
 declare ptr @imre_json_add_fields(ptr, ptr, i64, i64, ptr, i64, i64)
 declare i32 @imre_json_is_int(ptr)
@@ -11970,11 +12142,14 @@ declare ptr @imre_str_repeat(ptr, i64)
 declare ptr @imre_str_concat_parts(ptr, i64)
 declare ptr @imre_str_concat_parts_owned(ptr, ptr, i64)
 declare ptr @imre_str_append_utf8_owned(ptr, ptr, i64)
+declare ptr @imre_str_surround_owned(ptr, ptr, i64, ptr, i64)
 declare ptr @imre_str_append_literal_owned(ptr, ptr, ptr, i64)
 declare i32 @imre_str_get_part(ptr, i64, ptr, ptr)
 declare ptr @imre_int_str_part_into(i64, ptr, ptr)
 declare ptr @imre_int_hex_part_into(i64, i32, i32, ptr, ptr)
 declare ptr @imre_str_split_whitespace(ptr)
+declare void @imre_row_prepare(ptr, i64, ptr, i32, i1)
+declare i32 @imre_row_part(ptr, i64, ptr)
 declare void @imre_str_field_spans(ptr, ptr, i32, i32, i1)
 declare ptr @imre_str_field_at(ptr, ptr, i32)
 declare i32 @imre_str_field_eq(ptr, ptr, i32, ptr)
@@ -12058,6 +12233,7 @@ declare ptr @imre_heap_merge(ptr, i64, i32, i32)
 declare void @imre_sort_keys_by_comparator(ptr, i32, ptr, i32, ptr, ptr, i32, i32, i32)
 declare ptr @imre_str_join(ptr, ptr)
 declare ptr @imre_join_buffer_new(ptr)
+declare i32 @imre_join_buffer_append_decimal(ptr, ptr, ptr, ptr, i1 zeroext, i64, i64, ptr)
 declare i32 @imre_join_buffer_append(ptr, ptr)
 declare ptr @imre_join_buffer_finish(ptr)
 declare ptr @imre_str_format(ptr, ptr, i64)
@@ -12193,6 +12369,7 @@ declare ptr @imre_patch_path(ptr)
 declare i64 @imre_patch_source_start(ptr)
 declare ptr @imre_patch_hunk_text(ptr)
 declare ptr @imre_regex_execute(ptr, ptr, i32, i32)
+declare i1 @imre_regex_ascii_fullmatch(ptr, ptr, i64, i64)
 declare ptr @imre_regex_search_text(ptr, ptr, i1, i1)
 declare ptr @imre_regex_replace(ptr, ptr, ptr, i64, ptr)
 declare ptr @imre_regex_escape(ptr, i32)
@@ -12902,6 +13079,32 @@ print(bool(Patterns.ALSO.match('jkl')))
     }
 
     #[test]
+    fn ascii_fullmatch_predicates_need_neither_pattern_nor_match_objects() {
+        let source = r#"import re
+def check(s: str) -> None:
+    print(re.fullmatch(r"[0-9a-fA-F]{64}", s) is None)
+    print(bool(re.fullmatch(r"\w+", s, re.ASCII)))
+check("a")
+"#;
+        let mut options = CompileOptions::default();
+        let predicate = "call i1 @imre_regex_ascii_fullmatch(";
+        let execute = "call ptr @imre_regex_execute(";
+        let llvm = compile(source, &options).unwrap();
+        assert_eq!(llvm.matches(predicate).count(), 2);
+        assert!(!llvm.contains("call ptr @imre_regex_literal("));
+        assert!(!llvm.contains(execute));
+
+        let unicode = compile(&source.replace(", re.ASCII", ""), &options).unwrap();
+        assert_eq!(unicode.matches(predicate).count(), 1);
+        assert_eq!(unicode.matches(execute).count(), 1);
+
+        options.plain_native = true;
+        let plain = compile(source, &options).unwrap();
+        assert!(!plain.contains(predicate));
+        assert_eq!(plain.matches(execute).count(), 2);
+    }
+
+    #[test]
     fn fixed_patterns_compile_once_across_search_sites() {
         use crate::ir::{self, ExprKind};
 
@@ -13150,6 +13353,28 @@ print(show("x"))
             assert_eq!(
                 llvm.contains("call ptr @imre_str_append_utf8_owned("),
                 !plain_native
+            );
+        }
+    }
+
+    #[test]
+    fn literal_wrappers_transfer_only_computed_text() {
+        for (expression, wraps) in [
+            ("'<%s>' % make(n)", true),
+            ("'<' + make(n) + '>'", true),
+            ("f'<{make(n)}>'", true),
+            ("'<%% %s>' % make(n)", false),
+            ("'<%s>' % text", false),
+            ("'<' + text + '>'", false),
+        ] {
+            let source = format!(
+                "def make(n: int) -> str: return 'é' * n\ndef wrap(n: int, text: str) -> str: return {expression}\nprint(wrap(32, 'x'))\n"
+            );
+            let llvm = compile(&source, &CompileOptions::default()).unwrap();
+            assert_eq!(
+                llvm.contains("call ptr @imre_str_surround_owned("),
+                wraps,
+                "{expression}"
             );
         }
     }
@@ -14210,7 +14435,7 @@ def transform(values: list[int], count: int) -> int:
             "def decode(value: bytes) -> int:\n    return int.from_bytes(value)\n",
         );
         let llvm = compile(source, &CompileOptions::default()).unwrap();
-        assert!(llvm.contains("call i64 @imre_int_from_bytes("));
+        assert!(llvm.contains("call i64 @imre_int_from_bytes_order("));
         assert!(llvm.contains("call ptr @imre_int_to_bytes("));
         assert!(llvm.contains("call ptr @imre_bytes_hex("));
     }

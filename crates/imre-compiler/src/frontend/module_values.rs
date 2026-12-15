@@ -1038,7 +1038,7 @@ impl Initialization {
                 };
                 match checker.initialize_global(statement, definition, emit.then_some(&mut body)) {
                     Ok(()) => {}
-                    Err(wait @ Failure::PendingSignature { .. }) => {
+                    Err(wait @ Failure::Pending { .. }) => {
                         checker
                             .globals
                             .waiting

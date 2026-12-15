@@ -14,6 +14,17 @@ def write_variant(p: Path, data: str | bytes | None) -> None:
 
 
 path = Path("codec.txt")
+print(repr(Path("/dev/null").read_text(encoding="utf-8")))
+# A CRLF or a multi-byte sequence can straddle the usual read buffer.
+prefix = b"x" * (128 * 1024 - 1)
+for tail in [b"\r\ny\r", b"\xc3\xa9\r\n", b"\xe2\x82", b"\r\n\xff"]:
+    path.write_bytes(prefix + tail)
+    try:
+        text = path.read_text(encoding="utf-8")
+        print(len(text), repr(text[-5:]))
+    except UnicodeDecodeError as exc:
+        print(str(exc))
+
 for encoding in ["utf-8", "latin-1", "ascii", "utf-8-sig"]:
     for errors in ["strict", "ignore", "replace", "backslashreplace", "xmlcharrefreplace"]:
         try:

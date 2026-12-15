@@ -515,16 +515,17 @@ impl Encoder<'_> {
             Node::Null => self.append("null"),
             Node::Datetime(_) => {
                 self.emit_prefix()?;
+                let name = node.kind().trim_start_matches("datetime.");
                 Err(Error::new(
                     Kind::TypeError,
-                    "Object of type datetime is not JSON serializable",
+                    format!("Object of type {name} is not JSON serializable"),
                 ))
             }
             Node::Bool(value) => self.append(if *value { "true" } else { "false" }),
-            Node::String(text) => self.string(text),
+            Node::String(text) => text.write(&mut self.output, self.ensure_ascii),
             Node::Integer(value) => self.integer(value),
             Node::Float(value) => self.float(*value),
-            Node::ConstantNan => self.float(f64::NAN),
+            Node::Nan(_) => self.float(f64::NAN),
             Node::Deferred(array) => {
                 let v = array.try_view()?;
                 self.document(v, v.index, depth)
@@ -566,19 +567,22 @@ impl Encoder<'_> {
             Node::Object(fields) => {
                 self.emit_prefix()?;
                 self.begin('{', depth)?;
-                let nonempty = self.ordered(
-                    readonly::keys(fields),
-                    |a, b| a.cmp(b),
-                    |this, i, key| {
-                        this.separator(i, depth, true)?;
-                        this.string(key)?;
-                        this.key_separator()?;
-                        this.emit()?;
-                        this.document(view, node.lookup(key).unwrap(), depth + 1)?;
-                        this.emit()
-                    },
-                )?;
-                self.end('}', nonempty, depth)
+                if self.stream.is_some() && !fields.is_empty() {
+                    self.emit()?;
+                }
+                let mut entries = fields.unique_entries()?;
+                if self.sort_keys {
+                    entries.sort_unstable_by_key(|&(key, _)| key);
+                }
+                for (i, &(key, child)) in entries.iter().enumerate() {
+                    self.separator(i, depth, true)?;
+                    self.string(key)?;
+                    self.key_separator()?;
+                    self.emit()?;
+                    self.document(view, child, depth + 1)?;
+                    self.emit()?;
+                }
+                self.end('}', !entries.is_empty(), depth)
             }
         }
     }
@@ -593,7 +597,7 @@ impl Encoder<'_> {
         if self.stream.is_some()
             && !matches!(
                 schema.kind,
-                NONE | BOOLEAN | INTEGER | FLOAT | STRING | OPTIONAL | JSON_VIEW
+                NONE | BOOLEAN | INTEGER | FLOAT | STRING | OPTIONAL | JSON_VIEW | DOCUMENT
             )
         {
             self.emit_prefix()?;
@@ -642,18 +646,43 @@ impl Encoder<'_> {
                         )
                     })?;
                 }
-                DOCUMENT => object(word as *const Object).0.with(|storage| {
-                    let Storage::Document(doc) = storage else {
-                        unreachable!("checked native document")
+                DOCUMENT | JSON_VIEW => object(word as *const Object).0.with(|storage| {
+                    use readonly::document::Value;
+                    // Mutable documents and privately updated JSON roots own
+                    // native mappings. Each child shares its parent's schema.
+                    let mut map = |fields: &crate::objects::mappings::Mapping| {
+                        self.emit_prefix()?;
+                        self.dictionary(
+                            fields.document_entries().map(|(k, v)| (k, v, schema)),
+                            depth,
+                            |a, b| a.cmp(b),
+                            |out, key| out.string(key),
+                        )
                     };
-                    let view = doc.view()?;
-                    self.document(&view, view.index, depth)
-                })?,
-                JSON_VIEW => object(word as *const Object).0.with(|storage| {
-                    let Storage::Json(view) = storage else {
-                        unreachable!("checked JSON view")
-                    };
-                    self.document(view, view.index, depth)
+                    match storage {
+                        Storage::Dictionary(fields) => map(fields),
+                        Storage::Json(view) => self.document(view, view.index, depth),
+                        Storage::Document(value) => match value {
+                            Value::Table(t) => t.0.with(|s| map(s.dictionary())),
+                            Value::Array(a) => {
+                                self.emit_prefix()?;
+                                a.0.with(|s| {
+                                    self.array(
+                                        s.sequence_storage().values.iter().map(|&v| (v, schema)),
+                                        depth,
+                                    )
+                                })
+                            }
+                            Value::Null => self.append("null"),
+                            Value::Bool(v) => self.append(if *v { "true" } else { "false" }),
+                            Value::Integer(v) => self.integer(v),
+                            Value::Float(v) => self.float(*v),
+                            Value::Nan(_) => self.float(f64::NAN),
+                            Value::String(v) => v.write(&mut self.output, self.ensure_ascii),
+                            Value::Datetime(_) => self.document(&value.view()?, 0, depth),
+                        },
+                        _ => unreachable!("checked document storage"),
+                    }
                 })?,
                 TUPLE => {
                     self.array(
@@ -1050,6 +1079,8 @@ fn push_character(output: &mut String, character: char, ensure_ascii: bool) {
     match character {
         '"' => output.push_str("\\\""),
         '\\' => output.push_str("\\\\"),
+        // Even heavily escaped text often contains mostly single-byte characters.
+        ' '..='~' => output.push(character),
         '\u{8}' => output.push_str("\\b"),
         '\u{c}' => output.push_str("\\f"),
         '\n' => output.push_str("\\n"),
@@ -1058,7 +1089,7 @@ fn push_character(output: &mut String, character: char, ensure_ascii: bool) {
         '\0'..='\u{1f}' => {
             push_escape(output, character as u16);
         }
-        _ if ensure_ascii && !(' '..='~').contains(&character) => {
+        _ if ensure_ascii => {
             let mut buffer = [0; 2];
             for &unit in character.encode_utf16(&mut buffer).iter() {
                 push_escape(output, unit);

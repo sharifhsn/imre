@@ -22,6 +22,21 @@ def rebound(optional: bool) -> None:
         print(found[1] is None)
 
 
+def macros(text):
+    pattern = r"^([A-Z]+)=(\d+)$"
+    regex = re.compile(pattern, re.MULTILINE)
+    match = regex.search(text)
+    if match:
+        return match.groups()
+    raise ValueError("missing macro")
+
+
+print(".".join(macros("build\nVERSION=24\nversion")))
+try:
+    macros("no match")
+except ValueError as error:
+    print(error)
+
 codes("NO=23")
 codes("YES=44k")
 codes("")

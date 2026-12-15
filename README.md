@@ -33,15 +33,19 @@ Earlier benchmark reports refer to their original compiler revisions.
 
 ## Installation
 
-Linux and Apple Silicon macOS releases have a standalone installer. Older releases
-may still use the Python object runtime. Build this checkout to use the native-only compiler.
+Install Imre on Linux or Apple Silicon macOS with the shell installer.
+If you're upgrading from 0.1.x, see the [native-only migration guide](docs/native-only.md).
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://labs.astral.sh/imre/install.sh | sh
 ```
 
-The x86-64 and ARM64 Linux releases include Clang 18, LLD 18, and the native
-link inputs that `imre build` and `imre run` need.
+Linux releases require glibc 2.39 or newer on x86-64 or ARM64. The installer
+places Clang 18, LLD 18, and their link inputs in `imre-toolchain/` beside
+`imre`. On Apple Silicon macOS, install the Xcode Command Line Tools.
+
+You can distribute the executable produced by `imre build` without the
+compiler, toolchain, or Python.
 
 To build from source, install the pinned [Rust toolchain](rust-toolchain.toml)
 and Clang. From the repository root, build the compiler and runtime together.

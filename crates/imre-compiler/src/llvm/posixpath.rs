@@ -73,9 +73,10 @@ impl Emitter<'_, '_> {
                     first.operand
                 ))
             }
-            PosixPathOperation::IsFile => {
+            PosixPathOperation::IsFile | PosixPathOperation::IsDir => {
+                let directory = u32::from(operation == PosixPathOperation::IsDir);
                 let result = self.instruction(format!(
-                    "call i32 @imre_posix_isfile(ptr {}, i32 {bytes})",
+                    "call i32 @imre_posix_is_kind(ptr {}, i32 {bytes}, i32 {directory})",
                     first.operand
                 ));
                 self.instruction(format!("icmp ne i32 {result}, 0"))
@@ -102,6 +103,10 @@ impl Emitter<'_, '_> {
                     first.operand
                 ))
             }
+            PosixPathOperation::Realpath => self.checked_instruction(format!(
+                "call ptr @imre_posix_realpath(ptr {})",
+                first.operand
+            )),
             PosixPathOperation::Normpath | PosixPathOperation::Abspath => {
                 let absolute = u8::from(operation == PosixPathOperation::Abspath);
                 self.checked_instruction(format!(

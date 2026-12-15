@@ -18,3 +18,7 @@ else:
 
 assert '表ｱ〜'.encode('shift_jis') == b'\x95\\\xb1\x81\x60'
 assert '¥‾'.encode('sjis') == b'\\~'
+
+for text in ["", "\0", "é🙂", "abcdefghijkλ"]:
+    data = bytes(text, "utf-8")
+    print(data, int.from_bytes(data), int.from_bytes(data, "big"), int.from_bytes(data, "little"))

@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.2.0
+
+Released on 2026-12-14.
+
+**Imre is now native-only.** Programs that depended on the Python object
+runtime fail at compile time. Compiled executables run without a Python installation.
+([#9209](https://github.com/astral-experiments/imre/pull/9209))
+
+To upgrade, run `imre check main.py` and rebuild with the matching compiler
+and runtime archive. Import dependencies explicitly from source. To replace
+`imre -m package`, pass `package/__main__.py`. Use `--reachable-only` to
+skip unused definitions. See the [migration guide](https://github.com/astral-experiments/imre/blob/0.2.0/docs/native-only.md).
+
+- Optimized Linux builds omit native debug sections from generated programs.
+  To retain them, pass `--keep-debug`. Python tracebacks and symbol names
+  remain available. ([#9227](https://github.com/astral-experiments/imre/pull/9227))
+- Scan Unicode strings in linear time, update integer-keyed dictionaries
+  more efficiently, and generate large text files with fewer temporary copies.
+  ([#9210](https://github.com/astral-experiments/imre/pull/9210),
+  [#9218](https://github.com/astral-experiments/imre/pull/9218),
+  [#9239](https://github.com/astral-experiments/imre/pull/9239))
+- Use typed named tuples and more native operations from `itertools`,
+  `statistics`, `tomllib`, `sqlite3`, and `csv`.
+  ([#9220](https://github.com/astral-experiments/imre/pull/9220),
+  [#9225](https://github.com/astral-experiments/imre/pull/9225),
+  [#9232](https://github.com/astral-experiments/imre/pull/9232))
+- Update fields in a privately held JSON object before serialization.
+  Bazel’s lockfile merger and ESP-IDF’s ROM debugger script compile unchanged.
+  On a 20.3 MB Bazel input, median runtime including startup and I/O was
+  35.8 ms with Imre, 121 ms with CPython and 55 ms with the Rust reference.
+  Results depend on the input and its encoding.
+  ([#9241](https://github.com/astral-experiments/imre/pull/9241))
+- Class-level field annotations are optional when Imre can infer a consistent
+  type for each field from assignments in `__init__`. Two upstream programs
+  for table merging and substring comparison now compile unchanged.
+  ([#9240](https://github.com/astral-experiments/imre/pull/9240))
+
+The [upstream test catalog](https://github.com/astral-experiments/imre/blob/0.2.0/benchmarks/oss/README.md)
+verified the outputs of 100 jobs across 79 standalone scripts and two
+modules imported by local drivers. In the independent sample of 100
+scripts, 25 compiled and passed output checks. The other 75 failed compilation.
+
+Linux archives for x86-64 and ARM64 require glibc 2.39 or newer and include
+Clang and LLD 18. On Apple Silicon macOS, install the Xcode Command Line
+Tools to compile programs.
+
+[Full history for 0.2.0](https://github.com/astral-experiments/imre/compare/0.1.5...0.2.0)
+
 ## 0.1.5
 
 Released on 2026-11-01.

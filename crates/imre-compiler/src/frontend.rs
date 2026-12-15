@@ -243,7 +243,7 @@ struct ClassInfo<'a> {
 }
 
 impl<'a> ClassInfo<'a> {
-    /// Resolves all nominal field types before checking constructors and methods.
+    /// Reserves nominal field offsets and resolves declared types before checking methods.
     fn new(
         graph: &SourceGraph,
         types: &'a Types,
@@ -329,11 +329,14 @@ impl<'a> ClassInfo<'a> {
                             return Ok(Type::ObjectValue);
                         }
                         let module = &graph.modules[field.module];
+                        let crate::classes::FieldType::Annotation(annotation) = &field.ty else {
+                            return Ok(Type::Unrepresented);
+                        };
                         let invalid = |message: &str| {
-                            Diagnostic::at(&module.source, &field.annotation, message.to_owned())
+                            Diagnostic::at(&module.source, &field.ty, message.to_owned())
                         };
                         annotation_in_class(
-                            &field.annotation,
+                            annotation,
                             graph,
                             field.module,
                             declarations,
@@ -400,13 +403,6 @@ impl<'a> ClassInfo<'a> {
         }
         let cached_properties = cached_properties::slots(graph, types, declarations, &mut fields)?;
         let setup_fields = unittest_setup::slots(graph, types, declarations, &mut fields)?;
-        // Reference counting is sufficient only while no accepted field graph can
-        // close a cycle. This concerns storage types, not method signatures.
-        if let Some(id) = Self::cyclic_field_root(&fields, types) {
-            let class = &declarations.definitions[id];
-            return Err(graph.modules[class.definition.module].diagnostic(class.node.as_ref(),
-                "cyclic heap types are unsupported; class fields must form an acyclic ownership graph"));
-        }
         loop {
             let before = hashable.len();
             hashable.retain(|&id| {
@@ -430,17 +426,6 @@ impl<'a> ClassInfo<'a> {
                 break;
             }
             types.set_hashable_records(hashable.clone());
-        }
-        fn valid_keys(ty: Type, types: &Types) -> bool {
-            types
-                .mapping(ty)
-                .map(|(key, _)| key)
-                .or_else(|| types.set_element(ty))
-                .is_none_or(|key| types.hashable_key(key))
-                && types
-                    .children(ty)
-                    .into_iter()
-                    .all(|child| valid_keys(child, types))
         }
         for (id, class) in declarations.definitions.iter().enumerate() {
             if class.toml_hash {
@@ -472,16 +457,6 @@ impl<'a> ClassInfo<'a> {
                 break;
             }
         }
-        for (class, field_types) in declarations.definitions.iter().zip(&fields) {
-            for (field, &ty) in class.fields.iter().zip(field_types) {
-                if !valid_keys(ty, types) {
-                    return Err(graph.modules[field.module].diagnostic(
-                        &field.annotation,
-                        "record keys require a frozen dataclass with immutable comparison fields",
-                    ));
-                }
-            }
-        }
         let parsers = argparse::Parsers::collect(graph, types, declarations, &mut fields);
         let classes = Self {
             types,
@@ -501,32 +476,72 @@ impl<'a> ClassInfo<'a> {
             declarations,
             fields,
         };
+        classes.validate_fields(graph)?;
         Ok((classes, initializer_defaults))
     }
 
+    fn validate_fields(&self, graph: &SourceGraph) -> StdResult<(), Diagnostic> {
+        // Reference counting is sufficient only while no accepted field graph can
+        // close a cycle. This concerns storage types, not method signatures.
+        if let Some(id) = Self::cyclic_field_root(&self.fields, self.types) {
+            let class = &self.declarations.definitions[id];
+            return Err(graph.modules[class.definition.module].diagnostic(class.node.as_ref(),
+                "cyclic heap types are unsupported; class fields must form an acyclic ownership graph"));
+        }
+        let mut seen = HashSet::new();
+        let mut pending = Vec::new();
+        for (class, field_types) in self.declarations.definitions.iter().zip(&self.fields) {
+            for (field, &ty) in class.fields.iter().zip(field_types) {
+                pending.push(ty);
+                while let Some(ty) = pending.pop() {
+                    if !seen.insert(ty) {
+                        continue;
+                    }
+                    let key = self
+                        .types
+                        .mapping(ty)
+                        .map(|(key, _)| key)
+                        .or_else(|| self.types.set_element(ty));
+                    if key.is_some_and(|key| !self.types.hashable_key(key)) {
+                        return Err(graph.modules[field.module].diagnostic(&field.ty, "record keys require a frozen dataclass with immutable comparison fields"));
+                    }
+                    pending.extend(self.types.children(ty));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn cyclic_field_root(fields: &[Vec<Type>], types: &Types) -> Option<usize> {
+        // Interned shapes can share whole subgraphs (e.g. repeated tuple
+        // elements). Visit each container as well as each class just once.
+        enum State {
+            Active,
+            Done,
+        }
         enum Step {
             Visit(Type),
-            Finish(usize),
+            Finish(Type),
         }
-        let mut states = vec![0; fields.len()];
+        let mut states = HashMap::new();
         let mut pending = Vec::new();
         for root in 0..fields.len() {
-            if states[root] != 0 {
-                continue;
-            }
             pending.push(Step::Visit(Type::Class(root)));
             while let Some(step) = pending.pop() {
                 match step {
-                    Step::Finish(id) => states[id] = 2,
-                    Step::Visit(Type::Class(id)) => match states[id] {
-                        1 => return Some(root),
-                        2 => {}
-                        _ => {
-                            states[id] = 1;
-                            pending.push(Step::Finish(id));
+                    Step::Finish(ty) => {
+                        states.insert(ty, State::Done);
+                    }
+                    Step::Visit(ty) => {
+                        match states.get(&ty) {
+                            Some(State::Active) => return Some(root),
+                            Some(State::Done) => continue,
+                            None => {}
+                        }
+                        states.insert(ty, State::Active);
+                        pending.push(Step::Finish(ty));
+                        if let Type::Class(id) = ty {
                             pending.extend(fields[id].iter().copied().map(Step::Visit));
-                            // A base-typed field can own any concrete subclass.
                             pending.extend(
                                 types
                                     .concrete_subclasses(id)
@@ -534,10 +549,9 @@ impl<'a> ClassInfo<'a> {
                                     .copied()
                                     .map(Step::Visit),
                             );
+                        } else {
+                            pending.extend(types.children(ty).into_iter().map(Step::Visit));
                         }
-                    },
-                    Step::Visit(ty) => {
-                        pending.extend(types.children(ty).into_iter().map(Step::Visit));
                     }
                 }
             }
@@ -1296,6 +1310,11 @@ fn lower_graph(
             })
             .collect::<HashSet<_>>();
         for (slot, function) in functions.iter().chain([&entry]).enumerate() {
+            json::check_updates(
+                function,
+                graph,
+                owners.get(slot).copied().unwrap_or(graph.entry),
+            )?;
             let checked =
                 callables::validate_storage(function, &types, &mut dictionaries, |value| {
                     match &value.kind {
@@ -1896,6 +1915,16 @@ annotation_in_class(value, graph,module,classes,types,owner)
         {
             none_defaults.push(index);
         }
+        // Bind TOML-hashed records in the same representation as their
+        // fields so alias checks see the original operand at the call site.
+        let ty = if ty == Some(Type::JsonObject)
+            && method.is_some_and(|m| {
+                m.generated_initializer(classes) && classes.definitions[m.class].toml_hash
+            }) {
+            Some(documents::MAP)
+        } else {
+            ty
+        };
         if ty == Some(Type::JsonObject) {
             document_parameters.push(index);
         }
@@ -3596,6 +3625,9 @@ impl<'a> Checker<'a> {
                     "unknown field; dynamic attributes and first-class methods are unsupported",
                 )
             })?;
+        if ty == Type::Unrepresented && attribute.ctx == ast::ExprContext::Load {
+            return Ok((receiver, field, self.read_field_type(class, field)?));
+        }
         Ok((receiver, field, ty))
     }
 
@@ -4975,7 +5007,10 @@ impl<'a> Checker<'a> {
         }
         if let ExprKind::Builtin(Builtin::UnionInject, args) = &value.kind
             && (self.types.element(args[0].ty) == Some(Type::Str)
-                || matches!(args[0].ty, Type::Str | Type::Bytes | Type::Float)
+                || matches!(
+                    args[0].ty,
+                    Type::Str | Type::Bytes | Type::Float | Type::Path
+                )
                 || args[0].ty == Type::Int && value.ty == self.types.string_or_int())
         {
             self.narrowed.insert_mut(slot, args[0].ty);
@@ -6025,10 +6060,7 @@ impl<'a> Checker<'a> {
         match (result, self.unrepresented.take()) {
             (Ok(_), Some(failure)) => Err(failure),
             (Err(later), Some(first)) if later.is_representation() => Err(first),
-            (
-                Err(Failure::PendingSignature { .. }),
-                Some(first @ Failure::PendingSignature { .. }),
-            ) => Err(first),
+            (Err(Failure::Pending { .. }), Some(first @ Failure::Pending { .. })) => Err(first),
             (result, _) => result,
         }
     }
@@ -6048,7 +6080,7 @@ impl<'a> Checker<'a> {
         if let Err(error) = &result {
             match statement {
                 ast::Stmt::Expr(expression)
-                    if matches!(error, Failure::PendingSignature { .. })
+                    if matches!(error, Failure::Pending { .. })
                         && self.inference.is_some()
                         && self.graph.modules[self.module].is_program_source()
                         && narrowing::expression_assignments(&expression.value).is_empty() =>
@@ -6056,7 +6088,7 @@ impl<'a> Checker<'a> {
                     // The value is discarded. Check independent later statements, but keep
                     // this dependency for the next inference round.
                     let mut blocked = self.unrepresented.borrow_mut();
-                    if !matches!(*blocked, Some(Failure::PendingSignature { .. })) {
+                    if !matches!(*blocked, Some(Failure::Pending { .. })) {
                         *blocked = Some(error.clone());
                     }
                     return Ok(true);
@@ -6206,8 +6238,11 @@ impl<'a> Checker<'a> {
             }
             ast::Stmt::AnnAssign(assign) if let ast::Expr::Name(name) = &*assign.target => {
                 let document = documents::annotation(self.graph, self.module, &assign.annotation);
+                let table_hint = self.document_table_hint(&assign.annotation);
                 let ty = if document == Some(documents::ANY) {
                     Type::ObjectValue
+                } else if table_hint {
+                    Type::JsonObject
                 } else {
                     annotation_in_class(
                         &assign.annotation,
@@ -6240,6 +6275,13 @@ impl<'a> Checker<'a> {
                     ty
                 };
                 let checked = match (assign.value.as_deref(), document) {
+                    // The open inner dict supplies no schema. An existing tagged
+                    // value keeps its shape until a lookup or method needs it.
+                    (Some(rhs), _) if table_hint => {
+                        Some(self.expr_expected_if(rhs, ty, |_, t| {
+                            matches!(t, documents::ANY | documents::MAP)
+                        })?)
+                    }
                     (Some(rhs), Some(document)) => {
                         Some(self.document_annotation_value(rhs, ty, document)?)
                     }
@@ -9306,14 +9348,19 @@ impl<'a> Checker<'a> {
                 {
                     let key = self.expr(&compare.operands[0])?;
                     let receiver = Self::string_value(self.expr(&compare.operands[1])?);
-                    if matches!(
-                        receiver.ty,
-                        Type::JsonRoot | Type::JsonValue | Type::JsonObject
-                    ) && matches!(key.ty, Type::Str | Type::StrLiteral(_))
+                    let contains = match receiver.ty {
+                        Type::JsonRoot | Type::JsonValue | Type::JsonObject => {
+                            Some(Builtin::JsonContains)
+                        }
+                        Type::Document(_) => Some(Builtin::Document(ir::DocumentOp::ContainsStr)),
+                        _ => None,
+                    };
+                    if let Some(contains) = contains
+                        && matches!(key.ty, Type::Str | Type::StrLiteral(_))
                     {
                         let found = Expr {
                             ty: Type::Bool,
-                            kind: ExprKind::Builtin(Builtin::JsonContains, vec![key, receiver]),
+                            kind: ExprKind::Builtin(contains, vec![key, receiver]),
                         };
                         return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
                             Expr::not(found)
@@ -9577,6 +9624,9 @@ impl<'a> Checker<'a> {
                     });
                 }
                 let mut values = self.numeric_union_comparison(values);
+                if let Some(eq) = self.document_string_equality(&mut values, &compare.ops) {
+                    return Ok(eq);
+                }
                 if !self.graph.plain_native
                     && let Some(result) =
                         text::slice_equality(self.types, &mut values, &compare.ops)
@@ -10104,6 +10154,14 @@ impl<'a> Checker<'a> {
                 }
                 let list = match list.ty {
                     documents::LIST => self.document_list(list),
+                    documents::ANY | documents::SCALAR if !subscript.slice.is_slice_expr() => {
+                        let key = self.expr_expected(&subscript.slice, Type::Str)?;
+                        return Ok(documents::op(
+                            ir::DocumentOp::GetItem,
+                            documents::ANY,
+                            vec![list, key],
+                        ));
+                    }
                     Type::Document(_) => self.document_map(list),
                     _ => list,
                 };
@@ -10129,7 +10187,7 @@ impl<'a> Checker<'a> {
                         return Err(error(
                             self.source,
                             expression,
-                            "readonly JSON lookups require an integer, string or parsed JSON key",
+                            "document lookups require an integer, string or parsed key",
                         ));
                     };
                     check_string(key, self.source)?;
@@ -12460,6 +12518,12 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(Builtin::AccumulateCursor, operands),
                 }));
             }
+            Some(Binding::Intrinsic(Intrinsic::Named("posix.mkdir"))) => {
+                return self.make_directory(call, false);
+            }
+            Some(Binding::Intrinsic(Intrinsic::Named("glob.glob"))) => {
+                return self.glob_names(call);
+            }
             Some(Binding::Intrinsic(Intrinsic::Named("os.walk"))) => return self.os_walk(call),
             Some(Binding::Intrinsic(Intrinsic::Named(name))) => {
                 if let Some(member) = name.strip_prefix("math.")
@@ -12576,7 +12640,9 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::RandomChoice { secure })) => {
                 return self.random_choice(call, secure);
             }
-            Some(Binding::Intrinsic(Intrinsic::Makedirs)) => return self.os_makedirs(call),
+            Some(Binding::Intrinsic(Intrinsic::Makedirs)) => {
+                return self.make_directory(call, true);
+            }
             Some(Binding::Intrinsic(Intrinsic::DiskUsage)) => {
                 let params =
                     [ParameterKind::PositionalOrKeyword.parameter("path", Type::Str, None)];
@@ -13091,16 +13157,25 @@ impl<'a> Checker<'a> {
             if attribute.attr.as_str() == "from_bytes"
                 && self.unshadowed_builtin(&attribute.value, "int")
                 && call.arguments.keywords.is_empty()
-                && let [input] = call.arguments.args.as_slice()
-                && self.graph.session.scalar_type(self.module, input) == Some(Type::Bytes)
+                && let [input, order @ ..] = call.arguments.args.as_slice()
             {
-                let value = self.expr(input)?;
-                if value.ty == Type::Bytes {
-                    return Ok(Expr {
-                        ty: Type::Int,
-                        kind: ExprKind::Builtin(Builtin::IntFromBytes, vec![value]),
-                    });
-                }
+                let little = match order {
+                    [] => false,
+                    [ast::Expr::StringLiteral(s)] if s.value.to_str() == "big" => false,
+                    [ast::Expr::StringLiteral(s)] if s.value.to_str() == "little" => true,
+                    _ => {
+                        return Err(error(
+                            self.source,
+                            call,
+                            "int.from_bytes byte order must be literal 'big' or 'little'",
+                        ));
+                    }
+                };
+                let value = self.expr_expected(input, Type::Bytes)?;
+                return Ok(Expr {
+                    ty: Type::Int,
+                    kind: ExprKind::Builtin(Builtin::IntFromBytes { little }, vec![value]),
+                });
             }
             if attribute.attr.as_str() == "__hash__"
                 && self.unshadowed_builtin(&attribute.value, "int")
@@ -13130,11 +13205,17 @@ impl<'a> Checker<'a> {
             if receiver.is_none()
                 && binding.is_none()
                 && let ast::Expr::Name(module) = attribute.value.as_ref()
-                && matches!(
-                    self.resolve(&attribute.value),
-                    Some(Binding::IntrinsicModule(_))
-                )
+                && let Some(Binding::IntrinsicModule(standard)) = self.resolve(&attribute.value)
             {
+                if standard == crate::modules::IntrinsicModule::Os
+                    && attribute.attr.as_str() == "listdir"
+                {
+                    return Err(self.classified_error(
+                        Kind::UnsupportedRepresentation,
+                        attribute,
+                        "os.listdir has no native implementation. For a text path, iterate over pathlib.Path(path).iterdir() and use each entry's name",
+                    ));
+                }
                 return Err(self
                     .unsupported_builtin(&format!("{}.{}", module.id, attribute.attr), attribute));
             }
@@ -13229,7 +13310,7 @@ impl<'a> Checker<'a> {
                     .iter()
                     .position(|field| field.name == attribute.attr.as_str())
                     && let ty @ (Type::Class(target) | Type::WeakProxy(target)) =
-                        self.classes.fields[class][field]
+                        self.read_field_type(class, field)?
                     && (matches!(ty, Type::WeakProxy(_))
                         || self.classes.methods[target].contains_key("__call__"))
                 {
@@ -13377,6 +13458,12 @@ impl<'a> Checker<'a> {
                 && attribute.attr.as_str() == "encode"
             {
                 return self.str_encode(Self::string_value(receiver), call);
+            }
+            if receiver.ty == Type::Bytes && attribute.attr.as_str() == "split" {
+                let params = text::split_parameters(self.types.optional(Type::Bytes));
+                let args = self.arguments(call, &params, Some(receiver))?;
+                let returns = self.types.list(Type::Bytes);
+                return Ok(self.ordered_builtin(Builtin::BytesSplit, returns, args));
             }
             if receiver.ty == Type::Bytes && attribute.attr.as_str() == "decode" {
                 if call.arguments.keywords.is_empty() {
@@ -14346,6 +14433,15 @@ impl<'a> Checker<'a> {
         if name == "bytes" {
             keywords?;
             let value = match call.arguments.args.as_ref() {
+                [text, ast::Expr::StringLiteral(encoding)]
+                    if is_utf8_codec(encoding.value.to_str()) =>
+                {
+                    let text = self.expr_expected(text, Type::Str)?;
+                    return Ok(Expr {
+                        ty: Type::Bytes,
+                        kind: ExprKind::Builtin(Builtin::Encode, vec![text]),
+                    });
+                }
                 [] => {
                     return Ok(Expr {
                         ty: Type::Bytes,
@@ -14360,7 +14456,7 @@ impl<'a> Checker<'a> {
                     return Err(error(
                         self.source,
                         call,
-                        "bytes accepts zero arguments or one int, bytes, bytearray, integer list, or integer tuple argument",
+                        "bytes expects no arguments, a size, a byte sequence, or str with a literal UTF-8 encoding",
                     ));
                 }
             };
@@ -14436,7 +14532,15 @@ impl<'a> Checker<'a> {
             }
             args.push(value);
         }
-        keywords?;
+        if self.unshadowed_builtin(&call.func, "int")
+            && args.len() == 1
+            && let [base] = call.arguments.keywords.as_ref()
+            && base.arg.as_deref() == Some("base")
+        {
+            args.push(self.expr(&base.value)?);
+        } else {
+            keywords?;
+        }
         if name == "str" && args.len() == 1 {
             return self.checked_string(args.into_iter().next().unwrap(), call);
         }
@@ -15037,7 +15141,7 @@ impl<'a> Checker<'a> {
             }
             "int"
                 if let [text, base] = args.as_slice()
-                    && text.ty == Type::Str
+                    && matches!(text.ty, Type::Str | Type::JsonRoot | Type::JsonValue)
                     && matches!(&base.kind, ExprKind::Int(n) if n == "16") =>
             {
                 (

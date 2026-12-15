@@ -42,6 +42,9 @@ WRAPPED_MEASURE = (
 
 
 REJECTED = {
+    "listdir": ({
+        "main.py": "import os as fs\nfor name in sorted(fs.listdir('.')):\n    print(name)\n",
+    }, "pathlib.Path(path).iterdir() and use each entry's name"),
     "bisect_accelerator_shadow": ({
         "main.py": "import bisect\nprint(bisect.bisect_right([1, 2, 2], 2))\n",
         "_bisect.py": "def bisect_right(a, x): return 1234\n",

@@ -666,7 +666,7 @@ impl Checker<'_> {
             return Err(error(
                 self.source,
                 call,
-                "isinstance on readonly JSON is unsupported; select into an exact type",
+                "select into an exact type before calling isinstance on a parsed document",
             ));
         }
         Ok(Expr {

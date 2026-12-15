@@ -197,11 +197,16 @@ pub(crate) fn extension_start(spelling: &[u8]) -> usize {
 /// # Safety
 /// Root a live str or bytes path of the indicated tag.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_posix_isfile(path: *const (), bytes: u32) -> u32 {
+pub unsafe extern "C" fn imre_posix_is_kind(path: *const (), bytes: u32, directory: u32) -> u32 {
     // SAFETY: the caller roots the spelling throughout the metadata query.
     let path = unsafe { Spelling::borrow(path, bytes) };
     // Follow symlinks and return false on any stat failure, including embedded NUL.
-    u32::from(std::path::Path::new(std::ffi::OsStr::from_bytes(path.bytes())).is_file())
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path.bytes()));
+    u32::from(if directory != 0 {
+        path.is_dir()
+    } else {
+        path.is_file()
+    })
 }
 
 /// # Safety

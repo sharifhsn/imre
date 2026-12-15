@@ -3,8 +3,9 @@
 use crate::StrOwner;
 use crate::shared::Shared;
 use allocator_api2::alloc::AllocError;
+use smallvec::SmallVec;
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 
 use super::{Error, Str};
@@ -110,6 +111,37 @@ impl Deref for ObjectFields {
 }
 
 impl ObjectFields {
+    /// Keep each key at its first position with the last value assigned to it.
+    /// Small objects need no allocations. Index larger ones once instead of
+    /// searching the source for each key while visiting the dictionary.
+    pub(in crate::objects::json) fn unique_entries(
+        &self,
+    ) -> Result<SmallVec<[(&Str, usize); 8]>, Error> {
+        let mut entries = SmallVec::<[(&Str, usize); 8]>::new();
+        if self.len() <= entries.inline_size() {
+            for (key, value) in self.iter() {
+                if let Some((_, child)) = entries.iter_mut().find(|(name, _)| *name == key) {
+                    *child = *value;
+                } else {
+                    entries.push((key, *value));
+                }
+            }
+        } else {
+            let mut positions = HashMap::new();
+            for (key, value) in self.iter() {
+                positions.try_reserve(1).map_err(|_| Error::allocation())?;
+                let i = *positions.entry(key).or_insert(entries.len());
+                if i == entries.len() {
+                    entries.try_reserve(1).map_err(|_| Error::allocation())?;
+                    entries.push((key, *value));
+                } else {
+                    entries[i].1 = *value;
+                }
+            }
+        }
+        Ok(entries)
+    }
+
     fn owners(&self) -> &Owners {
         match &self.0 {
             Entries::Owned(_, owners) => owners,

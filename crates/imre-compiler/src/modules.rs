@@ -2288,6 +2288,9 @@ impl IntrinsicModule {
             (Self::GenericPath | Self::PosixPath, "isfile") => {
                 Intrinsic::PosixPath(PosixPathOperation::IsFile)
             }
+            (Self::GenericPath | Self::PosixPath, "isdir") => {
+                Intrinsic::PosixPath(PosixPathOperation::IsDir)
+            }
             (Self::PosixPath, "commonpath") => Intrinsic::PosixPath(PosixPathOperation::Commonpath),
             (Self::PosixPath, "join") => Intrinsic::PosixPath(PosixPathOperation::Join),
             (Self::PosixPath, "basename") => Intrinsic::PosixPath(PosixPathOperation::Basename),
@@ -2296,6 +2299,7 @@ impl IntrinsicModule {
             (Self::PosixPath, "splitext") => Intrinsic::PosixPath(PosixPathOperation::Splitext),
             (Self::PosixPath, "normpath") => Intrinsic::PosixPath(PosixPathOperation::Normpath),
             (Self::PosixPath, "relpath") => Intrinsic::PosixPath(PosixPathOperation::Relpath),
+            (Self::PosixPath, "realpath") => Intrinsic::PosixPath(PosixPathOperation::Realpath),
             (Self::PosixPath, "abspath") => Intrinsic::PosixPath(PosixPathOperation::Abspath),
             (Self::UrllibRobotParser, "RobotFileParser") => {
                 Intrinsic::Named("urllib.robotparser.RobotFileParser")
@@ -2734,6 +2738,8 @@ pub(crate) struct SourceGraph {
     /// Import proofs belong to source resolution and survive representation changes.
     checked_builtin_imports: Vec<(ModuleId, TextRange)>,
     checked_diagnostics: std::cell::RefCell<Vec<Vec<CheckedDiagnostic>>>,
+    /// Mutation sites per lexical scope, computed only on encountering a JSON parse.
+    pub(crate) mutable_json: std::cell::RefCell<HashMap<(ModuleId, TextRange), HashSet<TextRange>>>,
     pub(crate) entry_profile: entry_profile::Profile,
     pub(crate) mutable_builtin_len: bool,
     reachable: Option<Arc<reachability::Reachable>>,
@@ -3361,6 +3367,12 @@ impl SourceGraph {
         if entry.file_name().and_then(|value| value.to_str()) == Some("__init__.py") {
             return Err("use a program module or package __main__.py as the entry source".into());
         }
+        // Launchers and dotted script basenames have no importable module name.
+        // Dots in a filename do not introduce parent packages.
+        let importable = extension.is_some()
+            && entry
+                .file_stem()
+                .is_some_and(|stem| !stem.as_encoded_bytes().contains(&b'.'));
         let inferred = module_root.is_none();
         let root = if let Some(root) = module_root {
             fs.canonicalize(root)
@@ -3370,7 +3382,7 @@ impl SourceGraph {
                 .parent()
                 .ok_or("entry source has no parent")?
                 .to_path_buf();
-            while extension.is_some() && site_probes.is_file(&mut fs, root.join("__init__.py")) {
+            while importable && site_probes.is_file(&mut fs, root.join("__init__.py")) {
                 root = root
                     .parent()
                     .ok_or("package has no module root")?
@@ -3393,17 +3405,15 @@ impl SourceGraph {
                     .ok_or("module paths must be valid UTF-8")
             })
             .collect::<Result<Vec<_>, _>>()?;
-        // An extensionless script cannot be imported by its filename. In particular,
-        // a console launcher named `tool` must not displace an installed `tool` package.
-        let name = if extension.is_none() {
-            "__main__".to_owned()
-        } else {
+        let name = if importable {
             parts.join(".")
+        } else {
+            "__main__".to_owned()
         };
         let source = ModuleText::disk(&entry, bytes)?;
         let mut loader = Loader::new(root, &options.extension_paths, None, fs)?;
         loader.reachable_only = reachable_only;
-        if inferred {
+        if inferred && importable {
             loader.inputs.missing.push(loader.root.join("__init__.py"));
         }
         let id = loader.add_source(entry.clone(), entry, name.clone(), false, source)?;
@@ -4258,6 +4268,7 @@ impl<'a> Loader<'a> {
             empty_keywords: empty_keywords::EmptyKeywords::default(),
             checked_builtin_imports: self.checked_builtin_imports,
             checked_diagnostics: std::cell::RefCell::new(vec![Vec::new(); self.modules.len()]),
+            mutable_json: Default::default(),
             entry_profile: profile
                 .map(|p| entry_profile::Profile::load(p, &self.modules, &mut self.fs))
                 .transpose()?
@@ -4281,6 +4292,9 @@ impl<'a> Loader<'a> {
             .map(|module| (module, graph.entry_profile.ranges(module).collect()))
             .collect::<Vec<_>>();
         graph.session.set_profile_exclusions(exclusions);
+        // Reachability and lowering can ask ty for an instance member before
+        // the ordinary file check has visited the constructor.
+        graph.session.prepare_field_dependencies(&graph);
         if reachable_only {
             graph.reachable = Some(Arc::new(reachability::Reachable::collect(&graph)));
         }
@@ -6416,6 +6430,23 @@ mod native_tests {
         ] {
             let error = crate::compile(source, &options).unwrap_err();
             assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn dots_in_entry_basenames_do_not_name_packages_or_shadow_imports() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("pkg")).unwrap();
+        fs::write(root.join("pkg/__init__.py"), "").unwrap();
+        fs::write(root.join("pkg/table.py"), "value = 3\n").unwrap();
+        for basename in ["2.3_merging_tables.py", "pkg.table.py"] {
+            let entry = root.join(basename);
+            fs::write(&entry, "from pkg.table import value\nprint(value)\n").unwrap();
+            let graph = SourceGraph::load(&entry, None, &[]).unwrap();
+            assert_eq!(graph.modules[graph.entry].name, "__main__");
+            assert_ne!(graph.by_name["pkg.table"], graph.entry);
+            assert_eq!(graph.entry_filename, entry);
         }
     }
 

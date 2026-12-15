@@ -1,4 +1,4 @@
-//! Typed operations over a TOML tree. Only document boundaries use a tagged
+//! Typed operations over a document tree. Only document boundaries use a tagged
 //! value; its ordered dicts and lists retain their ordinary native storage.
 
 use super::*;
@@ -8,6 +8,28 @@ pub(super) const ANY: Type = Type::Document(Shape::Any);
 pub(super) const SCALAR: Type = Type::Document(Shape::Scalar);
 pub(super) const MAP: Type = Type::Document(Shape::Map);
 pub(super) const LIST: Type = Type::Document(Shape::List);
+
+/// A fresh parse or literal and its immediate projections have no aliases.
+/// Assigning an existing view to writable storage would silently detach it.
+fn fresh_view(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Builtin(
+            Builtin::JsonLoads
+            | Builtin::JsonDecoderDecode
+            | Builtin::JsonEmptyObject
+            | Builtin::Document(Op::ParseTomllib | Op::FreezeMap),
+            _,
+        ) => true,
+        ExprKind::Builtin(
+            Builtin::JsonSelect(_)
+            | Builtin::JsonGet { .. }
+            | Builtin::JsonGetReceiver
+            | Builtin::JsonIndex,
+            args,
+        ) => fresh_view(&args[0]),
+        _ => false,
+    }
+}
 
 /// The number of list wrappers around a resolved Any, including type aliases.
 fn list_depth(
@@ -124,7 +146,57 @@ pub(super) fn op(op: Op, ty: Type, args: Vec<Expr>) -> Expr {
     }
 }
 
+/// Python resolves the method before evaluating its arguments.
+pub(super) fn map_receiver(method: Op, value: Expr) -> Expr {
+    if value.ty == MAP {
+        value
+    } else {
+        op(method, MAP, vec![value])
+    }
+}
+
 impl Checker<'_> {
+    /// A bare inner dict specifies no key or value layout. Retain the
+    /// document and check its nested shapes at their points of use.
+    pub(super) fn document_table_hint(&self, annotation: &ast::Expr) -> bool {
+        if let ast::Expr::Subscript(sub) = annotation
+            && let ast::Expr::Tuple(args) = &*sub.slice
+            && let [key, value] = args.elts.as_slice()
+        {
+            self.unshadowed_builtin(&sub.value, "dict")
+                && self.unshadowed_builtin(key, "str")
+                && self.unshadowed_builtin(value, "dict")
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn document_string_equality(
+        &mut self,
+        values: &mut Vec<Expr>,
+        ops: &[ast::CmpOp],
+    ) -> Option<Expr> {
+        let ([left, right], [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)]) = (values.as_slice(), ops)
+        else {
+            return None;
+        };
+        let reverse = match (left.ty, right.ty) {
+            (Type::Document(_), Type::Str | Type::StrLiteral(_)) => false,
+            (Type::Str | Type::StrLiteral(_), Type::Document(_)) => true,
+            _ => return None,
+        };
+        let mut args = ir::CallArgs::positional(std::mem::take(values));
+        if reverse {
+            args.order.swap(0, 1);
+        }
+        let eq = self.ordered_builtin(Builtin::Document(Op::EqualsStr), Type::Bool, args);
+        Some(if *op == ast::CmpOp::Eq {
+            eq
+        } else {
+            Expr::not(eq)
+        })
+    }
+
     /// Carry an existing document owner across an annotation. Other values keep
     /// the ordinary annotation context, including JSON projections and fresh displays.
     pub(super) fn document_annotation_value(
@@ -236,8 +308,24 @@ impl Checker<'_> {
                     Type::Int => (Op::FromInt, ANY),
                     Type::Float => (Op::FromFloat, ANY),
                     Type::Str | Type::StrLiteral(_) => (Op::FromStr, ANY),
-                    Type::JsonRoot | Type::JsonValue | Type::JsonObject => (Op::FromJson, ANY),
+                    Type::JsonRoot | Type::JsonValue | Type::JsonObject => {
+                        if !fresh_view(&value) {
+                            return Err(error(
+                                self.source,
+                                site,
+                                "cannot preserve aliases when storing a read-only document in mutable storage. Select a typed scalar or use a fresh parse",
+                            ));
+                        }
+                        (Op::FromJson, ANY)
+                    }
                     t if self.types.mapping(t) == Some((Type::Str, Type::None)) => {
+                        if !matches!(value.kind, ExprKind::Dict(_)) {
+                            return Err(error(
+                                self.source,
+                                site,
+                                "cannot preserve aliases when storing a typed dictionary in a mutable document. Use a fresh dictionary literal",
+                            ));
+                        }
                         (Op::BoxNullMap, MAP)
                     }
                     t if self.types.element(t) == Some(ANY) => (Op::WrapList, LIST),
@@ -338,11 +426,11 @@ impl Checker<'_> {
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
         match (attribute.attr.as_str(), call.arguments.args.as_ref()) {
-            ("get" | "pop", [key] | [key, _]) => {
+            (method @ ("get" | "setdefault" | "pop"), [key] | [key, _]) => {
                 let key = self.expr_expected(key, Type::Str)?;
                 let default = match call.arguments.args.get(1) {
                     Some(value) => self.expr_expected(value, ANY)?,
-                    None if attribute.attr.as_str() == "get" => op(Op::Null, ANY, vec![]),
+                    None if method != "pop" => op(Op::Null, ANY, vec![]),
                     None => {
                         return Err(error(
                             self.source,
@@ -351,9 +439,19 @@ impl Checker<'_> {
                         ));
                     }
                 };
-                if attribute.attr.as_str() == "pop" {
+                if method == "pop" {
+                    let receiver = if receiver.ty == MAP {
+                        receiver
+                    } else {
+                        op(Op::PopReceiver, ANY, vec![receiver])
+                    };
                     return Ok(op(Op::PopDefault, ANY, vec![receiver, key, default]));
                 }
+                if method == "setdefault" {
+                    let receiver = map_receiver(Op::SetDefaultReceiver, receiver);
+                    return Ok(op(Op::SetDefault, ANY, vec![receiver, key, default]));
+                }
+                let receiver = map_receiver(Op::GetReceiver, receiver);
                 Ok(Expr {
                     ty: ANY,
                     kind: ExprKind::Builtin(
@@ -364,6 +462,17 @@ impl Checker<'_> {
             }
             _ => Err(error(self.source, call, "unsupported document method")),
         }
+    }
+
+    /// The writer never publishes a mutable reference to its input.
+    fn toml_writer_input(&mut self, source: &ast::Expr) -> Result<Expr, String> {
+        let value = self.expr_expected_if(source, MAP, |_, ty| {
+            matches!(ty, Type::JsonRoot | Type::JsonObject | Type::JsonValue)
+        })?;
+        if value.ty == MAP {
+            return Ok(value);
+        }
+        self.document_coerce(op(Op::FromJson, ANY, vec![value]), MAP, source)
     }
 
     pub(super) fn document_call(
@@ -393,13 +502,13 @@ impl Checker<'_> {
             (Intrinsic::TomlDumps, [source]) => Ok(op(
                 Op::DumpToml,
                 Type::Str,
-                vec![self.expr_expected(source, MAP)?],
+                vec![self.toml_writer_input(source)?],
             )),
             (Intrinsic::TomliDump, [source, file]) => Ok(op(
                 Op::WriteToml,
                 Type::None,
                 vec![
-                    self.expr_expected(source, MAP)?,
+                    self.toml_writer_input(source)?,
                     self.expr_expected(file, Type::BinaryIO)?,
                 ],
             )),
@@ -410,4 +519,46 @@ impl Checker<'_> {
             )),
         }
     }
+}
+
+#[test]
+fn mutable_documents_cannot_detach_read_only_aliases() {
+    let source = r#"
+import tomli, tomli_w, tomllib
+def run(text: str):
+    table = tomllib.loads(text)
+    out = tomli.loads("")
+    out["sub"] = tomllib.loads(text)["sub"]
+    out["sub"]["n"] = 4
+    print(tomli_w.dumps(table))
+run("[sub]\nn=2")
+"#;
+    crate::check(source).unwrap();
+    for store in [r#"out["sub"] = table["sub"]"#, "out = {**out, **table}"] {
+        let alias = source.replace(r#"out["sub"] = tomllib.loads(text)["sub"]"#, store);
+        let error = crate::check(&alias).unwrap_err();
+        assert!(error.contains("cannot preserve aliases"), "{error}");
+    }
+}
+
+#[test]
+fn generated_toml_record_checks_the_callers_document() {
+    let source = r#"
+from dataclasses import dataclass, field
+from typing import Any
+import tomli_w
+@dataclass(frozen=True)
+class Settings:
+    table: dict[str, Any] = field(default_factory=dict)
+    def __hash__(self) -> int:
+        return hash(tomli_w.dumps({"table": self.table}))
+print(tomli_w.dumps(Settings().table))
+print(tomli_w.dumps(Settings(table={"n": 7}).table))
+"#;
+    crate::check(source).unwrap();
+    let alias = format!(
+        "import tomllib\n{source}\ndef store(text: str):\n    table = tomllib.loads(text)\n    return Settings(table=table)\nstore('n=7')\n"
+    );
+    let error = crate::check(&alias).unwrap_err();
+    assert!(error.contains("cannot preserve aliases"), "{error}");
 }

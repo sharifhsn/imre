@@ -1925,6 +1925,9 @@ pub(crate) enum Builtin {
         suffix: bool,
     },
     BytesHex,
+    BytesSplit,
+    /// Separator, bytes or bytearray, and optional start and stop bounds.
+    JoinDecimalBytes,
     BytesInterpolate,
     FloatDivmod,
     UrlsafeB64encode,
@@ -1996,8 +1999,10 @@ pub(crate) enum Builtin {
     ZipImportIndex,
     ZipNamelist,
     ZipClose,
-    /// Read an unsigned big-endian integer from exact immutable bytes.
-    IntFromBytes,
+    /// Read an unsigned integer from exact immutable bytes.
+    IntFromBytes {
+        little: bool,
+    },
     /// Encodes an integer with an explicit width, byte order, and sign policy.
     IntToBytes,
     /// Validates complete UTF-8 at the decode evaluation point and returns a
@@ -2038,6 +2043,12 @@ pub(crate) enum Builtin {
         byte: Option<u8>,
         count_all: bool,
     },
+    /// Private source of dynamically indexed fragments of a buffered write.
+    SplitRowSource {
+        byte: u8,
+        trim: bool,
+    },
+    SplitRowPart(Option<Box<FixedOrigin>>),
     SplitTextLen,
     SplitTextField(u8, Option<Box<FixedOrigin>>),
     /// Unchanged span between edited fields, consumed only by FormatJoin.
@@ -2138,9 +2149,9 @@ pub(crate) enum Builtin {
     HashBytes,
     HashRecord,
     FractionHash(usize, usize),
-    /// A dictionary with a read-only JSON receiver and a literal string key.
+    /// For a nonliteral key the second operand is its string owner.
     JsonGet {
-        key: String,
+        key: Option<String>,
         empty_list: bool,
     },
     JsonAdd,
@@ -2150,13 +2161,15 @@ pub(crate) enum Builtin {
     /// Both lookups borrow the same local JSON document and use literal integer defaults.
     JsonAddFields(String, String),
     JsonIsInt,
-    /// Bind the JSON object method before an effectful default is evaluated.
+    /// Bind the JSON object method before effectful arguments are evaluated.
     JsonGetReceiver,
+    /// Stores into a private parsed root used only for serialization.
+    JsonSetField(ruff_text_size::TextRange),
     JsonIndex,
     JsonIter,
     JsonSortedField(String),
     JsonLen,
-    /// A literal-key path rooted in a readonly JSON owner. The result type selects
+    /// A literal-key path rooted in a read-only document owner. The result type selects
     /// an owned view, an exact scalar, or comparison with a supplied string literal.
     JsonSelect(Vec<String>),
     /// Bind a private field of a stable JSON object, then check the
@@ -2454,41 +2467,7 @@ pub(crate) enum DocumentShape {
     List,
 }
 
-/// The opcode also selects the exact representation for each native argument and result.
-#[derive(Clone, Copy)]
-#[repr(u32)]
-pub(crate) enum DocumentOp {
-    Null,
-    EmptyMap,
-    EmptyList,
-    FromStr,
-    FromBool,
-    FromInt,
-    FromFloat,
-    FromJson,
-    WrapList,
-    WrapMap,
-    MapView,
-    ListView,
-    AsStr,
-    RequireMap,
-    RequireList,
-    IsNull,
-    IsMap,
-    IsList,
-    IsStr,
-    Repr,
-    Truth,
-    ParseToml,
-    DumpToml,
-    UpdateMap,
-    PopDefault,
-    ReplaceItems,
-    SetItem,
-    WriteToml,
-    BoxNullMap,
-    FreezeMap,
-}
+pub(crate) use imre_ast::document::DocumentOp;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum RegexCapture {
@@ -2745,7 +2724,13 @@ pub(crate) enum PathOperation {
     Info,
     InfoRepr,
     CheckStatPath,
-    Makedirs,
+    MakeDirectory {
+        parents: bool,
+    },
+    GlobNames {
+        recursive: bool,
+        hidden: bool,
+    },
     DiskUsage,
     Stat {
         lstat: bool,
@@ -2801,10 +2786,12 @@ pub(crate) enum PosixPathOperation {
     Basename,
     Dirname,
     IsFile,
+    IsDir,
     Split,
     Splitext,
     Normpath,
     Abspath,
+    Realpath,
     Relpath,
 }
 

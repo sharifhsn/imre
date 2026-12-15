@@ -160,11 +160,13 @@ fn display(value: Value) -> String {
     while let Some(part) = pending.pop() {
         match part {
             Part::Text(s) => out.push_str(s),
-            Part::Key(s) | Part::Value(Value::String(s)) => push_string_repr(&s, &mut out),
+            Part::Key(s) => push_string_repr(&s, &mut out),
+            Part::Value(Value::String(s)) => push_string_repr(&s, &mut out),
             Part::Value(Value::Null) => out.push_str("None"),
             Part::Value(Value::Bool(b)) => out.push_str(if b { "True" } else { "False" }),
             Part::Value(Value::Integer(i)) => out.push_str(&i.big().to_string()),
             Part::Value(Value::Float(f)) => out.push_str(&crate::floats::render(f)),
+            Part::Value(Value::Nan(_)) => out.push_str("nan"),
             Part::Value(Value::Datetime(s)) => out.push_str(&s),
             Part::Value(Value::Array(a)) => {
                 out.push('[');
@@ -368,7 +370,7 @@ pub unsafe extern "C" fn imre_log_typed_dict_config(map: *const Object, kind: Wo
                         0 => Value::Null,
                         1 => Value::Bool(word != 0),
                         2 => Value::Integer((*Int::borrow(word)).clone()),
-                        3 => Value::String(crate::StrOwner::acquire_word(word)),
+                        3 => Value::String(crate::StrOwner::acquire_word(word).into()),
                         7 => Value::Float(f64::from_bits(word as u64)),
                         _ => unreachable!("compiler checked the configuration value kind"),
                     };

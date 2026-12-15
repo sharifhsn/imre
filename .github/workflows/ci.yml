@@ -51,7 +51,7 @@ jobs:
     if: needs.scope.outputs.release_artifacts == 'true'
     uses: ./.github/workflows/build-release-binaries.yml
     with:
-      include_macos: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
+      include_macos: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/') || contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
 
   linux-arm64:
     needs: scope
@@ -154,6 +154,7 @@ jobs:
           name: native-applications
           path: ${{ runner.temp }}/upstream.json
           if-no-files-found: error
+      - run: python3 -m unittest discover -s benchmarks/oss
       - name: Check and benchmark pinned upstream Python scripts
         run: python3 benchmarks/oss/run.py --output "$RUNNER_TEMP/oss.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

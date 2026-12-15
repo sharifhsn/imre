@@ -26,6 +26,15 @@ jobs:
           python-version: '3.14.5'
       - name: Select the macOS SDK used for CPython compatibility
         run: bash .github/scripts/select-macos-sdk.sh
+      - name: Fetch a real pip wheel for the RECORD validator
+        # The runner's Python installation can omit ensurepip's bundled wheel.
+        working-directory: ${{ runner.temp }}
+        run: |
+          cpython=https://raw.githubusercontent.com/python/cpython/5607950ef232dad16d75c0cf53101d9649d89115
+          wheel=pip-26.1.1-py3-none-any.whl
+          curl -fsSL --retry 3 "$cpython/Lib/ensurepip/_bundled/$wheel" -o "$wheel"
+          echo "99cb1c2899893b075ff56e4ed0af55669a955b49ad7fb8d8603ecdaf4ed653fb  $wheel" | shasum -a 256 -c
+          echo "IMRE_REAL_WHEEL=$RUNNER_TEMP/$wheel" >> "$GITHUB_ENV"
       - run: cargo build --workspace --release --locked --features imre-compiler/verify-ir
       - run: cargo test --workspace --release --locked
       - name: Build and install Imre extension wheels

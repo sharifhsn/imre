@@ -9,6 +9,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ import workloads
 from benchmark import executable, pin_cpu, sha256
 
 HERE = Path(__file__).resolve().parent
+USAGE = HERE.parent / "catalog_process_usage.c"
 LATENCY = {"binaryen", "cmake", "systemd", "verkko"}
 HIT = (b"imre cache hit",)
 MISS = (b"imre cache miss", b"imre cache store")
@@ -82,8 +84,12 @@ def environment(work):
     return {"PATH": os.defpath, "HOME": str(work), "LC_ALL": "C.UTF-8"}
 
 
-def check_status(proc, trace=(), status=0, stderr=""):
+def check_status(proc, trace=(), status=0, stderr="", *, traceback=False):
     actual = proc.stderr
+    if traceback:
+        if not actual.startswith(b"Traceback (most recent call last):\n"):
+            raise ValueError(f"{proc.args}: missing traceback: {actual!r}")
+        actual = actual.splitlines(keepends=True)[-1]
     if trace == MISS:
         actual = b"".join(
             line
@@ -98,7 +104,30 @@ def check_status(proc, trace=(), status=0, stderr=""):
         )
 
 
-def invoke(job, command, work, *, env=None, trace=()):
+def run_timed(command, *, timeout, **kwargs):
+    """Block on child exit. CPython's timed wait can sleep 1 ms after pipe EOF."""
+
+    def expired(signum, frame):
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    if any(signal.getitimer(signal.ITIMER_REAL)):
+        raise RuntimeError("benchmark needs the process alarm")
+    # Arm only after launch so we can kill and reap the child on timeout.
+    with subprocess.Popen(command, **kwargs) as child:
+        previous = signal.signal(signal.SIGALRM, expired)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, timeout)
+            stdout, stderr = child.communicate()
+        except BaseException:
+            child.kill()
+            raise
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+
+
+def execute(job, command, work, *, env=None, trace=(), traceback=False):
     env = (env or environment(work)) | job.env
     if job.creates_directory and job.creates_directory.exists():
         shutil.rmtree(job.creates_directory)
@@ -112,9 +141,8 @@ def invoke(job, command, work, *, env=None, trace=()):
     ):
         start = time.perf_counter_ns()
         for args in job.calls:
-            proc = subprocess.run(
+            proc = run_timed(
                 [*command, *args],
-                check=False,
                 cwd=job.cwd or work,
                 env=env,
                 stdin=inp,
@@ -122,7 +150,7 @@ def invoke(job, command, work, *, env=None, trace=()):
                 stderr=subprocess.PIPE,
                 timeout=60,
             )
-            check_status(proc, trace, job.status, job.stderr)
+            check_status(proc, trace, job.status, job.stderr, traceback=traceback)
         elapsed = time.perf_counter_ns() - start
     for name, expected in job.outputs.items():
         if expected is None:
@@ -134,8 +162,8 @@ def invoke(job, command, work, *, env=None, trace=()):
             # repository-relative suffix and verify the exact temporary prefix.
             data = (work / name).read_bytes()
             prefix = os.fsencode(work) + b"/"
-            if data.count(prefix) != 1:
-                raise ValueError(f"{job.name} missing unique absolute path in {name}")
+            if data.count(prefix) != job.absolute_path_count:
+                raise ValueError(f"{job.name} unexpected absolute path count in {name}")
             actual = hashlib.sha256(data.replace(prefix, b"./")).hexdigest()
         else:
             actual = sha256(work / name)
@@ -143,7 +171,31 @@ def invoke(job, command, work, *, env=None, trace=()):
             raise ValueError(
                 f"{job.name} ({command[0]}) {name}: {actual} != {expected}"
             )
-    return elapsed
+    return elapsed, proc.stderr
+
+
+def invoke(job, command, work, **kwargs):
+    return execute(job, command, work, **kwargs)[0]
+
+
+def verify_case(case, commands, work):
+    """Check alternate inputs once, outside the timing samples."""
+    if len(case.calls) != 1 or case.traceback not in ("", "exact", "last-line"):
+        raise ValueError(f"Invalid acceptance case {case.name}")
+    errors = {}
+    for key, command in commands.items():
+        _, errors[key] = execute(
+            case, command, work, traceback=bool(case.traceback) and key != "rust"
+        )
+    if case.traceback == "exact" and errors["imre"] != errors["cpython"]:
+        raise ValueError(f"{case.name}: traceback mismatch: {errors!r}")
+    return dict(
+        name=case.name,
+        outputs=case.outputs,
+        exit_status=case.status,
+        stderr=case.stderr,
+        traceback=case.traceback,
+    )
 
 
 def measure_latency(args, job, work, source, flags):
@@ -151,7 +203,7 @@ def measure_latency(args, job, work, source, flags):
     original = source.read_bytes()
     samples = {"cold_build": [], "cold_run": [], "cached_run": [], "edit_run": []}
     run = [args.compiler, "run", *flags, source, "--"]
-    for _ in range(args.samples):
+    for _ in range(args.samples or 6):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(
                 environment(work), IMRE_CACHE_DIR=tmp + "/build", IMRE_CACHE_TRACE="1"
@@ -187,14 +239,36 @@ def measure_latency(args, job, work, source, flags):
     return samples
 
 
+def engine_order(commands, sample):
+    order = tuple(commands)
+    if len(order) == 3:
+        # Each permutation ends where the next starts, including warmup (-1).
+        # In six samples each engine follows itself and each peer twice.
+        a, b, c = order
+        cycle = ((a, b, c), (c, b, a), (a, c, b), (b, a, c), (c, a, b), (b, c, a))
+        return cycle[sample % len(cycle)]
+    if len(order) > 3 and sample > 0:
+        offset = (sample // 2) % len(order)
+        order = order[offset:] + order[:offset]
+    return order if sample % 2 else order[::-1]
+
+
 def measure(args, spec, work, cache):
     pin = cache.raw(spec["source"], spec["sha256"])
     relative = Path(spec["source"].split("/", 3)[3])
     source = work / (relative if spec.get("in_tree") else relative.name)
     source.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(pin, source)
+    driver = spec.get("driver")
+    if driver:
+        source = source.with_name(driver)
+        if source.exists():
+            raise ValueError(f"Driver would overwrite upstream module: {driver}")
+        shutil.copyfile(HERE / driver, source)
     binary = source.with_name("native")
     flags = ["--quiet", "--opt-level", "3", "--runtime", args.runtime]
+    if driver:
+        flags.append("--reachable-only")
     if args.clang:
         flags.extend(["--clang", args.clang])
     start = time.perf_counter_ns()
@@ -207,39 +281,91 @@ def measure(args, spec, work, cache):
         timeout=120,
     )
     compile_ns = time.perf_counter_ns() - start
-    commands = {"cpython": [sys.executable, "-I", source], "imre": [binary]}
+    # A driver needs its own directory on sys.path to import the pinned module.
+    commands = {
+        "cpython": [sys.executable, "-Es" if driver else "-I", source],
+        "imre": [binary],
+    }
     if spec["name"] in {"libadwaita-palette", "grpc-tracers"}:
         # Upstream uses non-raw strings with regex escapes.
         commands["cpython"].insert(2, "-Wignore::SyntaxWarning")
+    launcher = None
+    if "minimum" in spec or spec["name"] == "pytorch-hsa":
+        launcher = work / "usage"
+        subprocess.run(["cc", "-O2", USAGE, "-o", launcher], check=True, timeout=120)
     rustc = None
     for job in workloads.prepare(spec, work, cache):
         metadata = {}
-        if job.rust_inputs:
+        if driver:
+            metadata.update(driver=driver, driver_sha256=sha256(source))
+        if job.input_pins:
+            metadata["input_pins"] = job.input_pins
+        if job.inputs:
+            metadata["input_bytes"] = sum(p.stat().st_size for p in job.inputs)
+            if len(job.inputs) == 1:
+                metadata["input_sha256"] = sha256(job.inputs[0])
+            else:
+                metadata["input_sha256_by_file"] = {
+                    str(p.relative_to(work)): sha256(p) for p in job.inputs
+                }
+        if "cargo_bin" in spec or (job.inputs and spec["name"] != "pytorch-hsa"):
             if rustc is None:
-                reference = HERE / (spec["name"] + ".rs")
-                rust = work / "reference"
-                subprocess.run(
-                    ["rustc", "--edition=2024", "-O", reference, "-o", rust],
-                    check=True,
-                    timeout=120,
-                )
+                if "cargo_bin" in spec:
+                    name = spec["cargo_bin"]
+                    target = work / "target"
+                    rust = target / "release" / name
+                    build = [
+                        "cargo",
+                        "build",
+                        "--locked",
+                        "--release",
+                        "--quiet",
+                        "--no-default-features",
+                        "--features",
+                        name,
+                        "--manifest-path",
+                        HERE / "Cargo.toml",
+                        "--target-dir",
+                        target,
+                        "--bin",
+                        name,
+                    ]
+                    if args.offline:
+                        build.append("--offline")
+                else:
+                    rust = work / "reference"
+                    build = [
+                        "rustc",
+                        "--edition=2024",
+                        "-O",
+                        HERE / (spec["name"] + ".rs"),
+                        "-o",
+                        rust,
+                    ]
+                start = time.perf_counter_ns()
+                subprocess.run(build, stdout=subprocess.PIPE, check=True, timeout=120)
+                rust_compile_ns = time.perf_counter_ns() - start
                 commands["rust"] = [rust]
                 rustc = subprocess.check_output(
                     ["rustc", "--version"], text=True
                 ).strip()
             metadata["rustc"] = rustc
-            metadata["input_bytes"] = sum(p.stat().st_size for p in job.rust_inputs)
-            if len(job.rust_inputs) == 1:
-                metadata["input_sha256"] = sha256(job.rust_inputs[0])
-            else:
-                metadata["input_sha256_by_file"] = {
-                    p.name: sha256(p) for p in job.rust_inputs
-                }
-            metadata["speedup_goal"] = 1 if job.name in ("graphaligner", "odgi") else 3
-            if spec["name"] == "verkko" or (
-                spec["name"] == "odgi" and job.name != "odgi"
-            ):
-                metadata["rust_time_goal"] = 1.5
+            metadata["rust_compile_ns"] = rust_compile_ns
+            if job.name in ("galaxy-fastq-64x", "galaxy-fastq-150bp"):
+                metadata.update(speedup_goal=2, rust_time_goal=1.5)
+            elif job.name == "bazel-lock-32x":
+                metadata.update(speedup_goal=2, rust_time_goal=2)
+            elif job.name == "duckdb-html-64x":
+                commands["rust_buffered"] = [rust, "--buffered"]
+                metadata.update(
+                    speedup_goal=1, rust_time_goal=2, rss_goal_kib=40 * 1024
+                )
+            elif "minimum" in spec or job.name in ("graphaligner", "odgi"):
+                metadata["speedup_goal"] = 1
+            elif job.inputs:
+                metadata["speedup_goal"] = 3
+                if spec["name"] in ("verkko", "odgi"):
+                    metadata["rust_time_goal"] = 1.5
         elif job.name in (
             "espnet",
             "vg",
@@ -249,16 +375,42 @@ def measure(args, spec, work, cache):
             "glib-gunibreak",
         ):
             metadata["speedup_goal"] = 3
+        if job.checks:
+            metadata["checks"] = [
+                verify_case(case, commands, work) for case in job.checks
+            ]
         wall = {key: [] for key in commands}
-        order = list(commands)
-        for sample in range(-1, args.samples):
-            # Rotate each reversed/forward pair to cover all six orders.
-            if len(order) == 3 and sample > 0 and sample % 2 == 0:
-                order = order[1:] + order[:1]
-            for key in order if sample % 2 else reversed(order):
+        samples = args.samples or spec.get("samples", 6)
+        for sample in range(-1, samples):
+            for key in engine_order(commands, sample):
+                if launcher and sample < 0:
+                    # Measure the fresh child with wait4 on the discarded warmup.
+                    metrics = work / "metrics"
+                    invoke(job, [launcher, metrics, *commands[key]], work)
+                    _, kib = map(int, metrics.read_text().split())
+                    if kib <= 0:
+                        raise ValueError(f"invalid peak RSS for {job.name} ({key})")
+                    metadata.setdefault("peak_rss_kib", {})[key] = kib
+                    continue
                 ns = invoke(job, commands[key], work)
                 if sample >= 0:
                     wall[key].append(ns)
+        if launcher and "rust_time_goal" in metadata:
+            native = median(wall["imre"])
+            metadata["goals_met"] = (
+                median(wall["cpython"]) / native >= metadata["speedup_goal"]
+                and native / median(wall["rust"]) <= metadata["rust_time_goal"]
+                and (
+                    "rss_goal_kib" not in metadata
+                    or metadata["peak_rss_kib"]["imre"] <= metadata["rss_goal_kib"]
+                )
+            )
+        if "minimum" in spec:
+            if job.name == spec["name"] + "-minimum":
+                startup = dict(wall_ns=wall, outputs=job.outputs, **metadata)
+                continue
+            if job.name == spec["name"]:
+                metadata["startup"] = startup
         if job.name in LATENCY and not args.clang:
             metadata["latency_ns"] = measure_latency(args, job, work, source, flags)
         yield dict(
@@ -284,12 +436,14 @@ def link(source, label):
 
 
 def report(result):
-    print("## Upstream Python scripts")
-    scripts = {job["source"] for job in result["jobs"]}
-    if scripts:
+    print("## Upstream Python workloads")
+    scripts = {job["source"] for job in result["jobs"] if "driver" not in job}
+    modules = {job["source"] for job in result["jobs"] if "driver" in job}
+    if result["jobs"]:
         print(
-            f"\nVerified outputs for {len(scripts)} unchanged scripts "
-            f"across {len(result['jobs'])} timed jobs."
+            f"\n- Unchanged standalone scripts — {len(scripts)}\n"
+            f"- Unchanged modules imported by local drivers — {len(modules)}\n"
+            f"- Timed jobs with verified outputs — {len(result['jobs'])}"
         )
         print(
             "\nWall medians include process startup and I/O. Header generators run serially. "
@@ -309,8 +463,9 @@ def report(result):
                 speed = f"**{speed} (slower than CPython)**"
             elif cp / native < job.get("speedup_goal", 1):
                 speed = f"**{speed} (below {job['speedup_goal']}× goal)**"
+            label = job["name"] + (" (imported module)" if "driver" in job else "")
             print(
-                f"| {link(job['source'], job['name'])} | {job['calls']} | "
+                f"| {link(job['source'], label)} | {job['calls']} | "
                 f"{cp / 1e6:.2f} | {native / 1e6:.2f} | {speed} | {cost / 1e6:.0f} | {payback} |"
             )
     cli = [job for job in result["jobs"] if "latency_ns" in job]
@@ -337,8 +492,21 @@ def report(result):
     elif any(job["name"] in LATENCY for job in result["jobs"]):
         print("\nCLI latency skipped because the Clang override disables caching.")
     references = [job for job in result["jobs"] if "rust" in job["wall_ns"]]
+    timed = [job for job in references if "input_bytes" not in job]
+    if timed:
+        print("\n### Standalone wall time against Rust\n")
+        print("| Job | CPython ms | Imre ms | Rust ms | Imre / Rust |")
+        print("|---|---:|---:|---:|---:|")
+        for job in timed:
+            cp, native, rust = (
+                median(job["wall_ns"][k]) / 1e6 for k in ("cpython", "imre", "rust")
+            )
+            print(
+                f"| {job['name']} | {cp:.2f} | {native:.2f} | {rust:.2f} | {native / rust:.2f}× |"
+            )
+    references = [job for job in references if "input_bytes" in job]
     if references:
-        print("\n### Genome graph and alignment throughput\n")
+        print("\n### Throughput against Rust\n")
         print(
             "Throughput uses total input MB per wall second. Lower Imre / Rust time is better.\n"
         )
@@ -360,6 +528,51 @@ def report(result):
                 f"| {job['name']} | {size / cp:.1f} | {size / native:.1f} | "
                 f"{size / rust:.1f} | {rust / 1e6:.2f} | {ratio} |"
             )
+    profiled = [job for job in result["jobs"] if "peak_rss_kib" in job]
+    if any("startup" in job for job in profiled):
+        print("\n### Startup and build time\n")
+        print("Startup uses the same program on minimum input. Times are in ms.\n")
+        print("| Script | CPython | Imre | Rust | Imre build | Rust build |")
+        print("|---|---:|---:|---:|---:|---:|")
+        for job in profiled:
+            if "startup" in job:
+                timings = job["startup"]["wall_ns"]
+                cp, native, rust = (
+                    median(timings[k]) / 1e6 for k in ("cpython", "imre", "rust")
+                )
+                print(
+                    f"| {job['name']} | {cp:.2f} | {native:.2f} | {rust:.2f} | "
+                    f"{job['compile_ns'] / 1e6:.0f} | {job['rust_compile_ns'] / 1e6:.0f} |"
+                )
+    if profiled:
+        print("\n### Peak memory\n")
+        print("Peak RSS in MiB on a separate warmup process.\n")
+        print("| Job | Input MiB | CPython | Imre | Rust |")
+        print("|---|---:|---:|---:|---:|")
+        for job in profiled:
+            peaks = job["peak_rss_kib"]
+            values = " | ".join(
+                f"{peaks[k] / 1024:.2f}" if k in peaks else "—"
+                for k in ("cpython", "imre", "rust")
+            )
+            print(f"| {job['name']} | {job['input_bytes'] / 2**20:.2f} | {values} |")
+        for job in profiled:
+            if "rust_buffered" in job["wall_ns"]:
+                peak = job["peak_rss_kib"]["rust_buffered"] / 1024
+                ms = median(job["wall_ns"]["rust_buffered"]) / 1e6
+                print(
+                    f"\nThe {job['name']} Rust control builds the whole header in memory "
+                    f"({ms:.2f} ms, {peak:.2f} MiB peak). The goal uses streaming Rust."
+                )
+            if "goals_met" in job:
+                rss = ""
+                if "rss_goal_kib" in job:
+                    rss = f", ≤{job['rss_goal_kib'] // 1024} MiB peak"
+                verdict = "met" if job["goals_met"] else "**missed**"
+                print(
+                    f"\n{job['name']} {verdict} the goals for this run "
+                    f"(≥{job['speedup_goal']}× CPython speed, ≤{job['rust_time_goal']}× Rust time{rss})."
+                )
     rows = result["survey"]
     if not rows:
         return
@@ -402,15 +615,15 @@ def report(result):
     print(
         f"{both}/{len(challenge)} pass both checks. This run verified {verified} unchanged scripts."
     )
-    sources = {row["source"] for row in challenge}
+    original = {row.get("workload") for row in challenge}
     timings = [
         median(job["wall_ns"]["cpython"]) / median(job["wall_ns"]["imre"])
         for job in result["jobs"]
-        if job["source"] in sources
+        if job["name"] in original
     ]
     if timings:
         print(
-            f"Geometric mean speedup over CPython across {len(timings)} jobs, excluding builds, is {geometric_mean(timings):.2f}×."
+            f"Geometric mean speedup over CPython across {len(timings)} original jobs, excluding builds, is {geometric_mean(timings):.2f}×."
         )
     diagnostics(challenge)
 
@@ -461,7 +674,7 @@ def main():
     )
     p.add_argument("--clang", help="Override the native toolchain and skip CLI latency")
     p.add_argument("--cpu", type=int)
-    p.add_argument("--samples", type=int, default=6)
+    p.add_argument("--samples", type=int, help="Override the per-workload sample count")
     subset = p.add_mutually_exclusive_group()
     subset.add_argument(
         "--workload", choices=[s["name"] for s in specs], help="Only run this script"
@@ -484,7 +697,9 @@ def main():
         "--output", type=Path, required=True, help="New file for raw JSON measurements"
     )
     args = p.parse_args()
-    if args.output.exists() or args.samples < 2 or args.samples % 2:
+    if args.output.exists() or (
+        args.samples is not None and (args.samples < 2 or args.samples % 2)
+    ):
         p.error("use a new output path and a positive even sample count")
     if sys.implementation.name != "cpython":
         p.error("use the reference CPython interpreter")
@@ -509,9 +724,10 @@ def main():
         "harness_sha256": {
             f.name: sha256(f)
             for f in HERE.iterdir()
-            if f.suffix in (".toml", ".py", ".rs")
+            if f.suffix in (".toml", ".py", ".rs") or f.name == "Cargo.lock"
         },
     }
+    result["harness_sha256"]["../catalog_process_usage.c"] = sha256(USAGE)
     if not args.workload and not args.latency_only:
         with tempfile.TemporaryDirectory() as tmp:
             result["survey"] = survey.run(scripts, args.compiler, Path(tmp), cache.raw)

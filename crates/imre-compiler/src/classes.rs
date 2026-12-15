@@ -7,6 +7,7 @@ use std::sync::Arc;
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast as ast;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
+use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::ast_node_ref::AstNodeRef;
 
 use crate::frontend::phase::Diagnostic;
@@ -188,10 +189,32 @@ impl Class<'_> {
 }
 
 #[derive(Clone)]
+pub(crate) enum FieldType {
+    Annotation(Box<ast::Expr>),
+    /// Only this initializer target supplies the inferred field type.
+    InitialStore(TextRange),
+}
+
+impl From<ast::Expr> for FieldType {
+    fn from(annotation: ast::Expr) -> Self {
+        Self::Annotation(Box::new(annotation))
+    }
+}
+
+impl Ranged for FieldType {
+    fn range(&self) -> TextRange {
+        match self {
+            Self::Annotation(expr) => expr.range(),
+            Self::InitialStore(range) => *range,
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct Field {
     pub(crate) module: usize,
     pub(crate) name: String,
-    pub(crate) annotation: ast::Expr,
+    pub(crate) ty: FieldType,
     pub(crate) weak_proxy: bool,
     pub(crate) default: Option<FieldDefault>,
     pub(crate) kw_only: bool,
@@ -716,6 +739,13 @@ fn collect_class<'syntax>(
     let mut fields = base
         .map(|(_, base)| base.fields.clone())
         .unwrap_or_default();
+    if dataclass.is_some()
+        && fields
+            .iter()
+            .any(|field| matches!(field.ty, FieldType::InitialStore(_)))
+    {
+        return Err(module.diagnostic(node, "dataclass fields require an explicit annotation"));
+    }
     if let Some((_, base)) = base
         && (base.enum_members.is_some()
             || base
@@ -1303,7 +1333,7 @@ fn collect_class<'syntax>(
                 fields.push(Field {
                     module: definition.module,
                     name: name.clone(),
-                    annotation: annotation.clone(),
+                    ty: annotation.clone().into(),
                     weak_proxy: false,
                     default: None,
                     kw_only: false,
@@ -1313,15 +1343,13 @@ fn collect_class<'syntax>(
             }
         }
     }
-    let mut open_parameter_field = false;
     let constructor_fields = !is_enum && dataclass.is_none();
     if constructor_fields && let Some(init) = initializer {
         let infer = fields.len() == inherited_fields.len();
         inheritance::annotated_fields(graph, definition.module, &methods[init], &mut fields);
         if infer {
             init_mappings::infer(graph, definition.module, init, &mut methods, &mut fields);
-            open_parameter_field =
-                inheritance::infer_fields(graph, definition.module, &methods[init], &mut fields);
+            inheritance::reserve_fields(definition.module, &methods[init], &mut fields);
             // A write to inherited or local class data creates an instance shadow.
             fields.retain(|f| {
                 !matches!(
@@ -1428,6 +1456,19 @@ fn collect_class<'syntax>(
             }
         }
     }
+    for field in &fields {
+        if matches!(field.ty, FieldType::InitialStore(_))
+            && (field.name.starts_with("__")
+                || methods
+                    .iter()
+                    .any(|method| method.name.as_str() == field.name))
+        {
+            return Err(graph.modules[field.module].diagnostic(
+                &field.ty,
+                "an inferred field cannot use a reserved name or shadow a method",
+            ));
+        }
+    }
     // ABCMeta initializes a fresh registry, shadowing even an inherited class binding.
     if abc
         && (class_bindings.contains("_abc_impl")
@@ -1477,12 +1518,6 @@ fn collect_class<'syntax>(
         // A proven forwarding exception constructor writes each field through its plan.
         && forwarder.is_none()
     {
-        if open_parameter_field && fields.is_empty() && base.is_none() && !exception_layout {
-            return Err(module.diagnostic(
-                &*methods[initializer].function,
-                "cannot infer a fixed field type. Annotate the constructor parameter or declare a typed field",
-            ));
-        }
         init_exposes_self |= check_initializer(
             module,
             &methods[initializer],
@@ -1747,18 +1782,23 @@ fn check_initializer(
         .collect();
     let mut called_super = false;
     let mut called_exception_base = false;
+    let touches_layout = |expr: &ast::Expr| {
+        matches!(expr, ast::Expr::Attribute(attr) if attr.ctx != ast::ExprContext::Load || attr.attr.as_str() == "__init__")
+            || matches!(expr, ast::Expr::Name(name) if name.ctx != ast::ExprContext::Load && name.id == receiver)
+    };
     for (index, statement) in initializer.body.iter().enumerate() {
-        // A fully initialized receiver can run ordinary methods and conditional calls.
+        // Once initialized, no path through the remaining statements is
+        // responsible for establishing storage. This includes zero loop iterations.
         // Keep receiver writes and explicit initialization under the layout checks below.
         if !exception_layout
-            && (matches!(statement, ast::Stmt::If(_) | ast::Stmt::Try(_))
-                || init_hooks::called_method(statement, receiver).is_some())
+            && (matches!(
+                statement,
+                ast::Stmt::If(_) | ast::Stmt::Try(_) | ast::Stmt::For(_) | ast::Stmt::While(_)
+            ) || init_hooks::called_method(statement, receiver).is_some())
             && (inherited.is_empty() || called_super)
             && declared.is_subset(&initialized)
-            && !ruff_python_ast::helpers::any_over_body(&initializer.body[index..], |expr| {
-                matches!(expr, ast::Expr::Attribute(attr) if attr.ctx != ast::ExprContext::Load || attr.attr.as_str() == "__init__")
-                    || matches!(expr, ast::Expr::Name(name) if name.ctx != ast::ExprContext::Load && name.id == receiver)
-            })
+            && !crate::narrowing::assigned_names(&initializer.body[index..]).contains(receiver)
+            && !ruff_python_ast::helpers::any_over_body(&initializer.body[index..], touches_layout)
         {
             let mut exposed = SelfUse(receiver, None, &initialized);
             exposed.visit_body(&initializer.body[index..]);
@@ -1905,6 +1945,9 @@ fn check_initializer(
                 continue;
             }
             ast::Stmt::Pass(_) => continue,
+            ast::Stmt::For(_) | ast::Stmt::While(_) => {
+                return Err(module.error(statement, "initializer loops require all fields to be initialized before the loop, with no subsequent field initializer or receiver rebinding"));
+            }
             _ => {
                 return Err(module.error(
                     statement,
@@ -2051,7 +2094,12 @@ impl<'a> Visitor<'a> for SelfUse<'a, '_> {
             self.visit_expr(plan.outer);
             return;
         }
-        if matches!(expression, ast::Expr::Name(name) if name.id == self.0) {
+        // Zero-argument super can pass the receiver to a base method implicitly.
+        if matches!(expression, ast::Expr::Name(name) if name.id == self.0)
+            || matches!(expression, ast::Expr::Call(call)
+                if call.arguments.args.is_empty() && call.arguments.keywords.is_empty()
+                    && call.func.as_name_expr().is_some_and(|name| name.id == "super"))
+        {
             self.1 = Some(expression);
         } else {
             walk_expr(self, expression);
@@ -2062,6 +2110,52 @@ impl<'a> Visitor<'a> for SelfUse<'a, '_> {
 #[cfg(test)]
 mod fixed_slot_tests {
     use super::*;
+
+    #[test]
+    fn population_loops_cannot_initialize_slots_or_rebind_the_receiver() {
+        for body in [
+            "for self in range(n): print(n)",
+            "for self.values in range(n): print(n)",
+            "for i in range(n): self.values = [i]",
+            "for i in range(n): print([i for self.values in range(i)])",
+            "for i in range(n): print([i for self in range(i)])",
+            "while n: self = n",
+            "while n:\n            try: print(n)\n            except ValueError as self: pass",
+            "for i in range(n): self.__init__(i)",
+            "for i in range(n): self.values.append(i)\n        self.size = n",
+        ] {
+            let source = format!(
+                "class Buffer:\n    def __init__(self, n: int):\n        self.values = [0]\n        {body}\n"
+            );
+            let graph = SourceGraph::single(&source).unwrap();
+            let Err(error) = Classes::collect(&graph) else {
+                panic!("accepted {body}");
+            };
+            assert!(error.to_string().contains("initializer loops"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_base_loop_cannot_publish_an_incomplete_subclass() {
+        let source = r#"class Base:
+    def __init__(self):
+        for i in range(1): print(self)
+class Child(Base):
+    def __init__(self):
+        super().__init__()
+        self.x = 1
+"#;
+        let graph = SourceGraph::single(source).unwrap();
+        let Err(error) = Classes::collect(&graph) else {
+            panic!("base published a partially initialized subclass");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("initialize subclass fields before"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn literal_slots_retain_tuple_and_exact_fixed_fields() {

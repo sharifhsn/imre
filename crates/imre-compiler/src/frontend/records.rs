@@ -305,7 +305,7 @@ pub(super) fn field_default(
         _ => {
             return Err(diagnostic_message(
                 source,
-                &field.annotation,
+                &field.ty,
                 "a default factory must match its exact list, dict, set, or Counter field type",
             ));
         }
@@ -348,7 +348,7 @@ pub(super) fn record_factories(
                 || !declared.abstract_methods.is_empty()
                 || classes.methods[id].contains_key("__post_init__")
             {
-                return Err(graph.modules[field.module].error(&field.annotation,
+                return Err(graph.modules[field.module].error(&field.ty,
                     "default_factory requires its field's exact concrete dataclass with a generated, side-effect-free initializer"));
             }
             if !record.generated_initializer {

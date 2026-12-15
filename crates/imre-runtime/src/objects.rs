@@ -20,6 +20,7 @@ mod boxed_values;
 pub(crate) mod builtin_module_names;
 mod builtins;
 mod bytes;
+mod rows;
 mod source_calls;
 pub(crate) use bytes::write_repr as write_bytes_repr;
 pub(crate) mod cache_paths;
@@ -672,12 +673,7 @@ pub unsafe extern "C" fn imre_seq_append(value: *const Object, word: Word, kind:
 /// The caller roots the receiver, integer index and element of the checked kind.
 /// The element preserves acyclicity, as for imre_seq_append.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_insert(
-    value: *const Object,
-    index: Word,
-    word: Word,
-    kind: u32,
-) {
+pub unsafe extern "C" fn imre_seq_insert(value: *const Object, index: Word, word: Word, kind: u32) {
     // SAFETY: materializing private storage and moving rooted slots cannot invoke user code.
     let result = unsafe {
         object(value).0.with_mut(|storage| {
@@ -1207,6 +1203,56 @@ pub unsafe extern "C" fn imre_str_append_literal_owned(
     };
     // SAFETY: the descriptor stays live and the left owner transfers.
     unsafe { imre_str_concat_parts_owned(StrOwner::into_raw(owner), &part, 1) }
+}
+
+/// Surround an owned string with immutable literal text. Insertion invalidates
+/// cached character offsets, unlike append-only changes.
+///
+/// # Safety
+/// `middle` transfers one live strong owner on success. Both spans are immutable
+/// UTF-8 disjoint from that owner and its storage. Empty spans may be null.
+/// On allocation failure, returns null and restores the original input owner.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_surround_owned(
+    middle: *const Str,
+    prefix: *const u8,
+    prefix_len: Word,
+    suffix: *const u8,
+    suffix_len: Word,
+) -> *const Str {
+    // SAFETY: the caller transfers this reference and both literal spans
+    // outlive the builder, even when the string allocation moves.
+    let mut owner = unsafe { StrOwner::from_raw(middle) };
+    let Some(total) =
+        concatenated_length(owner.len(), [usize_of(prefix_len), usize_of(suffix_len)])
+    else {
+        return failed_append(owner);
+    };
+    let prefix = StringPart {
+        data: prefix,
+        length: prefix_len,
+    };
+    let suffix = StringPart {
+        data: suffix,
+        length: suffix_len,
+    };
+    // SAFETY: the checked total excludes the handle sentinel.
+    let (prefix, suffix) = unsafe { (prefix.as_str(), suffix.as_str()) };
+    if let Some(text) = StrOwner::get_mut(&mut owner) {
+        if text.try_reserve(total - text.len()).is_err() {
+            return failed_append(owner);
+        }
+        text.insert_str(0, prefix);
+        text.push_str(suffix);
+        return StrOwner::into_raw(owner);
+    }
+    let Ok(mut result) = Str::try_with_capacity(total) else {
+        return failed_append(owner);
+    };
+    result.push_str(prefix);
+    result.push_str(&owner);
+    result.push_str(suffix);
+    finish_shared_append(owner, StrOwner::try_new(result))
 }
 
 /// Appends one disjoint UTF-8 span, retaining unique string storage and growing
@@ -2461,6 +2507,39 @@ mod tests {
             imre_object_release(exceptions::imre_error_take());
         }
         assert_eq!(StrOwner::strong_count(&alias), 1);
+    }
+
+    #[test]
+    fn literal_insertion_reuses_unique_capacity_and_invalidates_character_offsets() {
+        fn surround(owner: StrOwner) -> StrOwner {
+            let (prefix, suffix) = ("💡", "\0]");
+            // SAFETY: these literals are disjoint and the function takes one owner.
+            unsafe {
+                StrOwner::from_raw(imre_str_surround_owned(
+                    StrOwner::into_raw(owner),
+                    prefix.as_ptr(),
+                    prefix.len() as Word,
+                    suffix.as_ptr(),
+                    suffix.len() as Word,
+                ))
+            }
+        }
+        let data = "aé".repeat(2048);
+        let mut text = Str::with_capacity(data.len() + 32);
+        text.push_str(&data);
+        let owner = StrOwner::new(text);
+        let bytes = owner.as_ptr();
+        assert_eq!(crate::string_cursor::length(&owner), 4096);
+        assert_eq!(crate::string_cursor::character(&owner, 2048), Some('a'));
+        let result = surround(owner);
+        assert_eq!(result.as_ptr(), bytes);
+        assert_eq!(crate::string_cursor::length(&result), 4099);
+        assert_eq!(crate::string_cursor::character(&result, 2048), Some('é'));
+        assert_eq!(result.as_str(), format!("💡{data}\0]"));
+
+        let shared = surround(result.clone());
+        assert_eq!(result.as_str(), format!("💡{data}\0]"));
+        assert_eq!(shared.as_str(), format!("💡💡{data}\0]\0]"));
     }
 
     #[test]

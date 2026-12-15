@@ -4,14 +4,8 @@ use super::*;
 use crate::ir::{TextOperation, TextPredicate};
 
 impl Emitter<'_, '_> {
-    /// Reject long ASCII inputs whose folded prefix is absent from a small literal set.
-    /// Short inputs use the existing UTF-8 guard. Non-ASCII input keeps the ordinary case conversion.
-    pub(super) fn excluded_literal_prefix(
-        &mut self,
-        text: &str,
-        mask: u64,
-        tags: &[u32],
-    ) -> String {
+    /// The bytes remain valid while the caller roots the string.
+    pub(super) fn string_bytes(&mut self, text: &str) -> (String, String) {
         let end_slot = self.entry_alloca("ptr");
         let start = self.instruction(format!(
             "call ptr @imre_str_bounds(ptr {text}, ptr {end_slot})"
@@ -20,6 +14,18 @@ impl Emitter<'_, '_> {
         let start_offset = self.instruction(format!("ptrtoint ptr {start} to i64"));
         let end_offset = self.instruction(format!("ptrtoint ptr {end} to i64"));
         let length = self.instruction(format!("sub i64 {end_offset}, {start_offset}"));
+        (start, length)
+    }
+
+    /// Reject long ASCII inputs whose folded prefix is absent from a small literal set.
+    /// Short inputs use the existing UTF-8 guard. Non-ASCII input keeps the ordinary case conversion.
+    pub(super) fn excluded_literal_prefix(
+        &mut self,
+        text: &str,
+        mask: u64,
+        tags: &[u32],
+    ) -> String {
+        let (start, length) = self.string_bytes(text);
         let has_prefix = self.instruction(format!("icmp uge i64 {length}, 3"));
         let short = self.label();
         let full = self.label();
@@ -139,6 +145,31 @@ impl Emitter<'_, '_> {
             _ => return None,
         };
         let [split, index] = fields else { return None };
+        // A single subscription into a whitespace split can use the same
+        // bounded spans as a named split without allocating its other words.
+        if !unquote
+            && let ExprKind::Builtin(Builtin::Split, args) = &split.kind
+            && let ExprKind::Int(number) = &index.kind
+            && let Ok(i @ 0..=15) = number.parse::<u8>()
+        {
+            let source = self.operand(&args[0]);
+            let count = i + 1;
+            let spans = self.entry_alloca(format!("[{} x i64]", 1 + 2 * count));
+            self.line(format!(
+                "call void @imre_str_field_spans(ptr {}, ptr {spans}, i32 {count}, i32 -1, i1 false)",
+                source.value.operand
+            ));
+            let operand = self.checked_pointer(format!(
+                "call ptr @imre_str_field_at(ptr {}, ptr {spans}, i32 {i})",
+                source.value.operand
+            ));
+            self.release_operand(&source);
+            return Some(self.owned(Value {
+                ty: Type::Str,
+                operand,
+                small_integer: false,
+            }));
+        }
         let (reverse, args) = split.selected_split_args(index)?;
         let function = match (reverse, unquote) {
             (false, false) => "imre_str_split_first",

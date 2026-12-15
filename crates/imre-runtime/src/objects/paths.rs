@@ -881,6 +881,25 @@ pub unsafe extern "C" fn imre_path_absolute(path: *const Object) -> *const Objec
 }
 
 /// # Safety
+/// Root an immutable string owner through the call. Success transfers a
+/// resolved string, retaining missing components as in non-strict Path.resolve.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_posix_realpath(path: *const Str) -> *const Str {
+    // SAFETY: borrow the caller's owner without dropping its reference.
+    let path = std::mem::ManuallyDrop::new(unsafe { StrOwner::from_raw(path) });
+    let resolved = resolve(&path, false).and_then(|result| {
+        // Path.resolve can retain an already resolved owner. realpath builds
+        // a result string even when the text of the path is unchanged.
+        if StrOwner::ptr_eq(&result, &path) {
+            try_owned_string(&result)
+        } else {
+            Ok(result)
+        }
+    });
+    finish(resolved.map(StrOwner::into_raw), std::ptr::null())
+}
+
+/// # Safety
 /// Root an exact Path with clear pending error state. Success transfers a new
 /// absolute Path owner; strict lookup failures preserve their OS error category.
 #[unsafe(no_mangle)]
@@ -1202,10 +1221,33 @@ pub unsafe extern "C" fn imre_path_glob(
     follow: u32,
     recursive: u32,
 ) -> *const Object {
+    // SAFETY: both inputs are rooted by the caller.
+    unsafe { path_glob::<false>(path, pattern, case, follow, recursive) }
+}
+
+/// # Safety
+/// As for imre_path_glob, both inputs stay rooted during construction.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_path_glob_default(
+    path: *const Object,
+    pattern: *const Str,
+    recursive: u32,
+) -> *const Object {
+    // SAFETY: both inputs are rooted by the caller.
+    unsafe { path_glob::<true>(path, pattern, 0, 0, recursive) }
+}
+
+unsafe fn path_glob<const DEFAULT: bool>(
+    path: *const Object,
+    pattern: *const Str,
+    case: Word,
+    follow: u32,
+    recursive: u32,
+) -> *const Object {
     // SAFETY: construction has no user callbacks and no borrowed input escapes.
     let result = unsafe {
         object(path).0.with(|storage| {
-            traversal::Glob::new(
+            traversal::Glob::new::<DEFAULT>(
                 Str::from(storage.path()),
                 &*pattern,
                 case,
@@ -1921,7 +1963,8 @@ mod tests {
         let root = Str::from(directory.0.to_str().unwrap());
         let glob = |root, pattern| {
             PathIterator::Glob(
-                traversal::Glob::new(root, pattern, 0, false, false).unwrap_or_else(|_| panic!()),
+                traversal::Glob::new::<true>(root, pattern, 0, false, false)
+                    .unwrap_or_else(|_| panic!()),
             )
         };
         let mut eager = PathIterator::iterdir(root.clone()).unwrap_or_else(|_| panic!());

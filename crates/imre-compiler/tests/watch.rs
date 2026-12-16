@@ -72,6 +72,27 @@ impl Drop for Watch {
 }
 
 #[test]
+fn watch_rechecks_each_imported_generic_instance() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("main.py");
+    let helper = dir.path().join("helper.py");
+    let valid = "def first[T](xs: list[T]) -> T:\n    return xs[0]\n";
+    fs::write(&helper, valid).unwrap();
+    fs::write(
+        &entry,
+        "from helper import first as pick\nprint(pick([1]), pick([(2, 3)])[1])\n",
+    )
+    .unwrap();
+    let watch = Watch::start("--watch", &entry, None);
+    watch.expect(&entry, None, true);
+    // Only the pair specialization is incompatible with this body.
+    fs::write(&helper, valid.replace("xs[0]", "1")).unwrap();
+    watch.expect(&entry, None, false);
+    fs::write(&helper, valid).unwrap();
+    watch.expect(&entry, None, true);
+}
+
+#[test]
 fn watch_rechecks_an_inferred_native_body() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("main.py");

@@ -16,6 +16,19 @@ Run the runtime suite from the repository root on Linux.
 python3.14 benchmarks/runtime_suite.py --output benchmarks/local/runtime-suite.json
 ```
 
+## Generic list helpers
+
+Compare a generic function with hand-written integer and pair versions.
+The benchmark alternates the build and run order, disables the Imre cache,
+and excludes one warmup pair. Each run checks the output against CPython.
+The JSON contains all wall times in milliseconds, including process startup.
+
+```sh
+cargo build --release --locked -p imre-compiler -p imre-runtime
+python3.14 benchmarks/generic_lists.py --compiler target/release/imre \
+    --runtime target/release/libimre_runtime.a
+```
+
 ## Other workloads
 
 | Workload | What to run |

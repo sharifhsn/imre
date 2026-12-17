@@ -266,6 +266,64 @@ def verkko_alignments(work, long_paths=False):
         out.writelines(gaf(i, walks[i % len(walks)], 19 + i % 5) for i in reads)
 
 
+def verkko_coverage(spec, work, cache):
+    def job(suffix, graph, gaf, expected):
+        return Job(
+            spec["name"] + suffix,
+            [[graph.name]],
+            {"stdout": expected},
+            stdin=gaf,
+            inputs=(graph, gaf),
+        )
+
+    def chain(file, count, sequence):
+        nodes = [f"v{i:06}" for i in range(count)]
+        with file.open("w") as f:
+            print("H\tVN:Z:1.0", file=f)
+            f.writelines(f"S\t{n}\t{sequence}\n" for n in nodes)
+            f.writelines(f"L\t{a}\t+\t{b}\t+\t0M\n" for a, b in zip(nodes, nodes[1:]))
+        return nodes
+
+    def row(name, path, size, start=0, clip=0):
+        end = size - clip
+        n = end - start
+        return f"{name}\t{n}\t0\t{n}\t+\t{path}\t{size}\t{start}\t{end}\t{n}\t{n}\t60\n"
+
+    # Overlapping read placements with exactly representable partial coverage.
+    graph, gaf = work / "reads.gfa", work / "reads.gaf"
+    nodes = chain(graph, 4096, "ACGT" * 1024)
+    with gaf.open("w") as f:
+        for i in range(8192):
+            count = 1 + i % 32
+            offset = (37 * i) % (len(nodes) - count + 1)
+            span = nodes[offset : offset + count]
+            path = "<" + "<".join(reversed(span)) if i & 32 else ">" + ">".join(span)
+            f.write(row(f"read{i}", path, count * 4096, 512, 1024))
+    yield job("", graph, gaf, spec["stdout"])
+
+    # Identical graph, visits and output. Vary only how the walk is partitioned.
+    graph = work / "chain.gfa"
+    nodes = chain(graph, 32768, "A")
+    for count in (16, len(nodes)):
+        gaf = work / f"{count}.gaf"
+        with gaf.open("w") as f:
+            for i in range(0, len(nodes), count):
+                path = ">" + ">".join(nodes[i : i + count])
+                f.write(row(f"path{i}", path, count))
+        yield job(f"-{count}", graph, gaf, spec["chain_stdout"])
+
+    # Full haplotype walks are an extreme path-length test.
+    graph, gaf = work / "mhc.gfa", work / "mhc.gaf"
+    with gzip.open(cache.raw(*PANGENOMES["mhc"])) as inp, graph.open("wb") as out:
+        shutil.copyfileobj(inp, out)
+    with graph.open() as inp, gaf.open("w") as out:
+        for line in inp:
+            if line.startswith("W\t"):
+                _, sample, hap, _, start, end, path = line.rstrip("\n").split("\t")[:7]
+                out.write(row(f"{sample}#{hap}", path, int(end) - int(start)))
+    yield job("-mhc", graph, gaf, spec["mhc_stdout"])
+
+
 def grpc_sources(work):
     # banned_functions.py requires a tree with over 18,000 files. Hard
     # links save disk space while exercising every read and check.
@@ -634,6 +692,9 @@ def prepare(spec, work, cache):
         for label, key in [(name, "stdout"), (name + "-walks", "walks_stdout")]:
             verkko_alignments(work, long_paths=label != name)
             yield Job(label, [[*files, "20"]], {"stdout": spec[key]}, inputs=paths)
+        return
+    elif name == "verkko-coverage":
+        yield from verkko_coverage(spec, work, cache)
         return
     elif name == "bazel-lock":
         generated = work / "generated"

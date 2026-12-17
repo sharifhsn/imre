@@ -351,7 +351,10 @@ def measure(args, spec, work, cache):
                 ).strip()
             metadata["rustc"] = rustc
             metadata["rust_compile_ns"] = rust_compile_ns
-            if job.name in ("galaxy-fastq-64x", "galaxy-fastq-150bp"):
+            if spec["name"] == "verkko-coverage" or job.name in (
+                "galaxy-fastq-64x",
+                "galaxy-fastq-150bp",
+            ):
                 metadata.update(speedup_goal=2, rust_time_goal=1.5)
             elif job.name == "bazel-lock-32x":
                 metadata.update(speedup_goal=2, rust_time_goal=2)
@@ -512,7 +515,7 @@ def report(result):
         )
         if any(job["name"] == "verkko" for job in references):
             print(
-                "Verkko reads four generated files per job, with 40,000 or 120,000 alignments.\n"
+                "Verkko read selection uses four files per job, with 40,000 or 120,000 alignments.\n"
             )
         print("| Job | CPython MB/s | Imre MB/s | Rust MB/s | Rust ms | Imre / Rust |")
         print("|---|---:|---:|---:|---:|---:|")

@@ -45,6 +45,8 @@ def groups(smoke):
     yield ("window",), 32 if smoke else 8192, 128 if smoke else 262_144
     yield ("mixed_mutation",), 32 if smoke else 8192, 128 if smoke else 262_144
     yield ("sparse_edits",), 256 if smoke else 1_048_576, 8 if smoke else 4096
+    for bins in (1, 256):
+        yield ("histogram",), bins, 2 if smoke else 512
     for kernels in SCANS:
         yield kernels, 128 if smoke else 65_536, 2 if smoke else 64
     yield SCANS[0], 256 if smoke else 4_194_304, 1

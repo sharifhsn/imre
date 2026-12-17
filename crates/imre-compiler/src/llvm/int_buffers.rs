@@ -66,6 +66,12 @@ fn scalar(e: &Expr) -> bool {
         ExprKind::Binary(_, a, b, ..) => {
             a.ty == Type::Int && b.ty == Type::Int && scalar(a) && scalar(b)
         }
+        // Direct scalar fields are initialized loads, never Python properties.
+        ExprKind::Field(receiver, _) => {
+            matches!(e.ty, Type::Int | Type::Bool)
+                && matches!(receiver.kind, ExprKind::Local(_))
+                && matches!(receiver.ty, Type::Class(_))
+        }
         ExprKind::Unary(_, v) => scalar(v),
         ExprKind::Boolean(_, args) => args.iter().all(scalar),
         ExprKind::Compare(args, ops) => {
@@ -97,6 +103,21 @@ fn updates(emit: &Emitter<'_, '_>, st: &Statement, targets: &mut BTreeSet<usize>
                     matches!(e.kind, ExprKind::Int(_) | ExprKind::Local(_))
                         && emit.nonnegative_index(e)
                 })
+            {
+                return false;
+            }
+            targets.insert(slot);
+            true
+        }
+        Statement::AugmentItem(receiver, index, Binary::Add, delta) => {
+            let ExprKind::Local(slot) = receiver.kind else {
+                return false;
+            };
+            if receiver.ty != Type::ListInt
+                || !emit.borrowed_params[slot]
+                || delta.ty != Type::Int
+                || !scalar(index)
+                || !scalar(delta)
             {
                 return false;
             }
@@ -251,6 +272,26 @@ impl Emitter<'_, '_> {
         let address = self.int_buffer_address(slot, at, false, true);
         let word = self.word(value);
         self.replace_int_word(&address, &word);
+    }
+
+    /// Only updates() admits augmented writes while a view is live. The whole
+    /// loop excludes resizing, callbacks and mutation outside these views.
+    pub(super) fn int_buffer_add(&mut self, slot: usize, index: &Expr, delta: &Expr) {
+        debug_assert!(scalar(index) && scalar(delta));
+        let nonnegative = self.nonnegative_index(index);
+        let index = self.integer_operand(index, None);
+        let address = self.int_buffer_address(slot, &index.value, nonnegative, false);
+        let old = self.instruction(format!("load i64, ptr {address}"));
+        // The slot still owns the old word if evaluating the addend raises.
+        let delta = self.integer_operand(delta, None);
+        let sum = self
+            .body
+            .integer_arithmetic(Binary::Add, &old, &delta.value.operand, false);
+        // Transfer the owned sum directly and release the displaced word.
+        self.line(format!("store i64 {}, ptr {address}", sum.operand));
+        self.line(format!("call void @release_int_nonzero(i64 {old})"));
+        self.release_operand(&delta);
+        self.release_operand(&index);
     }
 
     /// Acquiring first also covers shared heap integers and self-assignment.

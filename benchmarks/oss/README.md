@@ -21,6 +21,7 @@ python3.14 benchmarks/oss/run.py --workload sra-tools --output benchmarks/local/
 python3.14 benchmarks/oss/run.py --workload graphaligner --output benchmarks/local/graph.json
 python3.14 benchmarks/oss/run.py --workload odgi --output benchmarks/local/odgi.json
 python3.14 benchmarks/oss/run.py --workload verkko --output benchmarks/local/verkko.json
+python3.14 benchmarks/oss/run.py --workload verkko-coverage --output benchmarks/local/coverage.json
 ```
 
 The ESP-IDF job requires GNU `as` and `objdump`. Use a new output path each time.
@@ -85,6 +86,7 @@ revision and toolchain, and check the input pins and CPU.
 | OpenMP microtasks | Generate switch cases for zero through 16 arguments. |
 | ESPnet manifest splitting | Balance 25,000 generated utterances with tied fractional durations across four files. Verify every partition, including Unicode paths. |
 | Verkko read selection | Filter generated graph alignments by selection, gap membership, cut nodes and mapping quality. Check two sizes and path distributions. |
+| Verkko node coverage | Sum coverage for each graph segment from oriented paths. Check clipped read placements, two partitions of the same chain, and five PHI haplotype walks. |
 | MicroPython firmware embedding | Escape the generator's own source as a C string. |
 
 The [Milestone 17 challenge](#milestone-17-challenge) adds further catalog entries.
@@ -111,7 +113,8 @@ script coverage.
 ## Reading the timings
 
 Jobs use one warmup and six samples per implementation on a pinned CPU.
-The short uv and Ruff release checksum jobs use 30 samples. Use `--samples`
+Verkko node coverage uses 12 samples. The short uv and Ruff release
+checksum jobs use 30 samples. Use `--samples`
 to override these defaults. Wall time includes process
 startup, file I/O and shutdown. The GPU jobs launch a **fresh process for each header**
 in sequence. A parallel or incremental build can save much less elapsed time.
@@ -225,14 +228,24 @@ order. Neither input is replicated or renumbered during preparation.
 | [MineGraph Poales chloroplast subgraph](https://github.com/hubner-lab/MineGraph/tree/b8c9ebfd7511d968d8f2ce763a39a83f2242d473/data) | 95,866 | 125,142 | Sparse IDs, interleaved segments and links, 21 paths |
 | [PHI human MHC](https://github.com/at-cg/PHI/blob/910f42890ff79837d6a89a504cb04fd4b553b0b8/test/MHC_4.gfa.gz) | 111,805 | 151,740 | Consecutive IDs, five walks |
 
-Verkko uses synthetic GAF records. The original job has 40,000 reads, two
+Verkko read selection uses synthetic GAF records. The original job has 40,000 reads, two
 nodes per walk and one cut node. `verkko-walks` has 120,000 reads and
 overlapping walks of 4 to 20 nodes from a pool of 4,096 with 133 cut nodes.
 The reference expects GAF records with oriented nodes, no spaces in the
 paths, and mapping quality in 0–255. Both inputs exercise the quality threshold and exclude reads used to patch gaps.
 The expected outputs contain 16,622 and 45,781 alignments respectively.
 
-For these graphs, the runner compiles six Rust references with `rustc -O`.
+Verkko [calculates node coverage](https://github.com/marbl/verkko/blob/675c4f742e618aa8cd76aa6a579f9b35ed5104ce/src/Snakefiles/4-processONT.sm#L102-L108)
+from trimmed Oxford Nanopore alignments. We run its unchanged script with
+generated GAF inputs and verify every row of the coverage table in graph order.
+
+| Job | Graph and alignments |
+|---|---|
+| `verkko-coverage` | A synthetic chain of 4,096 segments, each 4,096 bases long. The 8,192 overlapping placements span 1–32 segments in either direction. Clipping 512 bases on the left and 1,024 on the right tests fractional coverage. |
+| `verkko-coverage-16` and `verkko-coverage-32768` | Visit the same 32,768 single-base nodes once, in 2,048 paths of 16 nodes or a single path. Both outputs are identical. Compare elapsed times to detect repeated scans of long strings. |
+| `verkko-coverage-mhc` | Treat each of the PHI graph's five haplotype walks as a full-length alignment. Each spans about five million bases and 71,000 node visits. These paths are much longer than typical read placements. |
+
+For these graphs, the runner compiles seven Rust references with `rustc -O`.
 [GraphAligner](graphaligner.rs) emits the map in first-seen order.
 [ODGI](odgi.rs) sorts and deduplicates flat arrays of 64-bit node IDs and
 edges. The [crossing counter](keon-crossings.rs) mirrors the Python driver
@@ -246,18 +259,21 @@ between the first two segments.
 [Substring equality](substring-equality.rs) computes the same two polynomial
 prefix hashes and powers as the upstream script, using 64-bit unsigned
 integers. It reads the query file at once and buffers its answers.
-[Verkko](verkko.rs) removes excluded reads from the eligible set and
+[Verkko read selection](verkko.rs) removes excluded reads from the eligible set and
 streams the alignments, stopping at the first cut node in each candidate
-path. Each reference must pass the same output checks as Python.
+path. [Node coverage](verkko-coverage.rs) indexes graph segment names and
+accumulates coverage in a vector while scanning each path.
+Each reference must pass the same output checks as Python.
 Every six samples cover all six execution orders. Throughput divides input
-size in decimal MB by median wall seconds. For Verkko the size includes
-all four input files. Compare rates within a job,
+size in decimal MB by median wall seconds. Verkko read selection counts
+four input files and coverage counts both the graph and the alignments.
+Compare rates within a job,
 since the small GraphAligner input includes 13 large path records. Lower
 Imre / Rust time is better. The report flags speedups below 3× CPython
-on the larger graphs, substring equality, both Verkko jobs, ESPnet
+on the larger graphs, substring equality, Verkko read selection, ESPnet
 transcript cleanup, vg, the larger SRA job, `glib-gunibreak` and both
-Kaldi jobs.
-It also flags either Verkko job or any larger ODGI job taking over 1.5× the Rust runtime.
+Kaldi jobs. For Verkko coverage the goal is 2× CPython.
+It also flags any Verkko or larger ODGI job taking over 1.5× the Rust runtime.
 
 ## Independent compilation sample
 
@@ -370,10 +386,10 @@ set its `workload` name in `survey.toml` and add the corresponding job
 in `workloads.toml` with reviewed inputs and output checks. The runner
 reuses the original source pin for the timed job.
 
-Both modes accept 18/30 survey scripts. The catalog runs 107 timed jobs
-covering 83 standalone scripts and two modules imported by local drivers.
+Both modes accept 18/30 survey scripts. The catalog runs 111 timed jobs
+covering 84 standalone scripts and two modules imported by local drivers.
 Of the standalone scripts, 18 come from the survey, 25 from the independent
-sample, 27 from the challenge and 13 appear only in the catalog.
+sample, 27 from the challenge and 14 appear only in the catalog.
 
 ## Milestone 17 challenge
 

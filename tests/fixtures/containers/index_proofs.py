@@ -157,6 +157,71 @@ def assignments() -> None:
         print(log[position])
 
 
+def add_at(values: list[int], index: int, delta: int) -> None:
+    try:
+        values[index] += delta
+    except IndexError as error:
+        print(str(error))
+    print(values)
+
+
+def add_through_aliases(values: list[int], alias: list[int], start: int) -> None:
+    turn = 0
+    try:
+        while turn < 2:
+            values[-1] += alias[0]
+            # On the second turn, a bad index takes precedence over division by zero.
+            alias[start + turn] += values[-1] // (1 - turn)
+            turn += 1
+    except IndexError as error:
+        print(str(error))
+    except ZeroDivisionError:
+        print("division by zero")
+    print(values)
+
+
+def updates() -> None:
+    # Cross each tagged integer boundary in both directions.
+    limit = 1 << 62
+    values = [limit - 1, -limit]
+    add_at(values, 0, 1)
+    add_at(values, -1, -1)
+    add_at(values, -2, -1)
+    add_at(values, 1, 1)
+    # Both results still fit, including when the sum is exactly zero.
+    add_at(values, -2, 1 - limit)
+    add_at(values, 1, 3)
+    for index in [2, -3, limit, 1 << 100, -(1 << 100)]:
+        add_at(values, index, 1)
+
+    # Two writable views of the same inline or heap storage see each other's stores.
+    inline = [limit - 1]
+    add_through_aliases(inline, inline, -1)
+    spilled = [1 << 100, 0, 0, -(1 << 100)]
+    add_through_aliases(spilled, spilled, 3)
+    add_through_aliases(spilled, spilled, 1 << 100)
+
+    # The index is evaluated once, before the right operand.
+    shared = [1 << 100, -1]
+    shared[shared.pop()] += -1
+    saved = shared[0]
+    add_at(shared, 0, saved)
+    print(saved)
+    delta = 17
+    values[(delta := -1)] += delta
+    print(values)
+
+    # Popping changes which slot -1 denotes, then invalidates the store.
+    # On the empty list the read fails before pop can run.
+    alias = values
+    for _ in range(3):
+        try:
+            values[-1] += alias.pop()
+        except IndexError as error:
+            print(str(error))
+        print(values)
+
+
 def replace_first(values: list[int]) -> int:
     print("replace")
     values[0] = 0
@@ -181,6 +246,9 @@ def comparisons() -> None:
     print(values[-1] // 2 == alias[0])
 
     # A later operation may remove the only storage owner of the first operand.
+    box = Box(-1, [1 << 100, 2])
+    print(box.values[0] + box.values[box.index])
+    print(box.values[0] + box.values[replace_first(box.values)])
     values = [1000000000000000000000000000000]
     alias = values
     print(values[0] > replace_first(alias))
@@ -359,6 +427,7 @@ branches(True)
 loops()
 aliases()
 assignments()
+updates()
 comparisons()
 copies()
 ownership()

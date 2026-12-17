@@ -1,9 +1,6 @@
 # <img src="docs/assets/imre-mark.svg" width="24" height="24" alt=""> Imre
 
 Imre compiles a subset of Python ahead of time into standalone native programs.
-It infers types where it can and uses annotations as contracts. If an operation
-needs the general Python object runtime, compilation fails. There is no fallback
-to an interpreter.
 
 > [!WARNING]
 > This README includes human edits. The original code, PR summaries, and additional
@@ -33,16 +30,14 @@ Earlier benchmark reports refer to their original compiler revisions.
 
 ## Installation
 
-Install Imre on Linux or Apple Silicon macOS with the shell installer.
-If you're upgrading from 0.1.x, see the [native-only migration guide](docs/native-only.md).
+Install Imre on Linux or macOS with:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://labs.astral.sh/imre/install.sh | sh
 ```
 
-Linux releases require glibc 2.39 or newer on x86-64 or ARM64. The installer
-places Clang 18, LLD 18, and their link inputs in `imre-toolchain/` beside
-`imre`. On Apple Silicon macOS, install the Xcode Command Line Tools.
+On Linux, Imre requires x86-64 or ARM64 with glibc 2.39 or newer.
+On macOS, it requires Apple Silicon and the Xcode Command Line Tools.
 
 You can distribute the executable produced by `imre build` without the
 compiler, toolchain, or Python.
@@ -55,17 +50,6 @@ cargo build --workspace --release --locked
 export PATH="$PWD/target/release:$PATH"
 imre --version
 ```
-
-Imre defaults to native optimization level 3. Set `IMRE_DEFAULT_NATIVE_OPT_LEVEL`
-to 0, 1, 2, or 3 when building the compiler to choose a different default.
-The compiled-in default also applies to isolated Python invocations (`-I`).
-
-On Linux, a source build uses `/bin:/usr/bin` to find Clang and its linker
-when the calling environment omits `PATH`. To install against tools elsewhere,
-set `IMRE_DEFAULT_TOOL_PATH` when building Imre, either in the build environment
-or in Cargo's `[env]` configuration. Use colon-separated absolute directories
-containing Clang and the linker. An explicit runtime `PATH` takes precedence.
-This search path applies only to the compiler subprocess.
 
 ## Getting started
 
@@ -94,7 +78,7 @@ Total: 42
 
 Use `imre check --watch totals.py` to see diagnostics as you edit the script or its imports.
 
-Use `imre build` to create a native executable in the current directory. You can then run `./totals` directly.
+Use `imre build` to create a standalone executable.
 
 ```console
 imre build totals.py
@@ -104,9 +88,7 @@ Total: 42
 
 ## Language support
 
-Imre compiles a restricted subset of Python into native executables that run
-without a Python installation. This program prints the names of everyone who
-scored at least eight points, in alphabetical order.
+This program lists everyone who scored at least eight points, sorted by name.
 
 ```python
 from dataclasses import dataclass
@@ -128,10 +110,8 @@ print(", ".join(finalists(results, 8)))  # Ada, Mira
 
 Imre resolves both fields at compile time. It also supports checked integer
 arithmetic with arbitrary precision, typed containers and selected standard
-library operations. A module being importable does not imply that every
-operation in it is supported.
+library operations.
 
-- [Native-only compilation and migration](docs/native-only.md)
 - [Supported language and library operations](docs/subset.md)
 - [Compiler design](docs/design.md)
 - [Building native extensions](docs/extensions.md)
@@ -139,17 +119,8 @@ operation in it is supported.
 ## Performance
 
 The goal is to run much faster than CPython and approach Rust performance on
-compute-heavy tasks. Compilation alone cannot guarantee a speedup. Both
-indexed scans and direct iteration over a Unicode string run in linear time.
-Use `for char in text` when the index is unnecessary to avoid building
-[character offset metadata](docs/subset.md#conditional-expressions-and-sequence-access).
-
-[Kernel benchmarks](benchmarks/kernels/README.md) track dictionary, Unicode and
-integer workloads against CPython and optimized Rust on each PR and main build.
-The [application benchmarks](benchmarks/applications/README.md) compare Python
-CLIs with Rust implementations and validate their output. The published
-measurements predate the native-only transition. Run the benchmarks against
-your build to measure current performance.
+compute-heavy tasks. See the [kernel benchmarks](benchmarks/kernels/README.md)
+and [application benchmarks](benchmarks/applications/README.md) for comparisons.
 
 ## Testing
 

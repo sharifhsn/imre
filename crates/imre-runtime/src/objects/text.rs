@@ -1099,7 +1099,7 @@ pub unsafe extern "C" fn imre_str_excludes_ascii_prefix3(value: *const Str, mask
 fn search_offset(start: Option<&Int>, length: impl FnOnce() -> usize) -> Option<usize> {
     let start = if let Some(start) = start {
         if let Some(value) = start.as_small() {
-            value as isize
+            isize::try_from(value).unwrap_or(if value < 0 { isize::MIN } else { isize::MAX })
         } else {
             let value = start.big();
             match value.to_isize() {
@@ -1118,19 +1118,9 @@ fn search_offset(start: Option<&Int>, length: impl FnOnce() -> usize) -> Option<
     })
 }
 
-fn search_start(source: &str, start: Option<&Int>) -> Option<(usize, usize)> {
-    let start = search_offset(start, || source.chars().count())?;
-    if start == 0 {
-        return Some((0, 0));
-    }
-    if source.is_ascii() {
-        return (start <= source.len()).then_some((start, start));
-    }
-    let mut characters = source.char_indices();
-    for _ in 0..start {
-        characters.next()?;
-    }
-    Some((characters.next().map_or(source.len(), |(at, _)| at), start))
+fn find_text(source: &StrOwner, needle: &str, start: Option<&Int>) -> Option<usize> {
+    let start = search_offset(start, || crate::string_cursor::length(source))?;
+    crate::string_cursor::find(source, needle, start)
 }
 
 /// Returns the first matching Unicode-scalar position, or -1 when absent.
@@ -1140,22 +1130,17 @@ fn search_start(source: &str, start: Option<&Int>) -> Option<(usize, usize)> {
 /// The returned canonical Int is owned and reports Unicode-scalar offsets.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_find(value: *const Str, needle: *const Str, start: Word) -> Word {
-    // SAFETY: strings and a nonzero optional integer are rooted ABI arguments.
-    let (source, needle) = unsafe { (&*value, &*needle) };
-    // SAFETY: a nonzero start is an exact canonical integer handle.
-    let start = (start != 0).then(|| unsafe { Int::borrow(start) });
-    if source.len() >= crate::string_cursor::MIN_BYTES
-        && let Some(at) = start.as_deref().and_then(Int::as_small)
-        && at > 0
-        && let Ok(at) = usize::try_from(at)
-    {
-        // SAFETY: the caller roots the string owner for the duration of this search.
-        let owner = ManuallyDrop::new(unsafe { StrOwner::from_raw(value) });
-        return crate::string_cursor::find(&owner, needle, at)
-            .map_or_else(|| Int::small(-1).unwrap(), Int::from_usize)
-            .into_raw();
-    }
-    find_text(source, needle, start.as_deref(), None, false).into_raw()
+    // SAFETY: both owners and the optional integer stay rooted through the search.
+    let (source, needle, start) = unsafe {
+        (
+            ManuallyDrop::new(StrOwner::from_raw(value)),
+            &*needle,
+            (start != 0).then(|| Int::borrow(start)),
+        )
+    };
+    find_text(&source, needle, start.as_deref())
+        .map_or_else(|| Int::small(-1).unwrap(), Int::from_usize)
+        .into_raw()
 }
 
 /// # Safety
@@ -1173,38 +1158,6 @@ pub unsafe extern "C" fn imre_str_index(
     } else {
         result
     }
-}
-
-/// Resolve Python search bounds, preserving a start beyond the end even for an empty needle.
-pub(crate) fn search_window<'a>(
-    source: &'a str,
-    start: Option<&Int>,
-    end: Option<&Int>,
-) -> Option<(&'a str, usize)> {
-    let (begin, scalar) = search_start(source, start)?;
-    let end = end
-        .and_then(|i| search_start(source, Some(i)))
-        .map_or(source.len(), |(b, _)| b);
-    Some((source.get(begin..end)?, scalar))
-}
-
-/// Search a Python slice without converting its Unicode-scalar bounds to byte indices twice.
-pub(crate) fn find_text(
-    source: &str,
-    needle: &str,
-    start: Option<&Int>,
-    end: Option<&Int>,
-    reverse: bool,
-) -> Int {
-    let found = search_window(source, start, end).and_then(|(window, scalar)| {
-        let offset = if reverse {
-            window.rfind(needle)
-        } else {
-            window.find(needle)
-        }?;
-        Some(scalar + window[..offset].chars().count())
-    });
-    found.map_or_else(|| Int::small(-1).unwrap(), Int::from_usize)
 }
 
 pub(crate) fn partition_text<'a>(
@@ -1529,28 +1482,22 @@ mod tests {
 
     #[test]
     fn search_offsets_are_scalars_and_do_not_clamp_past_end() {
-        let source = "aλ🙂b";
-        assert_eq!(
-            search_start(source, Some(&Int::small(2).unwrap())),
-            Some((3, 2))
-        );
-        assert_eq!(
-            search_start(source, Some(&Int::small(-2).unwrap())),
-            Some((3, 2))
-        );
-        assert_eq!(
-            search_start(source, Some(&Int::small(4).unwrap())),
-            Some((8, 4))
-        );
-        assert_eq!(search_start(source, Some(&Int::small(5).unwrap())), None);
-        assert_eq!(
-            search_start(source, Some(&Int::new(BigInt::from(1) << 100_u32))),
-            None
-        );
-        assert_eq!(
-            search_start(source, Some(&Int::new(-(BigInt::from(1) << 100_u32)))),
-            Some((0, 0))
-        );
+        for repeats in [1, 512] {
+            let source = StrOwner::new(Str::from("aλ🙂b".repeat(repeats)));
+            let length = 4 * repeats;
+            let find =
+                |needle, start| find_text(&source, needle, Some(&Int::small(start).unwrap()));
+            for i in (0..length).step_by(4) {
+                assert_eq!(find("🙂", i as i64 + 1), Some(i + 2));
+                assert_eq!(find("🙂", i as i64 - length as i64), Some(i + 2));
+            }
+            assert_eq!(find("🙂", -1), None);
+            assert_eq!(find("", length as i64), Some(length));
+            assert_eq!(find("", length as i64 + 1), None);
+            let huge = BigInt::from(1) << 100_u32;
+            assert_eq!(find_text(&source, "", Some(&Int::new(huge.clone()))), None);
+            assert_eq!(find_text(&source, "λ", Some(&Int::new(-huge))), Some(1));
+        }
     }
 
     #[test]

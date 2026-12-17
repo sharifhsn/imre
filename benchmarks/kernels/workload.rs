@@ -105,6 +105,20 @@ fn sparse_edits(size: usize, rounds: usize) -> u64 {
     items.values().sum()
 }
 
+fn histogram(size: usize, rounds: usize) -> u64 {
+    let mut bins = vec![0u64; size];
+    let indices: Vec<_> = (0..4093).map(|i| (i * 31) % size).collect();
+    for _ in 0..rounds {
+        for &index in &indices {
+            bins[index] += 1;
+        }
+    }
+    bins.iter()
+        .enumerate()
+        .map(|(i, count)| (i as u64 + 1) * count)
+        .sum()
+}
+
 fn indexed(size: usize, rounds: usize) -> u64 {
     let text = "aé漢🙂".repeat(size / 4);
     let chars: Vec<_> = text.chars().collect();
@@ -171,6 +185,7 @@ fn main() {
         "churn" => churn(size, rounds),
         "mixed_mutation" => mixed_mutation(size, rounds),
         "sparse_edits" => sparse_edits(size, rounds),
+        "histogram" => histogram(size, rounds),
         "indexed" | "indexed_len" => indexed(size, rounds),
         "iterated" => iterated(size, rounds),
         "count_indexed" | "count_iterated" => count(size, rounds),

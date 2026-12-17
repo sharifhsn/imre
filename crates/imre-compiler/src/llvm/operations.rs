@@ -197,8 +197,13 @@ impl Emitter<'_, '_> {
         {
             return value;
         }
-        let a = self.operand(left);
-        let b = self.operand(right);
+        let (a, b) = if !self.plain_native && left.ty == Type::Int && right.ty == Type::Int {
+            let a = self.integer_operand(left, Some(right));
+            let b = self.integer_operand(right, None);
+            (a, b)
+        } else {
+            (self.operand(left), self.operand(right))
+        };
         let result = if !self.plain_native
             && let Some((tir, facts)) = crate::tir::IntegerTir::at(expr, self.ranges)
             && let ExprKind::Binary(_, _, _, origin) = expr.kind
@@ -350,9 +355,12 @@ impl Emitter<'_, '_> {
         }
         if !self.plain_native
             && let (Builtin::Print, [line]) = (op, args)
-            && let ExprKind::Builtin(Builtin::FormatJoin, parts) = &line.kind
+            && (matches!(line.kind, ExprKind::Builtin(Builtin::FormatJoin, _))
+                || line
+                    .string_addends()
+                    .is_some_and(|(a, b)| a.is_string_concat() || b.is_string_concat()))
         {
-            let (scratch, count, owners) = self.concat_parts(parts.iter().collect());
+            let (scratch, count, owners) = self.concat_parts(super::concat_leaves(self, line));
             self.checked_status(format!(
                 "call i32 @imre_print_parts(ptr {scratch}, i64 {count})"
             ));

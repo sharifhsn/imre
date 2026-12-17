@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent
 # here to compare the specialized loops and layouts with ordinary lowering.
 SPECIALIZATIONS = (
     "primitives/masked_arithmetic.py",
+    "expressions/slice_boundaries.py",
     "text/indexed_ordinals.py",
     "text/indexed_comparisons.py",
     "iterator_pipelines/split_matches.py",

@@ -132,6 +132,15 @@ def sparse_edits(size: int, rounds: int) -> int:
     return sum(items.values())
 
 
+def histogram(size: int, rounds: int) -> int:
+    bins = [0] * size
+    indices = [(i * 31) % size for i in range(4093)]
+    for _ in range(rounds):
+        for index in indices:
+            bins[index] += 1
+    return sum(position * count for position, count in enumerate(bins, 1))
+
+
 def indexed(size: int, rounds: int) -> int:
     text = "aé漢🙂" * (size // 4)
     total = 0
@@ -241,6 +250,8 @@ elif name == "mixed_mutation":
     result = mixed_mutation(size, rounds)
 elif name == "sparse_edits":
     result = sparse_edits(size, rounds)
+elif name == "histogram":
+    result = histogram(size, rounds)
 elif name == "indexed":
     result = indexed(size, rounds)
 elif name == "indexed_len":

@@ -12,11 +12,13 @@ use std::ptr::NonNull;
 use allocator_api2::alloc::AllocError;
 use allocator_api2::boxed::Box;
 
-// The low bit tracks lazy string metadata. Keeping it in the
-// weak count leaves the size of every allocation (especially short strings)
-// unchanged. Weak counts advance by two, with the usual overflow checks.
+// Keep string metadata in the low bits of the weak count without enlarging
+// short strings. The ASCII bit lets scans that already know the character
+// count translate offsets without a table lookup for every character.
 const CACHED: usize = 1;
-const WEAK_UNIT: usize = 2;
+const ASCII: usize = 2;
+const FLAGS: usize = CACHED | ASCII;
+const WEAK_UNIT: usize = FLAGS + 1;
 
 pub(crate) const ALIGN: usize = align_of::<Allocation<()>>();
 
@@ -31,10 +33,13 @@ struct Allocation<T> {
 
 impl<T> Allocation<T> {
     fn forget_metadata(&self) {
+        if self.weak.get() & FLAGS == 0 {
+            return;
+        }
         if self.weak.get() & CACHED != 0 {
             crate::string_cache::forget(std::ptr::from_ref(self).addr());
-            self.weak.set(self.weak.get() & !CACHED);
         }
+        self.weak.set(self.weak.get() & !FLAGS);
     }
 }
 
@@ -101,7 +106,10 @@ fn release_weak<T>(pointer: NonNull<Allocation<T>>) {
     // SAFETY: the caller transfers a live weak count, including the implicit one.
     let allocation = unsafe { pointer.as_ref() };
     let count = allocation.weak.get() - WEAK_UNIT;
-    debug_assert_ne!(count, CACHED, "last owner must release its string metadata");
+    debug_assert!(
+        count == 0 || count >= WEAK_UNIT,
+        "last owner must release its string metadata"
+    );
     allocation.weak.set(count);
     if count == 0 {
         if Layout::new::<Allocation<T>>() == Layout::new::<Allocation<crate::Str>>() {
@@ -246,9 +254,12 @@ impl<T> Shared<T> {
     fn unique(this: &mut Self, preserve_prefix: bool) -> Option<&mut T> {
         // SAFETY: this owner keeps the counters live.
         let allocation = unsafe { this.0.as_ref() };
-        if allocation.strong.get() == 1 && allocation.weak.get() & !CACHED == WEAK_UNIT {
+        if allocation.strong.get() == 1 && allocation.weak.get() & !FLAGS == WEAK_UNIT {
             if !preserve_prefix {
                 allocation.forget_metadata();
+            } else if allocation.weak.get() & ASCII != 0 {
+                // An append preserves the old cursor but may introduce Unicode.
+                allocation.weak.set(allocation.weak.get() & !ASCII);
             }
             // SAFETY: there are no other owners or observers that could upgrade.
             Some(unsafe { (*allocation.value.get()).assume_init_mut() })
@@ -279,6 +290,18 @@ impl<T> Shared<T> {
 }
 
 impl Shared<crate::Str> {
+    #[inline]
+    pub(crate) fn known_ascii(&self) -> bool {
+        // SAFETY: the strong owner roots the allocation and its counters.
+        unsafe { self.0.as_ref() }.weak.get() & ASCII != 0
+    }
+
+    pub(crate) fn mark_ascii(&self) {
+        // SAFETY: the strong owner roots the allocation and its counters.
+        let weak = &unsafe { self.0.as_ref() }.weak;
+        weak.set(weak.get() | ASCII);
+    }
+
     pub(crate) fn mark_cached(&self) {
         // SAFETY: the strong owner roots the allocation and its counters.
         let weak = &unsafe { self.0.as_ref() }.weak;
@@ -430,7 +453,9 @@ mod tests {
 
     #[test]
     fn a_spare_slot_waits_for_the_last_weak_observer() {
-        let first = Shared::new(crate::Str::new("first"));
+        let first = Shared::new(crate::Str::new("abcdefgh"));
+        assert_eq!(crate::string_cursor::length(&first), 8);
+        assert!(first.known_ascii());
         let address = Shared::as_ptr(&first);
         let weak = Shared::downgrade(&first);
         drop(first);
@@ -439,9 +464,10 @@ mod tests {
         let other = Shared::new(crate::Str::new("other"));
         assert_ne!(Shared::as_ptr(&other), address);
         drop(weak);
-        let next = Shared::new(crate::Str::new("next"));
+        let next = Shared::new(crate::Str::new("é"));
         assert_eq!(Shared::as_ptr(&next), address);
-        assert_eq!(next.as_str(), "next");
+        assert!(!next.known_ascii());
+        assert_eq!(crate::string_cursor::length(&next), 1);
     }
 
     #[test]

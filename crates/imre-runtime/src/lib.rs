@@ -416,6 +416,18 @@ impl IntListStorage {
         unsafe { self.words.with_pair(&other.words, read) }
     }
 
+    /// Overwriting existing slots invalidates the width proof but cannot
+    /// change the sort flag: a detached empty list has no slots to overwrite.
+    #[inline(always)]
+    unsafe fn with_slots_mut<R>(&self, write: impl FnOnce(&mut [Int]) -> R) -> R {
+        let flags = self.flags.get();
+        if flags & ALL_I32_LIST_VALUES != 0 {
+            self.flags.set(flags & !ALL_I32_LIST_VALUES);
+        }
+        // SAFETY: the caller supplies the exclusive nonreentrant borrow.
+        unsafe { self.words.with_mut(|values| write(values.as_mut_slice())) }
+    }
+
     #[inline(always)]
     /// Every mutation, including one through an alias, ends the width proof.
     unsafe fn with_mut<R>(&self, write: impl FnOnce(&mut IntWords) -> R) -> R {
@@ -2250,7 +2262,27 @@ pub unsafe extern "C" fn imre_list_reverse(list: *const List) {
 /// The arguments must be live list and integer handles, respectively.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_get(list: *const List, at: Word) -> Word {
-    // A tagged integer wider than isize takes the slow path.
+    // SAFETY: both handles are rooted and cloning the integer cannot reenter.
+    unsafe { read_int_item(list, at, |item| item.clone().into_raw()) }
+}
+
+/// Borrows a nonzero integer word at a Python index, or returns zero on error.
+///
+/// # Safety
+/// The caller roots both handles for the lookup and keeps the list rooted and
+/// the selected element in place until the borrowed word has been consumed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_borrow(list: *const List, at: Word) -> Word {
+    // SAFETY: the caller keeps the selected word live after this lookup.
+    unsafe { read_int_item(list, at, |item| item.0) }
+}
+
+/// Acquire the word on the successful edge so owned reads need no second check.
+///
+/// # Safety
+/// Both handles must be rooted and `read` must not reenter or mutate the list.
+unsafe fn read_int_item(list: *const List, at: Word, read: impl FnOnce(&Int) -> Word) -> Word {
+    // Even negative indices within MAX_LIST_LEN fit a tagged integer.
     // SAFETY: the caller roots the index for this access.
     if let Some(index) = unsafe { Int::borrow(at) }
         .as_small()
@@ -2259,37 +2291,17 @@ pub unsafe extern "C" fn imre_list_get(list: *const List, at: Word) -> Word {
         // SAFETY: the short read cannot invoke user code or resize the list.
         let item = unsafe {
             (&*list).0.with(|items| {
-                normalized_index(index, items.len())
-                    .map_or(0, |index| items[index].clone().into_raw())
+                let items = items.as_slice();
+                normalized_index(index, items.len()).map(|index| read(&items[index]))
             })
         };
-        if item != 0 {
+        if let Some(item) = item {
             return item;
         }
     }
-    // SAFETY: both arguments retain the original subscript lifetime.
-    unsafe { list_get_slow(list, at) }
-}
-
-/// Handles heap integers and distinguishes overflow from an out-of-bounds index.
-///
-/// # Safety
-/// Both arguments must be rooted as in [`imre_list_get`].
-#[cold]
-#[inline(never)]
-unsafe fn list_get_slow(list: *const List, at: Word) -> Word {
-    // SAFETY: the caller roots the index; conversion cannot call user code.
-    let at = unsafe { Int::borrow(at) };
-    let Some(at) = signed_index(&at) else {
-        return unrepresentable_subscript().returning(0);
-    };
-    // SAFETY: this rooted list is accessed only for the nonreentrant clone.
-    let owned = unsafe {
-        (&*list)
-            .0
-            .with(|list| normalized_index(at, list.len()).map(|index| list[index].clone()))
-    };
-    owned.map_or_else(|| Error::index().returning(0), Int::into_raw)
+    // SAFETY: the invalid index remains rooted while distinguishing overflow.
+    unsafe { imre_list_index_error(at, 0) };
+    0
 }
 
 /// Reads an element using a compiler-proven nonnegative, decoded index.
@@ -2367,6 +2379,7 @@ pub unsafe extern "C" fn imre_list_data_readonly(list: *const List) -> *const Wo
 ///
 /// # Safety
 /// The caller roots the index through conversion.
+#[cold]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_index_error(word: Word, assignment: u32) {
     // SAFETY: converting the rooted integer cannot reenter Python.
@@ -2421,7 +2434,7 @@ pub unsafe extern "C" fn imre_list_set(list: *const List, at: Word, value: Word)
     };
     // SAFETY: no storage reference escapes this exclusive, nonreentrant access.
     let old = unsafe {
-        (&*list).0.with_mut(|list| {
+        (&*list).0.with_slots_mut(|list| {
             let at = assignment_index(at, list.len())?;
             Ok(std::mem::replace(&mut list[at], (*value).clone()))
         })
@@ -2433,6 +2446,48 @@ pub unsafe extern "C" fn imre_list_set(list: *const List, at: Word, value: Word)
         }),
         0,
     )
+}
+
+/// Add to one integer slot, reporting the same error as the initial read.
+/// Returns one on success or zero with a pending error.
+///
+/// # Safety
+/// The caller roots all three handles. Evaluating the addend before the
+/// subscript check must be unobservable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_add_at(list: *const List, at: Word, addend: Word) -> u32 {
+    // Every valid index, including a negative one, fits a tagged integer.
+    // SAFETY: the caller roots the index.
+    if let Some(raw) = unsafe { Int::borrow(at) }
+        .as_small()
+        .and_then(|n| isize::try_from(n).ok())
+    {
+        // SAFETY: the addend is rooted and integer addition cannot reenter.
+        // Return the displaced owner to release it outside the exclusive borrow.
+        let old = unsafe {
+            let addend = Int::borrow(addend);
+            (&*list).0.with_slots_mut(|items| {
+                let at = normalized_index(raw, items.len())?;
+                let slot = &mut items[at];
+                // Keep the slot's tag. Signed overflow means the sum needs wide digits.
+                let sum = if slot.0 & addend.0 & 1 != 0
+                    && let Some(word) = (slot.0 as i64).checked_add((addend.0 as i64) - 1)
+                {
+                    Int(word as Word)
+                } else {
+                    std::hint::cold_path();
+                    slot.add(&addend)
+                };
+                Some(std::mem::replace(slot, sum))
+            })
+        };
+        if old.is_some() {
+            return 1;
+        }
+    }
+    // SAFETY: the invalid index remains rooted while distinguishing overflow.
+    unsafe { imre_list_index_error(at, 0) };
+    0
 }
 
 /// Replaces an element using a compiler-proven nonnegative, decoded index.
@@ -2450,7 +2505,7 @@ pub unsafe extern "C" fn imre_list_set_index(list: *const List, at: Word, value:
     let value = unsafe { Int::borrow(value) };
     // SAFETY: replacement cannot reenter and returns the displaced owner.
     let old = unsafe {
-        (&*list).0.with_mut(|list| {
+        (&*list).0.with_slots_mut(|list| {
             let slot = list.get_mut(at).ok_or_else(Error::assignment_index)?;
             Ok(std::mem::replace(slot, (*value).clone()))
         })
@@ -2483,7 +2538,7 @@ pub unsafe extern "C" fn imre_list_copy_index(
     // SAFETY: the caller roots the list; cloning cannot reenter, and only the
     // displaced owner escapes this exclusive access. Self-copy acquires first.
     let old = unsafe {
-        (&*list).0.with_mut(|list| {
+        (&*list).0.with_slots_mut(|list| {
             copied = Some(list.get(source).ok_or_else(Error::index)?.clone());
             let slot = list
                 .get_mut(destination)
@@ -4289,6 +4344,20 @@ mod tests {
     }
 
     #[test]
+    fn indexed_add_invalidates_cached_i32_width() {
+        let list = new_list(vec![Int::from(i64::from(i32::MAX))]);
+        let zero = Int::from(0);
+        let one = Int::from(1);
+        // SAFETY: all inputs remain rooted until the list's final release.
+        unsafe {
+            assert_eq!(imre_list_all_i32(list, zero.0, one.0, one.0), 1);
+            assert_eq!(imre_list_add_at(list, zero.0, one.0), 1);
+            assert_eq!(imre_list_all_i32(list, zero.0, one.0, one.0), 0);
+            imre_list_release(list);
+        }
+    }
+
+    #[test]
     fn list_i32_guard_bounds_scanning_without_raising_range_errors() {
         let list = imre_list_new();
         let zero = Int::small(0).unwrap();
@@ -4468,6 +4537,8 @@ mod tests {
             assert_eq!(source_weak.strong_count(), 1);
             {
                 let borrowed = Int::borrow(imre_list_borrow_index(list, 1));
+                let last = Int::small(-1).unwrap();
+                assert_eq!(imre_list_borrow(list, last.0), borrowed.0);
                 assert_eq!(borrowed.big().as_ref(), &BigInt::from(1_u128 << 100));
                 assert_eq!(source_weak.strong_count(), 1);
             }

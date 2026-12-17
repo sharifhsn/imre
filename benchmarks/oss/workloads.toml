@@ -262,6 +262,15 @@ stdout = "61def0c000711523b4e1c477c923f6eb99d78eceeb9f20e735d7697006b5a08a"
 walks_stdout = "b46c50a0db8cea751a262551327421f0e91ba331fb16028ac1e2c43d5a17d761"
 
 [[script]]
+name = "verkko-coverage"
+source = "marbl/verkko/675c4f742e618aa8cd76aa6a579f9b35ed5104ce/src/scripts/calculate_coverage.py"
+sha256 = "0bdeb5b8a618cae24d93e3e6c243d2049cf5db60e2d4283efd7c2c9a827c3fbf"
+samples = 12
+stdout = "251918db7a3b46154510dc13bb72a32b7f4b704a77d912b29d9d82eee40dd982"
+chain_stdout = "aa5a90d45b1002dfacccdbb0cdb2a777de2c13824ce458e7d84e6a6b787942af"
+mhc_stdout = "d2013b87c67c33d7cc4728031affcddfd2a107b885c04fe731321e8030578cf3"
+
+[[script]]
 name = "micropython"
 stdout = "c1423758ce831bf8b13783f1739f57b762df68deaa37a1170f27fff5c68b2434"
 

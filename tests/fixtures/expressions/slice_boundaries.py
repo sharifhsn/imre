@@ -5,7 +5,27 @@ def same_pair(original: object, sliced: tuple[int, int]) -> bool:
     return original is sliced
 
 
+def windows(text: str) -> None:
+    saved = text[:]
+    shifted = "界" + saved
+    for start in [255, 63, 64, 0, 256, 511, 129]:
+        stop = start + 3
+        print(repr(text[start:stop]), text[start:stop] == shifted[start + 1:stop + 1])
+        print(text[-stop:-start] != saved[start:stop], repr(text[stop:start:-2]))
+    for i in [63, 64, 65, -1]:
+        print(text[i] == "é" or text[i] == "\x00" or text[i] == "🦊")
+    for step in [64, 65, -64, -65]:
+        print(repr(text[::step]))
+    huge = 10**40
+    print(text[-huge:huge] == saved, text[huge:] == saved[:-huge])
+    for suffix in ["é", "z", "🦊"]:
+        text += suffix
+        print(text[:len(saved)] == saved, repr(text[-4:]), text[-1:] == suffix)
+
+
 def main() -> None:
+    windows("x" * 256)
+    windows("x" * 63 + "é\x00界e\u0301🦊" * 75)
     values = (1, 2)[:]
     print(values)
     print(same_pair(values, values[:]))

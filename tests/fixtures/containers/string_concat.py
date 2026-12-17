@@ -164,3 +164,14 @@ def main() -> None:
 
 
 main()
+
+
+def report(text: str, value: float, counts: dict[str, int]) -> None:
+    print(text[1:] + ":" + str(value) + ":" + str(counts[text]))
+
+
+report("aé", -0.0, {"aé": 10**30})
+try:
+    report("missing", 0.5, {"present": 1})
+except KeyError:
+    print("missing count")

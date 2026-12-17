@@ -7,9 +7,9 @@ use std::fmt::Write;
 
 use crate::borrows::{self, FunctionBorrows};
 use crate::contracts::{
-    BYTE_OUTPUT_APPEND, BYTE_OUTPUT_APPEND_PAIR, LIST_APPEND, LIST_APPEND_PAIR, LIST_BORROW_INDEX,
-    LIST_COPY_INDEX, LIST_GET, LIST_GET_INDEX, LIST_POP, LIST_SET, LIST_SET_INDEX,
-    WEAK_PROXY_TARGET, runtime_call_may_raise,
+    BYTE_OUTPUT_APPEND, BYTE_OUTPUT_APPEND_PAIR, LIST_ADD_AT, LIST_APPEND, LIST_APPEND_PAIR,
+    LIST_BORROW, LIST_BORROW_INDEX, LIST_COPY_INDEX, LIST_GET, LIST_GET_INDEX, LIST_POP, LIST_SET,
+    LIST_SET_INDEX, WEAK_PROXY_TARGET, runtime_call_may_raise,
 };
 use crate::effects::{self, ExceptionEffects};
 use crate::ir::{
@@ -1674,9 +1674,7 @@ impl Emitter<'_, '_> {
             self.branch(&immediate, &end, &slow);
         }
         self.start(&slow);
-        let ordinary = self
-            .runtime_call(&LIST_GET, [receiver, index])
-            .into_value(self);
+        let ordinary = self.runtime_call(&LIST_GET, [receiver, index]);
         // The join takes ownership of the value acquired on this edge.
         self.forget(&ordinary);
         let slow_exit = self.body.current.clone();
@@ -4270,8 +4268,8 @@ impl Emitter<'_, '_> {
         }
     }
 
-    /// A single ASCII scalar can be compared using just the leading UTF-8 byte.
-    fn indexed_ascii_literal<'a>(left: &'a Expr, right: &'a Expr) -> Option<(&'a [Expr], u8)> {
+    /// Encode a single character in the same tagged form as ord(text[i]).
+    fn indexed_char_literal<'a>(left: &'a Expr, right: &'a Expr) -> Option<(&'a [Expr], String)> {
         let (args, literal) = match (&left.kind, &right.kind) {
             (ExprKind::Builtin(Builtin::StringGet, args), ExprKind::Str(literal))
             | (ExprKind::Str(literal), ExprKind::Builtin(Builtin::StringGet, args)) => {
@@ -4279,53 +4277,42 @@ impl Emitter<'_, '_> {
             }
             _ => return None,
         };
-        let [byte] = literal.as_bytes() else {
+        let mut chars = literal.chars();
+        let ch = chars.next()?;
+        if chars.next().is_some() {
             return None;
-        };
-        Some((args, *byte))
+        }
+        Some((args, small(ch as i64).operand))
     }
 
-    /// Evaluate the checked subscript at its original position and retain only its leading byte.
-    fn indexed_leading_byte(&mut self, args: &[Expr]) -> String {
+    fn indexed_codepoint(&mut self, args: &[Expr]) -> String {
         let source = self.operand(&args[0]);
         let index = self.operand(&args[1]);
-        let buffer = self.entry_alloca("[4 x i8]");
-        let part = self.entry_alloca("{ ptr, i64 }");
-        let status = self.instruction(format!(
-            "call i32 @imre_str_get_part(ptr {}, i64 {}, ptr {buffer}, ptr {part})",
-            source.value.operand, index.value.operand
-        ));
-        let failed = self.instruction(format!("icmp eq i32 {status}, 0"));
-        self.check_failed(&failed);
+        let value = self.get_item(&source.value, &index.value, Type::Int, false);
         self.release_operand(&source);
         self.release_operand(&index);
-        self.instruction(format!("load i8, ptr {buffer}"))
+        value.operand
     }
 
-    /// Compare one character lookup with an ASCII literal without owning the character.
-    fn indexed_ascii_comparison(
-        &mut self,
-        left: &Expr,
-        right: &Expr,
-        op: Compare,
-    ) -> Option<Value> {
+    /// Compare one character without allocating or encoding its UTF-8 bytes.
+    fn indexed_char_comparison(&mut self, left: &Expr, right: &Expr, op: Compare) -> Option<Value> {
         let predicate = match op {
             Compare::Equal => "eq",
             Compare::NotEqual => "ne",
             _ => return None,
         };
-        let (args, literal) = Self::indexed_ascii_literal(left, right)?;
-        let byte = self.indexed_leading_byte(args);
+        let (args, literal) = Self::indexed_char_literal(left, right)?;
+        let code = self.indexed_codepoint(args);
         Some(Value {
             ty: Type::Bool,
-            operand: self.instruction(format!("icmp {predicate} i8 {byte}, {literal}")),
+            operand: self.instruction(format!("icmp {predicate} i64 {code}, {literal}")),
             small_integer: false,
         })
     }
 
     /// An immutable local string and an unchanged integer index give the same
     /// character throughout a short-circuit chain of literal comparisons.
-    fn indexed_ascii_membership(&mut self, and: bool, values: &[Expr]) -> Option<Value> {
+    fn indexed_char_membership(&mut self, and: bool, values: &[Expr]) -> Option<Value> {
         if values.len() < 2 {
             return None;
         }
@@ -4339,7 +4326,7 @@ impl Emitter<'_, '_> {
             if !matches!((and, *op), (true, CmpOp::NotEq) | (false, CmpOp::Eq)) {
                 return None;
             }
-            Self::indexed_ascii_literal(left, right)
+            Self::indexed_char_literal(left, right)
         });
         let (args, first) = tests.next()??;
         let ExprKind::Local(source) = args[0].kind else {
@@ -4362,11 +4349,11 @@ impl Emitter<'_, '_> {
             }
             literals.push(literal);
         }
-        let byte = self.indexed_leading_byte(args);
+        let code = self.indexed_codepoint(args);
         let (predicate, combine) = if and { ("ne", "and") } else { ("eq", "or") };
-        let mut result = self.instruction(format!("icmp {predicate} i8 {byte}, {first}"));
+        let mut result = self.instruction(format!("icmp {predicate} i64 {code}, {first}"));
         for literal in literals {
-            let test = self.instruction(format!("icmp {predicate} i8 {byte}, {literal}"));
+            let test = self.instruction(format!("icmp {predicate} i64 {code}, {literal}"));
             result = self.instruction(format!("{combine} i1 {result}, {test}"));
         }
         Some(Value {
@@ -4400,7 +4387,7 @@ impl Emitter<'_, '_> {
         }
         if let ([left, right], [op]) = (values, ops)
             && let Some(op) = Compare::from_operator(*op)
-            && let Some(result) = self.indexed_ascii_comparison(left, right, op)
+            && let Some(result) = self.indexed_char_comparison(left, right, op)
         {
             return Some(result);
         }
@@ -4412,11 +4399,11 @@ impl Emitter<'_, '_> {
         }
         if let ([left, right], [op]) = (values, ops)
             && let Some(op) = Compare::from_operator(*op)
-            && read_only_integer(left)
-            && read_only_integer(right)
+            && left.ty == Type::Int
+            && right.ty == Type::Int
         {
-            let left = self.read_only_integer_operand(left);
-            let right = self.read_only_integer_operand(right);
+            let left = self.integer_operand(left, Some(right));
+            let right = self.integer_operand(right, None);
             let result = self.compare(op, &left.value, &right.value);
             self.release_operand(&left);
             self.release_operand(&right);
@@ -4425,35 +4412,46 @@ impl Emitter<'_, '_> {
         None
     }
 
-    /// Borrows a direct integer-list read under its local root. Callers prove the
-    /// entire operation is read-only, so the element stays live through its use.
-    fn read_only_integer_operand(&mut self, expression: &Expr) -> Operand {
-        debug_assert!(read_only_integer(expression));
+    /// An immediate integer operation cannot mutate a field or list. Borrow a word
+    /// only if its lookup and any later operand preserve the entire path from
+    /// the local root to the word. Earlier operands have already run.
+    fn integer_operand(&mut self, expression: &Expr, later: Option<&Expr>) -> Operand {
+        let stable = || read_only_integer(expression) && later.is_none_or(read_only_integer);
+        if matches!(expression.kind, ExprKind::Field(..)) && stable() {
+            return self.immediate_receiver(expression);
+        }
         if let ExprKind::Builtin(op @ Builtin::ListGet(_), args) = &expression.kind
+            && stable()
             && let [receiver, index] = args.as_slice()
-            && receiver.ty == Type::ListInt
-            && let ExprKind::Local(slot) = receiver.kind
-            && (self.int_buffers.contains_key(&slot) || self.nonnegative_index(index))
+            && let Some(list) = self.immediate_projection(receiver)
         {
             let nonnegative = self.nonnegative_index(index);
-            let list = self.operand(receiver);
             let index = self.operand(index);
             let borrowed = self.at_builtin_origin(op, |e| {
-                if e.int_buffers.contains_key(&slot) {
+                if let ExprKind::Local(slot) = receiver.kind
+                    && e.int_buffers.contains_key(&slot)
+                {
                     Operand {
                         value: e.int_buffer_borrow(slot, &index.value, nonnegative),
                         ownership: Ownership::Borrowed,
                     }
                 } else {
-                    let at = e.native_index(&index.value);
-                    e.runtime_call(&LIST_BORROW_INDEX, [&list.value, &at])
+                    e.borrow_int_item(&list, &index.value, nonnegative)
                 }
             });
             self.release_operand(&index);
-            self.release_operand(&list);
             return borrowed;
         }
         self.operand(expression)
+    }
+
+    fn borrow_int_item(&mut self, list: &Value, index: &Value, nonnegative: bool) -> Operand {
+        if nonnegative {
+            let at = self.native_index(index);
+            self.runtime_call(&LIST_BORROW_INDEX, [list, &at])
+        } else {
+            self.runtime_call(&LIST_BORROW, [list, index])
+        }
     }
 
     fn integer_absolute(&mut self, value: &Value) -> Value {
@@ -4470,7 +4468,7 @@ impl Emitter<'_, '_> {
     }
 
     fn boolean_specialization(&mut self, and: bool, values: &[Expr]) -> Option<Value> {
-        self.indexed_ascii_membership(and, values).or_else(|| {
+        self.indexed_char_membership(and, values).or_else(|| {
             (!and)
                 .then(|| self.ascii_affix_alternatives(values))
                 .flatten()
@@ -4855,9 +4853,8 @@ impl Emitter<'_, '_> {
                     )
                 } else if !self.plain_native
                     && matches!(builtin, Builtin::IntBitCount | Builtin::IntBitLength)
-                    && read_only_integer(arg)
                 {
-                    self.read_only_integer_operand(arg)
+                    self.integer_operand(arg, None)
                 } else if borrow_probe
                     || (matches!(builtin, Builtin::Int(_)) && expressions.len() == 1)
                     || (index == 0
@@ -8311,14 +8308,11 @@ impl Emitter<'_, '_> {
                     )
                 {
                     value.operand
-                } else if self.nonnegative_index(&expressions[1]) {
-                    let index = self.native_index(&args[1].value);
-                    self.runtime_call(&LIST_BORROW_INDEX, [&args[0].value, &index])
+                } else {
+                    let nonnegative = self.nonnegative_index(&expressions[1]);
+                    self.borrow_int_item(&args[0].value, &args[1].value, nonnegative)
                         .value
                         .operand
-                } else {
-                    self.runtime_call(&LIST_GET, [&args[0].value, &args[1].value])
-                        .into_proven_small_word()
                 };
                 let narrow = in_bounds
                     && (IntRange { min, max }).fits_u32()
@@ -9577,7 +9571,6 @@ impl Emitter<'_, '_> {
             Builtin::Pop => {
                 if args[0].value.ty == Type::ListInt {
                     self.runtime_call(&LIST_POP, [&args[0].value])
-                        .into_value(self)
                 } else {
                     let word = self.checked_instruction(format!(
                         "call i64 @imre_seq_pop(ptr {})",
@@ -10638,6 +10631,19 @@ impl Emitter<'_, '_> {
 
     /// Combine the lookup and store only when the RHS cannot raise or change the entry.
     fn accumulate_int_item(&mut self, table: &Value, key: &Value, op: Binary, rhs: &Expr) -> bool {
+        if table.ty == Type::ListInt && op == Binary::Add && rhs.ty == Type::Int {
+            // The receiver and index have already been evaluated. A bound local
+            // stays rooted through this call and a tagged literal cannot raise.
+            let delta = if let ExprKind::Local(slot) = rhs.kind {
+                self.borrow_slot(slot)
+            } else if let Some(value) = rhs.tagged_integer_literal() {
+                small(value)
+            } else {
+                return false;
+            };
+            self.runtime_call(&LIST_ADD_AT, [table, key, &delta]);
+            return true;
+        }
         let Some(operation) = self.int_item_operation(table.ty, key.ty, op) else {
             return false;
         };
@@ -10860,13 +10866,12 @@ impl Emitter<'_, '_> {
                 self.unpack_word(word, returns)
             }
             Type::ListInt => {
-                let word = if nonnegative {
+                if nonnegative {
                     let index = self.native_index(index);
                     self.runtime_call(&LIST_GET_INDEX, [table, &index])
                 } else {
                     self.runtime_call(&LIST_GET, [table, index])
-                };
-                word.into_value(self)
+                }
             }
             _ => {
                 let suffix = if nonnegative { "_index" } else { "" };
@@ -10938,30 +10943,22 @@ fn read_only_field_operand(expression: &Expr) -> bool {
 
 /// Proves only that integer evaluation cannot mutate a list or invoke user
 /// code. Allocation, arithmetic errors, and current bounds checks remain in
-/// their original order. Both complete comparison operands must pass before
-/// borrowing any element; integer temporaries have no user-defined finalizers.
+/// their original order. Integer temporaries have no user-defined finalizers.
 fn read_only_integer(expression: &Expr) -> bool {
     if expression.ty != Type::Int {
         return false;
     }
     match &expression.kind {
-        ExprKind::Int(_) | ExprKind::Local(_) => true,
-        ExprKind::Binary(op, left, right, ..) => {
-            matches!(
-                op,
-                Binary::Add
-                    | Binary::Subtract
-                    | Binary::Multiply
-                    | Binary::FloorDivide
-                    | Binary::Modulo
-            ) && read_only_integer(left)
-                && read_only_integer(right)
-        }
-        ExprKind::Unary(UnaryOp::USub, value) => read_only_integer(value),
+        ExprKind::Int(_) | ExprKind::Local(_) | ExprKind::Builtin(Builtin::GlobalGet(_), _) => true,
+        ExprKind::Field(..) => read_only_field_operand(expression),
+        // Exact integer operators cannot dispatch user code, including bitwise
+        // expressions commonly used to mask an index.
+        ExprKind::Binary(_, left, right, ..) => read_only_integer(left) && read_only_integer(right),
+        ExprKind::Unary(_, value) => read_only_integer(value),
         ExprKind::Builtin(Builtin::ListGet(_), args) => {
             matches!(args.as_slice(), [receiver, index]
                 if receiver.ty == Type::ListInt
-                    && matches!(receiver.kind, ExprKind::Local(_))
+                    && read_only_field_operand(receiver)
                     && read_only_integer(index))
         }
         _ => false,
@@ -10986,10 +10983,15 @@ fn concat_leaves<'e>(emitter: &Emitter<'_, '_>, expression: &'e Expr) -> Vec<&'e
                 ExprKind::Builtin(Builtin::StringGet, args)
                     if matches!(args[1].kind, ExprKind::Local(_) | ExprKind::Int(_))
                         && emitter.ascii_index_literal(right).is_some());
+            // Every exact float has a bounded representation. A bare local
+            // requires no checked subscription or user code to produce it.
+            let local_float = matches!(&right.kind, ExprKind::Builtin(Builtin::Str, args)
+                if matches!(args.as_slice(), [Expr { ty: Type::Float, kind: ExprKind::Local(_), .. }]));
             if matches!(
                 right.kind,
                 ExprKind::Str(_) | ExprKind::Local(_) | ExprKind::Builtin(Builtin::GlobalGet(_), _)
             ) || bounded_read
+                || local_float
             {
                 visit(emitter, left, output);
             } else {
@@ -12618,8 +12620,10 @@ declare void @imre_list_release(ptr)
 {WEAK_PROXY_TARGET}
 {LIST_GET}
 {LIST_SET}
+{LIST_ADD_AT}
 {LIST_GET_INDEX}
 {LIST_SET_INDEX}
+{LIST_BORROW}
 {LIST_BORROW_INDEX}
 declare i64 @imre_list_borrow_index_proven(ptr, i64) nounwind memory(argmem: read)
 declare ptr @imre_list_data_readonly(ptr) nounwind memory(argmem: read)
@@ -12949,12 +12953,56 @@ mod tests {
     }
 
     #[test]
-    fn ascii_membership_shares_only_stable_character_lookups() {
+    fn character_membership_shares_only_stable_character_lookups() {
         let llvm = compile(
-            "def check(s: str, i: int, j: int) -> bool:\n    return (s[i] == '+' or '-' == s[i] or s[i] == '.') and (s[i] != '/' and s[j] != ':')\n\nprint(check('ab', 0, 1))\n",
+            "def check(s: str, i: int, j: int) -> bool:\n    return (s[i] == '+' or '🦊' == s[i] or s[i] == '.') and (s[i] != '/' and s[j] != ':')\n\nprint(check('ab', 0, 1))\n",
             &CompileOptions::default(),
         ).unwrap();
-        assert_eq!(llvm.matches("call i32 @imre_str_get_part(").count(), 3);
+        assert_eq!(llvm.matches("call i64 @imre_str_get_codepoint(").count(), 3);
+    }
+
+    #[test]
+    fn integer_list_updates_fuse_only_inert_addends() {
+        let source = "def update(items: list[int], i: int, delta: int) -> None:
+    items[i] += delta
+    items[i] += -1
+    items[i] += items.pop()
+";
+        for plain_native in [false, true] {
+            let options = CompileOptions {
+                plain_native,
+                ..Default::default()
+            };
+            let llvm = compile(source, &options).unwrap();
+            let fused = if plain_native { 0 } else { 2 };
+            assert_eq!(llvm.matches("call i32 @imre_list_add_at(").count(), fused);
+            assert_eq!(llvm.matches("call i64 @imre_list_get(").count(), 3 - fused);
+            assert_eq!(llvm.matches("call i32 @imre_list_set(").count(), 3 - fused);
+        }
+    }
+
+    #[test]
+    fn integer_list_update_reuses_only_stable_storage() {
+        let stable = function_body(
+            "def add(items: list[int], n: int) -> None:
+    while n > 0:
+        n -= 1
+        items[n] += 1
+",
+        );
+        assert_eq!(stable.matches("@imre_list_update_view(").count(), 1);
+        assert!(!stable.contains("@imre_list_add_at("));
+
+        let growing = function_body(
+            "def add(items: list[int], other: list[int], n: int) -> None:
+    while n > 0:
+        n -= 1
+        items[n] += 1
+        other.append(n)
+",
+        );
+        assert!(!growing.contains("@imre_list_update_view("));
+        assert!(growing.contains("@imre_list_add_at("));
     }
 
     #[test]
@@ -13293,6 +13341,19 @@ print(show("x"))
         assert_eq!(llvm.matches("call i64 @imre_int_literal(").count(), 1);
         assert!(llvm.contains("call void @imre_bytes_release(ptr %literal_"));
         assert!(llvm.contains("call void @imre_int_release(i64 %literal_"));
+    }
+
+    #[test]
+    fn printed_additions_keep_checked_operations_in_order() {
+        let body = function_body(
+            "def show(s: str, f: float, values: dict[str, int]) -> None:\n    print(s + ':' + str(f) + ':' + str(values[s]))\n",
+        );
+        let (before, after) = body.split_once("call i64 @imre_dict_get(").unwrap();
+        assert_eq!(
+            before.matches("call ptr @imre_str_concat_parts(").count(),
+            1
+        );
+        assert!(after.contains("call i32 @imre_print_parts("));
     }
 
     #[test]
@@ -14309,6 +14370,22 @@ def handler(a: defaultdict[str, list[int]], b: defaultdict[str, list[int]]) -> l
             "def mutate(rows: list[list[int]]) -> None:\n    rows[0].append(len(rows.pop()))\n",
         );
         assert!(!mutation.contains("@imre_seq_borrow("));
+    }
+
+    #[test]
+    fn integer_arithmetic_borrows_only_while_the_element_is_rooted() {
+        let body = function_body(
+            "def add(values: list[int], i: int) -> int:\n    return values[i] + values[i + 1]\n",
+        );
+        assert_eq!(body.matches("@imre_list_borrow(").count(), 2);
+
+        // When i names the last element, pop().bit_length() can release its
+        // final list reference before addition. The earlier read must own it.
+        let body = function_body(
+            "def add(values: list[int], i: int) -> int:\n    return values[i] + values.pop().bit_length()\n",
+        );
+        assert!(body.contains("@imre_list_get("));
+        assert!(!body.contains("@imre_list_borrow("));
     }
 
     #[test]

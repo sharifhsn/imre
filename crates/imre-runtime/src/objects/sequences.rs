@@ -1,7 +1,7 @@
 //! Checked Unicode sequence access and shallow slices of concrete list storage.
 use crate::Word;
 
-use crate::StrOwner;
+use crate::{StrOwner, string_cursor};
 use num_traits::{Signed, ToPrimitive};
 
 use super::exceptions::{Error, Kind, Result, finish};
@@ -14,15 +14,10 @@ use super::{Int, List, Object, Storage, StorageCell, Str, fail, object};
 ///
 /// # Safety
 /// Zero denotes an omitted/None component; every other word is a rooted Int.
+#[inline]
 unsafe fn slice_component(word: Word) -> Option<isize> {
-    if word == 0 {
-        return None;
-    }
-    // SAFETY: nonzero components borrow canonical integer handles.
-    let value = unsafe { Int::borrow(word) };
-    Some(if let Some(value) = value.as_small() {
-        isize::try_from(value).unwrap_or(if value < 0 { isize::MIN } else { isize::MAX })
-    } else {
+    #[cold]
+    fn large_bound(value: &Int) -> isize {
         let value = value.big();
         value.to_isize().unwrap_or_else(|| {
             if value.is_negative() {
@@ -31,6 +26,16 @@ unsafe fn slice_component(word: Word) -> Option<isize> {
                 isize::MAX
             }
         })
+    }
+
+    if word == 0 {
+        return None;
+    }
+    // SAFETY: nonzero components borrow canonical integer handles.
+    let value = unsafe { Int::borrow(word) };
+    Some(match value.as_small() {
+        Some(n) => isize::try_from(n).unwrap_or(if n < 0 { isize::MIN } else { isize::MAX }),
+        None => large_bound(&value),
     })
 }
 
@@ -179,6 +184,15 @@ pub unsafe extern "C" fn imre_str_get_codepoint(value: *const Str, at: Word) -> 
     let owner = std::mem::ManuallyDrop::new(unsafe { StrOwner::from_raw(value) });
     // SAFETY: the caller roots the canonical integer throughout conversion.
     let at = unsafe { Int::borrow(at) };
+    // Most scans compare each character to a delimiter. Once len() has
+    // established ASCII, a positive index is already a byte offset.
+    if let Some(index) = at.as_small()
+        && let Ok(index) = usize::try_from(index)
+        && let Some(&byte) = owner.as_bytes().get(index)
+        && (owner.known_ascii() || (index == 0 && byte.is_ascii()))
+    {
+        return Int::from_usize(usize::from(byte)).into_raw();
+    }
     match string_character(&owner, &at) {
         Ok(ch) => Int::from_usize(ch as usize).into_raw(),
         Err(error) => error.returning(0),
@@ -198,22 +212,41 @@ pub(super) fn string_character(value: &StrOwner, at: &Int) -> Result<char> {
         .ok_or_else(|| Error::new(Kind::IndexError, "string index out of range"))
 }
 
-/// Copies selected code points in one forward or backward pass. UTF-8 offsets
-/// never escape, and a large stride is used only when another result exists.
-fn copy_string_slice(
-    mut characters: impl Iterator<Item = char>,
-    mut skip: usize,
-    slice: &SliceIndices,
-    byte_length: usize,
-) -> Str {
-    let capacity = byte_length.min(slice.len().saturating_mul(4));
+/// Start at the first selected code point, even for reverse slices. Walk dense
+/// selections sequentially. Seek to sparse selections instead of repeatedly
+/// decoding the gaps between a few distant characters.
+fn stepped_slice(text: &StrOwner, slice: SliceIndices) -> Str {
+    if slice.len() == 0 {
+        return Str::new("");
+    }
+    let capacity = text.len().min(slice.len().saturating_mul(4));
     let mut result = Str::try_with_capacity(capacity)
         .unwrap_or_else(|_| fail("MemoryError", "string allocation failed"));
-    for _ in 0..slice.len() {
-        let character = characters.nth(skip).expect("normalized string slice");
-        result.push(character);
-        skip = slice.stride - 1;
-    }
+    string_cursor::with_cursor(text, |cursor| {
+        if slice.stride > string_cursor::BLOCK {
+            for i in slice {
+                let byte = cursor.boundary(text, i);
+                result.push(text[byte..].chars().next().expect("normalized slice index"));
+            }
+        } else if slice.reverse {
+            let end = cursor.boundary(text, slice.at + 1);
+            result.extend(
+                text[..end]
+                    .chars()
+                    .rev()
+                    .step_by(slice.stride)
+                    .take(slice.len()),
+            );
+        } else {
+            let start = cursor.boundary(text, slice.at);
+            result.extend(
+                text[start..]
+                    .chars()
+                    .step_by(slice.stride)
+                    .take(slice.len()),
+            );
+        }
+    });
     result
 }
 
@@ -221,8 +254,8 @@ fn copy_string_slice(
 /// without grapheme grouping or normalization.
 ///
 /// # Safety
-/// The string and nonzero component words remain rooted. Zero denotes omitted
-/// or None; other components are canonical Int handles. Returns one owner.
+/// The native string owner and nonzero component words remain rooted. Zero denotes
+/// omitted or None; other components are canonical Int handles. Returns one owner.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_slice(
     value: *const Str,
@@ -230,81 +263,41 @@ pub unsafe extern "C" fn imre_str_slice(
     stop: Word,
     step: Word,
 ) -> *const Str {
-    // SAFETY: the immutable input remains rooted through all scans.
-    let text = unsafe { &*value };
-    let length = text.chars().count();
-    // SAFETY: all borrowed nullable integer components remain rooted.
-    let slice = match unsafe { SliceIndices::new(length, start, stop, step) } {
-        Ok(slice) => slice,
-        Err(error) => return error.returning(std::ptr::null()),
-    };
-    if !slice.reverse && slice.stride == 1 && slice.len() == length {
-        // SAFETY: a full slice may share immutable storage; acquire its new owner.
-        return StrOwner::into_raw(unsafe { crate::StrOwner::acquire_word(value as Word) });
-    }
-    let result = if !slice.reverse && slice.stride == 1 {
-        // A contiguous slice needs one copy, without decoding and appending
-        // every selected character again. The result owns its UTF-8 bytes.
-        Str::new(contiguous_slice(text, length, &slice))
-    } else if slice.reverse && slice.len() != 0 {
-        copy_string_slice(
-            text.chars().rev(),
-            length - 1 - slice.at,
-            &slice,
-            text.len(),
+    // SAFETY: the caller roots the string owner and all supplied integer bounds.
+    let (text, first, last, step) = unsafe {
+        (
+            std::mem::ManuallyDrop::new(StrOwner::from_raw(value)),
+            slice_component(start),
+            slice_component(stop),
+            slice_component(step).unwrap_or(1),
         )
-    } else {
-        copy_string_slice(text.chars(), slice.at, &slice, text.len())
+    };
+    let result = match step {
+        0 => {
+            return Error::new(Kind::ValueError, "slice step cannot be zero")
+                .returning(std::ptr::null());
+        }
+        1 => {
+            let region =
+                string_cursor::region(&text, first.unwrap_or(0), last.unwrap_or(isize::MAX));
+            if region.len() == text.len() {
+                return StrOwner::into_raw(StrOwner::clone(&text));
+            }
+            Str::new(region)
+        }
+        _ => {
+            let indices =
+                SliceIndices::from_bounds(string_cursor::length(&text), first, last, step);
+            stepped_slice(&text, indices)
+        }
     };
     StrOwner::into_raw(StrOwner::new(result))
-}
-
-/// Borrows the UTF-8 bytes of a normalized, forward unit-stride slice.
-fn contiguous_slice<'a>(text: &'a str, length: usize, slice: &SliceIndices) -> &'a str {
-    if slice.len() == 0 {
-        ""
-    } else if length == text.len() {
-        // Equal byte and code-point counts prove that every byte is ASCII.
-        &text[slice.at..slice.at + slice.len()]
-    } else {
-        let mut boundaries = text
-            .char_indices()
-            .map(|(offset, _)| offset)
-            .chain(std::iter::once(text.len()));
-        let start = boundaries.nth(slice.at).expect("normalized slice start");
-        let end = boundaries
-            .nth(slice.len() - 1)
-            .expect("normalized slice end");
-        &text[start..end]
-    }
-}
-
-/// Clips nonnegative code-point bounds without first counting the whole string.
-fn forward_region(text: &str, start: usize, stop: usize) -> &str {
-    let stop = stop.min(text.len());
-    if start >= stop {
-        return "";
-    }
-    if text.as_bytes()[..stop].is_ascii() {
-        // Every offset up to the stop is already a UTF-8 boundary.
-        return &text[start..stop];
-    }
-    let mut offsets = text.char_indices().map(|(offset, _)| offset);
-    let Some(first) = offsets.nth(start) else {
-        return "";
-    };
-    let last = if stop == text.len() {
-        text.len()
-    } else {
-        offsets.nth(stop - start - 1).unwrap_or(text.len())
-    };
-    &text[first..last]
 }
 
 /// Compares contiguous slices without constructing either Python string.
 ///
 /// # Safety
-/// Both strings and all four optional integer bounds must stay rooted through the call.
+/// Both native string owners and all four optional integer bounds must stay rooted.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_slice_equal(
     left: *const Str,
@@ -314,26 +307,24 @@ pub unsafe extern "C" fn imre_str_slice_equal(
     right_start: Word,
     right_stop: Word,
 ) -> u32 {
-    /// Omitting both bounds borrows the whole string without counting code points.
-    unsafe fn region(text: &str, start: Word, stop: Word) -> &str {
+    unsafe fn region(text: &StrOwner, start: Word, stop: Word) -> &str {
+        // In comparisons like text[:n] == prefix, borrow the whole second operand.
         if start == 0 && stop == 0 {
             return text;
         }
-        // SAFETY: the caller roots both bounds for the comparison.
+        // SAFETY: the caller roots both bounds.
         let (first, last) = unsafe { (slice_component(start), slice_component(stop)) };
-        if let (Ok(first), Ok(last)) = (
-            usize::try_from(first.unwrap_or(0)),
-            usize::try_from(last.unwrap_or(isize::MAX)),
-        ) {
-            return forward_region(text, first, last);
-        }
-        let length = text.chars().count();
-        let slice = SliceIndices::from_bounds(length, first, last, 1);
-        contiguous_slice(text, length, &slice)
+        string_cursor::region(text, first.unwrap_or(0), last.unwrap_or(isize::MAX))
     }
-    // SAFETY: the caller roots both immutable strings and their bounds.
+
+    // SAFETY: the caller roots both string owners and all supplied integer bounds.
+    // Each region borrows its string, never the cache (the two owners can alias).
     unsafe {
-        u32::from(region(&*left, left_start, left_stop) == region(&*right, right_start, right_stop))
+        let left = std::mem::ManuallyDrop::new(StrOwner::from_raw(left));
+        let right = std::mem::ManuallyDrop::new(StrOwner::from_raw(right));
+        let a = region(&left, left_start, left_stop);
+        let b = region(&right, right_start, right_stop);
+        u32::from(a == b)
     }
 }
 
@@ -875,7 +866,8 @@ mod tests {
     #[test]
     fn forward_string_regions_clip_code_point_bounds() {
         for text in ["", "abcd", "éabc", "abcé", "a🙂éz"] {
-            let bounds = (0..=text.len() + 1).chain([usize::MAX]);
+            let owner = StrOwner::new(Str::new(text));
+            let bounds = (0..=text.len() + 1).chain([isize::MAX as usize]);
             for start in bounds.clone() {
                 for stop in bounds.clone() {
                     let expected: String = text
@@ -883,7 +875,10 @@ mod tests {
                         .skip(start)
                         .take(stop.saturating_sub(start))
                         .collect();
-                    assert_eq!(forward_region(text, start, stop), expected);
+                    assert_eq!(
+                        string_cursor::region(&owner, start as isize, stop as isize),
+                        expected
+                    );
                 }
             }
         }

@@ -63,22 +63,8 @@ pub(super) trait RuntimeReturn {
     ) -> Self::Output;
 }
 
-/// Register the transferred reference unless range analysis proves the word is immediate.
-#[must_use]
-pub(super) struct OwnedIntWord(String);
-
-impl OwnedIntWord {
-    pub(super) fn into_value(self, emitter: &mut Emitter<'_, '_>) -> Value {
-        emitter.unpack_word(self.0, Type::Int)
-    }
-
-    pub(super) fn into_proven_small_word(self) -> String {
-        self.0
-    }
-}
-
 impl RuntimeReturn for OwnedIntOrError {
-    type Output = OwnedIntWord;
+    type Output = Value;
 
     fn llvm(&self) -> &'static str {
         Type::Int.llvm()
@@ -89,8 +75,9 @@ impl RuntimeReturn for OwnedIntOrError {
         emitter: &mut Emitter<'_, '_>,
         instruction: String,
         _: &[&dyn RuntimeOperand],
-    ) -> OwnedIntWord {
-        OwnedIntWord(emitter.checked_int_word(instruction))
+    ) -> Value {
+        let word = emitter.checked_int_word(instruction);
+        emitter.unpack_word(word, Type::Int)
     }
 }
 

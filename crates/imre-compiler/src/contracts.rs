@@ -1440,6 +1440,11 @@ pub(crate) const LIST_GET_INDEX: RuntimeCall<OwnedIntOrError, 2> = RuntimeCall {
     params: [INT_LIST, RuntimeParam::NativeIndex],
     result: OwnedIntOrError,
 };
+pub(crate) const LIST_BORROW: RuntimeCall<BorrowedIntOrError, 2> = RuntimeCall {
+    symbol: "imre_list_borrow",
+    params: [INT_LIST, TAGGED_INT],
+    result: BorrowedIntOrError,
+};
 pub(crate) const LIST_BORROW_INDEX: RuntimeCall<BorrowedIntOrError, 2> = RuntimeCall {
     symbol: "imre_list_borrow_index",
     params: [INT_LIST, RuntimeParam::NativeIndex],
@@ -1476,6 +1481,11 @@ pub(crate) const LIST_POP: RuntimeCall<OwnedIntOrError, 1> = RuntimeCall {
 };
 pub(crate) const LIST_SET: RuntimeCall<StatusOrError, 3> = RuntimeCall {
     symbol: "imre_list_set",
+    params: [INT_LIST, TAGGED_INT, TAGGED_INT],
+    result: StatusOrError,
+};
+pub(crate) const LIST_ADD_AT: RuntimeCall<StatusOrError, 3> = RuntimeCall {
+    symbol: "imre_list_add_at",
     params: [INT_LIST, TAGGED_INT, TAGGED_INT],
     result: StatusOrError,
 };

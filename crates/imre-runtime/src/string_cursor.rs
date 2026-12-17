@@ -4,7 +4,7 @@ use crate::{StrOwner, string_cache::indexed};
 
 pub(crate) const MIN_BYTES: usize = 256;
 // One machine word per block, allocated only for nonlocal access.
-const BLOCK: usize = 64;
+pub(crate) const BLOCK: usize = 64;
 
 #[derive(Clone, Copy, Default)]
 struct Position {
@@ -77,6 +77,21 @@ impl Cursor {
             if target - end.scalar > text.len() - end.byte {
                 return None;
             }
+            // A distant ASCII boundary can be reached a word at a time.
+            // Only inspect the unknown suffix, never rescan a known prefix.
+            let distance = target - end.scalar;
+            if distance >= BLOCK && text.as_bytes()[end.byte..end.byte + distance].is_ascii() {
+                let byte = end.byte + distance;
+                self.remember(Position {
+                    scalar: target,
+                    byte,
+                });
+                #[cfg(test)]
+                {
+                    self.walked += distance;
+                }
+                return Some(byte);
+            }
             end
         } else if end.scalar == end.byte {
             // Every character in this prefix occupies one byte.
@@ -85,6 +100,8 @@ impl Cursor {
             self.recent
         } else if end.scalar - target <= BLOCK {
             end
+        } else if text.len() < MIN_BYTES {
+            Position::default()
         } else {
             self.checkpoint(text, target)
         };
@@ -117,17 +134,152 @@ impl Cursor {
         });
         Some(byte)
     }
-}
 
-pub(crate) fn length(text: &StrOwner) -> usize {
-    if text.len() < MIN_BYTES {
-        text.chars().count()
-    } else {
-        indexed(text, |cursor| cursor.length(text))
+    /// Map a nonnegative, possibly out-of-range character index to a byte boundary.
+    pub(crate) fn boundary(&mut self, text: &str, index: usize) -> usize {
+        if index >= text.len() {
+            text.len()
+        } else if index == 0 {
+            0
+        } else {
+            self.seek(text, index).unwrap_or(text.len())
+        }
     }
 }
 
+/// Use a temporary cursor for short strings so they never acquire cache entries.
+pub(crate) fn with_cursor<R>(text: &StrOwner, f: impl FnOnce(&mut Cursor) -> R) -> R {
+    if text.len() < MIN_BYTES {
+        f(&mut Cursor::default())
+    } else {
+        indexed(text, f)
+    }
+}
+
+fn offset(bound: isize, len: usize) -> usize {
+    if bound < 0 {
+        len.saturating_sub(bound.unsigned_abs())
+    } else {
+        (bound as usize).min(len)
+    }
+}
+
+/// Resolve a bound close to either end without counting the string.
+fn edge_boundary(text: &str, bound: isize) -> Option<usize> {
+    let bytes = text.len() as isize;
+    if bound >= bytes {
+        Some(text.len())
+    } else if bound == 0 || bound <= -bytes {
+        Some(0)
+    } else if bound.unsigned_abs() >= 8 {
+        None
+    } else if bound < 0 {
+        Some(
+            text.char_indices()
+                .rev()
+                .nth(bound.unsigned_abs() - 1)
+                .map_or(0, |(i, _)| i),
+        )
+    } else {
+        Some(
+            text.char_indices()
+                .nth(bound as usize)
+                .map_or(text.len(), |(i, _)| i),
+        )
+    }
+}
+
+/// Positive bounds only need the prefix up to the requested boundary. Distant
+/// negative bounds on long strings share the cached character count with len.
+pub(crate) fn region(text: &StrOwner, first: isize, last: isize) -> &str {
+    let source = text.as_str();
+    let bytes = source.len();
+    if first == 0 && last >= bytes as isize {
+        return source;
+    }
+    // The prefix can be ASCII even when the rest of the string is not. Bound
+    // the scan so increasing slice offsets never rescan a long prefix.
+    let ascii_prefix = |stop| {
+        if text.known_ascii() {
+            return true;
+        }
+        if stop >= MIN_BYTES || !source.as_bytes()[..stop].is_ascii() {
+            return false;
+        }
+        // Remember a full scan, but avoid a write for very small strings.
+        if stop == bytes && bytes > 16 {
+            text.mark_ascii();
+        }
+        true
+    };
+    if first >= 0 && last >= 0 {
+        let start = first as usize;
+        let stop = (last as usize).min(bytes);
+        if start >= stop {
+            return "";
+        }
+        if ascii_prefix(stop) {
+            return &source[start..stop];
+        }
+    } else if ascii_prefix(bytes) {
+        return source
+            .get(offset(first, bytes)..offset(last, bytes))
+            .unwrap_or("");
+    } else if let Some(start) = edge_boundary(source, first)
+        && let Some(stop) = edge_boundary(source, last)
+    {
+        return source.get(start..stop).unwrap_or("");
+    }
+    cursor_region(text, first, last)
+}
+
+// Keep the cursor and its stack space off the ASCII path.
+#[inline(never)]
+fn cursor_region(text: &StrOwner, first: isize, last: isize) -> &str {
+    // For positive bounds the second seek can continue from the first, even
+    // with a temporary cursor on a short Unicode string.
+    with_cursor(text, |cursor| {
+        let limit = if first < 0 || last < 0 {
+            cursor.length(text)
+        } else {
+            text.len()
+        };
+        let start = offset(first, limit);
+        let stop = offset(last, limit);
+        if start >= stop {
+            return "";
+        }
+        let a = cursor.boundary(text, start);
+        let b = cursor.boundary(text, stop);
+        &text[a..b]
+    })
+}
+
+#[inline]
+pub(crate) fn length(text: &StrOwner) -> usize {
+    if text.known_ascii() {
+        return text.len();
+    }
+    let count = if text.len() < MIN_BYTES {
+        text.chars().count()
+    } else {
+        indexed(text, |cursor| cursor.length(text))
+    };
+    if count == text.len() && count >= 8 {
+        text.mark_ascii();
+    }
+    count
+}
+
 pub(crate) fn character(text: &StrOwner, index: isize) -> Option<char> {
+    if text.known_ascii() {
+        let at = if index < 0 {
+            text.len().checked_add_signed(index)?
+        } else {
+            index as usize
+        };
+        return text.as_bytes().get(at).copied().map(char::from);
+    }
     // Keep endpoint reads cheap even for a cold, very large string.
     if text.len() < MIN_BYTES || index.unsigned_abs() < 8 {
         return if index < 0 {
@@ -146,14 +298,27 @@ pub(crate) fn character(text: &StrOwner, index: isize) -> Option<char> {
     })
 }
 
+/// A one-byte UTF-8 needle is ASCII and can only match at a scalar boundary.
+fn find_byte_offset(text: &str, needle: &str) -> Option<usize> {
+    match needle.as_bytes() {
+        [ascii] => memchr::memchr(*ascii, text.as_bytes()),
+        _ => text.find(needle),
+    }
+}
+
 pub(crate) fn find(text: &StrOwner, needle: &str, start: usize) -> Option<usize> {
-    indexed(text, |cursor| {
+    if text.known_ascii() || (start != 0 && text.len() < MIN_BYTES && text.is_ascii()) {
+        return find_byte_offset(text.get(start..)?, needle).map(|offset| start + offset);
+    }
+    if start == 0 {
+        // An unbounded search need not allocate cursor metadata.
+        let offset = find_byte_offset(text, needle)?;
+        return Some(text[..offset].chars().count());
+    }
+    with_cursor(text, |cursor| {
         let byte = cursor.seek(text, start)?;
         let remainder = &text[byte..];
-        let offset = match needle.as_bytes() {
-            [ascii] => remainder.find(char::from(*ascii)),
-            _ => remainder.find(needle),
-        }?;
+        let offset = find_byte_offset(remainder, needle)?;
         let scalar = if cursor.counted.scalar == text.len() {
             byte + offset
         } else {
@@ -193,6 +358,31 @@ mod tests {
     }
 
     #[test]
+    fn partitioning_long_strings_has_linear_traversal_cost() {
+        for n in [256, 1024, 4096] {
+            for part in ["abcdefgh", "aé界🦊e\u{301}fg"] {
+                let text = StrOwner::new(Str::from(part.repeat(n)));
+                for i in 0..n {
+                    let start = (i * 8) as isize;
+                    assert_eq!(region(&text, start, start + 8), part);
+                }
+                indexed(&text, |cursor| {
+                    assert!(cursor.walked > 0 && cursor.walked <= n * 8);
+                    assert!(cursor.blocks.is_empty());
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn slicing_near_the_edges_leaves_the_rest_uncounted() {
+        let text = StrOwner::new(Str::from("é".repeat(4096)));
+        assert_eq!(region(&text, -2, isize::MAX), "éé");
+        assert_eq!(region(&text, 3, 6), "ééé");
+        assert_eq!(indexed(&text, |cursor| cursor.counted.scalar), 6);
+    }
+
+    #[test]
     fn nonlocal_access_has_bounded_work_per_read() {
         for n in [1024, 4096, 16_384] {
             let text = StrOwner::new(Str::from("aé界🦊".repeat(n / 4)));
@@ -216,8 +406,10 @@ mod tests {
     fn appends_count_only_the_suffix_and_other_edits_discard_offsets() {
         let mut text = StrOwner::new(Str::from("x".repeat(MIN_BYTES)));
         assert_eq!(length(&text), MIN_BYTES);
+        assert!(text.known_ascii());
         for i in 1..=2048 {
             StrOwner::get_mut_for_append(&mut text).unwrap().push('é');
+            assert!(!text.known_ascii());
             assert_eq!(length(&text), MIN_BYTES + i);
         }
         assert_eq!(indexed(&text, |cursor| cursor.walked), MIN_BYTES + 2048);

@@ -1394,7 +1394,7 @@ pub unsafe extern "C" fn imre_json_len(value: *const Object) -> Word {
                     },
                 ),
                 Node::Object(fields) => keys(fields).count(),
-                Node::String(text) => text.chars().count(),
+                Node::String(text) => crate::string_cursor::length(text),
                 node => {
                     return Err(Error::new(
                         Kind::TypeError,
@@ -1425,7 +1425,7 @@ pub unsafe extern "C" fn imre_json_slice(
             let view = view.try_resolved(view.index)?.0;
             let sliced = match &view.nodes[view.index] {
                 Node::String(text) => {
-                    let ptr = imre_str_slice(text.as_ref(), start, stop, step);
+                    let ptr = imre_str_slice(StrOwner::as_ptr(text), start, stop, step);
                     if ptr.is_null() {
                         return Ok(std::ptr::null()); // The slice already raised.
                     }
@@ -1505,10 +1505,9 @@ fn integer_index(view: &View, key: &Int) -> Result<*const Object, Error> {
                 Ok(View::handle(&view.nodes, children[index]))
             }
             Node::String(text) => {
-                let index = crate::index(at()?, text.chars().count())
-                    .map_err(|_| Error::new(Kind::IndexError, "string index out of range"))?;
+                let ch = crate::objects::sequences::string_character(text, key)?;
                 Ok(View::single(Node::string(StrOwner::new(Str::new(
-                    text.chars().nth(index).unwrap().encode_utf8(&mut [0; 4]),
+                    ch.encode_utf8(&mut [0; 4]),
                 ))))
                 .into_handle())
             }

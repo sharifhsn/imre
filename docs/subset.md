@@ -975,15 +975,19 @@ is unsupported.
 
 `yes if condition else no` tests its condition once and then evaluates only the selected arm. Both arms are checked, including dead arms, and must have the same concrete type or fit one supported `T | None`. A typed assignment, argument, or return supplies context to both arms, including empty containers. Local optional narrowing applies separately inside each arm and does not leak past the expression. For example, `value if value is not None else 0` has type `int` when `value` is `int | None`.
 
-Repeated indexing can be quadratic. Iterate directly over the string for a linear scan.
-
 String indexing uses an exact `int` and returns a one-code-point string. Negative indexes count from the end; out-of-range indexes raise `IndexError`. Strings remain valid UTF-8, so indexing, slicing and iteration operate on Unicode scalar values, including combining marks and supplementary characters, rather than bytes or grapheme clusters.
 
 `sequence[start:stop:step]` accepts a concrete list, string, or bytes and returns that same type. Typed boundaries supply context through a slice to literal receivers, so `return [][:]` works in a function returning `list[str]`; an existing list cannot change its element type. Each component may be an `int`, `None`, or `int | None`; omission is equivalent to `None`. Booleans are not integer bounds. Bounds and steps may have arbitrary precision, negative steps reverse traversal, bounds are clipped to the sequence, and a zero step raises `ValueError`. In particular, `values[::-1]` and `values[:-1:-1]` have different meanings. List slices create a separate list with shallow copies of the selected element references, preserving alias-visible mutations of contained objects.
 
 The receiver evaluates first, followed by start, stop and step in source order. All remain owned until the read completes; mutations performed by a bound expression affect the slice's current contents and length. A failed evaluation prevents later expressions and the read itself. The fixed layout does not support slice assignment or deletion, slice objects as user values, or string item assignment.
 
-String loops, comprehensions, and loop-head `enumerate` capture the original immutable string once and advance by code point in linear time. Replacing the source binding or field cannot invalidate the iterator or an earlier character. For long strings, `len` and indexing share a cached character count and UTF-8 position. A first length query or distant read can take linear time. Forward and reverse scans reuse nearby positions. Nonlocal reads can lazily build a table with one byte offset per 64 characters. Direct iteration needs no table.
+String loops, comprehensions, and loop-head `enumerate` capture the original immutable string once and advance by code point in linear time. Replacing the source binding or field cannot invalidate the iterator or an earlier character. For long strings, `len`, indexing and slicing share a cached character count and UTF-8 position. A first length query or distant read can take linear time. Forward and reverse scans reuse nearby positions. Nonlocal reads can lazily build a table with one byte offset per 64 characters. Direct iteration needs no table.
+
+Splitting one string into consecutive slices such as `text[i:i + 80]` for
+`i` in `range(0, len(text), 80)` takes linear time. Comparing slices directly
+can use the same boundaries without copying their contents. The amount of
+text copied or compared still matters. For example, saving every suffix
+`text[i:]` takes quadratic time and space.
 
 Imre can keep `ord(text[i])` and comparisons with one-character literals
 as code points. A forward loop starting at zero with a unit step can reuse

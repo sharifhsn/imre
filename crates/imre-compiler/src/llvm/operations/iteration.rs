@@ -405,6 +405,13 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn augment_item(&mut self, table: &Expr, key: &Expr, op: Binary, rhs: &Expr) {
+        if op == Binary::Add
+            && let ExprKind::Local(slot) = table.kind
+            && self.int_buffers.contains_key(&slot)
+        {
+            self.int_buffer_add(slot, key, rhs);
+            return;
+        }
         let nonnegative = self.nonnegative_index(key);
         let table = self.operand(table);
         let key = self.operand(key);

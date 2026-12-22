@@ -132,3 +132,27 @@ Module initialization uses `PyModule_Create` and a `METH_VARARGS` method table. 
 - A returned object transfers an owned reference. Imre validates it against the declared return type. A module can release retained references in its `m_free` hook.
 
 Extensions run on the calling thread with opaque handles. This ABI has no public object layout, thread attachment, custom Python type creation, or cyclic collector. Arbitrary CPython extensions can depend on those facilities.
+
+## Draft a stub from a C wrapper
+
+Run `python scripts/suggest_extension_stub.py path/to/wrapper.c` from the
+repository root. It uses Clang to parse one method table and prints a
+candidate stub to stdout. Use `--clang clang-19` to select Clang and
+`-I DIR` to add include directories before the checkout's Imre header.
+
+For example, with [siphashc 2.9.1](https://github.com/WeblateOrg/siphashc/tree/059f5cedf3d6c7d9376c969fac7e2fa66a8e4f63)
+and an Imre SDK that supports `METH_FASTCALL` and unsigned 64-bit results:
+
+```sh
+python scripts/suggest_extension_stub.py -I "$sdk" "$siphashc/siphashc.c"
+```
+
+```python
+def siphash(key: str | bytes, plaintext: str | bytes, /) -> int: ...
+```
+
+The script recognizes integer constructors, simple `PyArg_ParseTuple`
+formats (`k` and `y#`), and fixed-arity fast calls that pass arguments
+through a bytes-or-text helper. It stops if a method is unrecognized.
+Review the argument checks and return paths before installing the stub.
+The script cannot verify ownership, arbitrary control flow or linkability.

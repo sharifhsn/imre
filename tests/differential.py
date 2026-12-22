@@ -60,6 +60,15 @@ def integer_input() -> str:
 
 
 REJECTED = {
+    "generic_wrong_argument": "def first[T](xs: list[T]) -> T: return xs[0]\nfirst(1)\n",
+    "generic_wrong_return": "def bad[T](xs: list[T]) -> T: return 0\nbad([1])\nbad(['x'])\n",
+    "generic_wrong_write": "def bad[T](xs: list[T]) -> T:\n    xs.append(1)\n    return xs[0]\nbad(['x'])\n",
+    "generic_recursive": "def f[T](xs: list[T]) -> T: return f([xs])[0]\nf([1])\n",
+    "generic_escaped": "def first[T](xs: list[T]) -> T: return xs[0]\nfn = first\nprint(fn([1]))\n",
+    "generic_unused": "def f[T](xs: list[T]) -> T: return eval(input())\nprint(1)\n",
+    "generic_cycle": "def f[T](xs: list[T]) -> T: return g(xs)\ndef g[T](xs: list[T]) -> T: return f(xs)\nf([1])\n",
+    "generic_wrong_keyword": "def f[T](xs: list[T], /) -> T: return xs[0]\nf(xs=[1])\n",
+    "generic_shadow": "def f[T](xs: list[T]) -> T: return xs[0]\ndef g(f: int) -> int: return f([1])\ng(1)\n",
     "rebound_global": 'def f() -> int:\n    return x\n\n\nx = 1\nprint(f())\nx = 2\nprint(f())\n',
     "wrong_return": 'def f() -> int:\n    return "wrong"\nf()\n',
     "wrong_argument": 'def f(x: int) -> None:\n    pass\nf("wrong")\n',

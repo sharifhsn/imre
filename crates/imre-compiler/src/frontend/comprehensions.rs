@@ -38,6 +38,7 @@ pub(super) struct Helpers {
     // Inference needs stable call edges even when it never emits a helper body.
     reserved: Cell<usize>,
     functions: RefCell<Vec<Option<Helper>>>,
+    pub(super) generics: RefCell<generics::Instances>,
     pub(super) integer_power: RefCell<Option<Expr>>,
     /// Lifted functions normally leave scope after checking their enclosing body.
     pub(super) local_annotations:
@@ -50,6 +51,7 @@ impl Helpers {
             first,
             reserved: Cell::new(0),
             functions: RefCell::new(Vec::new()),
+            generics: RefCell::default(),
             integer_power: RefCell::new(None),
             local_annotations: RefCell::default(),
         }

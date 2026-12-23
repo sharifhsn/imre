@@ -107,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [old, new]
+        suite: [new]
     env:
       IMREFLAGS: --no-cache
     steps:

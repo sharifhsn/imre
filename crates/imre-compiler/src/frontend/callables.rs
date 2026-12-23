@@ -224,7 +224,7 @@ pub(super) fn validate_targets(
     functions: &[ir::Function],
     types: &Types,
     targets: &crate::callables::SourceTargets,
-) -> std::result::Result<(), Diagnostic> {
+) -> std::result::Result<(), Report> {
     // A cold callback adapter executes an async body and returns the awaited
     // result. An eager factory returns a coroutine object through a different ABI.
     for (signature, candidates) in targets {
@@ -235,7 +235,7 @@ pub(super) fn validate_targets(
                 .any(|target| functions[target.function].returns == returns)
         {
             return Err(
-                Diagnostic::from(EAGER_CALLBACK_ABI).classified(Kind::UnsupportedRepresentation)
+                Report::from(EAGER_CALLBACK_ABI).classified(Kind::UnsupportedRepresentation)
             );
         }
     }
@@ -1214,7 +1214,7 @@ mod tests {
         let diagnostic = lower_with_caller_cache(&mut graph, None).err().unwrap();
         assert_eq!(diagnostic.kind, Kind::UnsupportedRepresentation);
         assert_eq!(
-            diagnostic.to_string(),
+            diagnostic.to_string().lines().next().unwrap(),
             format!(
                 "{}:2:1: Imre: this callable needs a fixed signature. Annotate its parameters and return type or call it directly",
                 provider.canonicalize().unwrap().display()

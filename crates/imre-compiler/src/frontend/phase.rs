@@ -1,9 +1,15 @@
 //! Checked lowering can finish, report a terminal diagnostic, or wait for a signature.
-//! In this result type M is the diagnostic payload. A wait has no diagnostic text.
+//! A pending dependency has no diagnostic. Only lowering needs the classification and
+//! declaration metadata attached to a report.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use ruff_db::diagnostic::{
+    Annotation, Diagnostic, DiagnosticId, DisplayDiagnosticConfig, DummyFileResolver, FileResolver,
+    Severity, Span,
+};
+use ruff_source_file::{SourceFile, SourceFileBuilder};
 use ruff_text_size::{Ranged, TextRange};
 
 use crate::modules::{DefinitionId, MethodId, ModuleId, SourceGraph};
@@ -31,21 +37,77 @@ pub(super) struct TypeDeclaration {
     pub(super) annotation: TextRange,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Position {
-    range: TextRange,
-    expected_from: Option<TypeDeclaration>,
-    line: usize,
-    column: usize,
+/// The checked source is shared by all spans, including speculative failures.
+pub(crate) struct Source(SourceFile);
+
+impl Source {
+    pub(crate) fn new(path: &Path, source: String) -> Self {
+        Self(SourceFileBuilder::new(path.to_string_lossy(), source).finish())
+    }
+
+    pub(super) fn span(&self, site: &impl Ranged) -> Span {
+        Span::from(self.0.clone()).with_range(site.range())
+    }
+}
+
+impl std::ops::Deref for Source {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.0.source_text()
+    }
+}
+
+pub(crate) fn exact_type(
+    span: Span,
+    expected: impl fmt::Display,
+    actual: impl fmt::Display,
+) -> Diagnostic {
+    at(span, format!("expected {expected}, got {actual}"))
+}
+
+pub(crate) fn at(span: Span, message: impl fmt::Display) -> Diagnostic {
+    diagnostic(message, Annotation::primary(span))
+}
+
+pub(crate) fn diagnostic(message: impl fmt::Display, primary: Annotation) -> Diagnostic {
+    let mut diagnostic = Diagnostic::new(DiagnosticId::lint("Imre"), Severity::Error, message);
+    diagnostic.annotate(primary);
+    diagnostic
+}
+
+pub(crate) fn render(diagnostic: &Diagnostic, resolver: &dyn FileResolver) -> String {
+    let config = DisplayDiagnosticConfig::new("imre")
+        .hide_severity(true)
+        .context(0);
+    let rendered = diagnostic.display(resolver, &config).to_string();
+    let text = rendered.trim_end_matches('\n');
+    // Keep Imre's clickable path:line:column prefix on the headline. Ruff prints
+    // the location on the line immediately following the title.
+    let title = format!("{}: {}", diagnostic.id(), diagnostic.headline_message());
+    if let Some(rest) = text.strip_prefix(&title)
+        && let Some(header) = rest.trim_start().strip_prefix("--> ")
+        && let Some((location, body)) = header.split_once('\n')
+    {
+        let location = location.strip_prefix(':').unwrap_or(location);
+        return format!("{location}: {title}\n{body}");
+    }
+    text.to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Diagnostic<M = String> {
-    message: M,
-    position: Option<Box<Position>>,
+enum Payload<M> {
+    Plain(M),
+    Located(Diagnostic),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Report<M = String> {
+    payload: Payload<M>,
+    expected_from: Option<TypeDeclaration>,
     path: Option<PathBuf>,
     pub(crate) kind: Kind,
-    following: Box<[Diagnostic<M>]>,
+    following: Box<[Report<M>]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +121,7 @@ pub(crate) enum Dependency {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Failure<M = String> {
-    Diagnostic(Box<Diagnostic<M>>),
+    Diagnostic(Box<Report<M>>),
     Pending {
         dependency: Dependency,
         module: ModuleId,
@@ -67,46 +129,40 @@ pub(crate) enum Failure<M = String> {
     },
 }
 
-impl Diagnostic {
-    pub(crate) fn exact_type(
-        source: &str,
-        operand: &impl Ranged,
-        expected: impl fmt::Display,
-        actual: impl fmt::Display,
-    ) -> Self {
-        Self::at(
-            source,
-            operand,
-            format!("expected {expected}, got {actual}"),
-        )
-        .classified(Kind::ExactType)
+impl Report {
+    pub(crate) fn new(diagnostic: Diagnostic) -> Self {
+        Self::from_payload(Payload::Located(diagnostic))
+    }
+
+    pub(crate) fn at(source: &Source, site: &impl Ranged, message: impl fmt::Display) -> Self {
+        Self::new(at(source.span(site), message))
+    }
+
+    pub(crate) fn unnamed(source: &str, site: &impl Ranged, message: impl fmt::Display) -> Self {
+        let file = SourceFileBuilder::new("", source).finish();
+        Self::new(at(Span::from(file).with_range(site.range()), message))
     }
 }
 
-impl<M> Diagnostic<M> {
-    pub(crate) fn plain(message: M) -> Self {
+impl<M> Report<M> {
+    fn from_payload(payload: Payload<M>) -> Self {
         Self {
-            message,
-            position: None,
+            payload,
+            expected_from: None,
             path: None,
             kind: Kind::Ordinary,
             following: Box::new([]),
         }
     }
 
-    pub(crate) fn at(source: &str, site: &impl Ranged, message: M) -> Self {
-        let range = site.range();
-        let prefix = &source[..usize::from(range.start())];
-        let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
-        let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-        Self {
-            position: Some(Box::new(Position {
-                range,
-                expected_from: None,
-                line,
-                column,
-            })),
-            ..Self::plain(message)
+    pub(crate) fn plain(message: M) -> Self {
+        Self::from_payload(Payload::Plain(message))
+    }
+
+    fn range(&self) -> Option<TextRange> {
+        match &self.payload {
+            Payload::Plain(_) => None,
+            Payload::Located(diagnostic) => diagnostic.range(),
         }
     }
 
@@ -116,11 +172,11 @@ impl<M> Diagnostic<M> {
     }
 
     pub(super) fn exact_operand(&self) -> Option<TextRange> {
-        (self.kind == Kind::ExactType).then_some(self.position.as_ref()?.range)
+        (self.kind == Kind::ExactType).then_some(self.range()?)
     }
 
     pub(super) fn operand_declaration(&self) -> Option<TypeDeclaration> {
-        self.position.as_ref()?.expected_from
+        self.expected_from
     }
 
     pub(crate) fn reports(&self) -> impl Iterator<Item = &Self> {
@@ -169,12 +225,10 @@ impl<M> Diagnostic<M> {
                     .path
                     .as_deref()
                     .is_some_and(|reported| crate::modules::same_source_path(reported, path))
-                && report.position.as_ref().is_some_and(|position| {
-                    position.range == operand
-                        && position.expected_from.is_some_and(|declaration| {
-                            declaration.module == module
-                                && annotation.contains_range(declaration.annotation)
-                        })
+                && report.range() == Some(operand)
+                && report.expected_from.is_some_and(|declaration| {
+                    declaration.module == module
+                        && annotation.contains_range(declaration.annotation)
                 })
         })
     }
@@ -186,35 +240,55 @@ impl<M> Diagnostic<M> {
         annotation: TextRange,
     ) -> Option<(TextRange, &Self)> {
         self.reports().find_map(|report| {
-            let position = report.position.as_ref()?;
+            let range = report.range()?;
             (report.kind == Kind::ReturnType
                 && report
                     .path
                     .as_deref()
                     .is_some_and(|reported| crate::modules::same_source_path(reported, path))
-                && position.expected_from == Some(TypeDeclaration { module, annotation }))
-            .then_some((position.range, report))
+                && report.expected_from == Some(TypeDeclaration { module, annotation }))
+            .then_some((range, report))
         })
     }
+}
 
+impl Report {
     pub(super) fn in_module(self, graph: &SourceGraph, module: ModuleId) -> Self {
-        self.with_path(&graph.modules[module].path)
+        let mut report = self.with_path(&graph.modules[module].path);
+        let Some(declaration) = report.operand_declaration() else {
+            return report;
+        };
+        let owner = &graph.modules[declaration.module];
+        let label = match report.kind {
+            Kind::ReturnType => "return type declared here",
+            Kind::DeclaredArgument => "parameter type declared here",
+            _ => "type declared here",
+        };
+        if let Payload::Located(diagnostic) = &mut report.payload {
+            diagnostic.annotate(
+                Annotation::secondary(owner.source.span(&declaration.annotation)).message(label),
+            );
+        }
+        report
     }
 }
 
-impl<M: fmt::Display> fmt::Display for Diagnostic<M> {
+impl<M: fmt::Display> fmt::Display for Report<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(path) = &self.path {
+        if let Some(path) = &self.path
+            && !matches!(&self.payload, Payload::Located(diagnostic)
+                if diagnostic.ruff_source_file().is_some_and(|file| !file.name().is_empty()))
+        {
             write!(f, "{}:", path.display())?;
         }
-        if let Some(p) = &self.position {
-            write!(f, "{}:{}: Imre: ", p.line, p.column)?;
+        match &self.payload {
+            Payload::Plain(message) => message.fmt(f),
+            Payload::Located(diagnostic) => f.write_str(&render(diagnostic, &DummyFileResolver)),
         }
-        self.message.fmt(f)
     }
 }
 
-impl From<&str> for Diagnostic {
+impl From<&str> for Report {
     fn from(message: &str) -> Self {
         Self::plain(message.to_owned())
     }
@@ -226,27 +300,27 @@ impl Kind {
     }
 }
 
-impl From<Diagnostic> for String {
-    fn from(error: Diagnostic) -> Self {
+impl From<Report> for String {
+    fn from(error: Report) -> Self {
         error.to_string()
     }
 }
 
-impl From<String> for Diagnostic {
+impl From<String> for Report {
     fn from(message: String) -> Self {
         Self::plain(message)
     }
 }
 
-impl<M> From<Diagnostic<M>> for Failure<M> {
-    fn from(report: Diagnostic<M>) -> Self {
+impl<M> From<Report<M>> for Failure<M> {
+    fn from(report: Report<M>) -> Self {
         Self::Diagnostic(Box::new(report))
     }
 }
 
 impl From<String> for Failure {
     fn from(message: String) -> Self {
-        Diagnostic::plain(message).into()
+        Report::plain(message).into()
     }
 }
 
@@ -257,6 +331,15 @@ impl From<&str> for Failure {
 }
 
 impl Failure {
+    pub(super) fn help(mut self, help: impl fmt::Display) -> Self {
+        if let Self::Diagnostic(report) = &mut self
+            && let Payload::Located(diagnostic) = &mut report.payload
+        {
+            diagnostic.help(help);
+        }
+        self
+    }
+
     pub(super) fn expected_from(
         mut self,
         declaration: Option<TypeDeclaration>,
@@ -265,10 +348,9 @@ impl Failure {
         if let Some(declaration) = declaration
             && let Self::Diagnostic(error) = &mut self
             && error.kind == Kind::ExactType
-            && let Some(position) = &mut error.position
-            && position.range == operand
+            && error.range() == Some(operand)
         {
-            position.expected_from.get_or_insert(declaration);
+            error.expected_from.get_or_insert(declaration);
         }
         self
     }
@@ -280,7 +362,7 @@ impl Failure {
     ) -> Self {
         if let Self::Diagnostic(d) = &mut self
             && d.kind == Kind::ExactType
-            && d.position.as_ref().is_some_and(|p| p.range == site)
+            && d.range() == Some(site)
             && declared()
         {
             d.kind = Kind::DeclaredArgument;
@@ -308,19 +390,24 @@ impl Failure {
 
     pub(super) fn map_message(mut self, f: impl FnOnce(String) -> String) -> Self {
         if let Self::Diagnostic(d) = &mut self {
-            d.message = f(std::mem::take(&mut d.message));
+            match &mut d.payload {
+                Payload::Plain(message) => *message = f(std::mem::take(message)),
+                Payload::Located(diagnostic) => {
+                    diagnostic.set_headline_message(f(diagnostic.headline_message().to_owned()))
+                }
+            }
         }
         self
     }
 
-    pub(super) fn terminal_in(self, graph: &SourceGraph, module: ModuleId) -> Diagnostic {
+    pub(super) fn terminal_in(self, graph: &SourceGraph, module: ModuleId) -> Report {
         match self {
             Self::Diagnostic(d) => d.in_module(graph, module),
             Self::Pending {
                 module,
                 range,
                 dependency,
-            } => Diagnostic::at(
+            } => Report::at(
                 &graph.modules[module].source,
                 &range,
                 match dependency {
@@ -328,8 +415,7 @@ impl Failure {
                         "inference is waiting for a function return type"
                     }
                     Dependency::Field => "inference is waiting for a field type",
-                }
-                .to_owned(),
+                },
             )
             .in_module(graph, module),
         }

@@ -4,7 +4,7 @@ use super::*;
 use crate::types::{CACHE_INFO, NamedTuple, TupleOrigin};
 use std::rc::Rc;
 
-pub(super) fn collect(graph: &SourceGraph, types: &Types) -> std::result::Result<(), Diagnostic> {
+pub(super) fn collect(graph: &SourceGraph, types: &Types) -> std::result::Result<(), Report> {
     for (module_id, module) in graph.modules.iter().enumerate() {
         for (index, statement) in module.parsed.syntax().body.iter().enumerate() {
             let definition = DefinitionId {
@@ -80,7 +80,7 @@ pub(super) fn typed_layouts(
     graph: &SourceGraph,
     classes: &mut Classes,
     types: &Types,
-) -> StdResult<(), Diagnostic> {
+) -> StdResult<(), Report> {
     for (id, record) in classes.definitions.iter().enumerate() {
         if record
             .bases

@@ -10,7 +10,7 @@ use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::ast_node_ref::AstNodeRef;
 
-use crate::frontend::phase::Diagnostic;
+use crate::frontend::phase::Report;
 use crate::ir::Type;
 use crate::modules::{
     Binding, DefinitionId, Intrinsic, IntrinsicModule, SourceGraph, SourceModule,
@@ -346,7 +346,7 @@ impl<'syntax> Classes<'syntax> {
     }
 
     /// Assign every admitted declaration a fixed layout in module and source order.
-    pub(crate) fn collect(graph: &'syntax SourceGraph) -> Result<Self, Diagnostic> {
+    pub(crate) fn collect(graph: &'syntax SourceGraph) -> Result<Self, Report> {
         let resolved = exceptions::collect(graph)?;
         let mut source_nodes = Vec::new();
         let mut tuples = HashMap::new();
@@ -624,7 +624,7 @@ fn collect_class<'syntax>(
     source: &Cow<'syntax, ast::StmtClassDef>,
     parents: [Option<(usize, &Class)>; 2],
     declarations: &exceptions::Declarations,
-) -> Result<Class<'syntax>, Diagnostic> {
+) -> Result<Class<'syntax>, Report> {
     let node = source.as_ref();
     let exception_layout = declarations.layouts.contains(&definition);
     let exceptions = &declarations.ids;
@@ -1734,7 +1734,7 @@ pub(crate) fn method_kind(
     module_id: usize,
     method: &ast::StmtFunctionDef,
     class_names: &HashSet<String>,
-) -> Result<MethodKind, Diagnostic> {
+) -> Result<MethodKind, Report> {
     let module = &graph.modules[module_id];
     let [decorator] = method.decorator_list.as_slice() else {
         return if method.decorator_list.is_empty() {

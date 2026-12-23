@@ -11,7 +11,7 @@ use ruff_python_ast::{self as ast, name::Name};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::analysis::{CheckedDiagnostic, NameLookup, Session, is_builtin_name};
-use crate::frontend::phase::Diagnostic;
+use crate::frontend::phase::{Report, Source};
 use crate::ir::{
     Builtin, CopyOperation, CsvRows, FnmatchOperation, PosixPathOperation, SysEncoding,
     UnicodeProperty, WrapperAttributes,
@@ -2389,7 +2389,7 @@ impl TypeAlias {
 pub(crate) struct SourceModule {
     pub(crate) path: PathBuf,
     pub(crate) name: String,
-    pub(crate) source: String,
+    pub(crate) source: Source,
     doctest_documents: std::sync::OnceLock<Vec<doctest::Docstring>>,
     pub(crate) bundled: bool,
     /// The entry imports this source only for its initialization effects.
@@ -2712,16 +2712,12 @@ impl SourceModule {
         (self.archive.is_none() || matches!(binding, Binding::Definition(_))).then_some(binding)
     }
 
-    pub(crate) fn diagnostic(&self, node: &impl Ranged, message: &str) -> Diagnostic {
-        Diagnostic::at(&self.source, node, message.to_owned()).with_path(&self.path)
+    pub(crate) fn diagnostic(&self, node: &impl Ranged, message: &str) -> Report {
+        Report::at(&self.source, node, message).with_path(&self.path)
     }
 
     pub(crate) fn error(&self, node: &impl Ranged, message: &str) -> String {
-        format!(
-            "{}:{}",
-            self.path.display(),
-            Diagnostic::at(&self.source, node, message)
-        )
+        self.diagnostic(node, message).to_string()
     }
 }
 
@@ -2896,7 +2892,7 @@ impl SourceGraph {
         self.reachable.is_some()
     }
 
-    pub(crate) fn check_name_collisions(&self) -> Result<(), Diagnostic> {
+    pub(crate) fn check_name_collisions(&self) -> Result<(), Report> {
         for (id, module) in self.modules.iter().enumerate() {
             let skipped = self
                 .reachable
@@ -4206,22 +4202,17 @@ impl<'a> Loader<'a> {
             std::borrow::Cow::Borrowed(_) => text.into_owned(),
             std::borrow::Cow::Owned(normalized) => normalized,
         };
+        let source = Source::new(&path, source);
         let parsed = self.session.add(&path, &source, kind)?;
         let errors = imre_ast::executable::BindingErrors::check(parsed.suite(), &source);
         if let Some((site, message)) = errors
             .first_symbol()
             .or_else(|| errors.handler.map(|e| (e.range, e.message)))
         {
-            return Err(Diagnostic::at(&source, &site, message.to_owned())
-                .with_path(&path)
-                .to_string());
+            return Err(Report::at(&source, &site, message).to_string());
         }
         if let Some((site, message)) = errors.pattern {
-            return Err(
-                Diagnostic::at(&source, &site, message.checked().into_owned())
-                    .with_path(&path)
-                    .to_string(),
-            );
+            return Err(Report::at(&source, &site, message.checked()).to_string());
         }
         let id = self.modules.len();
         self.by_name.insert(name.clone(), id);
@@ -4858,7 +4849,7 @@ impl<'a> Loader<'a> {
                 });
         if !field_separators.is_empty() {
             let module = &mut self.modules[id];
-            let mut source = module.source.clone();
+            let mut source = module.source.to_owned();
             for range in field_separators {
                 let spaces = " ".repeat(range.len());
                 source.replace_range(range, &spaces);
@@ -6636,7 +6627,7 @@ mod native_tests {
             ),
             (
                 "from __future__ import print_function\nprint(annotations)\n",
-                "cannot resolve the value of \"annotations\"",
+                "cannot find `annotations` in this scope",
             ),
         ] {
             let error = crate::compile(source, &options).unwrap_err();
@@ -7115,7 +7106,7 @@ mod native_tests {
                     .find(|module| module.is_bundled(name))
                     .unwrap();
                 assert_eq!(
-                    module.source,
+                    &*module.source,
                     crate::normalize_source(source, crate::SourceKind::File).unwrap(),
                     "checked source for {name}",
                 );

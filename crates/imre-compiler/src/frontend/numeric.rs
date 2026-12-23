@@ -110,10 +110,7 @@ pub(super) fn is_buffer(ty: Type) -> bool {
     )
 }
 
-pub(super) fn validate(
-    function: &ir::Function,
-    module: &SourceModule,
-) -> StdResult<(), Diagnostic> {
+pub(super) fn validate(function: &ir::Function, module: &SourceModule) -> StdResult<(), Report> {
     let mut error = None;
     ir::all_nodes(&function.body, &mut |node, parent| {
         error = unsupported_use(&node, parent);
@@ -121,7 +118,7 @@ pub(super) fn validate(
     });
     match error {
         None => Ok(()),
-        Some(message) => Err(Diagnostic::plain(message)
+        Some(message) => Err(Report::plain(message)
             .with_path(&module.path)
             .classified(Kind::UnsupportedRepresentation)),
     }

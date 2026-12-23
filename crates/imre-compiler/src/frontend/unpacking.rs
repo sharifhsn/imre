@@ -337,6 +337,8 @@ impl Checker<'_> {
         &mut self,
         target: &ast::Expr,
         site: &impl Ranged,
+        expected: Type,
+        actual: Type,
         failure: Failure,
     ) -> Result<Expr> {
         let Some(name) = target
@@ -347,11 +349,21 @@ impl Checker<'_> {
         };
         let name = name.id.as_str();
         self.unrepresented.borrow_mut().get_or_insert_with(|| {
-            failure
-                .classify(Kind::UnsupportedRepresentation)
-                .map_message(|detail| {
-                    format!("{detail}. Annotate {name:?} at its definition to allow both types, or use separate variables")
-                })
+            let help = match (expected, actual) {
+                (Type::None, ty) | (ty, Type::None)
+                    if matches!(
+                        ty,
+                        Type::Bool | Type::Int | Type::Float | Type::Str | Type::Bytes
+                    ) =>
+                {
+                    format!(
+                        "Annotate {name:?} at its definition as `{name}: {} | None`",
+                        self.type_name(ty)
+                    )
+                }
+                _ => format!("Use a separate variable for the new value of `{name}`"),
+            };
+            failure.classify(Kind::UnsupportedRepresentation).help(help)
         });
         if let Some(slot) = self.stored_name(name) {
             self.locals[slot] = Type::Unrepresented;
@@ -393,6 +405,7 @@ impl Checker<'_> {
                         checker.locals[slot] = Type::Unrepresented;
                         return Ok(operand);
                     }
+                    let actual = operand.ty;
                     match checker.coerce_supplied_result(operand, expected, site) {
                         Ok(value) if checker.native_type_proof(&value, expected) => {
                             if let Some(owner) = declaration {
@@ -401,7 +414,7 @@ impl Checker<'_> {
                             Ok(value)
                         }
                         Err(failure) if declaration.is_none() => {
-                            checker.widen_inferred_store(target, site, failure)
+                            checker.widen_inferred_store(target, site, expected, actual, failure)
                         }
                         result => result,
                     }

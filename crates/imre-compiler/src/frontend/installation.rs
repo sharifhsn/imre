@@ -4,7 +4,7 @@ use super::*;
 use imre_ast::layout::PATH_NAMES;
 use std::path::Path;
 
-fn path_string(path: &Path, source: &str, node: &impl Ranged) -> Result<Expr> {
+fn path_string(path: &Path, source: &phase::Source, node: &impl Ranged) -> Result<Expr> {
     path.to_str()
         .map(unpacking::string)
         .ok_or_else(|| error(source, node, "installation paths must be valid UTF-8"))

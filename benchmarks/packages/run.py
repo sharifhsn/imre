@@ -52,7 +52,7 @@ def refusal(command):
     if proc.returncode == 1 and re.match(
         r"^.+\.py:[1-9]\d*:[1-9]\d*: Imre: \S", proc.stderr
     ):
-        return proc.stderr.strip()
+        return proc.stderr.partition("\n")[0]
     raise ValueError(f"check exited {proc.returncode}: {proc.stderr[:500]}")
 
 

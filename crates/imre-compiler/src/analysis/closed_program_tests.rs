@@ -679,7 +679,7 @@ fn a_dormant_module_call_keeps_its_required_imported_argument() {
         fs::write(&entry, format!("import scores\n{neighbor}print(42)\n")).unwrap();
         let error = compiler.check_file(&entry, None).unwrap_err();
         assert_eq!(
-            error,
+            error.lines().next().unwrap(),
             format!(
                 "{}:3:5: Imre: missing required argument \"n\"",
                 scores.canonicalize().unwrap().display()

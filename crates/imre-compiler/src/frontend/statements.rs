@@ -263,7 +263,10 @@ impl Checker<'_> {
 
         if let Some(types) = &mut self.inferred_returns {
             if !terminates {
-                types.push(value.ty);
+                types.push((
+                    value.ty,
+                    ret.value.as_deref().map_or(ret.range(), Ranged::range),
+                ));
             }
         } else {
             if !terminates {

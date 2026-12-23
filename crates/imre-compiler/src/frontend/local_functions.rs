@@ -859,10 +859,10 @@ impl Checker<'_> {
         let falls = helper.function_body(definition, &definition.body, body.as_mut())?;
         if let Some(mut returns) = helper.inferred_returns.take() {
             if falls || returns.is_empty() {
-                returns.push(Type::None);
+                returns.push((Type::None, definition.name.range()));
             }
-            let result = returns[0];
-            if !returns.iter().all(|&ty| ty == result) {
+            let result = returns[0].0;
+            if !returns.iter().all(|&(ty, _)| ty == result) {
                 return Err(self.unsupported_builtin("local function return storage", definition));
             }
             signature.returns = result;

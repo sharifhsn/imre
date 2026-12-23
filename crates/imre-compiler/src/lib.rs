@@ -761,6 +761,127 @@ mod tests {
     use super::{CompileOptions, compile};
 
     #[test]
+    fn syntax_errors_point_at_the_insertion_site() {
+        let source = "def f(x: int)\n    return x\n";
+        let error = super::check(source).unwrap_err();
+        assert!(
+            error.ends_with(concat!(
+                ":1:14: Imre: SyntaxError: Expected `:`, found newline\n",
+                "  |\n",
+                "1 | def f(x: int)\n",
+                "  |              ^ insert `:` here"
+            )),
+            "{error}"
+        );
+        assert_eq!(
+            compile(source, &CompileOptions::default()).unwrap_err(),
+            error
+        );
+        let error = super::check("if True  # missing colon\n    pass\n").unwrap_err();
+        assert!(error.contains(":1:8: Imre: SyntaxError"), "{error}");
+        let error = super::check("print([1, 2]  # )\n").unwrap_err();
+        assert!(
+            error.contains(":1:6: Imre: SyntaxError: unclosed `(`"),
+            "{error}"
+        );
+        assert!(error.contains("^ missing closing `)`"), "{error}");
+    }
+
+    #[test]
+    fn diagnostics_use_character_columns_and_display_widths() {
+        let error = super::check("def f():\n\treturn '漢' + 42\nprint(f())\n").unwrap_err();
+        assert!(
+            error.contains(":2:15: Imre: cannot add `str` and `int`"),
+            "{error}"
+        );
+        assert!(
+            error.contains("2 |     return '漢' + 42\n  |            ----   ^^"),
+            "{error}"
+        );
+        assert!(error.contains("str()"), "{error}");
+
+        let error = super::check(&format!("print('{}\x1b' + 42)\n", "a".repeat(8192))).unwrap_err();
+        assert!(
+            error.len() < 1024 && error.contains("42)") && !error.contains('\x1b'),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn argument_diagnostics_follow_the_declaration_across_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("main.py");
+        let helper = dir.path().join("helper.py");
+        std::fs::write(&file, "from helper import show\nshow('two')\n").unwrap();
+        let mut compiler = super::IncrementalCompiler::default();
+        for (prefix, line) in [("", 1), ("# moved\n", 2)] {
+            std::fs::write(
+                &helper,
+                format!("{prefix}def show(n: int) -> None:\n    print(n)\n"),
+            )
+            .unwrap();
+            let error = compiler.check_file(&file, None).unwrap_err();
+            assert!(
+                error.contains("main.py:2:6: Imre: expected int, got str"),
+                "{error}"
+            );
+            assert!(error.contains("2 | show('two')\n  |      ^^^^^"), "{error}");
+            assert!(error.contains(&format!("helper.py:{line}:13")), "{error}");
+            assert!(
+                error.contains("def show(n: int)") && error.contains("type declared here"),
+                "{error}"
+            );
+            assert_eq!(error, super::check_file(&file, None).unwrap_err());
+        }
+    }
+
+    #[test]
+    fn missing_arguments_show_the_required_parameter() {
+        let error =
+            super::check("def add(x: int, y: int) -> int:\n    return x + y\nprint(add(1))\n")
+                .unwrap_err();
+        assert!(error.contains("missing required argument \"y\""), "{error}");
+        assert!(error.contains("1 | def add(x: int, y: int)"), "{error}");
+        assert!(error.contains("--- parameter `y` declared here"), "{error}");
+        assert!(
+            error.contains("3 | print(add(1))\n  |       ^^^^^^"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn errors_explain_conflicts_and_only_suggest_unambiguous_fixes() {
+        let error = super::check(
+            "def pick(flag: bool):\n    if flag: return 1\n    return 'no'\nprint(pick(True))\n",
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("returns `str`") && error.contains("previously returned `int`"),
+            "{error}"
+        );
+        let error = super::check("items = [1, 'a']\n").unwrap_err();
+        assert!(
+            error.contains("first element is `int`") && error.contains("this element is `str`"),
+            "{error}"
+        );
+
+        let error = super::check(
+            "def length(x: str | None) -> int:\n    return len(x)\nprint(length('a'))\n",
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("str | None") && error.contains("x is not None"),
+            "{error}"
+        );
+        let error =
+            super::check("def show(answer: int):\n    print(anwser)\nshow(1)\n").unwrap_err();
+        assert!(error.contains("did you mean `answer`?"), "{error}");
+        let error = super::check("def show(cat: int, cut: int):\n    print(cot)\nshow(1, 2)\n")
+            .unwrap_err();
+        assert!(!error.contains("did you mean"), "{error}");
+    }
+
+    #[test]
     fn plain_native_keeps_scalar_arithmetic_and_checked_subscripts() {
         let source = r#"
 def compute(x: int, text: str, words: list[str], n: int) -> int:
@@ -987,7 +1108,7 @@ print(values)
             for (file, diagnostic) in [
                 (
                     "stalled_forwards.py",
-                    "14:12: Imre: cannot resolve the value of \"unknown\" at this read",
+                    "14:12: Imre: cannot find `unknown` in this scope",
                 ),
                 (
                     "saved.py",
@@ -1000,7 +1121,10 @@ print(values)
             ] {
                 let path = directory.join(file).canonicalize().unwrap();
                 let error = super::check_file(&path, None).unwrap_err();
-                assert_eq!(error, format!("{}:{diagnostic}", path.display()));
+                assert_eq!(
+                    error.lines().next().unwrap(),
+                    format!("{}:{diagnostic}", path.display())
+                );
             }
         };
         check(&original);

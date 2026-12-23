@@ -100,7 +100,7 @@ def compare(args, case, source, path):
         reference = execute([sys.executable, "-I", probe], path)
     check = run([args.compiler, "check", probe], path)
     if check.returncode:
-        error = check.stderr.decode().strip().replace(str(path), ".")
+        error = check.stderr.decode().partition("\n")[0].replace(str(path), ".")
         if check.returncode == 1 and re.match(
             r"^.+\.py:[1-9]\d*:[1-9]\d*: Imre: \S", error
         ):

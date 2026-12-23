@@ -171,14 +171,6 @@ impl<T, P> FixedArguments<T, P> {
     }
 }
 
-pub(crate) fn missing_required_argument(
-    source: &str,
-    call: &ast::ExprCall,
-    name: &str,
-) -> Diagnostic {
-    Diagnostic::at(source, call, format!("missing required argument {name:?}"))
-}
-
 /// Bind fixed source operands after any formal supplied by the callable itself.
 fn bind_source_arguments_after<'a>(
     call: &'a ast::ExprCall,
@@ -581,7 +573,7 @@ pub(super) const UNSUPPORTED_UNPACKING: &str = "argument unpacking is unsupporte
 
 /// Every dispatch route uses a closed signature, including methods reached
 /// through iterable consumers before ordinary call-expression lowering.
-pub(super) fn reject_unpacking(call: &ast::ExprCall, source: &str) -> Result<(), String> {
+pub(super) fn reject_unpacking(call: &ast::ExprCall, source: &phase::Source) -> Result<(), String> {
     if has_unpacking(call) {
         return Err(error(source, call, UNSUPPORTED_UNPACKING));
     }
@@ -900,7 +892,7 @@ impl Checker<'_> {
                 ControlFlow::Break(stop) => return Ok(ControlFlow::Break(stop)),
             };
 
-            return self.complete_call_arguments(call, params, values, order, default_owner);
+            return self.complete_call_arguments(call, params, values, order, source_signature);
         }
         let mut order = vec![usize::MAX; params.len() + offset];
         if offset > 0 {
@@ -1164,7 +1156,7 @@ impl Checker<'_> {
             };
             values.push(dictionary);
         }
-        self.complete_call_arguments(call, params, values, order, default_owner)
+        self.complete_call_arguments(call, params, values, order, source_signature)
     }
 
     /// Supply omitted formals only on the native call, after all written operands have bound.
@@ -1174,16 +1166,29 @@ impl Checker<'_> {
         params: &[Parameter],
         mut values: Vec<Expr>,
         mut order: Vec<usize>,
-        default_owner: Option<(usize, usize)>,
+        source_signature: Option<(&Signature, usize)>,
     ) -> Result<ControlFlow<Expr, ir::CallArgs>, String> {
         let offset = order.len() - params.len();
+        let default_owner = source_signature.map(|(sig, skip)| (sig.id, skip));
         values.reserve_exact(order.len() - values.len());
         for (index, parameter) in params.iter().enumerate() {
             if order[index + offset] == usize::MAX {
-                let default = parameter
-                    .default
-                    .as_ref()
-                    .ok_or_else(|| missing_required_argument(self.source, call, &parameter.name))?;
+                let Some(default) = &parameter.default else {
+                    let mut diagnostic = phase::at(
+                        self.source.span(call),
+                        format!("missing required argument {:?}", parameter.name),
+                    );
+                    if let Some(declaration) = source_signature
+                        .and_then(|(sig, skip)| sig.parameter_declaration(index + skip))
+                    {
+                        let owner = &self.graph.modules[declaration.module];
+                        diagnostic.annotate(
+                            Annotation::secondary(owner.source.span(&declaration.annotation))
+                                .message(format!("parameter `{}` declared here", parameter.name)),
+                        );
+                    }
+                    return Err(Report::new(diagnostic).into());
+                };
                 order[index + offset] = values.len();
                 self.record_default_read(default, default_owner, index);
                 values.push(self.default_value(default, parameter.ty, &call.func)?);

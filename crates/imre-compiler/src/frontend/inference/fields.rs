@@ -25,7 +25,7 @@ impl ClassInfo<'_> {
         })
     }
 
-    pub(super) fn unresolved_field(&self, graph: &SourceGraph, (class, index): Slot) -> Diagnostic {
+    pub(super) fn unresolved_field(&self, graph: &SourceGraph, (class, index): Slot) -> Report {
         let class = &self.declarations.definitions[self.field_owner(class, index)];
         let field = &class.fields[index];
         graph.modules[field.module].diagnostic(
@@ -46,7 +46,7 @@ impl Inference {
         &self,
         classes: &mut ClassInfo,
         graph: &SourceGraph,
-    ) -> StdResult<(), Diagnostic> {
+    ) -> StdResult<(), Report> {
         let updates = self.field_updates.take();
         // A wider signature invalidates provisional fields along with returns.
         // For example a call supplying a None default's payload also changes

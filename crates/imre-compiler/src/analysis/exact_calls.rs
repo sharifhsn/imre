@@ -2,15 +2,15 @@
 
 use super::{
     CheckedError, ClosedFileRoot, Session, annotation_type, changed_module_binding,
-    function_layout_writes, return_scope,
+    function_layout_writes, return_scope, scalar_contracts::type_declaration,
 };
+use ruff_db::diagnostic::Diagnostic;
 use ruff_db::files::File;
 use ruff_python_ast::{
     Expr, ExprCall, Stmt, StmtReturn, TypeParams,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use std::path::Path;
 use ty_python_core::{
     SemanticIndex,
     definition::{Definition, DefinitionKind},
@@ -26,11 +26,10 @@ impl Session {
     pub(super) fn exact_operands(
         &self,
         root: &ClosedFileRoot<'_>,
-        path: &Path,
         program: &[File],
         returns: &[FileScopeId],
         ty_errors: &[CheckedError],
-        errors: &mut Vec<(TextSize, String)>,
+        errors: &mut Vec<(TextSize, Diagnostic)>,
     ) {
         let db = &self.db;
         let file = root.file;
@@ -51,7 +50,6 @@ impl Session {
                 .collect(),
             ty_errors,
             errors,
-            path,
         };
         calls.visit_body(parsed.suite());
     }
@@ -166,8 +164,7 @@ struct Calls<'db, 'a> {
     checked: &'a [super::CheckedDiagnostic],
     unreachable: Vec<TextRange>,
     ty_errors: &'a [CheckedError],
-    errors: &'a mut Vec<(TextSize, String)>,
-    path: &'a Path,
+    errors: &'a mut Vec<(TextSize, Diagnostic)>,
 }
 
 /// Nested writes and opaque calls can replace a selected binding or mutate
@@ -625,7 +622,7 @@ impl<'db> Calls<'db, '_> {
                 Some(actual)
             }
             && !Session::written_scalar_union_accepts(owner, annotation, actual)
-            && let Some(error) =
+            && let Some(mut error) =
                 Session::scalar_contract_error(&self.model, expected, value, actual, || true)
             && !parameter.is_some_and(|(function, name)| {
                 Session::sign_argument(owner, function, name, expected, actual)
@@ -643,8 +640,19 @@ impl<'db> Calls<'db, '_> {
             })
             && !self.changed(&self.model, call, definition)
         {
-            self.errors
-                .push((value.start(), error.with_path(self.path).to_string()));
+            let label = if owner.file() == definition.file(db)
+                && parameter.is_some_and(|(function, _)| {
+                    function
+                        .parameters
+                        .range()
+                        .contains_range(annotation.range())
+                }) {
+                "parameter type declared here"
+            } else {
+                "type declared here"
+            };
+            error.annotate(type_declaration(owner.file(), annotation, label));
+            self.errors.push((value.start(), error));
             return true;
         }
         false
@@ -685,11 +693,15 @@ impl<'db> Calls<'db, '_> {
         let Some(annotation) = function.returns.as_deref() else {
             return;
         };
-        if let Some(error) =
-            super::stores::value_error(&self.model, &self.model, annotation, value, &[])
-        {
-            self.errors
-                .push((value.start(), error.with_path(self.path).to_string()));
+        if let Some(error) = super::stores::value_error(
+            &self.model,
+            &self.model,
+            annotation,
+            value,
+            &[],
+            "return type declared here",
+        ) {
+            self.errors.push((value.start(), error));
         }
     }
 
@@ -709,8 +721,7 @@ impl<'db> Calls<'db, '_> {
             if let Some(error) = store.error(&self.model, self.program)
                 && !self.cannot_return(value)
             {
-                self.errors
-                    .push((value.start(), error.with_path(self.path).to_string()));
+                self.errors.push((value.start(), error));
             }
         });
     }

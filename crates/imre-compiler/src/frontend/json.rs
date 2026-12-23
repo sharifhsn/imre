@@ -107,7 +107,7 @@ pub(super) fn check_updates(
     function: &ir::Function,
     graph: &SourceGraph,
     module: ModuleId,
-) -> StdResult<(), Diagnostic> {
+) -> StdResult<(), Report> {
     if !function.locals.contains(&Type::JsonRoot) {
         return Ok(());
     }
@@ -156,8 +156,7 @@ pub(super) fn check_updates(
             continue;
         };
         return Err(
-            Diagnostic::at(&graph.modules[module].source, &site, message.to_owned())
-                .in_module(graph, module),
+            Report::at(&graph.modules[module].source, &site, message).in_module(graph, module)
         );
     }
     Ok(())
@@ -540,7 +539,7 @@ pub(super) fn add(left: Expr, right: Expr) -> Expr {
 pub(super) fn compare(
     values: Vec<Expr>,
     ops: &[ast::CmpOp],
-    source: &str,
+    source: &phase::Source,
     node: &ast::Expr,
 ) -> Result<Expr, String> {
     let invalid = || {

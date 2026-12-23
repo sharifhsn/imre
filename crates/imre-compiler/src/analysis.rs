@@ -18,9 +18,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::frontend::phase::{self, render};
 pub(crate) use bindings::ModuleMember;
 pub(crate) use name_lookup::{NameLookup, is_builtin_name};
-use ruff_db::diagnostic::{Diagnostic, DiagnosticId, DisplayDiagnosticConfig, Severity};
+use ruff_db::diagnostic::{
+    Annotation, Diagnostic, DiagnosticId, DisplayDiagnosticConfig, DummyFileResolver, Severity,
+    Span,
+};
 use ruff_db::files::{File, Files, system_path_to_file};
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::system::{InMemorySystem, MemoryFileSystem, System, SystemPathBuf};
@@ -31,6 +35,7 @@ use ruff_python_ast::{Expr, ExprCall, ExprRef, Stmt};
 use ruff_python_parser::{Mode, lexer::lex};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use salsa::Setter;
+use scalar_contracts::type_declaration;
 use ty_python_core::program::ProgramSettings;
 use ty_python_core::scope::FileScopeId;
 use ty_python_core::{Program, ProgramFile};
@@ -169,7 +174,7 @@ impl SourceContract {
     pub(crate) fn check_source(
         &self,
         graph: &crate::modules::SourceGraph,
-        native: Option<&crate::frontend::phase::Diagnostic>,
+        native: Option<&crate::frontend::phase::Report>,
     ) -> Result<(), String> {
         let owner = self.owner(graph);
         let roots =
@@ -194,7 +199,6 @@ struct ClosedFileRole {
 pub(crate) struct ClosedFileRoot<'a> {
     file: File,
     role: ClosedFileRole,
-    diagnostic_path: Option<&'a Path>,
     original: Option<(usize, &'a Path)>,
     skipped: &'a [TextRange],
     overloads: &'a [CheckedDiagnostic],
@@ -1102,11 +1106,26 @@ impl Session {
         input: &imre_ast::indentation::Source<'_>,
         kind: crate::SourceKind,
     ) -> Result<(ParsedModuleRef, HashMap<TextSize, usize>), String> {
+        let file = || Span::from(ruff_source_file::SourceFileBuilder::new(path, source).finish());
+
         if let Some(issue) = input.first_issue(parsed.errors().first()) {
-            return Err(format!("{path}: {issue}"));
+            let end = TextSize::try_from(issue.offset).unwrap();
+            let start = source[..issue.offset].rfind('\n').map_or(0, |i| i + 1);
+            let indent = TextRange::new(TextSize::try_from(start).unwrap(), end);
+            let mut diagnostic = phase::at(
+                file().with_range(indent),
+                format!("{}: {}", issue.kind, issue.message),
+            );
+            if issue.kind == "TabError" {
+                diagnostic.help("replace leading tabs with spaces throughout this block");
+            }
+            return Err(render(&diagnostic, &DummyFileResolver));
         }
         if let Some(error) = parsed.errors().first() {
-            return Err(format!("{path}: {error}"));
+            return Err(render(
+                &syntax_error(file(), parsed.tokens(), error),
+                &DummyFileResolver,
+            ));
         }
         check_scope_syntax(source, parsed.syntax(), None)
             .map_err(|error| format!("{path}:{error}"))?;
@@ -2323,9 +2342,8 @@ impl Session {
     fn dormant_call_errors(
         &self,
         file: File,
-        path: &Path,
         declarations: DeclaredSignatures<'_>,
-        errors: &mut Vec<(TextSize, String)>,
+        errors: &mut Vec<(TextSize, Diagnostic)>,
     ) {
         use ty_python_semantic::types::ide_support::unreachable_ranges;
         let db = &self.db;
@@ -2371,10 +2389,17 @@ impl Session {
                     )
                     && let Some(expected) = param.inferred_type(&owner_model)
                     && let Some(actual) = value.inferred_type(&model)
-                    && let Some(error) =
+                    && let Some(mut error) =
                         Self::scalar_contract_error(&model, expected, value, actual, || false)
                 {
-                    errors.push((value.start(), error.with_path(path).to_string()));
+                    if let Some(annotation) = param.annotation() {
+                        error.annotate(type_declaration(
+                            owner,
+                            annotation,
+                            "parameter type declared here",
+                        ));
+                    }
+                    errors.push((value.start(), error));
                 }
             }
             Some(())
@@ -2409,16 +2434,14 @@ impl Session {
             .enumerate()
             .map(|(id, (module, &file))| {
                 let project = module.is_program_source().then_some(module.path.as_path());
-                let diagnostic_path =
-                    project.filter(|path| path.extension().is_none_or(|ext| ext != "pyi"));
                 ClosedFileRoot {
                     file,
                     role: ClosedFileRole {
                         supplies_declarations: !module.bundled && !module.is_namespace(),
                         first_party: project.is_some(),
-                        program: diagnostic_path.is_some(),
+                        program: project
+                            .is_some_and(|path| path.extension().is_none_or(|ext| ext != "pyi")),
                     },
-                    diagnostic_path,
                     original: project.map(|path| (id, path)),
                     skipped: skipped.map_or(&[], |ranges| ranges[id].as_slice()),
                     overloads: overloads.get(id).map_or(&[], Vec::as_slice),
@@ -2430,7 +2453,7 @@ impl Session {
     pub(crate) fn closed_program_errors(
         &self,
         roots: &[ClosedFileRoot<'_>],
-        native: Option<&crate::frontend::phase::Diagnostic>,
+        native: Option<&crate::frontend::phase::Report>,
     ) -> Result<(), String> {
         use ty_python_core::definition::DefinitionKind;
 
@@ -2478,7 +2501,7 @@ impl Session {
                         result_scopes.entry(file).or_default().push(scope);
                         if written_return.is_none()
                             && let Some((module, path)) = root.original
-                            && path.extension().is_none_or(|ext| ext != "pyi")
+                            && root.role.program
                             && let Some((operand, report)) = native
                                 .and_then(|r| r.declared_return(module, path, annotation.range()))
                             && !root.skipped.iter().any(|r| r.contains_range(operand))
@@ -2498,8 +2521,7 @@ impl Session {
                         parameters.push((file, parameter.range()));
                         // A default is a declaration-time value even if no call
                         // ever supplies the parameter. ty accepts scalar subtypes.
-                        let Some((path, value)) = root.diagnostic_path.zip(parameter.default())
-                        else {
+                        let Some(value) = parameter.default().filter(|_| root.role.program) else {
                             continue;
                         };
                         let model = SemanticModel::new(&self.db, source);
@@ -2512,7 +2534,7 @@ impl Session {
                                 expected,
                             )
                             && !Self::written_scalar_union_accepts(&model, annotation, actual)
-                            && let Some(error) =
+                            && let Some(mut error) =
                                 Self::scalar_contract_error(&model, expected, value, actual, || {
                                     true
                                 })
@@ -2524,10 +2546,15 @@ impl Session {
                                 .iter()
                                 .any(|r| r.range.contains_range(value.range()))
                         {
+                            error.annotate(type_declaration(
+                                file,
+                                annotation,
+                                "parameter type declared here",
+                            ));
                             defaults
                                 .entry(file)
                                 .or_default()
-                                .push((value.start(), error.with_path(path).to_string()));
+                                .push((value.start(), error));
                         }
                     }
                     if root.role.program
@@ -2573,11 +2600,9 @@ impl Session {
                 .filter_map(|root| Some((root.original?.0, root.file)))
                 .collect::<Vec<_>>(),
         );
-        let project_files = roots
-            .iter()
-            .filter_map(|root| root.diagnostic_path.map(|path| (root, path)));
+        let project_files = roots.iter().filter(|root| root.role.program);
         let mut errors = Vec::new();
-        for (root, path) in project_files.clone() {
+        for root in project_files.clone() {
             let file = root.file;
             if !has_shared_contracts {
                 let index = ty_python_core::semantic_index(&self.db, self.db.program_file(file));
@@ -2594,7 +2619,7 @@ impl Session {
             }
             let mut dormant = defaults.remove(&file).unwrap_or_default();
             if !declarations.parameters(&self.db).is_empty() {
-                self.dormant_call_errors(file, path, declarations, &mut dormant);
+                self.dormant_call_errors(file, declarations, &mut dormant);
             }
             // The default body check covers ty's declaration rules on the same bindings.
             let checked = CheckedFile::new(
@@ -2613,7 +2638,6 @@ impl Session {
             let returns = result_scopes.get(&file).map_or(&[][..], Vec::as_slice);
             self.exact_operands(
                 root,
-                path,
                 declarations.program_files(&self.db),
                 returns,
                 ty_errors,
@@ -2622,17 +2646,13 @@ impl Session {
             // Merge source diagnostics in operand order, including cached ty-clean bodies.
             let mut dormant: Vec<_> = dormant
                 .into_iter()
-                .map(|(start, message)| (start, message, false))
-                .chain(
-                    exact
-                        .into_iter()
-                        .map(|(start, message)| (start, message, true)),
-                )
+                .map(|(start, error)| (start, error, false))
+                .chain(exact.into_iter().map(|(start, error)| (start, error, true)))
                 .collect();
             dormant.sort_by_key(|(start, _, _)| *start);
             let mut dormant = dormant.into_iter().peekable();
             for error in ty_errors {
-                while let Some((_, message, _)) = dormant.next_if(|(start, _, exact_call)| {
+                while let Some((_, diagnostic, _)) = dormant.next_if(|(start, _, exact_call)| {
                     error.range.is_none_or(|r| {
                         *start <= r.start()
                             || *exact_call
@@ -2640,7 +2660,7 @@ impl Session {
                                 && r.contains(*start)
                     })
                 }) {
-                    errors.push(message);
+                    errors.push(render(&diagnostic, &self.db));
                 }
                 let original = native.and_then(|report| {
                     let (owner, _) = error.declaration?;
@@ -2649,7 +2669,7 @@ impl Session {
                 });
                 errors.push(original.map_or_else(|| error.rendered.clone(), ToString::to_string));
             }
-            errors.extend(dormant.map(|(_, message, _)| message));
+            errors.extend(dormant.map(|(_, diagnostic, _)| render(&diagnostic, &self.db)));
         }
         if !errors.is_empty() {
             return Err(errors.join("\n"));
@@ -2661,7 +2681,7 @@ impl Session {
         if let Some(report) = written_return {
             return Err(report.to_string());
         }
-        for (root, _) in project_files {
+        for root in project_files {
             let file = root.file;
             if let Some(scopes) = result_scopes.get(&file)
                 && let Some(error) =
@@ -2678,8 +2698,8 @@ impl Session {
         error: &CheckedError,
         declaration: Option<(usize, &Path)>,
         operand: Option<(usize, &Path)>,
-        report: &'a crate::frontend::phase::Diagnostic,
-    ) -> Option<&'a crate::frontend::phase::Diagnostic> {
+        report: &'a crate::frontend::phase::Report,
+    ) -> Option<&'a crate::frontend::phase::Report> {
         let (_, annotation) = error.declaration?;
         let (declaration, _) = declaration?;
         let (_, path) = operand?;
@@ -3109,7 +3129,8 @@ fn dormant_returns(
         if dead.is_empty() {
             return None;
         }
-        let expected = annotation_type(db, &model, function.returns.as_deref()?);
+        let annotation = function.returns.as_deref()?;
+        let expected = annotation_type(db, &model, annotation);
         explicit_returns(function).into_iter().find_map(|ret| {
             let site = ret.range();
             if !dead.iter().any(|r| r.range.contains_range(site))
@@ -3124,13 +3145,14 @@ fn dormant_returns(
                 Some(value) => value.inferred_type(&model)?,
                 None => ty_python_semantic::types::Type::none(db, &model.program_environment()),
             };
-            Session::scalar_contract_error(&model, expected?, &operand, actual, || false).map(
-                |error| {
-                    error
-                        .with_path(Path::new(file.path(db).as_str()))
-                        .to_string()
-                },
-            )
+            let mut error =
+                Session::scalar_contract_error(&model, expected?, &operand, actual, || false)?;
+            error.annotate(type_declaration(
+                file,
+                annotation,
+                "return type declared here",
+            ));
+            Some(render(&error, &(db as &dyn ruff_db::Db)))
         })
     })
 }
@@ -4635,6 +4657,56 @@ pub(crate) fn check_source_complexity(source: &str) -> Result<(), &'static str> 
             return Err("Imre: source exceeds the syntax complexity limit");
         }
     }
+}
+
+fn syntax_error(file: Span, tokens: &Tokens, error: &ruff_python_parser::ParseError) -> Diagnostic {
+    use TokenKind::{Lbrace, Lpar, Lsqb, Rbrace, Rpar, Rsqb};
+    use ruff_python_parser::{LexicalErrorType, ParseErrorType};
+
+    let message = format!("SyntaxError: {}", error.error);
+    match error.error {
+        ParseErrorType::ExpectedToken {
+            expected: TokenKind::Colon,
+            found: TokenKind::Newline | TokenKind::EndOfFile,
+        } => {
+            // Insert before trailing whitespace or a comment, not at the newline.
+            if let Some(last) = tokens.iter().rev().find(|t| {
+                t.end() <= error.location.start() && !t.kind().is_trivia() && !t.range().is_empty()
+            }) {
+                return phase::diagnostic(
+                    message,
+                    Annotation::primary(file.with_range(TextRange::empty(last.end())))
+                        .message("insert `:` here"),
+                );
+            }
+        }
+        ParseErrorType::Lexical(LexicalErrorType::Eof) => {
+            // The lexer reports EOF on an empty line. Point to the unmatched opener.
+            let mut depth = 0;
+            for token in tokens.iter().rev() {
+                let close = match token.kind() {
+                    Rbrace | Rpar | Rsqb => {
+                        depth += 1;
+                        continue;
+                    }
+                    Lbrace => Rbrace,
+                    Lpar => Rpar,
+                    Lsqb => Rsqb,
+                    _ => continue,
+                };
+                if depth == 0 {
+                    return phase::diagnostic(
+                        format!("SyntaxError: unclosed {}", token.kind()),
+                        Annotation::primary(file.with_range(token.range()))
+                            .message(format!("missing closing {close}")),
+                    );
+                }
+                depth -= 1;
+            }
+        }
+        _ => {}
+    }
+    phase::at(file.with_range(error.location), message)
 }
 
 /// ty retains a snapshot of the scope's flow state for every handler in a try.

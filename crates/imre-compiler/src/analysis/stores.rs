@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     NameLookup, Session, annotation_type, concrete_scalar, contract_initializer, is_builtin_name,
-    name_lookup, resolved_name_definition, with_alias_value,
+    name_lookup, resolved_name_definition, scalar_contracts::type_declaration, with_alias_value,
 };
-use crate::frontend::phase::Diagnostic;
+use ruff_db::diagnostic::Diagnostic;
 use ruff_db::{files::File, parsed::ParsedModuleRef};
 use ruff_python_ast::{
     AnyNodeRef, Expr, ExprSubscript, Stmt, find_node::covering_node, name::Name,
@@ -256,7 +256,14 @@ impl<'db> Store<'db, '_> {
                     target = &sub.value;
                 }
             }
-            value_error(model, owner, annotation, value, &items)
+            value_error(
+                model,
+                owner,
+                annotation,
+                value,
+                &items,
+                "type declared here",
+            )
         })
     }
 }
@@ -365,6 +372,7 @@ pub(super) fn value_error<'db>(
     annotation: &Expr,
     value: &Expr,
     items: &[&ExprSubscript],
+    label: &'static str,
 ) -> Option<Diagnostic> {
     let db = model.db();
     let env = owner.program_environment();
@@ -380,18 +388,18 @@ pub(super) fn value_error<'db>(
                     .iter()
                     .any(|r| r.range.contains_range(arm.range()))
             })
-            .find_map(|arm| value_error(model, owner, annotation, arm, items));
+            .find_map(|arm| value_error(model, owner, annotation, arm, items, label));
     }
     let expected = annotation_type(db, owner, annotation)?;
     if let Some(Type::TypeAlias(alias)) = annotation.inferred_type(owner) {
         return with_alias_value(db, &env, alias, |_, owner, rhs, _| {
-            value_error(model, owner, rhs, value, items)
+            value_error(model, owner, rhs, value, items, "type declared here")
         })?;
     }
     if let Expr::StringLiteral(text) = annotation
         && let Some((parsed, inner)) = owner.enter_string_annotation(text)
     {
-        return value_error(model, &inner, &parsed.syntax().body, value, items);
+        return value_error(model, &inner, &parsed.syntax().body, value, items, label);
     }
     // Check a nullable scalar only when the operand is known to be in
     // its non-null arm. Keep explicit scalar unions that ty simplified.
@@ -420,7 +428,9 @@ pub(super) fn value_error<'db>(
         if Session::written_scalar_union_accepts(owner, written, actual) {
             return None;
         }
-        return Session::scalar_contract_error(model, scalar, value, actual, || true);
+        let mut error = Session::scalar_contract_error(model, scalar, value, actual, || true)?;
+        error.annotate(type_declaration(owner.file(), written, label));
+        return Some(error);
     }
     let Expr::Subscript(sub) = annotation else {
         return None;
@@ -433,13 +443,14 @@ pub(super) fn value_error<'db>(
         Expr::Tuple(tuple) => tuple.elts.as_slice(),
         arg => std::slice::from_ref(arg),
     };
-    let check = |annotation: &Expr, value: &Expr| value_error(model, owner, annotation, value, &[]);
+    let check =
+        |annotation: &Expr, value: &Expr| value_error(model, owner, annotation, value, &[], label);
     if let Some((item, tail)) = items.split_last() {
         if item.slice.is_slice_expr() {
             // A slice assignment replaces a run of elements. A further
             // subscript projects a copy, so it cannot constrain this list.
             return if tail.is_empty() && builtin(KnownClass::List) {
-                value_error(model, owner, annotation, value, &[])
+                check(annotation, value)
             } else {
                 None
             };
@@ -455,7 +466,7 @@ pub(super) fn value_error<'db>(
                     }
                     Session::scalar_contract_error(model, int, &*item.slice, actual, || true)
                 };
-                let element_error = || value_error(model, owner, element, value, tail);
+                let element_error = || value_error(model, owner, element, value, tail, label);
                 // An unpacked target carries its projected type. Its index is
                 // checked before that projection, unlike an explicit RHS.
                 if value.range() == item.range() {
@@ -470,7 +481,7 @@ pub(super) fn value_error<'db>(
                 {
                     return Some(error);
                 }
-                value_error(model, owner, element, value, tail)
+                value_error(model, owner, element, value, tail, label)
             }
             _ => None,
         };

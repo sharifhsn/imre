@@ -8,7 +8,7 @@ pub(super) fn resolve<'syntax>(
     nodes: &[(DefinitionId, Cow<'syntax, ast::StmtClassDef>)],
     ids: &HashMap<DefinitionId, usize>,
     exceptions: &exceptions::Declarations,
-) -> Result<Vec<Class<'syntax>>, Diagnostic> {
+) -> Result<Vec<Class<'syntax>>, Report> {
     fn build<'syntax>(
         id: usize,
         graph: &SourceGraph,
@@ -17,7 +17,7 @@ pub(super) fn resolve<'syntax>(
         exceptions: &exceptions::Declarations,
         layouts: &mut [Option<Class<'syntax>>],
         path: &mut Vec<usize>,
-    ) -> Result<(), Diagnostic> {
+    ) -> Result<(), Report> {
         if layouts[id].is_some() {
             return Ok(());
         }

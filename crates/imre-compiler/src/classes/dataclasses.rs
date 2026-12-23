@@ -6,7 +6,7 @@ use ruff_python_ast as ast;
 use ruff_text_size::Ranged;
 
 use super::{Field, FieldType};
-use crate::frontend::phase::Diagnostic;
+use crate::frontend::phase::Report;
 use crate::modules::{Binding, DefinitionId, Intrinsic, SourceGraph, SourceModule};
 
 #[derive(Clone, Copy)]
@@ -111,7 +111,7 @@ pub(super) fn field(
     name: &str,
     options: Option<&DataclassOptions>,
     class_names: &HashSet<String>,
-) -> Result<Field, Diagnostic> {
+) -> Result<Field, Report> {
     let module = &graph.modules[module_id];
     let mut field = Field {
         module: module_id,
@@ -217,7 +217,7 @@ fn factory(
     module_id: usize,
     value: &ast::Expr,
     class_names: &HashSet<String>,
-) -> Result<FieldDefault, Diagnostic> {
+) -> Result<FieldDefault, Report> {
     let constructor = if let ast::Expr::Lambda(lambda) = value
         && lambda
             .parameters

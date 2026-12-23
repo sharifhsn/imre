@@ -18,7 +18,7 @@ struct ModuleSlot {
 pub(super) struct ModuleValues {
     /// A reached initializer may still be waiting for a callee during this inference round.
     waiting: RefCell<HashMap<DefinitionId, Failure>>,
-    pub(super) missing_bindings: RefCell<std::collections::BTreeMap<usize, Diagnostic>>,
+    pub(super) missing_bindings: RefCell<std::collections::BTreeMap<usize, Report>>,
     pub(super) class_data: RefCell<class_data::Storage>,
     /// The current body or initializer used a return that can still change this round.
     pub(super) provisional_return: Cell<bool>,

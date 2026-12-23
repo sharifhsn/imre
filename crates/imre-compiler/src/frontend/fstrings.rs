@@ -413,7 +413,7 @@ label: str = input()
         .unwrap();
         let error = crate::check_file(&app, None).unwrap_err();
         assert!(
-            error.ends_with(
+            error.lines().next().unwrap().ends_with(
                 "provider.py:8:1: Imre: this statement may read \"label\" before its module assignment runs"
             ),
             "{error}"

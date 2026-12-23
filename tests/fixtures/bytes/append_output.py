@@ -28,6 +28,16 @@ def adjacent(data: list[int], late: bool) -> bytes:
     return bytes(output)
 
 
+def through_list(block: bytes) -> bytes:
+    output: list[int] = []
+    for byte in block:
+        output.append(byte)
+    return bytes(output)
+
+
+for block in [b"", b"\xff", b"\xff\0"]:
+    print(through_list(block) is block)
+
 for value in [-1, 0, 255, 256, 1 << 100]:
     for late in [False, True]:
         try:

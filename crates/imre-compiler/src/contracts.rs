@@ -1669,6 +1669,8 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_optional_str_concat"
                 | "imre_str_concat"
                 | "imre_bytes_concat"
+                | "imre_bytes_prepend_slice"
+                | "imre_bytes_prepend_int"
                 | "imre_bytes_interpolate"
                 | "imre_bytes_repeat"
                 | "imre_counter_update"

@@ -2,6 +2,7 @@
 
 mod decimal;
 mod output_window;
+mod prepend;
 
 pub(super) use decimal::DecimalRow;
 
@@ -357,10 +358,10 @@ pub unsafe extern "C" fn imre_byte_output_finish(output: *const Object) -> *cons
                 unreachable!()
             };
             if output.invalid {
-                return Err(Error::new(
-                    Kind::ValueError,
-                    "bytes must be in range(0, 256)",
-                ));
+                return Err(byte_range_error());
+            }
+            if output.bytes.len() <= 1 {
+                return try_copied_bytes(&output.bytes).map(crate::BytesOwner::into_raw);
             }
             Ok(crate::BytesOwner::into_raw(crate::BytesOwner::new(
                 std::mem::take(&mut output.bytes),
@@ -880,6 +881,18 @@ pub unsafe extern "C" fn imre_bytes_count(count: usize) -> *const Bytes {
     finish(result, std::ptr::null())
 }
 
+fn byte_range_error() -> Error {
+    Error::new(Kind::ValueError, "bytes must be in range(0, 256)")
+}
+
+fn checked_byte(word: usize) -> Result<u8> {
+    // Exactly the tagged integers in range(256), including NUL.
+    if (word ^ 1) & !0x1fe != 0 {
+        return Err(byte_range_error());
+    }
+    Ok((word >> 1) as u8)
+}
+
 /// # Safety
 /// Root an exact list[int]; no mutation or callback can occur during conversion.
 #[unsafe(no_mangle)]
@@ -887,6 +900,11 @@ pub unsafe extern "C" fn imre_bytes_list(value: *const List) -> *const Bytes {
     // SAFETY: the rooted list is borrowed only until the immutable result is owned.
     let result = unsafe {
         (&*value).0.with(|values| {
+            match values.as_slice() {
+                [] => return try_copied_bytes(&[]),
+                [n] => return try_copied_bytes(&[checked_byte(n.0)?]),
+                _ => {}
+            }
             let mut result = allocate(values.len())?;
             for (output, input) in result.spare_capacity_mut()[..values.len()]
                 .chunks_mut(64)
@@ -903,19 +921,16 @@ pub unsafe extern "C" fn imre_bytes_list(value: *const List) -> *const Bytes {
                 if invalid & !0x1fe != 0 {
                     // Every invalid exact Int has this same error; no value
                     // conversion can call user code or dereference a heap word.
-                    return Err(Error::new(
-                        Kind::ValueError,
-                        "bytes must be in range(0, 256)",
-                    ));
+                    return Err(byte_range_error());
                 }
             }
             // SAFETY: equal-length chunk pairs initialized every output byte.
             // An error leaves only unpublished u8 values, which need no cleanup.
             result.set_len(values.len());
-            Ok(crate::BytesOwner::into_raw(crate::BytesOwner::new(result)))
+            Ok(crate::BytesOwner::new(result))
         })
     };
-    finish(result, std::ptr::null())
+    finish(result.map(crate::BytesOwner::into_raw), std::ptr::null())
 }
 
 /// Copy two byte slices into one owned result after checking the total allocation.

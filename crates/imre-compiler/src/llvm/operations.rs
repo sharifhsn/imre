@@ -569,6 +569,12 @@ impl Emitter<'_, '_> {
     }
 
     fn prepare_assignment(&mut self, slot: usize, expression: &Expr) -> Option<bool> {
+        if self.byte_prepend_slot == Some(slot)
+            && let Some(prefix) = super::byte_prepend::prefix(slot, expression)
+        {
+            self.prepend_bytes(slot, prefix);
+            return None;
+        }
         if let Some(cursor) = self.forward_cursors.get(&slot).cloned() {
             self.assign_forward_cursor(slot, expression, cursor);
             return None;

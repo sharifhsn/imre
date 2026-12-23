@@ -23,6 +23,7 @@ mod affine;
 mod asyncio;
 pub(crate) mod body;
 mod byte_outputs;
+mod byte_prepend;
 mod calendar;
 mod callables;
 mod character_filters;
@@ -504,6 +505,7 @@ fn emit_program(
         uses_append_windows: false,
         uses_byte_output_windows: false,
         byte_output_owners: Vec::new(),
+        byte_prepend_slot: None,
         strings: Vec::new(),
         fault_origin: None,
         frame_strings: HashMap::new(),
@@ -811,6 +813,7 @@ struct Emitter<'a, 'units> {
     uses_append_windows: bool,
     uses_byte_output_windows: bool,
     byte_output_owners: Vec<Option<usize>>,
+    byte_prepend_slot: Option<usize>,
     strings: Vec<Vec<u8>>,
     fault_origin: Option<CheckedFaultOrigin>,
     frame_strings: HashMap<usize, HashMap<String, String>>,
@@ -1501,6 +1504,17 @@ impl Emitter<'_, '_> {
     }
 
     fn borrow_slot(&mut self, slot: usize) -> Value {
+        if self.byte_prepend_slot == Some(slot) {
+            // Only the prepend ABI may access this slot in reverse order.
+            self.line(format!(
+                "call void @imre_bytes_prepend_finish(ptr %local{slot}, ptr %prepend_reversed)"
+            ));
+        }
+        self.stored_slot(slot)
+    }
+
+    /// Releasing a slot does not observe the order of its bytes.
+    fn stored_slot(&mut self, slot: usize) -> Value {
         let ty = self.locals[slot];
         Value {
             ty,
@@ -2128,7 +2142,7 @@ impl Emitter<'_, '_> {
         debug_assert!(!self.borrowed_params[slot]);
         debug_assert!(!self.borrowed_locals[slot]);
         debug_assert!(!previous_small || self.locals[slot] == Type::Int);
-        let old = (!previous_small).then(|| self.borrow_slot(slot));
+        let old = (!previous_small).then(|| self.stored_slot(slot));
         self.line(format!(
             "store {} {}, ptr %local{slot}",
             value.ty.llvm(),
@@ -2457,6 +2471,15 @@ impl Emitter<'_, '_> {
         }
         self.forward_cursors.clear();
         self.append_windows.clear();
+        self.byte_prepend_slot = if self.plain_native || !self.module.source_frames.is_empty() {
+            None
+        } else {
+            byte_prepend::select(function).filter(|&slot| self.owns_slot(slot))
+        };
+        if self.byte_prepend_slot.is_some() {
+            self.line("%prepend_reversed = alloca i8");
+            self.line("store i8 0, ptr %prepend_reversed");
+        }
         let cursors = if self.plain_native {
             vec![]
         } else {
@@ -2723,7 +2746,7 @@ impl Emitter<'_, '_> {
             }
         }
         for slot in cleanup_slots {
-            let value = self.borrow_slot(slot);
+            let value = self.stored_slot(slot);
             self.reference(&value, "release");
         }
         if let Some(leave) = leave_frame {
@@ -11745,6 +11768,9 @@ declare ptr @imre_byte_output_new()
 declare void @imre_byte_output_reserve_range(ptr, i64, i64, i64, i64)
 declare ptr @imre_byte_output_finish(ptr)
 declare ptr @imre_bytes_concat(ptr, ptr)
+declare i32 @imre_bytes_prepend_slice(ptr, ptr, ptr, i64, i64)
+declare i32 @imre_bytes_prepend_int(ptr, ptr, i64)
+declare void @imre_bytes_prepend_finish(ptr, ptr)
 declare ptr @imre_bytes_interpolate(ptr, ptr, ptr)
 declare ptr @imre_bytes_repeat(ptr, i64)
 declare ptr @imre_str_encode(ptr)

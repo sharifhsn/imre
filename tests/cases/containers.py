@@ -410,7 +410,7 @@ print([a])
 #--- array_hash
 from array import array
 a = array("f", [1.0, 2.0])
-print(hash(a))  # error: hash requires a string, bytes, or a known frozen hash projection
+print(hash(a))  # error: hash requires str, bytes, Fraction, or an imre.struct value
 
 #--- view_bool
 #: error imre: main.py:native numeric view of array('f') does not support truth testing (use len)

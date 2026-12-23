@@ -293,7 +293,7 @@ impl Checker<'_> {
                     function,
                     &stmts[index + 1..],
                     cmp_input,
-                    self.graph.modules[self.module].checks_source_contracts(),
+                    self.graph.modules[self.module].is_program_source(),
                 ));
                 continue;
             }
@@ -336,7 +336,7 @@ impl Checker<'_> {
                         function,
                         &stmts[index + 1..],
                         cmp_input,
-                        self.graph.modules[self.module].checks_source_contracts(),
+                        self.graph.modules[self.module].is_program_source(),
                     )]),
                     active_comparator: None,
                     comparators: HashMap::new(),

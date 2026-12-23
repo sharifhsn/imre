@@ -94,8 +94,6 @@ pub struct CompileOptions {
     pub command: Option<PythonCommand>,
     /// Flags and executable for a file launched through the Python command line.
     pub script_startup: Option<(CommandFlags, String)>,
-    /// A file describing the branches to include in a closed executable.
-    pub entry_profile: Option<PathBuf>,
     /// Limit native lowering to definitions a closed entry program can use.
     pub reachable_only: bool,
     /// Disable optional Imre specializations for native differential testing.
@@ -180,9 +178,6 @@ pub fn check(source: &str) -> Result<(), String> {
 
 /// Compiles a checked module to LLVM IR; the resulting executable uses no CPython.
 pub fn compile(source: &str, options: &CompileOptions) -> Result<String, String> {
-    if options.entry_profile.is_some() {
-        return Err("an entry profile requires a source file and its module name".to_owned());
-    }
     let options = CompileOptions {
         target_os: options.target_os,
         reachable_only: options.reachable_only,
@@ -234,14 +229,6 @@ impl SourceInputs {
     /// Every physical source read by this compilation, including type-only imports.
     pub fn source_files(&self) -> impl Iterator<Item = &(PathBuf, PathBuf, String)> {
         self.files.iter().chain(&self.declaration_files)
-    }
-
-    /// Paths that a build must protect from being overwritten by its output.
-    fn protected_paths(&self, profile: Option<&Path>) -> Vec<PathBuf> {
-        self.source_files()
-            .map(|(path, _, _)| path.clone())
-            .chain(profile.map(Path::to_path_buf))
-            .collect()
     }
 
     pub fn fresh(&self) -> bool {
@@ -377,9 +364,7 @@ fn process_program(
     output.emit_fixed(&graph, &mut fixed, options, program);
     Ok(match entry {
         ProgramEntry::Source(_) => SourceInputs::default(),
-        ProgramEntry::File(..) => output
-            .compilation
-            .native_inputs(graph, options.entry_profile.as_deref()),
+        ProgramEntry::File(..) => output.compilation.native_inputs(graph),
     })
 }
 
@@ -460,12 +445,8 @@ pub struct UnitCompilation {
 }
 
 impl UnitCompilation {
-    fn native_inputs(
-        &mut self,
-        mut graph: modules::SourceGraph,
-        profile: Option<&Path>,
-    ) -> SourceInputs {
-        let (inputs, paths) = graph.disk_inputs(profile);
+    fn native_inputs(&mut self, mut graph: modules::SourceGraph) -> SourceInputs {
+        let (inputs, paths) = graph.disk_inputs();
         self.input_paths = paths;
         self.extension_archives = graph
             .modules
@@ -522,7 +503,7 @@ impl IncrementalCompiler {
         self.watch_file_with_options(path, module_root, &CompileOptions::default(), report)
     }
 
-    /// Watches the file graph used by a check with the given entry profile and import roots.
+    /// Watches the file graph used by a check with the given options.
     pub fn watch_file_with_options(
         &mut self,
         path: &Path,
@@ -1211,8 +1192,7 @@ print(values)
         let source = r#"from dataclasses import dataclass
 from numbers import Number
 from typing import Any
-from tomli import loads
-from tomli_w import dumps
+from json import loads
 
 @dataclass(kw_only=True, repr=False)
 class Settings:
@@ -1225,21 +1205,22 @@ def update(table: dict[str, Any]) -> dict[str, Any]:
     table["name"] = "new"
     return table
 
-doc = loads('name = "old"')
+doc = loads("{}")
+doc.setdefault("name", "old")
 settings = Settings(table=doc)
-print(dumps(update(settings.table)))
-print(dumps(doc))
+print(update(settings.table)["name"] == "new")
+print(doc["name"] == "new")
 print(is_number(3))
 "#;
         let llvm = super::compile(source, &CompileOptions::default()).unwrap();
         assert!(llvm.contains("call i32 @imre_system_exit_code_kind("));
-        assert!(llvm.contains("call i64 @imre_document_v2_ParseToml("));
+        assert!(llvm.contains("call i64 @imre_document_v2_ParseJson("));
     }
 
     #[test]
     fn unsupported_handle_comparisons_are_diagnosed_before_lowering() {
         for source in [
-            "import tomli\nv = tomli.loads('x = 1')\nprint(v == v != v)\n",
+            "import json\nv = json.loads('{}')\nv.setdefault('x', 1)\nprint(v == v != v)\n",
             "import logging\nv = logging.getLogger('x')\nprint(v != v)\n",
             "import asyncio\nv = asyncio.Semaphore(1)\nprint(v != v)\n",
             "from tempfile import TemporaryDirectory\nv = TemporaryDirectory()\nprint(v == v)\n",
@@ -1892,6 +1873,35 @@ def present_after_exhaustion(value: int | None) -> int:
             .err()
             .unwrap();
         assert!(error.contains("model.py:1:1:"), "{error}");
+    }
+
+    #[test]
+    fn failed_initializers_report_the_same_operation_in_local_and_installed_source() {
+        let project = tempfile::tempdir().unwrap();
+        let site = tempfile::tempdir().unwrap();
+        let entry = project.path().join("main.py");
+        std::fs::write(&entry, "from helper import read\nread(0)\n").unwrap();
+        let options = CompileOptions {
+            extension_paths: vec![site.path().to_owned()],
+            reachable_only: true,
+            ..CompileOptions::default()
+        };
+        for root in [site.path(), project.path()] {
+            std::fs::write(
+                root.join("helper.py"),
+                "import pkgutil\ndata = pkgutil.get_data(__name__, 'data.bin')\ndef read(i):\n    print(data[i])\n",
+            )
+            .unwrap();
+            let error = super::check_file_with_options(&entry, None, &options).unwrap_err();
+            assert!(
+                error.contains("helper.py:2:8: Imre: pkgutil.get_data"),
+                "{error}"
+            );
+            assert_eq!(
+                super::compile_file(&entry, None, &options).err().unwrap(),
+                error
+            );
+        }
     }
 
     #[test]

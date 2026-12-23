@@ -474,102 +474,24 @@ impl Checker<'_> {
             _ => Err(error(self.source, call, "unsupported document method")),
         }
     }
-
-    /// The writer never publishes a mutable reference to its input.
-    fn toml_writer_input(&mut self, source: &ast::Expr) -> Result<Expr, String> {
-        let value = self.expr_expected_if(source, MAP, |_, ty| {
-            matches!(ty, Type::JsonRoot | Type::JsonObject | Type::JsonValue)
-        })?;
-        if value.ty == MAP {
-            return Ok(value);
-        }
-        self.document_coerce(op(Op::FromJson, ANY, vec![value]), MAP, source)
-    }
-
-    pub(super) fn document_call(
-        &mut self,
-        kind: Intrinsic,
-        call: &ast::ExprCall,
-    ) -> Result<Expr, String> {
-        self.reject_builtin_keywords(call)?;
-        match (kind, call.arguments.args.as_slice()) {
-            (Intrinsic::TomliLoads, [text]) => Ok(op(
-                Op::ParseToml,
-                MAP,
-                vec![self.expr_expected(text, Type::Str)?],
-            )),
-            (Intrinsic::TomliLoad, [file]) => {
-                let file = self.expr_expected(file, Type::BinaryIO)?;
-                let bytes = Expr {
-                    ty: Type::Bytes,
-                    kind: ExprKind::Builtin(Builtin::BinaryRead, vec![file]),
-                };
-                let text = Expr {
-                    ty: Type::Str,
-                    kind: ExprKind::Builtin(Builtin::Decode, vec![bytes]),
-                };
-                Ok(op(Op::ParseToml, MAP, vec![text]))
-            }
-            (Intrinsic::TomlDumps, [source]) => Ok(op(
-                Op::DumpToml,
-                Type::Str,
-                vec![self.toml_writer_input(source)?],
-            )),
-            (Intrinsic::TomliDump, [source, file]) => Ok(op(
-                Op::WriteToml,
-                Type::None,
-                vec![
-                    self.toml_writer_input(source)?,
-                    self.expr_expected(file, Type::BinaryIO)?,
-                ],
-            )),
-            _ => Err(error(
-                self.source,
-                call,
-                "TOML I/O requires a document and a binary file or string",
-            )),
-        }
-    }
 }
 
 #[test]
 fn mutable_documents_cannot_detach_read_only_aliases() {
     let source = r#"
-import tomli, tomli_w, tomllib
+import json, tomllib
 def run(text: str):
     table = tomllib.loads(text)
-    out = tomli.loads("")
+    out = json.loads("{}")
     out["sub"] = tomllib.loads(text)["sub"]
     out["sub"]["n"] = 4
-    print(tomli_w.dumps(table))
+    print(table["sub"])
 run("[sub]\nn=2")
 "#;
     crate::check(source).unwrap();
-    for store in [r#"out["sub"] = table["sub"]"#, "out = {**out, **table}"] {
+    for store in [r#"out["sub"] = table["sub"]"#, "merged = {**out, **table}"] {
         let alias = source.replace(r#"out["sub"] = tomllib.loads(text)["sub"]"#, store);
         let error = crate::check(&alias).unwrap_err();
         assert!(error.contains("cannot preserve aliases"), "{error}");
     }
-}
-
-#[test]
-fn generated_toml_record_checks_the_callers_document() {
-    let source = r#"
-from dataclasses import dataclass, field
-from typing import Any
-import tomli_w
-@dataclass(frozen=True)
-class Settings:
-    table: dict[str, Any] = field(default_factory=dict)
-    def __hash__(self) -> int:
-        return hash(tomli_w.dumps({"table": self.table}))
-print(tomli_w.dumps(Settings().table))
-print(tomli_w.dumps(Settings(table={"n": 7}).table))
-"#;
-    crate::check(source).unwrap();
-    let alias = format!(
-        "import tomllib\n{source}\ndef store(text: str):\n    table = tomllib.loads(text)\n    return Settings(table=table)\nstore('n=7')\n"
-    );
-    let error = crate::check(&alias).unwrap_err();
-    assert!(error.contains("cannot preserve aliases"), "{error}");
 }

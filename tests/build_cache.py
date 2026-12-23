@@ -325,16 +325,6 @@ def main():
         ok(cli("run", source=driver), MISS, "15\n")
         ok(cli("run", "--all-definitions", source=driver), HIT, "15\n")
         checks.append("Reaching invalid code preserved diagnostics and strict builds used a separate executable cache")
-
-        relink = ["imre cache relink"]
-        profile = project / "profile.json"
-        profile.write_text("{}")
-        ok(cli("run", "--entry-profile", profile, source=driver), relink, "15\n")
-        ok(cli("run", "--entry-profile", profile, "--whole-program", source=driver, objects={}), BYPASS, "15\n")
-        profile.write_text('{"scores.unknown": {}}')
-        failed(cli("run", "--entry-profile", profile, source=driver, objects={}), relink, "scores.unknown")
-        ok(reachable(), HIT, "15\n")
-        checks.append("Profiled builds rechecked the profile and left the ordinary executable untouched")
     if args.output:
         args.output.write_text(json.dumps({"passed": len(checks), "checks": checks}, indent=2) + "\n")
     print(f"{len(checks)} cache behavior groups passed")

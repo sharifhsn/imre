@@ -209,7 +209,6 @@ impl Type {
             | Self::CsvRow
             | Self::CsvReader(_)
             | Self::CsvWriter
-            | Self::Patch(_)
             | Self::RegexPattern
             | Self::BinaryStruct(_)
             | Self::RegexBytesPattern
@@ -4330,7 +4329,6 @@ impl Emitter<'_, '_> {
                 | Type::LogFormatter
                 | Type::LogRecord
                 | Type::Logger
-                | Type::Patch(_)
                 | Type::LogManager
                 | Type::RegexPattern
                 | Type::CsvRow
@@ -4885,7 +4883,6 @@ impl Emitter<'_, '_> {
             && matches!(builtin, Builtin::DictSetDefault)
             && let [receiver, key, default] = expressions
             && matches!(receiver.ty, Type::Dict(_))
-            && !self.module.types.fallible_key(key.ty)
             && matches!(&default.kind, ExprKind::List(items) if items.is_empty())
         {
             let args = [self.operand(receiver), self.immediate_receiver(key)];
@@ -5298,21 +5295,6 @@ impl Emitter<'_, '_> {
                 }
             }
             Builtin::Text(operation) => self.text_builtin(*operation, &args, returns),
-            Builtin::Patch(operation) => self.call(
-                match operation {
-                    crate::ir::PatchOperation::Len => "imre_patch_len",
-                    crate::ir::PatchOperation::Parse => "imre_patch_parse",
-                    crate::ir::PatchOperation::Files => "imre_patch_files",
-                    crate::ir::PatchOperation::ModifiedFiles => "imre_patch_modified_files",
-                    crate::ir::PatchOperation::ModifiedCount => "imre_patch_modified_count",
-                    crate::ir::PatchOperation::Hunks => "imre_patch_hunks",
-                    crate::ir::PatchOperation::Path => "imre_patch_path",
-                    crate::ir::PatchOperation::SourceStart => "imre_patch_source_start",
-                    crate::ir::PatchOperation::HunkText => "imre_patch_hunk_text",
-                },
-                returns,
-                &[&args[0].value],
-            ),
             Builtin::RegexCompile { .. } => unreachable!("compiled from its literal operand"),
             Builtin::RegexFlags => self.call("imre_regex_flags", returns, &[&args[0].value]),
             Builtin::RegexSpelling => self.call("imre_regex_spelling", returns, &[&args[0].value]),
@@ -5969,7 +5951,7 @@ impl Emitter<'_, '_> {
             }
             Builtin::CacheTable => self.call("imre_cache_table", returns, &[&args[0].value]),
             Builtin::CacheProbe(capacity) => {
-                let key = self.key_word(&args[1].value);
+                let key = self.word(&args[1].value);
                 Value {
                     ty: returns,
                     operand: self.checked_instruction(format!(
@@ -5980,7 +5962,7 @@ impl Emitter<'_, '_> {
                 }
             }
             Builtin::CacheInsert(capacity) => {
-                let key = self.key_word(&args[1].value);
+                let key = self.word(&args[1].value);
                 let value = self.word(&args[2].value);
                 self.checked_line(format!(
                     "call void @imre_cache_insert(ptr {}, i64 {key}, i64 {value}, i64 {capacity})",
@@ -6012,10 +5994,10 @@ impl Emitter<'_, '_> {
                 });
                 self.call("imre_fraction_hash", Type::Int, &[&n, &d])
             }
-            Builtin::HashRecord => Value {
+            Builtin::HashStruct => Value {
                 ty: Type::Int,
                 operand: self.checked_instruction(format!(
-                    "call i64 @imre_projected_hash(ptr {})",
+                    "call i64 @imre_struct_hash(ptr {})",
                     args[0].value.operand
                 )),
                 small_integer: false,
@@ -9046,7 +9028,7 @@ impl Emitter<'_, '_> {
             Builtin::ChainMapNew => self.call("imre_chainmap_new", returns, &[&args[0].value]),
             Builtin::ChainMapMaps => self.call("imre_chainmap_maps", returns, &[&args[0].value]),
             Builtin::ChainMapGetItem => {
-                let key = self.key_word(&args[1].value);
+                let key = self.word(&args[1].value);
                 let kind = representation_kind(args[1].value.ty, &self.module.types);
                 let word = self.checked_instruction(format!(
                     "call i64 @imre_chainmap_getitem(ptr {}, i64 {key}, i32 {kind})",
@@ -9055,7 +9037,7 @@ impl Emitter<'_, '_> {
                 self.unpack_word(word, returns)
             }
             Builtin::ChainMapSetItem => {
-                let key = self.key_word(&args[2].value);
+                let key = self.word(&args[2].value);
                 let word = self.word(&args[0].value);
                 self.checked_line(format!(
                     "call void @imre_chainmap_setitem(ptr {}, i64 {key}, i64 {word})",
@@ -9211,7 +9193,7 @@ impl Emitter<'_, '_> {
                 }
             }
             Builtin::DefaultDictMissing => {
-                let key = self.key_word(&args[1].value);
+                let key = self.word(&args[1].value);
                 let word = self.checked_instruction(format!(
                     "call i64 @imre_defaultdict_missing(ptr {}, i64 {key})",
                     args[0].value.operand
@@ -10305,17 +10287,7 @@ impl Emitter<'_, '_> {
 
     fn mapping_read_key(&mut self, mapping: Type, key: &Value) -> String {
         self.enum_key_for_int(mapping, key)
-            .unwrap_or_else(|| self.key_word(key))
-    }
-
-    fn key_word(&mut self, value: &Value) -> String {
-        if self.module.types.fallible_key(value.ty) {
-            self.checked_line(format!(
-                "call void @imre_prepare_record_key(ptr {})",
-                value.operand
-            ));
-        }
-        self.word(value)
+            .unwrap_or_else(|| self.word(key))
     }
 
     fn word(&mut self, value: &Value) -> String {
@@ -10467,15 +10439,7 @@ impl Emitter<'_, '_> {
     /// Pass the exact payload size for records with no runtime-specific trailing fields.
     fn allocate_record(&mut self, ty: Type, layout: &str) -> String {
         let words = match ty {
-            Type::Class(class) => {
-                self.module.class_fields[class].len()
-                    + usize::from(
-                        self.module
-                            .class_metadata
-                            .get(class)
-                            .is_some_and(|m| m.toml_hash),
-                    )
-            }
+            Type::Class(class) => self.module.class_fields[class].len(),
             Type::Tuple(_)
                 if self.module.types.is_plain_or_declared_tuple(ty)
                     || self.module.types.tuple_metadata(ty).is_none() =>
@@ -10744,7 +10708,7 @@ impl Emitter<'_, '_> {
     fn set_member(&mut self, set: &Value, value: &Value, insert: bool) {
         debug_assert!(matches!(set.ty, Type::Set(_)));
         debug_assert!(self.module.types.hashable_key(value.ty));
-        let word = self.key_word(value);
+        let word = self.word(value);
         let operation = if insert { "add" } else { "discard" };
         self.line(format!(
             "call void @imre_set_{operation}(ptr {}, i64 {word})",
@@ -10802,7 +10766,7 @@ impl Emitter<'_, '_> {
             return false;
         }
         let right = self.operand(rhs);
-        let key = self.key_word(key);
+        let key = self.word(key);
         self.checked_line(format!(
             "call void @imre_dict_accumulate_int(ptr {}, i64 {key}, i64 {}, i32 {operation})",
             table.operand, right.value.operand
@@ -10827,7 +10791,7 @@ impl Emitter<'_, '_> {
         let key = self.operand(key);
         let default = self.operand(default);
         let delta = self.operand(delta);
-        let word = self.key_word(&key.value);
+        let word = self.word(&key.value);
         self.checked_line(format!(
             "call void @imre_dict_accumulate_default(ptr {}, i64 {word}, i64 {}, i64 {}, i32 {operation})",
             table.value.operand, default.value.operand, delta.value.operand
@@ -11001,7 +10965,7 @@ impl Emitter<'_, '_> {
                     ));
                     return self.unpack_word(word, returns);
                 }
-                let key = self.key_word(index);
+                let key = self.word(index);
                 let lookup = format!("call i64 @imre_dict_get(ptr {}, i64 {key})", table.operand);
                 // A missing Counter key returns immediate zero. Default-list
                 // factories insert a new entry and can fail to reserve it.
@@ -11044,7 +11008,7 @@ impl Emitter<'_, '_> {
             return;
         }
         if matches!(list.ty, Type::Dict(_)) {
-            let key = self.key_word(index);
+            let key = self.word(index);
             let word = self.word(value);
             self.checked_status(format!(
                 "call i32 @imre_dict_set(ptr {}, i64 {key}, i64 {word})",
@@ -11453,8 +11417,7 @@ declare void @imre_cache_clear(ptr, i32, i32)
 declare ptr @imre_module_cache(i64, i32, i32)
 declare i64 @imre_string_hash(ptr)
 declare i64 @imre_bytes_hash(ptr)
-declare void @imre_prepare_record_key(ptr)
-declare i64 @imre_projected_hash(ptr)
+declare i64 @imre_struct_hash(ptr)
 declare i64 @imre_fraction_hash(i64, i64)
 declare ptr @imre_subprocess_shell_output(ptr, i32, i64, i64, ptr)
 declare ptr @imre_popen_config(ptr)
@@ -12497,15 +12460,6 @@ declare ptr @imre_regex_literal(ptr, i64)
 declare i64 @imre_regex_flags(ptr)
 declare ptr @imre_regex_spelling(ptr)
 declare ptr @imre_unittest_compile_pattern(ptr)
-declare i64 @imre_patch_len(ptr)
-declare ptr @imre_patch_parse(ptr)
-declare ptr @imre_patch_files(ptr)
-declare ptr @imre_patch_modified_files(ptr)
-declare i64 @imre_patch_modified_count(ptr)
-declare ptr @imre_patch_hunks(ptr)
-declare ptr @imre_patch_path(ptr)
-declare i64 @imre_patch_source_start(ptr)
-declare ptr @imre_patch_hunk_text(ptr)
 declare ptr @imre_regex_execute(ptr, ptr, i32, i32)
 declare i1 @imre_regex_ascii_fullmatch(ptr, ptr, i64, i64)
 declare ptr @imre_regex_search_text(ptr, ptr, i1, i1)

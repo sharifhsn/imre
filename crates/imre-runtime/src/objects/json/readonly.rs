@@ -12,7 +12,6 @@ mod keys;
 mod strings;
 mod update;
 mod values;
-mod writer;
 
 pub(in crate::objects) use values::key_order;
 

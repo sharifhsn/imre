@@ -77,8 +77,9 @@ def compare(args, case, work, site):
             "diagnostic": diagnostic.replace(str(work.parent), "."),
         }
 
-    # Imre provides some APIs directly, so also try checking without the wheels.
     status = "wheel" if refusal(check) else "intrinsic"
+    if status == "intrinsic" and not args.baseline:
+        raise ValueError("Imre accepted the program without its wheel")
     binary = work / "native"
     build = [args.compiler, "build", script, *search, "--no-cache", "--opt-level", "3"]
     if args.runtime:

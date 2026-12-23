@@ -1,5 +1,5 @@
 //! Each document operation has its own native symbol, so a JSON edit
-//! doesn't link the TOML parser and writer. Bump the prefix on ABI changes.
+//! doesn't link the TOML parser. Bump the prefix on ABI changes.
 
 /// Call a macro with each operation and its linker name.
 #[macro_export]
@@ -27,13 +27,10 @@ macro_rules! document_operations {
             IsStr,
             Repr,
             Truth,
-            ParseToml,
-            DumpToml,
             UpdateMap,
             PopDefault,
             ReplaceItems,
             SetItem,
-            WriteToml,
             BoxNullMap,
             FreezeMap,
             ParseTomllib,

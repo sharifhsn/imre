@@ -20,9 +20,7 @@ the import graph, use `imre check main.py`. You can also pass
 for a direct script launch. The compiler library checks all definitions by default.
 
 Reachability is determined at compile time. A branch that none of your
-test inputs take can still prevent compilation. With an
-[entry profile](subset.md#closed-entry-profiles), you can explicitly
-exclude a branch. Entering an excluded branch raises an error.
+test inputs take can still prevent compilation.
 
 ## Migrating a program
 

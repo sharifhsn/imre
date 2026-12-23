@@ -56,8 +56,6 @@ pub(crate) enum NumericOp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Type {
     Document(DocumentShape),
-    /// Read-only nodes from the sealed unified-diff parser.
-    Patch(PatchKind),
     Int,
     Float,
     Bool,
@@ -487,9 +485,6 @@ impl std::fmt::Display for Type {
             Self::ContextToken(_) => "contextvars.Token",
             Self::DirectoryContext(_) => "directory context",
             Self::Semaphore => "asyncio.Semaphore",
-            Self::Patch(PatchKind::Set) => "unidiff.PatchSet",
-            Self::Patch(PatchKind::File) => "unidiff.PatchedFile",
-            Self::Patch(PatchKind::Hunk) => "unidiff.Hunk",
             Self::RegexPattern => "re.Pattern[str]",
             Self::BinaryStruct(_) => "struct.Struct",
             Self::RegexBytesPattern => "re.Pattern[bytes]",
@@ -615,7 +610,6 @@ pub(crate) struct ClassMetadata {
     pub value_struct: bool,
     pub field_equality: bool,
     pub dataclass_repr: bool,
-    pub toml_hash: bool,
     /// Field index for each parameter of a generated, field-only initializer.
     pub initializer_fields: Option<Vec<usize>>,
     pub fields: Vec<ClassFieldMetadata>,
@@ -2230,7 +2224,7 @@ pub(crate) enum Builtin {
     EmptyPartial,
     HashStr,
     HashBytes,
-    HashRecord,
+    HashStruct,
     FractionHash(usize, usize),
     /// For a nonliteral key the second operand is its string owner.
     JsonGet {
@@ -2274,7 +2268,6 @@ pub(crate) enum Builtin {
     PosixPath(PosixPathOperation),
     Errno(ErrnoOperation),
     Fnmatch(FnmatchOperation),
-    Patch(PatchOperation),
     Process(ProcessOperation, Option<FixedOrigin>),
     /// Zero reads, one truncates/writes; the frontend accepts literal modes only.
     TextOpen(u32),
@@ -2641,26 +2634,6 @@ impl StrDescriptor {
             Self::ZFill => "zfill",
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum PatchKind {
-    Set,
-    File,
-    Hunk,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum PatchOperation {
-    Parse,
-    Len,
-    Files,
-    ModifiedFiles,
-    ModifiedCount,
-    Hunks,
-    Path,
-    SourceStart,
-    HunkText,
 }
 
 /// Character properties shared by checked calls and the native Unicode database.

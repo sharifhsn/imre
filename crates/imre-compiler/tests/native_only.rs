@@ -97,6 +97,40 @@ fn changing_only_a_dependency_invalidates_admission_in_every_layout() {
 }
 
 #[test]
+fn third_party_names_require_real_source() {
+    let project = tempfile::tempdir().unwrap();
+    let site = tempfile::tempdir().unwrap();
+    let entry = project.path().join("main.py");
+    let options = CompileOptions {
+        extension_paths: vec![site.path().to_owned()],
+        reachable_only: true,
+        ..CompileOptions::default()
+    };
+    for (module, name) in [
+        ("tomli", "loads"),
+        ("tomli_w", "dumps"),
+        ("unidiff", "PatchSet"),
+    ] {
+        std::fs::write(&entry, format!("from {module} import {name}\n")).unwrap();
+        let error = imre_compiler::check_file_with_options(&entry, None, &options).unwrap_err();
+        assert!(error.contains(module), "{error}");
+
+        std::fs::write(
+            site.path().join(format!("{module}.py")),
+            format!("def {name}(x: int) -> int: return x + 1\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            &entry,
+            format!("from {module} import {name}\nprint({name}(41))\n"),
+        )
+        .unwrap();
+        let program = imre_compiler::compile_file(&entry, None, &options).unwrap();
+        assert_fixed([program.llvm_ir.as_str()]);
+    }
+}
+
+#[test]
 fn syntax_errors_keep_their_original_diagnostic() {
     let source = "def broken(:\n    pass\n";
     let error = imre_compiler::check(source).unwrap_err();

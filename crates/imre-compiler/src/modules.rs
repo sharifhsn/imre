@@ -35,7 +35,6 @@ mod command;
 mod declarations;
 pub(crate) mod doctest;
 mod empty_keywords;
-mod entry_profile;
 
 mod namedtuple_fields;
 mod ordered_imports;
@@ -253,8 +252,6 @@ pub(crate) enum IntrinsicModule {
     WarningsNative,
     Tracemalloc,
     TracemallocNative,
-    Tomli,
-    TomliW,
     Shutil,
     Grp,
     Pwd,
@@ -268,7 +265,6 @@ pub(crate) enum IntrinsicModule {
     Signal,
     SignalNative,
     Opcode,
-    Unidiff,
     Pathlib,
     Shlex,
     Tempfile,
@@ -443,10 +439,6 @@ pub(crate) enum Intrinsic {
     Placeholder(crate::ir::PlaceholderKind),
     Reduce,
     CmpToKey,
-    TomlDumps,
-    TomliLoads,
-    TomliLoad,
-    TomliDump,
     StandardEnum,
     IsDataclass,
     Pipe,
@@ -475,10 +467,6 @@ pub(crate) enum Intrinsic {
     WarningDisplay {
         show: bool,
     },
-    PatchSet,
-    PatchedFile,
-    Hunk,
-    UnidiffParseError,
     Awaitable,
     TypeVar,
     Stderr,
@@ -899,8 +887,6 @@ impl IntrinsicModule {
             "_warnings" => Some(Self::WarningsNative),
             "tracemalloc" => Some(Self::Tracemalloc),
             "_tracemalloc" => Some(Self::TracemallocNative),
-            "tomli" => Some(Self::Tomli),
-            "tomli_w" => Some(Self::TomliW),
             "shutil" => Some(Self::Shutil),
             "fcntl" if cfg!(target_os = "linux") => Some(Self::Fcntl),
             "grp" if cfg!(any(target_os = "linux", target_os = "macos")) => Some(Self::Grp),
@@ -914,7 +900,6 @@ impl IntrinsicModule {
             "signal" => Some(Self::Signal),
             "_signal" if cfg!(unix) => Some(Self::SignalNative),
             "_opcode" => Some(Self::Opcode),
-            "unidiff" => Some(Self::Unidiff),
             "argparse" => Some(Self::Argparse),
             "builtins" => Some(Self::Builtins),
             "sys" => Some(Self::Sys),
@@ -1445,10 +1430,6 @@ impl IntrinsicModule {
             (Self::Opcode, "ENABLE_SPECIALIZATION" | "ENABLE_SPECIALIZATION_FT") => {
                 Intrinsic::IntConstant(0)
             }
-            (Self::Unidiff, "PatchSet") => Intrinsic::PatchSet,
-            (Self::Unidiff, "PatchedFile") => Intrinsic::PatchedFile,
-            (Self::Unidiff, "Hunk") => Intrinsic::Hunk,
-            (Self::Unidiff, "UnidiffParseError") => Intrinsic::UnidiffParseError,
             (Self::CollectionsAbc, "Awaitable") => Intrinsic::Awaitable,
             (Self::Typing, "overload") => Intrinsic::Overload,
             (Self::Typing, "get_overloads") => Intrinsic::GetOverloads,
@@ -1495,10 +1476,6 @@ impl IntrinsicModule {
             }
             (Self::Functools | Self::FunctoolsNative, "reduce") => Intrinsic::Reduce,
             (Self::Functools, "cmp_to_key") => Intrinsic::CmpToKey,
-            (Self::TomliW, "dumps") => Intrinsic::TomlDumps,
-            (Self::Tomli, "loads") => Intrinsic::TomliLoads,
-            (Self::Tomli, "load") => Intrinsic::TomliLoad,
-            (Self::TomliW, "dump") => Intrinsic::TomliDump,
             (Self::Enum, "Flag") => Intrinsic::Named("enum.Flag"),
             (Self::Enum, "Enum") => Intrinsic::StandardEnum,
             (Self::Dataclasses, "is_dataclass") => Intrinsic::IsDataclass,
@@ -2459,10 +2436,6 @@ impl SourceModule {
             && self.archive.is_none()
             && matches!(self.search_roots, SearchRoots::Single(0))
     }
-
-    pub(crate) fn checks_source_contracts(&self) -> bool {
-        self.is_program_source()
-    }
 }
 
 pub(crate) struct NativeArchive {
@@ -2766,7 +2739,6 @@ pub(crate) struct SourceGraph {
     checked_diagnostics: std::cell::RefCell<Vec<Vec<CheckedDiagnostic>>>,
     /// Mutation sites per lexical scope, computed only on encountering a JSON parse.
     pub(crate) mutable_json: std::cell::RefCell<HashMap<(ModuleId, TextRange), HashSet<TextRange>>>,
-    pub(crate) entry_profile: entry_profile::Profile,
     pub(crate) mutable_builtin_len: bool,
     reachable: Option<Arc<reachability::Reachable>>,
     pub(crate) inputs: crate::SourceInputs,
@@ -2834,17 +2806,17 @@ impl SourceGraph {
 
     /// Keep module indices stable for the semantic cache. Only after lowering
     /// expose the files a disk build must revalidate and protect from writes.
-    pub(crate) fn disk_inputs(
-        &mut self,
-        profile: Option<&Path>,
-    ) -> (crate::SourceInputs, Vec<PathBuf>) {
+    pub(crate) fn disk_inputs(&mut self) -> (crate::SourceInputs, Vec<PathBuf>) {
         let mut inputs = std::mem::take(&mut self.inputs);
         let mut modules = self.modules.iter().enumerate();
         inputs.files.retain(|_| {
             let (id, module) = modules.next().expect("one input per module");
             !(module.bundled || module.is_namespace() || id == self.entry && self.virtual_command)
         });
-        let paths = inputs.protected_paths(profile);
+        let paths = inputs
+            .source_files()
+            .map(|(path, _, _)| path.clone())
+            .collect();
         // The linker receives physical archive paths. A hit must also validate the
         // import spelling in case a wheel symlink was retargeted or removed.
         for archive in self
@@ -3142,7 +3114,7 @@ impl SourceGraph {
             .push(CheckedDiagnostic::AbstractClassCall(call));
     }
 
-    /// Source ranges where the reachable profile or native lowering handles diagnostics.
+    /// Source ranges where reachability or native lowering handles diagnostics.
     pub(crate) fn diagnostic_scopes(
         &self,
     ) -> (Option<Vec<Vec<TextRange>>>, Vec<Vec<CheckedDiagnostic>>) {
@@ -3292,7 +3264,7 @@ impl SourceGraph {
             source,
         )?;
         loader.scan(entry)?;
-        loader.finish(entry, filename, reachable_only, None)
+        loader.finish(entry, filename)
     }
 
     /// Parse command bytes as __main__; only a non-safe command sees the working directory.
@@ -3311,7 +3283,7 @@ impl SourceGraph {
         )?;
         loader.skip_current_root = command.flags.safe_path;
         loader.frozen_modules = command.flags.frozen_modules;
-        loader.reachable_only = options.reachable_only || options.entry_profile.is_some();
+        loader.reachable_only = options.reachable_only;
         let filename = root.join("<string>.py");
         let entry = loader.add_source(
             filename.clone(),
@@ -3322,13 +3294,7 @@ impl SourceGraph {
         )?;
         loader.prepare_command_path(entry)?;
         loader.scan(entry)?;
-        let reachable_only = loader.reachable_only;
-        let mut graph = loader.finish(
-            entry,
-            filename,
-            reachable_only,
-            options.entry_profile.as_deref(),
-        )?;
+        let mut graph = loader.finish(entry, filename)?;
         graph.command_startup = Some((command.flags.clone(), command.executable.clone()));
         graph.python_layout = options.python_layout.clone();
         graph.virtual_command = true;
@@ -3369,11 +3335,10 @@ impl SourceGraph {
         )?;
         loader.skip_current_root = flags.safe_path;
         loader.frozen_modules = flags.frozen_modules;
-        let reachable = options.reachable_only || options.entry_profile.is_some();
-        loader.reachable_only = reachable;
+        loader.reachable_only = options.reachable_only;
         let id = loader.add_source(entry.clone(), entry, "__main__".into(), false, source)?;
         loader.scan(id)?;
-        let mut graph = loader.finish(id, filename, reachable, options.entry_profile.as_deref())?;
+        let mut graph = loader.finish(id, filename)?;
         graph.command_startup = Some((flags.clone(), executable.to_owned()));
         graph.python_layout = options.python_layout.clone();
         Ok(graph)
@@ -3404,8 +3369,6 @@ impl SourceGraph {
         mut fs: FileSystem<'_>,
         site_probes: &mut SiteProbes,
     ) -> Result<Self, String> {
-        let profile = options.entry_profile.as_deref();
-        let reachable_only = options.reachable_only || profile.is_some();
         // __file__ preserves the invoked spelling, including symlinks and '..'.
         // Use the canonical path below for import resolution and containment.
         let filename = std::env::current_dir()
@@ -3477,7 +3440,7 @@ impl SourceGraph {
         };
         let source = ModuleText::disk(&entry, bytes)?;
         let mut loader = Loader::new(root, &options.extension_paths, None, fs)?;
-        loader.reachable_only = reachable_only;
+        loader.reachable_only = options.reachable_only;
         if inferred && importable {
             loader.inputs.missing.push(loader.root.join("__init__.py"));
         }
@@ -3493,7 +3456,7 @@ impl SourceGraph {
             }
         }
         loader.scan(id)?;
-        loader.finish(id, filename, reachable_only, profile)
+        loader.finish(id, filename)
     }
 
     /// Prove that a module's initial bare-name probe raises NameError. The prologue may
@@ -4292,13 +4255,7 @@ impl<'a> Loader<'a> {
         Ok(id)
     }
 
-    fn finish(
-        mut self,
-        entry: ModuleId,
-        entry_filename: PathBuf,
-        reachable_only: bool,
-        profile: Option<&Path>,
-    ) -> Result<SourceGraph, String> {
+    fn finish(mut self, entry: ModuleId, entry_filename: PathBuf) -> Result<SourceGraph, String> {
         let mut declarations = std::mem::take(&mut self.local_declarations);
         // Resolve against the completed graph. Type-only imports neither run a
         // module initializer nor introduce runtime bindings or import cycles.
@@ -4399,10 +4356,6 @@ impl<'a> Loader<'a> {
             checked_builtin_imports: self.checked_builtin_imports,
             checked_diagnostics: std::cell::RefCell::new(vec![Vec::new(); self.modules.len()]),
             mutable_json: Default::default(),
-            entry_profile: profile
-                .map(|p| entry_profile::Profile::load(p, &self.modules, &mut self.fs))
-                .transpose()?
-                .unwrap_or_default(),
             mutable_builtin_len: false,
             plain_native: false,
             reachable: None,
@@ -4416,14 +4369,10 @@ impl<'a> Loader<'a> {
             initialization: self.initialization,
             errno_names: self.errno_names,
         };
-        let exclusions = (0..graph.modules.len())
-            .map(|module| (module, graph.entry_profile.ranges(module).collect()))
-            .collect::<Vec<_>>();
-        graph.session.set_profile_exclusions(exclusions);
         // Reachability and lowering can ask ty for an instance member before
         // the ordinary file check has visited the constructor.
         graph.session.prepare_field_dependencies(&graph);
-        if reachable_only {
+        if self.reachable_only {
             graph.reachable = Some(Arc::new(reachability::Reachable::collect(&graph)));
         }
         graph.empty_keywords = empty_keywords::EmptyKeywords::collect(&graph);
@@ -6614,6 +6563,52 @@ mod native_tests {
     use std::fs;
 
     #[test]
+    fn builtin_inventory_is_sorted_and_backed_by_fixed_operations() {
+        use crate::modules::IntrinsicModule;
+        use imre_ast::providers::{self, BUILTIN_MODULES};
+
+        assert!(BUILTIN_MODULES.windows(2).all(|pair| pair[0] < pair[1]));
+        for &name in BUILTIN_MODULES {
+            assert!(IntrinsicModule::named(name).is_some());
+            assert!(!providers::is_native_package(name));
+            assert!(!providers::is_native_fallback(name));
+            assert!(!providers::is_frozen(name, || true));
+            let operation = match name {
+                "_collections" => "_collections.deque([1, 2]).pop()",
+                "_contextvars" => "_contextvars.ContextVar('x', default=3).get()",
+                "_locale" => "_locale.getencoding()",
+                "builtins" => "builtins.len('abc')",
+                "errno" => "errno.ENOENT",
+                "itertools" => "list(itertools.repeat(1, 2))",
+                "math" => "math.sqrt(2.0)",
+                "posix" => "posix.getpid()",
+                "sys" => "sys.argv[0]",
+                "time" => "time.time()",
+                _ => panic!("add a native operation for {name}"),
+            };
+            crate::compile(
+                &format!("import {name}\nprint({operation})\n"),
+                &crate::CompileOptions::default(),
+            )
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+    }
+
+    #[test]
+    fn reachable_classes_require_a_fixed_class_base() {
+        let source = "class Row(int):\n    value: int\nprint(Row(1))\n";
+        let options = crate::CompileOptions {
+            reachable_only: true,
+            ..Default::default()
+        };
+        let error = crate::compile(source, &options).unwrap_err();
+        assert!(
+            error.contains(":1:11: Imre: the base must be a known fixed-layout class"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn print_function_is_a_future_directive_without_a_runtime_value() {
         let options = crate::CompileOptions::default();
         crate::compile(
@@ -7060,7 +7055,7 @@ mod native_tests {
             || SourceGraph::load(&entry, Some(&root), std::slice::from_ref(&extension)).unwrap();
 
         let mut graph = load();
-        let (inputs, _) = graph.disk_inputs(None);
+        let (inputs, _) = graph.disk_inputs();
         assert!(inputs.fresh());
         fs::remove_dir(&other_portion).unwrap();
         assert!(!inputs.fresh());
@@ -7077,7 +7072,7 @@ mod native_tests {
         fs::write(&module, "value = 42\n").unwrap();
         assert!(!inputs.fresh());
         let mut graph = load();
-        let (_, paths) = graph.disk_inputs(None);
+        let (_, paths) = graph.disk_inputs();
         assert!(paths.contains(&module));
         assert!(!paths.contains(&namespace.join("__init__.py")));
     }

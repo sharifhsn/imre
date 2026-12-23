@@ -116,12 +116,6 @@ impl FileSystem<'_> {
         });
         result
     }
-
-    pub(crate) fn read(&mut self, path: &Path) -> io::Result<Vec<u8>> {
-        let value = std::fs::read(path);
-        self.record(path, || Fact::Bytes(outcome(&value, |b| blake3::hash(b))));
-        value
-    }
 }
 
 impl Inputs {
@@ -405,28 +399,6 @@ mod tests {
         assert!(inputs.fresh());
         std::fs::write(source, "value = 2\n").unwrap();
         assert!(!inputs.fresh());
-    }
-
-    #[test]
-    fn creating_or_editing_an_entry_profile_invalidates_the_check() {
-        let dir = tempfile::tempdir().unwrap();
-        let entry = dir.path().join("main.py");
-        std::fs::write(&entry, "print(1)\n").unwrap();
-        let profile = dir.path().join("profile.json");
-        let options = crate::CompileOptions {
-            reachable_only: true,
-            entry_profile: Some(profile.clone()),
-            ..Default::default()
-        };
-        for (success, replacement) in [(false, "{"), (false, "{}"), (true, "")] {
-            let mut inputs = Inputs::default();
-            let result =
-                crate::check_file_with(&entry, None, &options, None, FileSystem(Some(&mut inputs)));
-            assert_eq!(result.is_ok(), success, "{result:?}");
-            assert!(inputs.fresh());
-            std::fs::write(&profile, replacement).unwrap();
-            assert!(!inputs.fresh());
-        }
     }
 
     #[test]

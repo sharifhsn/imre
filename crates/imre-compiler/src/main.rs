@@ -29,7 +29,7 @@ enum Allocator {
 const JEMALLOC_RUNTIME: &str = "libimre_runtime_jemalloc.a";
 const PYTHON_HEADER: &str = include_str!("../../imre-runtime/include/Python.h");
 
-const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--extension-path DIRECTORY] [--site-packages DIRECTORY] [--reachable-only | --all-definitions] [--entry-profile FILE] [--watch | -w]
+const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--extension-path DIRECTORY] [--site-packages DIRECTORY] [--reachable-only | --all-definitions] [--watch | -w]
        imre [-I] [-E] [-P] [-s] [-S] [-B] [-O] [-u] [-W OPTION] [-X frozen_modules[=on|off]] [-X utf8[=0|1]] [-X warn_default_encoding] [-X context_aware_warnings=0|1] (-c CODE | SCRIPT) [PROGRAM_ARGUMENTS...]
        imre extension-header
        imre build-target [--output-dir DIRECTORY]
@@ -57,7 +57,6 @@ Build writes the executable to the current directory using the source filename w
 Check --watch reports each revision to stderr until interrupted.
 Build and run share cached module objects and executables on supported native Linux toolchains.
 Use --whole-program to optimize all modules together.
-Use --entry-profile FILE to compile selected branches and reject excluded modes at runtime.
 Override the cache location with IMRE_CACHE_DIR or bypass it with --no-cache.
 Run passes arguments after -- to the program.
 Build does not accept program arguments; pass them when running the saved image.
@@ -295,24 +294,20 @@ fn run() -> Result<ExitCode, String> {
             .or(native.as_ref())
             .and_then(|tools| tools.lld.as_deref())
     };
-    let cache = native
-        .as_ref()
-        .filter(|_| !no_cache && (split || options.entry_profile.is_none()))
-        .and_then(|native| {
-            build_cache::Cache::open(
-                (&source_path, &options),
-                module_root.as_deref(),
-                &optimization,
-                &runtime,
-                native,
-                split,
-                &link,
-            )
-        });
-    // Profiles are outside the source manifest. Reread them before object lookup.
+    let cache = native.as_ref().filter(|_| !no_cache).and_then(|native| {
+        build_cache::Cache::open(
+            (&source_path, &options),
+            module_root.as_deref(),
+            &optimization,
+            &runtime,
+            native,
+            split,
+            &link,
+        )
+    });
     let executable_cache = cache
         .as_ref()
-        .filter(|_| options.entry_profile.is_none() && options.extension_paths.is_empty());
+        .filter(|_| options.extension_paths.is_empty());
     if let Some(cache) = &cache {
         if identity(&output)?.starts_with(&cache.root) {
             return Err("output cannot overwrite the executable cache".into());

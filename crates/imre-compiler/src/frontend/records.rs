@@ -613,7 +613,7 @@ impl Checker<'_> {
                     kind: ExprKind::Builtin(Builtin::StringIterationList, vec![value]),
                 }
             } else {
-                self.patch_iteration(self.document_iteration(value))
+                self.document_iteration(value)
             }
         })
     }

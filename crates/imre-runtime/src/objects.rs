@@ -64,7 +64,6 @@ mod namespaces;
 pub(crate) mod numeric;
 pub(crate) mod os;
 mod pair_tables;
-mod patchset;
 mod paths;
 pub(crate) mod posixpath;
 mod processes;
@@ -243,9 +242,6 @@ enum Storage {
     PathInfo(Box<paths::Info>),
     PurePath(allocator_api2::boxed::Box<paths::PurePath>),
     PathIterator(Box<paths::PathIterator>),
-    PatchSet(patchset::PatchSet),
-    PatchedFile(patchset::PatchedFile),
-    Hunk(patchset::Hunk),
     RegexPattern(Box<regexes::Pattern>),
     Logger(Rc<logging::Logger>),
     LogManager(Option<logging::manager::Manager>),

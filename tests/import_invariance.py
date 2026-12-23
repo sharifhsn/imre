@@ -1,8 +1,8 @@
 """Compare Imre's decisions on suite programs with and without an unused import.
 
-Use Python 3.14 to parse the current suites. --tests can point to the tests
+Use Python 3.14 to parse the current cases. --tests can point to the tests
 directory of another trusted checkout to keep the inputs fixed across revisions.
-The default run also enforces each suite's declared outcome. When comparing
+The default run also enforces each case's declared outcome. When comparing
 against another revision, --parity-only checks just the effect of each import.
 """
 
@@ -14,7 +14,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-SUITES = (
+TOPICS = (
     "assignments",
     "bytes",
     "callables",
@@ -22,8 +22,7 @@ SUITES = (
     "classes",
     "comprehensions",
     "containers",
-    "dataclass_records",
-    "differential",
+    "dataclasses",
     "expressions",
     "floats",
     "inference",
@@ -73,22 +72,11 @@ def programs(tests):
     for name in NATIVE_FIXTURES:
         source = (tests / "fixtures" / name).read_text()
         yield name, {"main.py": source}, True
-    for suite in SUITES:
-        data = runpy.run_path(str(tests / f"{suite}.py"))
-        # Supply the same prelude or entry file as each native test harness.
-        prefix = ""
-        if suite == "paths":
-            prefix = data["IMPORT"]
-        elif suite == "workspaces":
-            prefix = data["IMPORTS"]
-        for kind in ("CHECKED", "REJECTED", "IMPORTED_REJECTIONS"):
-            for name, files in data.get(kind, {}).items():
-                if isinstance(files, str):
-                    files = {"main.py": prefix + files}
-                elif suite == "module_values":
-                    files = {"main.py": "import library\n", **files}
-                if isinstance(files, dict) and "main.py" in files:
-                    yield f"{suite}.{name}", files, kind == "CHECKED"
+    for case in runpy.run_path(str(tests / "native.py"))["load_cases"]():
+        if case.topic in TOPICS and (case.rejected or case.check_only):
+            yield case.id, case.files, case.check_only
+    for name, source in runpy.run_path(str(tests / "differential.py"))["REJECTED"].items():
+        yield f"differential.{name}", {"main.py": source}, False
 
 
 def insertion_line(source):

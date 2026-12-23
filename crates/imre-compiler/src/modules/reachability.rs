@@ -37,14 +37,6 @@ struct References<'a> {
 
 impl<'a> Visitor<'a> for References<'_> {
     fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        if self
-            .graph
-            .entry_profile
-            .ranges(self.module)
-            .any(|range| range.contains_range(stmt.range()))
-        {
-            return;
-        }
         if let ast::Stmt::If(branch) = stmt {
             for (test, body, taken) in self.graph.if_clauses(self.module, branch, true) {
                 if let Some(test) = test {
@@ -950,7 +942,6 @@ impl Reachable {
         }
         for (module, source) in graph.modules.iter().enumerate() {
             let skipped = &mut found.skipped[module];
-            skipped.extend(graph.entry_profile.ranges(module));
             for (statement, node) in source.parsed.syntax().body.iter().enumerate() {
                 let id = DefinitionId { module, statement };
                 if graph.imported_main_guard(module, node) {
@@ -1734,7 +1725,6 @@ run()
             (source.replace("def run()", "def run(hasattr)"), true),
         ] {
             let graph = super::SourceGraph::single_with_mode(&source, true).unwrap();
-            assert_eq!(graph.entry_profile.ranges(graph.entry).count(), 0);
             let other = super::DefinitionId {
                 module: graph.entry,
                 statement: 1,

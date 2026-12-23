@@ -10,7 +10,6 @@ struct KeywordUses {
     assigned: HashMap<String, Vec<String>>,
     expanded: HashSet<String>,
     escaped: HashSet<String>,
-    excluded: Vec<TextRange>,
 }
 
 impl KeywordUses {
@@ -56,9 +55,6 @@ impl<'a> Visitor<'a> for KeywordUses {
         walk_expr(self, expr);
     }
     fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        if self.excluded.iter().any(|r| r.contains_range(stmt.range())) {
-            return;
-        }
         if let ast::Stmt::ClassDef(class) = stmt {
             self.escaped.insert(class.name.to_string());
         }
@@ -187,15 +183,8 @@ impl Transformer for KeywordTuples {
     }
 }
 
-pub(super) fn scalarize(
-    function: &mut Cow<'_, ast::StmtFunctionDef>,
-    graph: &SourceGraph,
-    module: ModuleId,
-) -> bool {
-    let mut scan = KeywordUses {
-        excluded: graph.entry_profile.ranges(module).collect(),
-        ..Default::default()
-    };
+pub(super) fn scalarize(function: &mut Cow<'_, ast::StmtFunctionDef>) -> bool {
+    let mut scan = KeywordUses::default();
     for p in parameters(&function.parameters) {
         scan.escaped.insert(p.name.to_string());
     }

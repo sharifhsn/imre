@@ -24,7 +24,6 @@ mod exceptions;
 mod inheritance;
 mod init_hooks;
 mod init_mappings;
-mod record_hash;
 pub(crate) use constants::ClassValue;
 pub(crate) use dataclasses::{ContainerFactory, DataclassOptions, FieldDefault};
 pub(crate) use exception_forwarders::{ForwardingInitializer, mangle_fields, private_field};
@@ -156,7 +155,6 @@ pub(crate) struct Class<'syntax> {
     pub(crate) mapping: bool,
     /// A custom slot must agree with generated equality after field types resolve.
     pub(crate) custom_eq: Option<MethodSource>,
-    pub(crate) toml_hash: bool,
     pub(crate) dataclass: Option<DataclassOptions>,
     pub(crate) enum_members: Option<enums::Members>,
     pub(crate) exception_aliases: HashMap<String, ExceptionAlias>,
@@ -776,7 +774,6 @@ fn collect_class<'syntax>(
     let mut exception_aliases =
         base.map_or_else(HashMap::new, |(_, b)| b.exception_aliases.clone());
     let mut static_bindings = base.map_or_else(HashMap::new, |(_, b)| b.static_bindings.clone());
-    let mut hash = None;
     let mut custom_eq = None;
     let mut fields = base
         .map(|(_, base)| base.fields.clone())
@@ -1050,25 +1047,16 @@ fn collect_class<'syntax>(
                     class_bindings.insert(name.to_owned());
                     continue;
                 }
-                if name == "__hash__" {
-                    if hash.is_some() || !dataclass.is_some_and(|d| d.frozen && d.eq) {
-                        return Err(module.diagnostic(
-                            method,
-                            "a custom hash requires a frozen equality dataclass",
-                        ));
-                    }
-                    hash = Some(method);
-                    names.insert(name.to_owned());
-                    class_bindings.insert(name.to_owned());
-                    continue;
-                }
                 if is_enum && (name.starts_with('_') || matches!(name, "name" | "value")) {
                     return Err(module.diagnostic(
                         method,
                         "StrEnum methods cannot override member metadata or special behavior",
                     ));
                 }
-                if matches!(name, "__dir__" | "__next__" | "__del__" | "__aiter__") {
+                if matches!(
+                    name,
+                    "__dir__" | "__next__" | "__del__" | "__aiter__" | "__hash__"
+                ) {
                     return Err(module.diagnostic(
                         method,
                         &format!("custom {name} is unsupported on a fixed-layout class"),
@@ -1400,14 +1388,6 @@ fn collect_class<'syntax>(
         return Err(module.diagnostic(node, "a dataclass-generated override of an abstract method requires native class construction"));
     }
     let mut method_origins = vec![definition; methods.len()];
-    if let Some(method) = hash
-        && !record_hash::toml_fields(method, &fields, graph, definition.module)
-    {
-        return Err(module.diagnostic(
-            method,
-            "a frozen custom hash must hash a TOML serialization of its exact ordered JSON fields",
-        ));
-    }
     let inherited_fields = base.map_or(&[][..], |(_, base)| base.fields.as_slice());
     if let Some(plan) = &forwarder {
         let annotation = ruff_python_parser::parse_expression("object")
@@ -1641,7 +1621,6 @@ fn collect_class<'syntax>(
         node: source.clone(),
         fields,
         custom_eq,
-        toml_hash: hash.is_some(),
         methods,
         method_kinds,
         method_origins,

@@ -118,7 +118,6 @@ mod native_generators;
 mod ord;
 mod os;
 mod partials;
-mod patchset;
 mod paths;
 mod pipelines;
 mod platform;
@@ -189,10 +188,7 @@ enum ParameterOrigin {
         item: Type,
     },
     Stub,
-    Source {
-        declaration: TypeDeclaration,
-        checks_calls: bool,
-    },
+    Source(TypeDeclaration),
 }
 
 #[derive(Clone)]
@@ -209,10 +205,7 @@ struct Signature {
 impl Signature {
     fn parameter_declaration(&self, index: usize) -> Option<TypeDeclaration> {
         match self.parameter_declarations.get(index)? {
-            ParameterOrigin::Source {
-                declaration,
-                checks_calls: true,
-            } => Some(*declaration),
+            ParameterOrigin::Source(declaration) => Some(*declaration),
             _ => None,
         }
     }
@@ -382,10 +375,6 @@ impl<'a> ClassInfo<'a> {
                             }
                             if callables::contains_callable(ty, types) {
                                 Err(invalid("class fields cannot contain callable values"))
-                            } else if class.toml_hash && ty == Type::JsonObject {
-                                // The constructor accepts its declared default. The hash reads
-                                // these fields together using the stored TOML representation.
-                                Ok(documents::MAP)
                             } else {
                                 Ok(ty)
                             }
@@ -419,10 +408,9 @@ impl<'a> ClassInfo<'a> {
                 {
                     return false;
                 }
-                declarations.definitions[id].toml_hash
-                    || declarations.definitions[id]
-                        .dataclass
-                        .is_some_and(|d| d.value_struct)
+                declarations.definitions[id]
+                    .dataclass
+                    .is_some_and(|d| d.value_struct)
                     || declarations.definitions[id]
                         .fields
                         .iter()
@@ -433,36 +421,6 @@ impl<'a> ClassInfo<'a> {
                 break;
             }
             types.set_hashable_records(hashable.clone());
-        }
-        for (id, class) in declarations.definitions.iter().enumerate() {
-            if class.toml_hash {
-                if !fields[id]
-                    .iter()
-                    .all(|&ty| matches!(ty, Type::JsonObject | documents::MAP))
-                {
-                    return Err(graph.modules[class.definition.module].diagnostic(
-                        class.node.as_ref(),
-                        "a TOML hash projection requires exact document object fields",
-                    ));
-                }
-                types.mark_fallible_key(id);
-            }
-        }
-        loop {
-            let mut changed = false;
-            for &id in &hashable {
-                if declarations.definitions[id]
-                    .fields
-                    .iter()
-                    .zip(&fields[id])
-                    .any(|(field, &ty)| field.compare && types.fallible_key(ty))
-                {
-                    changed |= types.mark_fallible_key(id);
-                }
-            }
-            if !changed {
-                break;
-            }
         }
         let parsers = argparse::Parsers::collect(graph, types, declarations, &mut fields);
         let classes = Self {
@@ -1738,16 +1696,12 @@ fn signature(
                        annotation: Option<&ast::Expr>,
                        implicit: Option<ParameterOrigin>| {
         let origin = if let Some(annotation) = annotation
-            && (graph.modules[module].is_program_source())
+            && graph.modules[module].is_program_source()
         {
-            // A selected application on PYTHONPATH owns its written parameters.
-            ParameterOrigin::Source {
-                declaration: TypeDeclaration {
-                    module,
-                    annotation: annotation.range(),
-                },
-                checks_calls: graph.modules[module].checks_source_contracts(),
-            }
+            ParameterOrigin::Source(TypeDeclaration {
+                module,
+                annotation: annotation.range(),
+            })
         } else if let Some(origin) = implicit {
             origin
         } else {
@@ -1928,16 +1882,6 @@ annotation_in_class(value, graph,module,classes,types,owner)
         {
             none_defaults.push(index);
         }
-        // Bind TOML-hashed records in the same representation as their
-        // fields so alias checks see the original operand at the call site.
-        let ty = if ty == Some(Type::JsonObject)
-            && method.is_some_and(|m| {
-                m.generated_initializer(classes) && classes.definitions[m.class].toml_hash
-            }) {
-            Some(documents::MAP)
-        } else {
-            ty
-        };
         if ty == Some(Type::JsonObject) {
             document_parameters.push(index);
         }
@@ -2539,13 +2483,6 @@ fn annotation_with_aliases(
         Some(Binding::Intrinsic(Intrinsic::TimedFileHandler)) => return Ok(Type::TimedFileHandler),
         Some(Binding::Intrinsic(Intrinsic::Calendar(kind))) => return Ok(Type::Calendar(kind)),
         Some(Binding::Intrinsic(Intrinsic::ModuleType)) => return Ok(Type::NativeModule),
-        Some(Binding::Intrinsic(Intrinsic::PatchSet)) => {
-            return Ok(Type::Patch(ir::PatchKind::Set));
-        }
-        Some(Binding::Intrinsic(Intrinsic::PatchedFile)) => {
-            return Ok(Type::Patch(ir::PatchKind::File));
-        }
-        Some(Binding::Intrinsic(Intrinsic::Hunk)) => return Ok(Type::Patch(ir::PatchKind::Hunk)),
         Some(Binding::Intrinsic(Intrinsic::StructTime)) => return Ok(types.struct_time()),
         Some(Binding::Intrinsic(Intrinsic::StatResult)) => return Ok(types.stat_result()),
         Some(Binding::Intrinsic(Intrinsic::SplitResult { bytes })) => {
@@ -3252,8 +3189,7 @@ impl<'a> Checker<'a> {
             .returns
             .as_deref()
             .filter(|_| {
-                self.generator_item.is_none()
-                    && self.graph.modules[self.module].checks_source_contracts()
+                self.generator_item.is_none() && self.graph.modules[self.module].is_program_source()
             })
             .map(|annotation| phase::TypeDeclaration {
                 module: self.module,
@@ -5384,8 +5320,7 @@ impl<'a> Checker<'a> {
         items: bool,
         node: &impl Ranged,
     ) -> Result<Iteration, String> {
-        if iterable.ty == Type::Unrepresented && self.graph.modules[self.module].is_program_source()
-        {
+        if iterable.ty == Type::Unrepresented {
             return Err(self.unsupported_builtin("iteration over an unknown type", node));
         }
         if let Some(element) = self.types.cursor_element(iterable.ty) {
@@ -5918,28 +5853,6 @@ impl<'a> Checker<'a> {
         mut output: Option<&mut Vec<Statement>>,
         mut suite: Suite<'_>,
     ) -> Result<bool, String> {
-        if let Some(reason) = statements.first().and_then(|first| {
-            self.graph
-                .entry_profile
-                .excluded(self.module, first.start())
-        }) {
-            if let Some(body) = output {
-                let message = Expr {
-                    ty: Type::Str,
-                    kind: ExprKind::Str(reason.to_owned()),
-                };
-                let exception = Expr {
-                    ty: Type::Exception,
-                    kind: ExprKind::Exception {
-                        kind: exception_kind("ValueError").unwrap(),
-                        message: Some(Box::new(message)),
-                    },
-                };
-                body.push(Statement::raise(exception));
-            }
-            return Ok(false);
-        }
-
         if self.block_depth == 0 && !self.module_scope {
             let function = match suite {
                 Suite::Function(f) => Some(f),
@@ -6213,7 +6126,7 @@ impl<'a> Checker<'a> {
     }
 
     fn missing_operation(&self, failure: &Failure) -> bool {
-        if !failure.is_representation() || !self.graph.modules[self.module].is_program_source() {
+        if !failure.is_representation() {
             return false;
         }
         self.unrepresented
@@ -7469,7 +7382,6 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::StatisticsError)) => Some(99),
             Some(Binding::Intrinsic(Intrinsic::SqliteError(kind))) => Some(kind as u32),
             Some(Binding::Intrinsic(Intrinsic::StructError)) => Some(100),
-            Some(Binding::Intrinsic(Intrinsic::UnidiffParseError)) => Some(52),
             Some(_) => None,
             None => match expression {
                 ast::Expr::Name(name) => exception_kind(name.id.as_str()),
@@ -7884,7 +7796,7 @@ impl<'a> Checker<'a> {
             let field_depth = self.present_fields.len();
             self.enter_namespace_guards(test, true, body);
             self.guard_return_field(body, records::present_field(&condition, true));
-            // In a reachable-only profile, an impossible compatibility guard's
+            // In reachable-only mode, an impossible compatibility guard's
             // expression-only body contains no local declarations to preserve.
             if clauses
                 .get(index)
@@ -8032,11 +7944,8 @@ impl<'a> Checker<'a> {
             if value.ty == Type::Unrepresented
                 && self.locals[slot] != Type::Unrepresented
                 && !self.declared_slots.contains_key(&slot)
-                && self.graph.modules[self.module].is_program_source()
             {
-                {
-                    self.defer_layout_error(target);
-                }
+                self.defer_layout_error(target);
                 self.locals[slot] = Type::Unrepresented;
             }
             self.coerce(value, self.locals[slot], target)
@@ -10071,13 +9980,6 @@ impl<'a> Checker<'a> {
                     {
                         return Err(self.unsupported_comparison(expression, ty, right));
                     }
-                    if matches!(ty, Type::Patch(_)) {
-                        return Err(error(
-                            self.source,
-                            expression,
-                            "comparison of unified-diff objects is unsupported",
-                        ));
-                    }
                     if matches!(
                         ty,
                         Type::RegexPattern
@@ -11004,9 +10906,6 @@ impl<'a> Checker<'a> {
                 if receiver.ty == Type::LogRecord {
                     return self.log_record_field(receiver, attribute);
                 }
-                if let Type::Patch(kind) = receiver.ty {
-                    return self.patch_attribute(kind, receiver, attribute);
-                }
                 if receiver.ty == Type::LogManager {
                     return self.log_manager_attribute(receiver, attribute);
                 }
@@ -11637,15 +11536,6 @@ impl<'a> Checker<'a> {
         }
         if binding == Some(Binding::Intrinsic(Intrinsic::OrderedDict)) {
             return self.ordered_dict_constructor(call, None);
-        }
-        if let Some(Binding::Intrinsic(
-            kind @ (Intrinsic::TomliLoads
-            | Intrinsic::TomliLoad
-            | Intrinsic::TomlDumps
-            | Intrinsic::TomliDump),
-        )) = binding
-        {
-            return self.document_call(kind, call);
         }
         if let Some(expression) = self.parse_args(call)? {
             return Ok(expression);
@@ -13049,7 +12939,6 @@ impl<'a> Checker<'a> {
                     "ndiff requires immediate materialization",
                 ));
             }
-            Some(Binding::Intrinsic(Intrinsic::PatchSet)) => return self.parse_patch(call),
             Some(Binding::Intrinsic(Intrinsic::RegexSearch)) => {
                 return self.search_regex(call, Builtin::RegexSearch(None));
             }
@@ -14838,11 +14727,6 @@ impl<'a> Checker<'a> {
         {
             return Ok(calendar::format_builtin(name, args));
         }
-        if let [value] = args.as_slice()
-            && let Some(result) = self.patch_builtin(name, value)
-        {
-            return Ok(result);
-        }
         if name == "hash" {
             let [value] = args.as_slice() else {
                 return Err(error(self.source, call, "hash requires one argument"));
@@ -14885,18 +14769,17 @@ impl<'a> Checker<'a> {
                     Builtin::FractionHash(index("_numerator"), index("_denominator"))
                 }
                 Type::Class(id)
-                    if self.classes.declarations.definitions[id].toml_hash
-                        || self.classes.declarations.definitions[id]
-                            .dataclass
-                            .is_some_and(|d| d.value_struct) =>
+                    if self.classes.declarations.definitions[id]
+                        .dataclass
+                        .is_some_and(|d| d.value_struct) =>
                 {
-                    Builtin::HashRecord
+                    Builtin::HashStruct
                 }
                 _ => {
                     return Err(error(
                         self.source,
                         call,
-                        "hash requires a string, bytes, or a known frozen hash projection",
+                        "hash requires str, bytes, Fraction, or an imre.struct value",
                     ));
                 }
             };

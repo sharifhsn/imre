@@ -1206,9 +1206,6 @@ impl Checker<'_> {
         if matches!(ty, Type::Calendar(_)) {
             return Ok(calendar::format_builtin("str", vec![value]));
         }
-        if let Some(text) = self.patch_builtin("str", &value) {
-            return Ok(text);
-        }
         if matches!(self.types.payload(ty), Some(Type::Str | Type::Class(_))) {
             return self.optional_text(value, at);
         }

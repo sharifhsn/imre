@@ -118,17 +118,6 @@ unsafe fn hash_tuple<H: Hasher>(value: *const usize, state: &mut H) -> Result<()
         let (value, position) = current;
         // SAFETY: the root owns every tuple in the traversal and its descriptor.
         let layout = unsafe { super::records::descriptor(value) };
-        if layout.has_toml_hash() {
-            // SAFETY: the key boundary prepares this frozen record's cached hash.
-            let cached = unsafe { *value.add(layout.length) };
-            debug_assert_ne!(cached, 0);
-            cached.hash(state);
-            let Some(next) = pending.pop() else {
-                return Ok(());
-            };
-            current = next;
-            continue;
-        }
         if position == 0 {
             // Tuple equality requires the same descriptor. Hash it once per tuple.
             std::ptr::from_ref(layout).hash(state);

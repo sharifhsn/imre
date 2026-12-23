@@ -120,12 +120,6 @@ pub(super) enum Relro {
     Off,
 }
 
-#[derive(Debug)]
-enum Definitions {
-    Reachable,
-    All,
-}
-
 impl BuildOptions {
     fn initial() -> Self {
         Self {
@@ -140,33 +134,13 @@ impl BuildOptions {
         args: &mut impl Iterator<Item = OsString>,
     ) -> Result<Self, String> {
         let mut options = Self::initial();
-        let executable = command != "check";
-        let env_definitions = if executable {
-            options.read(command, &mut environment_flags()?.into_iter(), false)?
-        } else {
-            None
-        };
-        let definitions = options.read(command, args, true)?.or(env_definitions);
-        options.select_definitions(definitions, executable)?;
+        options.compile.reachable_only = command != "check";
+        if command != "check" {
+            options.read(command, &mut environment_flags()?.into_iter(), false)?;
+        }
+        options.read(command, args, true)?;
         options.add_pythonpath()?;
         Ok(options)
-    }
-
-    fn select_definitions(
-        &mut self,
-        explicit: Option<Definitions>,
-        reachable_by_default: bool,
-    ) -> Result<(), String> {
-        let profile = self.compile.entry_profile.is_some();
-        self.compile.reachable_only = match explicit {
-            Some(Definitions::All) if profile => {
-                return Err("--all-definitions cannot be combined with --entry-profile".into());
-            }
-            Some(Definitions::All) => false,
-            Some(Definitions::Reachable) => true,
-            None => profile || reachable_by_default,
-        };
-        Ok(())
     }
 
     /// Code generation and linker flags stay separate from Python's environment and arguments.
@@ -179,16 +153,14 @@ impl BuildOptions {
             Invocation::Script { flags, .. } => flags,
         };
         let mut options = Self::initial();
-        let definitions = if flags.isolated {
-            None
-        } else {
+        options.compile.reachable_only = true;
+        if !flags.isolated {
             options.read(
                 OsStr::new("run"),
                 &mut environment_flags()?.into_iter(),
                 false,
-            )?
-        };
-        options.select_definitions(definitions, true)?;
+            )?;
+        }
         if !flags.ignore_environment {
             options.add_pythonpath()?;
         }
@@ -297,8 +269,7 @@ impl BuildOptions {
         command: &OsStr,
         args: &mut impl Iterator<Item = OsString>,
         command_line: bool,
-    ) -> Result<Option<Definitions>, String> {
-        let mut definitions = None;
+    ) -> Result<(), String> {
         while let Some(flag) = args.next() {
             if command_line && !flag.as_encoded_bytes().starts_with(b"-") {
                 if self.source_path.replace(flag.into()).is_some() {
@@ -326,7 +297,6 @@ impl BuildOptions {
                 && flag != "--site-packages"
                 && flag != "--reachable-only"
                 && flag != "--all-definitions"
-                && flag != "--entry-profile"
             {
                 return Err(format!(
                     "Unknown option for imre check: {}\n{USAGE}",
@@ -344,11 +314,8 @@ impl BuildOptions {
                 Some("--no-cache") => self.no_cache = true,
                 Some("--whole-program") => self.whole_program = true,
                 Some("--plain-native") => self.compile.plain_native = true,
-                Some("--entry-profile") => {
-                    self.compile.entry_profile = Some(value()?.into());
-                }
-                Some("--reachable-only") => definitions = Some(Definitions::Reachable),
-                Some("--all-definitions") => definitions = Some(Definitions::All),
+                Some("--reachable-only") => self.compile.reachable_only = true,
+                Some("--all-definitions") => self.compile.reachable_only = false,
                 Some("--module-root") => self.module_root = Some(value()?.into()),
                 Some("--extension-path") => {
                     let path: PathBuf = value()?.into();
@@ -400,7 +367,7 @@ impl BuildOptions {
                 _ => return Err(format!("Unknown option: {}\n{USAGE}", flag.display())),
             }
         }
-        Ok(definitions)
+        Ok(())
     }
 
     fn add_extension_path(&mut self, path: PathBuf) -> Result<(), String> {
@@ -456,19 +423,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profiles_restrict_even_strict_checks_and_reject_conflicting_flags() {
+    fn check_defaults_to_all_definitions_and_honors_the_last_flag() {
         let check = |flags: &[&str]| {
             BuildOptions::parse(OsStr::new("check"), &mut flags.iter().map(OsString::from))
                 .map(|options| options.compile.reachable_only)
         };
         assert!(!check(&[]).unwrap());
-        assert!(check(&["--entry-profile", "p.json"]).unwrap());
-        for flags in [
-            ["--all-definitions", "--entry-profile", "p.json"],
-            ["--entry-profile", "p.json", "--all-definitions"],
-        ] {
-            assert!(check(&flags).unwrap_err().contains("--all-definitions"));
-        }
+        assert!(check(&["--reachable-only"]).unwrap());
+        assert!(!check(&["--reachable-only", "--all-definitions"]).unwrap());
+        assert!(check(&["--all-definitions", "--reachable-only"]).unwrap());
     }
 
     #[test]

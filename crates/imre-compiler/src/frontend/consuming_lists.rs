@@ -217,7 +217,7 @@ impl Checker<'_> {
             && matches!(ty, Type::List(_))
             && matches!(
                 self.types.element(ty),
-                Some(Type::Str | Type::Bytes | Type::Path | Type::Patch(_))
+                Some(Type::Str | Type::Bytes | Type::Path)
             )
     }
 }

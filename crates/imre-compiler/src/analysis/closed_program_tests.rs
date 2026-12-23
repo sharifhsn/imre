@@ -125,6 +125,63 @@ class Box:
 }
 
 #[test]
+fn a_selected_callable_cannot_accept_an_invalid_optional_argument() {
+    let dir = tempdir().unwrap();
+    let entry = dir.path().join("main.py");
+    fs::write(
+        &entry,
+        "from service import Command, dispatch\nprint(dispatch(Command.check, None))\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("service.py"),
+        r#"
+from enum import Enum
+class Command(Enum):
+    check = 1
+    format = 2
+class Comparison(Enum):
+    selected = 1
+    other = 2
+def check(value: int) -> int:
+    return value
+def format(value: Comparison) -> int:
+    match value:
+        case Comparison.selected:
+            return 1
+        case Comparison.other:
+            return 2
+        case _:
+            raise ValueError("unsupported comparison")
+def dispatch(command: Command, comparison: Comparison | None) -> int:
+    match command:
+        case Command.check:
+            selected, value = check, 1
+        case Command.format:
+            selected, value = format, comparison
+        case _:
+            raise ValueError("unsupported command")
+    return selected(value)
+"#,
+    )
+    .unwrap();
+    let mut graph = crate::modules::SourceGraph::load(&entry, None, &[]).unwrap();
+    let (skipped, overloads) = graph.diagnostic_scopes();
+    graph.session.set_closed_program_rules();
+    let roots = graph
+        .session
+        .closed_file_roots(&graph.modules, skipped.as_deref(), &overloads);
+    let error = graph
+        .session
+        .closed_program_errors(&roots, None)
+        .unwrap_err();
+    assert!(
+        error.contains("invalid-argument-type") && error.contains("None"),
+        "{error}"
+    );
+}
+
+#[test]
 fn source_arguments_capture_inherited_methods_at_lookup() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("app.py");
@@ -850,7 +907,7 @@ fn a_guarded_reexport_resolves_to_its_linked_class_without_running_the_module() 
     fs::write(&stub, "from .other import Packet as Packet\n").unwrap();
     fs::write(&entry, &returning_other).unwrap();
     let mut graph = crate::modules::SourceGraph::load(&entry, Some(root), &[]).unwrap();
-    let (inputs, paths) = graph.disk_inputs(None);
+    let (inputs, paths) = graph.disk_inputs();
     assert!(paths.contains(&stub.canonicalize().unwrap()));
     assert!(inputs.fresh());
     crate::check_file(&entry, Some(root)).unwrap();

@@ -495,7 +495,6 @@ pub(super) fn metadata(classes: &ClassInfo, graph: &SourceGraph) -> Vec<ir::Clas
             field_equality: class.is_uuid(graph)
                 || class.dataclass.as_ref().is_some_and(|options| options.eq),
             dataclass_repr: class.dataclass.as_ref().is_some_and(|options| options.repr),
-            toml_hash: class.toml_hash,
             initializer_fields: (class.generated_initializer
                 && !classes.methods[id].contains_key("__post_init__"))
             .then(|| {

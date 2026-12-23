@@ -169,21 +169,6 @@ impl<'ast> Visitor<'ast> for SourceReads<'_> {
         }
     }
 
-    fn visit_body(&mut self, body: &'ast [ast::Stmt]) {
-        if let Some(first) = body.first()
-            && self
-                .graph
-                .entry_profile
-                .excluded(self.owner, first.start())
-                .is_some()
-        {
-            return;
-        }
-        for stmt in body {
-            self.visit_stmt(stmt);
-        }
-    }
-
     fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
         match stmt {
             ast::Stmt::If(guard)

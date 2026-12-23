@@ -161,12 +161,6 @@ impl RecordDescriptor {
         }
     }
 
-    /// Only records with a pure TOML hash reserve an extra untraced cache word.
-    pub(super) fn has_toml_hash(&self) -> bool {
-        // SAFETY: every descriptor used by the runtime owns static metadata or null.
-        unsafe { self.semantics.as_ref().is_some_and(|s| s.flags & 4 != 0) }
-    }
-
     pub(super) fn has_time_zone(&self) -> bool {
         // SAFETY: generated record semantics outlive the descriptor.
         unsafe { self.semantics.as_ref() }.is_some_and(|s| s.kind == 1 && s.flags & 16 != 0)
@@ -184,11 +178,7 @@ impl RecordDescriptor {
             0
         };
         self.length
-            .checked_add(
-                usize::from(self.has_toml_hash())
-                    + stat_words
-                    + 2 * usize::from(self.has_time_zone()),
-            )
+            .checked_add(stat_words + 2 * usize::from(self.has_time_zone()))
             .unwrap_or_else(|| fail("MemoryError", "record allocation is too large"))
     }
 }

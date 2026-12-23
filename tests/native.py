@@ -225,8 +225,8 @@ FIXTURE_RAISES = {
     "module_values/entry_error": "ValueError",
 }
 FIXTURE_FLAGS = {"classes/weak_proxy": ("--all-definitions",)}
-# The branch CPython 3 never takes builds, but a check of every definition refuses it.
-REACHABLE_ONLY = {"module_values/version_guard"}
+# These build because the program never reaches part of a library. A check of every definition refuses them.
+REACHABLE_ONLY = {"module_values/unused_constants", "module_values/version_guard"}
 
 
 def diagnostics(output: str, project: Path) -> dict[str, str]:

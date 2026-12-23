@@ -116,7 +116,6 @@ pub(super) fn semantics(
             };
             let flags = u32::from(metadata.field_equality)
                 | (u32::from(metadata.dataclass_repr) << 1)
-                | (u32::from(metadata.toml_hash) << 2)
                 | (u32::from(metadata.value_struct) << 3)
                 | (u32::from(scalar_fields) << 6)
                 | (u32::from(repr_takes_self) << 7)

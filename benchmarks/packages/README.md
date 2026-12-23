@@ -25,12 +25,12 @@ must reproduce the recorded stdout, exit successfully and have empty stderr.
 Imre checks reachable definitions and builds standalone executables at `-O3`.
 
 - `wheel` means the program passed and checking it without the wheels failed.
-- `intrinsic` means Imre can check the program even without the wheels, as with
-  `tomli_w.dumps`. These calls don't count toward the package score.
 - `refused` means the compiler returned a source location and a diagnostic.
   Cases marked `required` must keep passing. Use `--baseline` to measure an older
   compiler with `--compiler PATH` before it supported those calls.
 
+If a program checks without its wheels, the run fails. With `--baseline`,
+the runner records that case as `intrinsic` and excludes it from the score.
 A compiler crash, missing diagnostic location, failed build after a successful
 check or incorrect output fails the run even with `--baseline`.
 

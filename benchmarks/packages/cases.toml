@@ -303,7 +303,6 @@ print(unidecode("Crème Brûlée"))
 '''
 
 [tomli-w.dumps]
-required = "intrinsic"
 output = "name = \"imre\"\n"
 source = '''
 from tomli_w import dumps

@@ -349,10 +349,6 @@ impl Builtin {
             | Self::WarningReset => Contract::new(true, PreservesLists),
             Self::Formatter(_) => Contract::new(true, PreservesLists),
             Self::LogRecord(_) => Contract::new(true, PreservesLists),
-            Self::Patch(operation) => Contract::new(
-                matches!(operation, crate::ir::PatchOperation::Parse),
-                PreservesLists,
-            ),
             Self::Logging(operation) => Contract::new(
                 matches!(
                     operation,
@@ -581,7 +577,7 @@ impl Builtin {
             | Self::JsonDecoderDecode
             | Self::JsonEncoderEncode(_)
             | Self::JsonErrorField(_)
-            | Self::HashRecord
+            | Self::HashStruct
             | Self::FractionHash(_, _)
             | Self::JsonGet { .. }
             | Self::JsonGetReceiver
@@ -1550,7 +1546,6 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_int_modpow"
                 | "imre_int_negative_pow"
                 | "imre_float_integer_pow"
-                | "imre_patch_parse"
                 | "imre_json_index"
                 | "imre_json_key"
                 | "imre_json_subscript"

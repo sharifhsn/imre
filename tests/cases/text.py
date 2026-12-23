@@ -226,12 +226,12 @@ re.compile(b"x", re.IGNORECASE)  # error: bytes regex with re.IGNORECASE has no 
 
 #--- sub_nullable_lookahead
 import re
-re.sub("x*(?=y)", "!", "xy")  # error: unsupported regex group, assertion, or inline flag
+re.sub("x*(?=y)", "!", "xy")  # error: positive lookahead requires a consuming prefix
 
 #--- sub_variable_lookahead
 import re
-re.sub("x(?=y+)", "!", "xy")  # error: unsupported regex group, assertion, or inline flag
+re.sub("x(?=y+)", "!", "xy")  # error: positive lookahead requires fixed width and no captures
 
 #--- sub_hidden_group
 import re
-re.sub("(x)(?=y)", r"\2", "xy")  # error: unsupported regex group, assertion, or inline flag
+re.sub("(x)(?=y)", r"\2", "xy")  # error: unknown replacement group

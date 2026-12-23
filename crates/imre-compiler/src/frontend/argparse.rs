@@ -933,7 +933,6 @@ fn namespace_class(
         concrete_methods: Default::default(),
         abstract_methods: Default::default(),
         custom_eq: None,
-        toml_hash: false,
         abc: false,
         mapping: false,
         dataclass: Some(DataclassOptions {

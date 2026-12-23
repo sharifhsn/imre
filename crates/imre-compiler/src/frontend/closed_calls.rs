@@ -150,10 +150,7 @@ pub(super) fn prepare(
             .in_range(function.range())
             .iter()
             .any(|token| token.kind() == TokenKind::DoubleStar);
-    (
-        dispatch,
-        keywords && keywords::scalarize(function, graph, module),
-    )
+    (dispatch, keywords && keywords::scalarize(function))
 }
 
 #[derive(Default)]

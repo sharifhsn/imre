@@ -27,12 +27,7 @@ impl EmptyKeywords {
                 let ast::Stmt::FunctionDef(f) = stmt else {
                     continue;
                 };
-                let mut scan = Uses {
-                    graph,
-                    module,
-                    names: HashMap::new(),
-                    escaped: HashSet::new(),
-                };
+                let mut scan = Uses::default();
                 for p in f.parameters.iter_non_variadic_params() {
                     scan.escaped.insert(p.name().to_string());
                 }
@@ -56,15 +51,14 @@ impl EmptyKeywords {
     }
 }
 
-struct Uses<'a> {
-    graph: &'a SourceGraph,
-    module: ModuleId,
+#[derive(Default)]
+struct Uses {
     names: HashMap<String, (Vec<TextSize>, Vec<TextSize>)>,
     escaped: HashSet<String>,
 }
 
-impl<'a> Uses<'_> {
-    fn assignment(&mut self, target: &'a ast::Expr, value: &'a ast::Expr) {
+impl Uses {
+    fn assignment(&mut self, target: &ast::Expr, value: &ast::Expr) {
         match (target, value) {
             (ast::Expr::Name(n), ast::Expr::Dict(d)) if d.items.is_empty() => {
                 self.names
@@ -86,16 +80,8 @@ impl<'a> Uses<'_> {
     }
 }
 
-impl<'a> Visitor<'a> for Uses<'_> {
+impl<'a> Visitor<'a> for Uses {
     fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        if self
-            .graph
-            .entry_profile
-            .ranges(self.module)
-            .any(|r| r.contains_range(stmt.range()))
-        {
-            return;
-        }
         if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
             struct Captures<'b>(&'b mut HashSet<String>);
             impl<'a> Visitor<'a> for Captures<'_> {

@@ -1,7 +1,7 @@
 //! Iterative operations on documents emitted in postorder by the deep JSON decoder.
 use smallvec::SmallVec;
 
-use super::{Error, Kind, Node, View, copy_entries, copy_text};
+use super::{Error, Node, View, copy_entries, copy_text};
 
 /// Copy an immutable subtree without walking it recursively. Children precede
 /// their parent in encounter order, including when a subtree was copied before.
@@ -141,37 +141,6 @@ pub(super) fn write_repr(
         stack.try_reserve(2).map_err(|_| Error::allocation())?;
         stack.push((view, index, offset + 1));
         stack.push((view, child, 0));
-    }
-    Ok(())
-}
-
-/// TOML's recursive writer retains its own nesting limit. Check the selected
-/// subtree before passing a newly accepted deep JSON view to that writer.
-pub(super) fn check_toml_depth(view: &View) -> Result<(), Error> {
-    let mut stack = SmallVec::from_buf([(view, view.index, 0)]);
-    while let Some((view, index, depth)) = stack.pop() {
-        let (view, index) = view.try_resolved(index)?;
-        match &view.nodes[index] {
-            Node::Array(_) | Node::Object(_) if depth >= super::super::MAX_DEPTH => {
-                return Err(Error::new(
-                    Kind::ValueError,
-                    "document nesting exceeds 128 containers",
-                ));
-            }
-            Node::Array(items) => {
-                stack
-                    .try_reserve(items.len())
-                    .map_err(|_| Error::allocation())?;
-                stack.extend(items.iter().map(|i| (view, *i, depth + 1)));
-            }
-            Node::Object(fields) => {
-                stack
-                    .try_reserve(fields.len())
-                    .map_err(|_| Error::allocation())?;
-                stack.extend(fields.iter().map(|(_, i)| (view, *i, depth + 1)));
-            }
-            _ => {}
-        }
     }
     Ok(())
 }

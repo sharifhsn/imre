@@ -167,7 +167,6 @@ struct Storage {
     value_structs: HashSet<usize>,
     custom_truth: HashSet<usize>,
     pathlike_records: HashSet<usize>,
-    fallible_keys: HashSet<usize>,
     concrete_subclasses: HashMap<usize, Vec<Type>>,
 }
 
@@ -436,7 +435,6 @@ impl Types {
             | Type::JsonRoot
             | Type::JsonValue
             | Type::JsonObject
-            | Type::Patch(_)
             | Type::None => true,
         };
         if valid {
@@ -631,21 +629,6 @@ impl Types {
                 .entry(base)
                 .or_default()
                 .push(Type::Class(class));
-        }
-    }
-
-    pub(crate) fn mark_fallible_key(&self, class: usize) -> bool {
-        self.0.borrow_mut().fallible_keys.insert(class)
-    }
-
-    pub(crate) fn fallible_key(&self, ty: Type) -> bool {
-        match ty {
-            Type::Class(id) => self.0.borrow().fallible_keys.contains(&id),
-            Type::Tuple(_) | Type::Optional(_) => self
-                .children(ty)
-                .into_iter()
-                .any(|child| self.fallible_key(child)),
-            _ => false,
         }
     }
 

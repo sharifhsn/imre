@@ -48,7 +48,7 @@ This callback has two parameters and does not accept a modulus.
 | Area | Supported behavior |
 | --- | --- |
 | Modules | Closed UTF-8 source graph; imports can follow literal exports in imported modules; entry definitions precede executable statements; imported initializers run once in dependency/source order; optional docstrings |
-| Imports | Absolute, `from`, and package-relative imports; aliases and package re-exports; fixed module, definition, and exported value bindings; shared mutable values; no import cycles |
+| Imports | Absolute, `from`, and package-relative imports, aliases and package re-exports, shared mutable values and statically resolved bindings |
 | Copying | Shallow copies of mutable containers share their children. Plain fixed class instances copy their stored fields without rerunning the initializer; a class may override this through an inherited or explicit `__copy__(self)` method. Deep copy preserves aliases in closed builtin container graphs with immutable keys, using the implicit memo or literal `None`. |
 | Functions | Exact signatures declared or inferred from concrete calls, scalar defaults, and checked bodies; direct positional and keyword calls; positional-only, keyword-only, and read-only variadic positional parameters; exact callable values, bound methods, and noncapturing lambdas; direct and mutual recursion with resolved signatures |
 | Types | `int`, `float`, `bool`, `str`, `bytes`, `None`, sealed `pathlib.Path` and `subprocess.CompletedProcess[str]`, `typing.TextIO` and `typing.BinaryIO`, the sealed builtin `Exception` family, fixed nominal classes, string-valued `enum.StrEnum` and `typing.Literal`, concrete `list[T]`, `dict[K, V]`, and `set[T]`, fixed tuples such as `tuple[str, int]`, exact `typing.Callable[[T1, T2], R]` signatures, `str \| bytes`, and `T \| None`. Each native local has one storage type. |
@@ -104,7 +104,7 @@ Block indentation compares tab stops of eight columns with the alternate one-col
 
 The compiler bounds syntax complexity before parsing each module. Deeply nested blocks, delimiters, or long chains of operators can exceed the limit. Splitting a long expression into intermediate assignments reduces its depth.
 
-Fixed layouts exclude arbitrary decorators, reflection, dynamic attributes, general generator functions, escaping iterator values, slice assignment and deletion, open-ended argument expansion, untyped variadic parameters, nonscalar defaults and arbitrary object identity comparisons. By default the compiler checks every function and branch. A closed entry profile can select particular branches of reachable functions. Recursive calls with resolved signatures count active Python frames against the current recursion limit. The compiler grows the native stack at entries on checked call cycles.
+Fixed layouts exclude arbitrary decorators, reflection, dynamic attributes, general generator functions, escaping iterator values, slice assignment and deletion, open-ended argument expansion, untyped variadic parameters, nonscalar defaults and arbitrary object identity comparisons. See [which definitions get checked](#which-definitions-get-checked). Recursive calls with resolved signatures count active Python frames against the current recursion limit. The compiler grows the native stack at entries on checked call cycles.
 
 ## Inferred function signatures and iterable consumers
 
@@ -240,15 +240,6 @@ The list snapshots both inputs. Changing an input or a shallow copy afterward
 preserves ordinary list semantics. A program that selects added or removed rows
 and sorts by the text after the two-character tag can skip intraline comparisons.
 Reading the raw rows yields the original ordering and `? ` guides.
-
-`unidiff.PatchSet(text)` reads unified text patches, including Git file metadata.
-Iterating a patch set yields files; iterating a file yields hunks. The supported
-projections are `patch_set.modified_files` (a fresh list), `file.path`,
-`hunk.source_start`, and `str(hunk)`. The hunk string includes its canonical
-header and preserves the line endings and no-newline markers in the patch.
-Invalid hunk boundaries raise `unidiff.UnidiffParseError`. These patch objects
-are read-only; mutation, per-line objects, byte inputs, and metadata-only parsing
-are outside this surface.
 
 `itertools.batched(iterable, n, *, strict=False)` creates a native cursor
 over a concrete iterable. A short final tuple is yielded unless strict
@@ -1130,7 +1121,22 @@ rejects `from plugins import ext` if resolving the import might call
 
 An optional `if __name__ == "__main__":` guard without an `else` is supported. `imre check` validates even unused functions and inactive guards in loaded modules by default. The fixed `__name__` string is `"__main__"` in the entry and the qualified module name in imported code.
 
-Static imports search the module root and configured extension paths for `.py` files, regular packages with `__init__.py`, and namespace package directories. A regular package or module takes precedence over namespace portions. Wildcards, dynamic or function-local imports, import cycles, dependencies outside the module root and explicit extension paths, and general standard-library imports or shadowing are rejected. The compiler recognizes sealed bindings for `itertools.groupby`, `enum.StrEnum`, `enum.auto`, `typing.Literal`, `typing.assert_never`, `typing.TextIO`, `typing.BinaryIO`, `typing.Union`, `typing.Callable`, `typing.Self`, `collections.abc.Callable`, `dataclasses.dataclass`, `dataclasses.field`, `pathlib.Path`, `tempfile.TemporaryDirectory`, `subprocess.run`, `subprocess.CompletedProcess`, `subprocess.SubprocessError`, `subprocess.CalledProcessError`, `subprocess.TimeoutExpired`, `os.environ` for `copy()`, `sys.argv`, `io.UnsupportedOperation`, `urllib.parse.unquote`, `imre.json.decode`/`encode`, and `imre.toml.decode`; these do not execute standard-library Python code. Their import aliases and first-party re-exports preserve identity. A package can re-export definitions from its children. A child may import literal exports already initialized by its parent, but cannot read later exports or the unfinished parent's definitions. Symlinks cannot escape the module root or give one source file multiple module identities. The source-string library APIs accept sealed bindings but remain isolated from filesystem imports, which use the path-based APIs.
+Static imports search the module root and configured import directories,
+including `--site-packages`. A regular package or module takes precedence
+over namespace portions. Third-party Python packages compile from source.
+They must satisfy the same native requirements as the application.
+
+A package can re-export definitions from its children. Imre supports
+some import cycles. For example, a child can import a literal its parent
+has already assigned or a class it has already re-exported. A `from`
+import can also use an undecorated function defined before the cycle
+began. Imre rejects reads of names that are still uninitialized.
+
+Wildcard imports, dynamic imports and shadowing sealed standard-library
+modules are unsupported. Symlinks cannot escape a search root or give
+one file multiple module identities. The compiler's source-string APIs
+only accept sealed imports. Use the path-based APIs for imports from
+the filesystem.
 
 Closed built-in generic aliases such as `Pair = tuple[str, int]` can be shared between modules. `typing.NewType("Name", str)` can annotate values and its positional constructor returns the original value. Imports and type aliases under a sealed `if TYPE_CHECKING:` introduce annotation-only names.
 
@@ -2370,10 +2376,6 @@ Default builds and `--all-definitions` builds cache executables separately.
 A cached executable is reused only while source files and import resolution
 are unchanged, including in modules with skipped definitions.
 
-With `--entry-profile FILE`, Imre rereads the profile, checks the selected
-code and relinks every time. It can still reuse unchanged module objects
-unless you also pass `--whole-program`.
-
 Custom Clang drivers and raw `-C link-arg` arguments, explicit targets, emitted
 LLVM, sanitizers, ThinLTO, and unsupported toolchains bypass the native object
 and executable cache. By default, cache data lives under
@@ -2458,18 +2460,6 @@ a literal tuple and constructing a `defaultdict` with `bool` and a literal dict.
 Imre still checks that dictionary keys are hashable and that unused compiled
 regexes are valid.
 
-### Closed entry profiles
-
-Use `--entry-profile FILE` to select particular branches in reachable
-functions. The JSON file maps each qualified function name to the condition
-and value it requires. Combining a profile with `--all-definitions` is an error.
-
-```json
-{"tools.report.run": {"mode": "Mode.markdown", "args.debug": "False"}}
-```
-
-A profile can select a named arm of a simple `match`, or exclude the true arm of a named Boolean condition. The executable evaluates the original test. Entering an excluded arm raises a `ValueError` with the required value. A missing function or unmatched selector is a build error.
-
 ### Context variables
 
 `contextvars.ContextVar[T]` stores bindings by variable identity. The native
@@ -2485,4 +2475,4 @@ the subset.
 
 ### Native asyncio subprocesses
 
-Typed coroutines support `await`, `asyncio.TaskGroup`, `asyncio.gather` and `asyncio.Semaphore` for subprocess-backed work. A coroutine starts when it is awaited or scheduled. A callback with an `Awaitable[T]` return type must be an `async def` function. A synchronous function that creates a coroutine can be called directly. A task retains its result across awaits. Exceptions returned by `gather(..., return_exceptions=True)` retain their positions among the results. Standard output and standard error are drained concurrently. Ruff’s live ecosystem checker also exercises loop signal handlers, `functools.cache`, suspended generator context managers, and `TemporaryDirectory` cleanup on exception paths.
+Typed coroutines support `await`, `asyncio.TaskGroup`, `asyncio.gather` and `asyncio.Semaphore` for subprocess-backed work. A coroutine starts when it is awaited or scheduled. A callback with an `Awaitable[T]` return type must be an `async def` function. A synchronous function that creates a coroutine can be called directly. A task retains its result across awaits. Exceptions returned by `gather(..., return_exceptions=True)` retain their positions among the results. Standard output and standard error are drained concurrently. Imre also supports loop signal handlers, `functools.cache`, suspended generator context managers, and `TemporaryDirectory` cleanup on exception paths.

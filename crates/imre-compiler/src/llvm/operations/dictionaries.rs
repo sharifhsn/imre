@@ -89,7 +89,7 @@ impl Emitter<'_, '_> {
         }
         let key = self.borrow_slot(entry.key);
         let dict = self.borrow_slot(entry.table);
-        let word = self.key_word(&key);
+        let word = self.word(&key);
         self.mapping_words = self.mapping_words.max(1);
         let hit = self.instruction(format!(
             "call i32 @imre_dict_try_get(ptr {}, i64 {word}, ptr %mapping_key_word)",
@@ -145,7 +145,7 @@ impl Emitter<'_, '_> {
         {
             let key = self.borrow_slot(entry.key);
             let dict = self.borrow_slot(entry.table);
-            let word = self.key_word(&key);
+            let word = self.word(&key);
             let initial = self.expr(default);
             let amount = self.expr(delta);
             self.checked_status(format!(
@@ -168,7 +168,7 @@ impl Emitter<'_, '_> {
             let key = self.borrow_slot(entry.key);
             let dict = self.borrow_slot(entry.table);
             let item = self.borrow_slot(v);
-            let word = self.key_word(&item);
+            let word = self.word(&item);
             let kind = representation_kind(*element, &self.module.types);
             self.checked_status(format!(
                 "call i32 @imre_dict_set_add(ptr {}, i64 {}, i32 {kind}, i64 {word})",

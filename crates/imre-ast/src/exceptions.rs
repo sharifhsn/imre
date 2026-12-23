@@ -123,7 +123,6 @@ exception_kinds! {
         JsonDecodeError = 31 => "JSONDecodeError",
         CancelledError = 33 => "CancelledError",
         BadZipFile = 36 => "BadZipFile",
-        UnidiffParseError = 52 => "UnidiffParseError",
         ShutilError = 64 => "Error",
         SameFileError = 65 => "SameFileError",
         SpecialFileError = 66 => "SpecialFileError",

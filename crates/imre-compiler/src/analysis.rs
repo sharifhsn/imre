@@ -3,7 +3,6 @@
 mod bindings;
 #[cfg(test)]
 mod closed_program_tests;
-mod correlated_calls;
 mod exact_calls;
 #[cfg(test)]
 mod incremental_tests;
@@ -58,7 +57,6 @@ fn program_file(db: &dyn Db, file: File) -> ProgramFile<'_> {
 #[salsa::input(singleton)]
 struct DiagnosticRules {
     rules: Arc<RuleSelection>,
-    profile_exclusions: Arc<HashMap<String, Vec<TextRange>>>,
 }
 
 // Layout hints are optional. Abandon a growing inferred type before it exhausts the stack.
@@ -291,19 +289,6 @@ impl<'session> OperandTypes<'session> {
         };
         (declared.range() == name.range())
             .then_some(crate::modules::DefinitionId { module, statement })
-    }
-
-    fn accepts_type<'db>(
-        model: &SemanticModel<'db>,
-        value: ty_python_semantic::types::Type<'db>,
-        expected: ty_python_semantic::types::Type<'db>,
-    ) -> bool {
-        let db = model.db();
-        let env = model.program_environment();
-        let layout = |ty| Session::scalar_layout(db, &env, ty, ScalarMatch::Assignable);
-        !value.is_unknown()
-            && value.is_assignable_to(db, &env, expected)
-            && layout(expected).is_none_or(|expected| layout(value) == Some(expected))
     }
 
     /// The shared operand check validates its types at the original locations.
@@ -940,20 +925,8 @@ impl Session {
                 include_str!("stubs/subprocess.pyi"),
             ),
             (
-                provider_stub("tomli.pyi"),
-                "from tomllib import load as load, loads as loads\n",
-            ),
-            (
                 provider_stub("unittest/mock.pyi"),
                 include_str!("../stdlib/unittest/mock.pyi"),
-            ),
-            (
-                provider_stub("unidiff.pyi"),
-                include_str!("analysis/unidiff.pyi"),
-            ),
-            (
-                provider_stub("tomli_w.pyi"),
-                "from typing import Any, BinaryIO\ndef dumps(obj: dict[str, Any]) -> str: ...\ndef dump(obj: dict[str, Any], fp: BinaryIO) -> None: ...\n",
             ),
         ] {
             system
@@ -1059,7 +1032,7 @@ impl Session {
         ProgramConfig::new(&db, settings);
         // Lowering queries types with lints disabled. Tracking the rules invalidates
         // these cached queries when the full check enables diagnostics.
-        DiagnosticRules::new(&db, Arc::default(), Arc::default());
+        DiagnosticRules::new(&db, Arc::default());
         Ok(Self {
             db,
             files: Vec::new(),
@@ -1270,37 +1243,6 @@ impl Session {
         self.copy_for_diagnostics(None)
     }
 
-    /// Track the exact suites excluded by the selected entry profile for cross-file diagnostics.
-    /// Module IDs must belong to this session, and ranges must come from the profile's
-    /// excluded suites rather than a broader function or module span. Salsa tracks the
-    /// resulting path-based map so changing or copying the profile invalidates the proof.
-    pub(crate) fn set_profile_exclusions(
-        &mut self,
-        exclusions: impl IntoIterator<Item = (usize, Vec<TextRange>)>,
-    ) {
-        let exclusions = exclusions
-            .into_iter()
-            .filter(|(_, ranges)| !ranges.is_empty())
-            .map(|(module, ranges)| {
-                (
-                    self.files[module].path(&self.db).as_str().to_owned(),
-                    ranges,
-                )
-            })
-            .collect();
-        DiagnosticRules::get(&self.db)
-            .set_profile_exclusions(&mut self.db)
-            .to(Arc::new(exclusions));
-    }
-
-    fn copy_profile_exclusions_from(&mut self, source: &Self) {
-        let exclusions =
-            Arc::clone(DiagnosticRules::get(&source.db).profile_exclusions(&source.db));
-        DiagnosticRules::get(&self.db)
-            .set_profile_exclusions(&mut self.db)
-            .to(exclusions);
-    }
-
     fn copy_for_diagnostics(&self, script_entry: Option<File>) -> Result<Self, String> {
         let mut copy =
             Self::with_storage(&self.root, &self.extension_roots, salsa::Storage::default())?;
@@ -1318,19 +1260,6 @@ impl Session {
             };
             copy.files.push(file);
         }
-        let exclusions = DiagnosticRules::get(&self.db).profile_exclusions(&self.db);
-        let copied = self
-            .files
-            .iter()
-            .enumerate()
-            .filter_map(|(module, file)| {
-                exclusions
-                    .get(file.path(&self.db).as_str())
-                    .cloned()
-                    .map(|ranges| (module, ranges))
-            })
-            .collect::<Vec<_>>();
-        copy.set_profile_exclusions(copied);
         for &file in &self.declarations {
             let path = file
                 .path(&self.db)
@@ -2479,9 +2408,7 @@ impl Session {
             .zip(&self.files)
             .enumerate()
             .map(|(id, (module, &file))| {
-                let project = module
-                    .checks_source_contracts()
-                    .then_some(module.path.as_path());
+                let project = module.is_program_source().then_some(module.path.as_path());
                 let diagnostic_path =
                     project.filter(|path| path.extension().is_none_or(|ext| ext != "pyi"));
                 ClosedFileRoot {
@@ -2792,7 +2719,7 @@ impl Session {
     }
 }
 
-/// Reachable-only entry profiles can select different scopes of the same source.
+/// Different entry points can reach different scopes of the same source.
 #[salsa::interned]
 struct CheckedFile<'db> {
     #[returns(copy)]
@@ -3273,7 +3200,7 @@ fn file_errors<'db>(db: &'db dyn Db, checked: CheckedFile<'db>) -> Vec<CheckedEr
         .iter()
         .filter(|diagnostic| {
             // Python must be able to compile the entire module, including
-            // function bodies and profile branches we won't lower.
+            // function bodies we will never lower.
             if diagnostic.id() == DiagnosticId::InvalidSyntax {
                 return checks == FileChecks::Full;
             }
@@ -3293,7 +3220,6 @@ fn file_errors<'db>(db: &'db dyn Db, checked: CheckedFile<'db>) -> Vec<CheckedEr
                 FileChecks::DeclaredSignatures => is_call_shape_rule(rule),
             };
             diagnostic.severity() >= Severity::Error
-                && !correlated_calls::explains(db, file, diagnostic)
                 && !diagnostic
                     .primary_span()
                     .and_then(|span| span.range())
@@ -4365,7 +4291,6 @@ impl CachedSession {
 
     fn update(&mut self, fresh: &Session, inputs: &crate::SourceInputs) -> Result<(), String> {
         self.session.tuple_spreads.clone_from(&fresh.tuple_spreads);
-        self.session.copy_profile_exclusions_from(fresh);
         for (index, (old, new)) in self.inputs.files.iter_mut().zip(&inputs.files).enumerate() {
             if old.2 == new.2 {
                 continue;
@@ -4926,7 +4851,7 @@ mod diagnostic_mode_tests {
         );
         let message = session.check_scopes(None, &[]).unwrap_err();
         assert!(message.contains("not callable"), "{message}");
-        // Entry profiles can skip a scope without changing its source or Salsa revision.
+        // Reachability can change without a source edit or Salsa revision in this module.
         let whole = TextRange::new(0.into(), 40.into());
         assert!(
             session

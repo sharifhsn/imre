@@ -3,7 +3,7 @@
 
 use super::strings::JsonString;
 use crate::StrOwner;
-use ::toml::de::{DeTable, DeValue};
+use ::toml::de::DeValue;
 use imre_ast::document::DocumentOp as Op;
 use std::collections::{HashMap, HashSet};
 
@@ -295,16 +295,7 @@ impl Value {
                 }
                 Self::Datetime(Str::new(iso))
             }
-            DeValue::Array(values) => Self::array(
-                values
-                    .iter()
-                    .map(|v| Self::from_toml(v.get_ref()).map(Self::object)),
-            )?,
-            DeValue::Table(table) => {
-                Self::table(table.iter().map(|(k, v)| {
-                    Ok((string(k.get_ref())?, Self::from_toml(v.get_ref())?.object()))
-                }))?
-            }
+            DeValue::Array(_) | DeValue::Table(_) => unreachable!("expected TOML scalar"),
         })
     }
     pub(in crate::objects) fn read(obj: &Object) -> Self {
@@ -503,30 +494,6 @@ unsafe fn execute(op: Op, a: usize, b: usize, c: usize) -> Result<usize, Error> 
                 crate::checked_owned_str(Str::from(repr))? as usize
             }
             Op::Truth => usize::from(doc(a).truth()),
-            Op::ParseToml => {
-                let parsed = DeTable::parse(str_(a))
-                    .map_err(|e| Error::new(Kind::TomlDecodeError, e.to_string()))?;
-                Value::from_toml(&DeValue::Table(parsed.into_inner()))?.word()
-            }
-            Op::DumpToml | Op::WriteToml => {
-                let view = doc(a).view()?;
-                let mut text = String::new();
-                let result = view.table(view.index, "", false, &mut text);
-                if op == Op::WriteToml {
-                    object(b).0.with_mut(|s| {
-                        let Storage::File(f) = s else { unreachable!() };
-                        f.write_bytes(text.as_bytes())
-                    })?;
-                }
-                result?;
-                if op == Op::DumpToml {
-                    StrOwner::into_raw(
-                        StrOwner::try_new(Str::from(text)).map_err(|_| Error::allocation())?,
-                    ) as usize
-                } else {
-                    0
-                }
-            }
             Op::UpdateMap => {
                 let target = doc(a).map()?;
                 let source = doc(b).map()?;

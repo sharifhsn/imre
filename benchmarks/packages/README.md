@@ -46,9 +46,9 @@ Unicode, valid escapes and malformed escapes. Each program prints the distinct
 examples and the total length of the 40,000 results.
 
 The byte workloads read a 256 KiB file generated with `Random(0).randbytes`
-before timing. Base58 encodes 16,384 separate 16-byte identifiers. FNV-1a
-hashes 8 MiB in 32 passes, using each result as the next seed. Its
-[Rust reference](fnv1a.rs) runs on the same bytes and must match the same output.
-The runner builds it with `rustc -O` and reports `imre_over_rust`, the ratio of
-median Imre time to median Rust time. Both include reading the input file.
+before timing. [Base58](base58.rs) encodes 16,384 separate 16-byte identifiers.
+[FNV-1a](fnv1a.rs) hashes 8 MiB in 32 passes, using each result as the next seed.
+The runner builds both Rust references with `rustc -O`, checks their output
+against the same examples and reports `imre_over_rust`, the ratio of median
+Imre time to median Rust time. Both include reading the input file.
 Timings are informational and do not gate CI.

@@ -1,6 +1,7 @@
 """Compare native argparse namespace values, help, usage, and unwinding with CPython."""
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -178,6 +179,54 @@ CASES = {
 }
 
 
+# Start CPython once per program, then fork for each command line. Most of a short run is startup.
+REFERENCE = """
+import argparse, json, os, runpy, sys, tempfile, traceback
+import _colorize, gettext, shutil, textwrap
+source, results = sys.argv[1], []
+sys.path[0] = os.path.dirname(source)
+for arguments, environment in json.load(sys.stdin):
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        if not (child := os.fork()):
+            os.dup2(out.fileno(), 1), os.dup2(err.fileno(), 2)
+            os.environ.update(environment)
+            sys.argv = [source, *arguments]
+            status = 0
+            try:
+                runpy.run_path(source, run_name="__main__")
+            except SystemExit as stop:
+                status = stop.code or 0
+                if not isinstance(status, int):
+                    print(status, file=sys.stderr)
+                    status = 1
+            except BaseException:
+                traceback.print_exc()
+                status = 1
+            sys.stdout.flush(), sys.stderr.flush()
+            os._exit(status)
+        status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+        out.seek(0), err.seek(0)
+        results.append((status, out.read().decode("latin-1"), err.read().decode("latin-1")))
+json.dump(results, sys.stdout)
+"""
+
+
+def references(python, source, samples):
+    completed = subprocess.run(
+        [python, "-c", REFERENCE, source], input=json.dumps(samples), capture_output=True, text=True,
+        timeout=60, check=True,
+    )
+    return [
+        (status, out.encode("latin-1"), err.encode("latin-1"))
+        for status, out, err in json.loads(completed.stdout)
+    ]
+
+
+def parts() -> dict[str, Path | None]:
+    """The independent parts of this suite, with the program each one builds."""
+    return {**{name: FIXTURES / f"{name}.py" for name in CASES}, "literal_default": None, "refusals": None}
+
+
 def result(command, env):
     completed = subprocess.run(
         command, env=env, capture_output=True, timeout=30, check=False
@@ -195,6 +244,7 @@ def main():
     options.add_argument("--lto-linker", type=Path)
     options.add_argument("--opt-levels", nargs="+", default=["0", "3"])
     options.add_argument("--sanitize", action="store_true")
+    options.add_argument("--only", nargs="+", choices=list(parts()), default=list(parts()), help="run only these parts")
     args = options.parse_args()
     compile_flags = [
         "--quiet",
@@ -212,6 +262,8 @@ def main():
     checks = 0
     with tempfile.TemporaryDirectory(prefix="imre-argparse-") as directory:
         for name, cases in CASES.items():
+            if name not in args.only:
+                continue
             source = FIXTURES / (name + ".py")
             native = Path(directory) / name
             samples = [(arguments, 80, False) for arguments in cases]
@@ -224,20 +276,18 @@ def main():
                     samples.extend((["foo", "check", "--help"], width, color) for color in (False, True))
                 if name == "blank_help":
                     samples.extend(([], width, color) for color in (False, True))
-            for width in (" 34\t", "+3_4", "٣٤", "3__4", "9" * 20, "0" * 4300 + "34"):
-                samples.append((["--help"], width, False))
-            for separator in ("\x1c", "\x1d", "\x1e", "\x1f"):
-                samples.append((["--help"], separator + "34" + separator, False))
-            references = []
-            for arguments, width, color in samples:
-                env = {
-                    **os.environ,
-                    "COLUMNS": str(width),
-                    "PYTHON_COLORS": "1" if color else "0",
-                    "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
-                }
-                expected = result([args.python, source, *arguments], env)
-                references.append((arguments, width, color, env, expected))
+            # How COLUMNS is read does not depend on the parser.
+            if name == "reader":
+                for width in (" 34\t", "+3_4", "٣٤", "3__4", "9" * 20, "0" * 4300 + "34"):
+                    samples.append((["--help"], width, False))
+                for separator in ("\x1c", "\x1d", "\x1e", "\x1f"):
+                    samples.append((["--help"], separator + "34" + separator, False))
+            settings = [
+                {"COLUMNS": str(width), "PYTHON_COLORS": "1" if color else "0"} for _, width, color in samples
+            ]
+            expectations = references(
+                args.python, str(source), [(sample[0], env) for sample, env in zip(samples, settings)]
+            )
             for level in args.opt_levels:
                 subprocess.run(
                     [
@@ -252,117 +302,122 @@ def main():
                     ],
                     check=True,
                 )
-                for arguments, width, color, env, expected in references:
-                    actual = result([native, *arguments], env)
+                for (arguments, width, color), env, expected in zip(samples, settings, expectations, strict=True):
+                    actual = result(
+                        [native, *arguments],
+                        {**os.environ, **env, "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1"},
+                    )
                     if expected != actual:
                         raise AssertionError(
                             (name, arguments, width, color, expected, actual)
                         )
                     checks += 1
-        # An integer written in the source is already a value. A large hex
-        # default/const remains usable even when decimal argv conversion is limited.
-        source = Path(directory) / "literal_default.py"
-        literal = "0x" + "f" * 600
-        source.write_text(
-            "import argparse\ndef read():\n    parser = argparse.ArgumentParser()\n"
-            f"    parser.add_argument('-n', nargs='?', type=int, default={literal}, const={literal})\n"
-            "    parser.add_argument('--choice', type=int, choices=[2], metavar='N')\n"
-            "    return parser.parse_args()\n"
-            f"try:\n    print(read().n == {literal})\n"
-            "except ValueError as error:\n    print('ValueError', str(error))\n"
-        )
-        native = Path(directory) / "bin" / source.name
-        native.parent.mkdir()
-        env = {**os.environ, "PYTHONINTMAXSTRDIGITS": "640", "PYTHON_COLORS": "0"}
-        for level in args.opt_levels:
-            subprocess.run([args.compiler, "build", source, "-o", native, "--opt-level", level, *compile_flags], check=True)
-            for arguments in ([], ["-n"], ["-n", "1" + "0" * 650], ["--help"], ["--choice", "3"]):
-                expected = result([args.python, source, *arguments], env)
-                actual = result([native, *arguments], env)
-                if actual != expected:
-                    raise AssertionError(("literal_default", arguments, level, expected, actual))
-                checks += 1
-        # The successful guard relies on a stable receiver and a read-only field.
-        source = Path(directory) / "bad_field.py"
-        prelude = "from argparse import ArgumentParser\nfrom pathlib import Path\ndef read():\n    p = ArgumentParser()\n    p.add_argument('--out', type=Path)\n    return p.parse_args()\na = read()\n"
-        invalid_field_reads = [
-            "a.out = Path('else')",
-            "print(a.out.name)",
-            "if a.out:\n    a = read()\n    print(a.out.name)",
-            "if a.out is None:\n    print(a.out.name)",
-            "if None is not a.out:\n    a = read()\n    print(a.out.name)",
-            "if a.out is None:\n    pass\nelse:\n    a = read()\n    print(a.out.name)",
-        ]
-        for statement in invalid_field_reads:
-            source.write_text(prelude + statement + "\n")
-            check = subprocess.run(
-                [args.compiler, "check", source], capture_output=True, check=False
+        if "literal_default" in args.only:
+            # An integer written in the source is already a value. A large hex
+            # default/const remains usable even when decimal argv conversion is limited.
+            source = Path(directory) / "literal_default.py"
+            literal = "0x" + "f" * 600
+            source.write_text(
+                "import argparse\ndef read():\n    parser = argparse.ArgumentParser()\n"
+                f"    parser.add_argument('-n', nargs='?', type=int, default={literal}, const={literal})\n"
+                "    parser.add_argument('--choice', type=int, choices=[2], metavar='N')\n"
+                "    return parser.parse_args()\n"
+                f"try:\n    print(read().n == {literal})\n"
+                "except ValueError as error:\n    print('ValueError', str(error))\n"
             )
-            if check.returncode != 1:
-                raise AssertionError(statement)
-        # A repeated parse must share the same mutable list until overridden.
-        source.write_text(
-            "import argparse\np = argparse.ArgumentParser()\n"
-            "p.add_argument('--items', nargs='+', default=['first'])\n"
-            "args = p.parse_args()\nargs.items.append('last')\nprint(p.parse_args().items)\n"
-        )
-        checked = subprocess.run([args.compiler, "check", source], capture_output=True)
-        if checked.returncode != 1 or b"require a single direct parse_args" not in checked.stderr:
-            raise AssertionError(checked.stderr)
-        # An entry parser cannot escape the local declaration.
-        source.write_text(
-            "from argparse import ArgumentParser\np = ArgumentParser()\n"
-            "alias = p\nalias.add_argument('--out')\nprint(p.parse_args().out)\n"
-        )
-        checked = subprocess.run([args.compiler, "check", source], capture_output=True)
-        if checked.returncode != 1:
-            raise AssertionError("escaping entry parser")
-        source = Path(directory) / "unchecked_command.py"
-        source.write_text(
-            "import argparse\nclass Target: pass\n"
-            "def run():\n"
-            "    parser = argparse.ArgumentParser()\n"
-            "    parser.add_argument('--label')\n"
-            "    parser.parse_args([], namespace=Target())\n"
-            "run()\n"
-        )
-        checked = subprocess.run([args.compiler, "check", source], capture_output=True)
-        if checked.returncode != 1 or b"custom argparse namespace has no fixed native implementation" not in checked.stderr:
-            raise AssertionError(checked.stderr)
-        # A field unique to one child is accessible only after dispatch.
-        commands = (FIXTURES / "commands.py").read_text()
-        for wrong in ["print(args.text)", "print(args.first)"]:
-            source.write_text(commands.replace("    print(args.label)", "    " + wrong))
+            native = Path(directory) / "bin" / source.name
+            native.parent.mkdir()
+            env = {**os.environ, "PYTHONINTMAXSTRDIGITS": "640", "PYTHON_COLORS": "0"}
+            for level in args.opt_levels:
+                subprocess.run([args.compiler, "build", source, "-o", native, "--opt-level", level, *compile_flags], check=True)
+                for arguments in ([], ["-n"], ["-n", "1" + "0" * 650], ["--help"], ["--choice", "3"]):
+                    expected = result([args.python, source, *arguments], env)
+                    actual = result([native, *arguments], env)
+                    if actual != expected:
+                        raise AssertionError(("literal_default", arguments, level, expected, actual))
+                    checks += 1
+        if "refusals" in args.only:
+            # The successful guard relies on a stable receiver and a read-only field.
+            source = Path(directory) / "bad_field.py"
+            prelude = "from argparse import ArgumentParser\nfrom pathlib import Path\ndef read():\n    p = ArgumentParser()\n    p.add_argument('--out', type=Path)\n    return p.parse_args()\na = read()\n"
+            invalid_field_reads = [
+                "a.out = Path('else')",
+                "print(a.out.name)",
+                "if a.out:\n    a = read()\n    print(a.out.name)",
+                "if a.out is None:\n    print(a.out.name)",
+                "if None is not a.out:\n    a = read()\n    print(a.out.name)",
+                "if a.out is None:\n    pass\nelse:\n    a = read()\n    print(a.out.name)",
+            ]
+            for statement in invalid_field_reads:
+                source.write_text(prelude + statement + "\n")
+                check = subprocess.run(
+                    [args.compiler, "check", source], capture_output=True, check=False
+                )
+                if check.returncode != 1:
+                    raise AssertionError(statement)
+            # A repeated parse must share the same mutable list until overridden.
+            source.write_text(
+                "import argparse\np = argparse.ArgumentParser()\n"
+                "p.add_argument('--items', nargs='+', default=['first'])\n"
+                "args = p.parse_args()\nargs.items.append('last')\nprint(p.parse_args().items)\n"
+            )
+            checked = subprocess.run([args.compiler, "check", source], capture_output=True)
+            if checked.returncode != 1 or b"require a single direct parse_args" not in checked.stderr:
+                raise AssertionError(checked.stderr)
+            # An entry parser cannot escape the local declaration.
+            source.write_text(
+                "from argparse import ArgumentParser\np = ArgumentParser()\n"
+                "alias = p\nalias.add_argument('--out')\nprint(p.parse_args().out)\n"
+            )
             checked = subprocess.run([args.compiler, "check", source], capture_output=True)
             if checked.returncode != 1:
-                raise AssertionError(wrong)
-        alias_source = (FIXTURES / "optional_commands.py").read_text()
-        source.write_text(alias_source.replace("print(repr(namespace.value))", "print(repr(namespace.name))"))
-        checked = subprocess.run([args.compiler, "check", source], capture_output=True)
-        if checked.returncode != 1 or b"unknown field" not in checked.stderr:
-            raise AssertionError(checked.stderr)
-        source.write_text(commands.replace("    return args\n", "    print(args.text)\n    return args\n"))
-        checked = subprocess.run([args.compiler, "check", source], capture_output=True)
-        if checked.returncode != 1 or b"unknown field" not in checked.stderr:
-            raise AssertionError(checked.stderr)
-        source.write_text(
-            "import argparse\ndef count(args: argparse.Namespace) -> int:\n    return 1\n"
-            "print(count(0))  # ty: ignore[invalid-argument-type]\n"
-        )
-        checked = subprocess.run([args.compiler, "check", source], capture_output=True)
-        if checked.returncode != 1 or b"argparse.Namespace requires" not in checked.stderr:
-            raise AssertionError(checked.stderr)
-        source.write_text(
-            "import argparse\n"
-            "def parse(choices: list[str]) -> argparse.Namespace:\n"
-            "    parser = argparse.ArgumentParser(prog='parser')\n"
-            "    parser.add_argument('--item', nargs='+')\n"
-            "    return parser.parse_args(choices)\n"
-            "print(parse([]).item is None)\n"
-        )
-        subprocess.run([args.compiler, "check", source], check=True)
+                raise AssertionError("escaping entry parser")
+            source = Path(directory) / "unchecked_command.py"
+            source.write_text(
+                "import argparse\nclass Target: pass\n"
+                "def run():\n"
+                "    parser = argparse.ArgumentParser()\n"
+                "    parser.add_argument('--label')\n"
+                "    parser.parse_args([], namespace=Target())\n"
+                "run()\n"
+            )
+            checked = subprocess.run([args.compiler, "check", source], capture_output=True)
+            if checked.returncode != 1 or b"custom argparse namespace has no fixed native implementation" not in checked.stderr:
+                raise AssertionError(checked.stderr)
+            # A field unique to one child is accessible only after dispatch.
+            commands = (FIXTURES / "commands.py").read_text()
+            for wrong in ["print(args.text)", "print(args.first)"]:
+                source.write_text(commands.replace("    print(args.label)", "    " + wrong))
+                checked = subprocess.run([args.compiler, "check", source], capture_output=True)
+                if checked.returncode != 1:
+                    raise AssertionError(wrong)
+            alias_source = (FIXTURES / "optional_commands.py").read_text()
+            source.write_text(alias_source.replace("print(repr(namespace.value))", "print(repr(namespace.name))"))
+            checked = subprocess.run([args.compiler, "check", source], capture_output=True)
+            if checked.returncode != 1 or b"unknown field" not in checked.stderr:
+                raise AssertionError(checked.stderr)
+            source.write_text(commands.replace("    return args\n", "    print(args.text)\n    return args\n"))
+            checked = subprocess.run([args.compiler, "check", source], capture_output=True)
+            if checked.returncode != 1 or b"unknown field" not in checked.stderr:
+                raise AssertionError(checked.stderr)
+            source.write_text(
+                "import argparse\ndef count(args: argparse.Namespace) -> int:\n    return 1\n"
+                "print(count(0))  # ty: ignore[invalid-argument-type]\n"
+            )
+            checked = subprocess.run([args.compiler, "check", source], capture_output=True)
+            if checked.returncode != 1 or b"argparse.Namespace requires" not in checked.stderr:
+                raise AssertionError(checked.stderr)
+            source.write_text(
+                "import argparse\n"
+                "def parse(choices: list[str]) -> argparse.Namespace:\n"
+                "    parser = argparse.ArgumentParser(prog='parser')\n"
+                "    parser.add_argument('--item', nargs='+')\n"
+                "    return parser.parse_args(choices)\n"
+                "print(parse([]).item is None)\n"
+            )
+            subprocess.run([args.compiler, "check", source], check=True)
     print(
-        f"Validated {checks} argparse process comparisons and {len(invalid_field_reads) + 7} compile-time rejections"
+        f"Validated {checks} argparse process comparisons"
     )
 
 

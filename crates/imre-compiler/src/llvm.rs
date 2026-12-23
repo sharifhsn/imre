@@ -12473,6 +12473,7 @@ declare void @imre_int_release(i64)
 declare i64 @imre_int_literal(ptr, i64)
 declare i64 @imre_length_result(i64)
 declare i64 @imre_int_binary(i64, i64, i32)
+declare i32 @imre_int_divmod(i64, i64, ptr)
 declare i32 @imre_int_compare(i64, i64)
 declare void @imre_print_int(i64)
 declare void @imre_print_values(ptr, ptr, i64, ptr, i32)
@@ -14653,6 +14654,44 @@ def transform(values: list[int], count: int) -> int:
         assert_eq!(slots(source), 2);
         let rebound = source.replace("        i += 1", "        b = a + b\n        i += 1");
         assert_eq!(slots(&rebound), 1);
+    }
+
+    #[test]
+    fn integer_divmod_computes_both_fields_once() {
+        for source in [
+            "def pair(x: int, y: int) -> tuple[int, int]:\n    return divmod(x, y)\n",
+            "def pair() -> tuple[int, int]:\n    return divmod(1 << 70, 1 << 60)\n",
+            "def total(x: int, y: int) -> int:\n    q, r = divmod(x, y)\n    return q + r\n",
+            "def total(x: int, y: int) -> int:\n    return sum(divmod(x, y))\n",
+        ] {
+            let body = function_body(source);
+            assert_eq!(
+                body.matches("call i32 @imre_int_divmod(").count(),
+                1,
+                "{source}"
+            );
+            assert!(!body.contains("@int_floordiv("));
+            assert!(!body.contains("@int_mod("));
+            assert_eq!(body.matches("sdiv i64").count(), 1);
+            assert_eq!(body.matches("srem i64").count(), 1);
+        }
+    }
+
+    #[test]
+    fn integer_divmod_keeps_bounded_arithmetic_and_respects_rebinding() {
+        let bounded = function_body(
+            "def total(x: int) -> int:\n    if 0 <= x < 20:\n        return sum(divmod(x, 10))\n    return 0\n",
+        );
+        assert!(!bounded.contains("@imre_int_divmod("));
+        assert!(bounded.contains("icmp uge i64"));
+
+        for (dest, rhs) in [("x", "x % y"), ("y", "x % y"), ("q", "y % x")] {
+            let body = function_body(&format!(
+                "def update(x: int, y: int) -> int:\n    {dest} = x // y\n    r = {rhs}\n    return {dest} + r\n"
+            ));
+            assert!(!body.contains("@imre_int_divmod("));
+            assert!(body.contains("@int_mod("));
+        }
     }
 
     #[test]

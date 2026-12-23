@@ -216,6 +216,35 @@ ERRORS = {
 }
 
 
+STDIN = {
+    # A private stdin line may borrow the incremental decoder's buffer.
+    # Split a UTF-8 character at the chunk boundary and omit the last LF.
+    "trimmed_stdin": (
+        "import sys\nfor line in sys.stdin:\n    print(line.strip())\n",
+        "a\n\n \n" + "z" * 8186 + "é\n\u2003second\t\r\nlast",
+    ),
+    # Mixed consumers share the decoded tail and any split UTF-8 prefix.
+    "remaining_stdin": (
+        "import sys\n"
+        "from sys import stdin as stream\n"
+        "print(repr(stream.readlines(1)))\n"
+        "print(repr(sys.__stdin__.readline()))\n"
+        "print(repr(input()))\n"
+        "print(repr(sys.stdin.read()), end='!*')\n"
+        "print(repr(stream.read()), repr(sys.stdin.readlines()))\n",
+        "a\n\nb\n" + "z" * 8186 + "é\r\nlast\r",
+    ),
+}
+PROGRAMS = {path.stem: path for path in sorted((ROOT / "programs").glob("*.py"))}
+SPECIALIZED = {name.removesuffix(".py").replace("/", "_"): ROOT / "fixtures" / name for name in SPECIALIZATIONS}
+
+
+def parts() -> dict[str, Path | None]:
+    """The independent parts of this suite, with the program each one builds."""
+    here = ["refusals", "pruned_dynamic_code", "wide_row", *STDIN, *SOURCE_BOUNDARIES, *ERRORS]
+    return {**PROGRAMS, **SPECIALIZED, **dict.fromkeys(here)}
+
+
 def main() -> None:
     if not __debug__:
         raise SystemExit("validation requires Python assertions")
@@ -228,6 +257,7 @@ def main() -> None:
     parser.add_argument("--target")
     parser.add_argument("--opt-levels", nargs="+", default=["0", "3"], choices=["0", "1", "2", "3"])
     parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--only", nargs="+", choices=list(parts()), default=list(parts()), help="run only these parts")
     args = parser.parse_args()
     compiler = str(args.compiler.resolve())
     python = os.path.abspath(args.python) if os.path.dirname(args.python) else args.python
@@ -254,7 +284,7 @@ def main() -> None:
         # File-lifetime fixtures must not see output from another engine.
         for mode in ("cpython", *modes):
             (temporary / mode).mkdir()
-        for name, source in REJECTED.items():
+        for name, source in REJECTED.items() if "refusals" in args.only else ():
             path = temporary / f"{name}.py"
             path.write_text(source)
             checked = run([compiler, "check", str(path)])
@@ -270,7 +300,7 @@ def main() -> None:
                 passed += 1
         cases = [
             (path.stem, path.read_text(), integer_input() if path.stem == "integer_matrix" else "", None, modes)
-            for path in sorted((ROOT / "programs").glob("*.py"))
+            for path in PROGRAMS.values()
         ]
         cases.append(("pruned_dynamic_code", REJECTED["dead_dynamic_code"], "", None, modes))
         # A literal wider than the stack formatter can handle.
@@ -280,36 +310,16 @@ def main() -> None:
             f"print('|'.join(map(str, {fields})))\n"
         )
         cases.append(("wide_row", source, "", None, modes))
-        # A private stdin line may borrow the incremental decoder's buffer.
-        # Split a UTF-8 character at the chunk boundary and omit the last LF.
-        cases.append((
-            "trimmed_stdin",
-            "import sys\nfor line in sys.stdin:\n    print(line.strip())\n",
-            "a\n\n \n" + "z" * 8186 + "é\n\u2003second\t\r\nlast",
-            None,
-            modes,
-        ))
-        # Mixed consumers share the decoded tail and any split UTF-8 prefix.
-        cases.append((
-            "remaining_stdin",
-            "import sys\n"
-            "from sys import stdin as stream\n"
-            "print(repr(stream.readlines(1)))\n"
-            "print(repr(sys.__stdin__.readline()))\n"
-            "print(repr(input()))\n"
-            "print(repr(sys.stdin.read()), end='!*')\n"
-            "print(repr(stream.read()), repr(sys.stdin.readlines()))\n",
-            "a\n\nb\n" + "z" * 8186 + "é\r\nlast\r",
-            None,
-            modes,
-        ))
+        cases.extend((name, source, stdin, None, modes) for name, (source, stdin) in STDIN.items())
         cases.extend((name, source, "", None, levels) for name, source in SOURCE_BOUNDARIES.items())
         cases.extend((name, source, "", error, modes) for name, (source, error) in ERRORS.items())
         if comparisons:
-            for fixture in SPECIALIZATIONS:
-                path = ROOT / "fixtures" / fixture
-                cases.append((f"{path.parent.name}_{path.stem}", path.read_text(), "", None, comparisons))
+            # tests/native.py builds these at each optimization level.
+            plain = {"plain-O0": modes["plain-O0"]}
+            cases.extend((name, path.read_text(), "", None, plain) for name, path in SPECIALIZED.items())
         for name, source, stdin, expected_error, builds in cases:
+            if name not in args.only:
+                continue
             path = temporary / f"{name}.py"
             path.write_text(source)
             reference = run([python, str(path)], stdin, temporary / "cpython")

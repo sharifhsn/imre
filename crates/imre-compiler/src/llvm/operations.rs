@@ -745,6 +745,98 @@ impl Emitter<'_, '_> {
         None
     }
 
+    /// The frontend stages divmod's arguments in locals. After scalarization
+    /// the two tuple fields may be adjacent assignments instead. Only combine
+    /// reads of the same unchanged integers, leaving bounded arithmetic inline.
+    fn integer_divmod(
+        &mut self,
+        quotient: &Expr,
+        remainder: &Expr,
+        overwritten: Option<usize>,
+    ) -> Option<[Value; 2]> {
+        let ExprKind::Binary(Binary::FloorDivide, a, b) = &quotient.kind else {
+            return None;
+        };
+        let ExprKind::Binary(Binary::Modulo, x, y) = &remainder.kind else {
+            return None;
+        };
+        let local = |expr: &Expr| match expr.kind {
+            ExprKind::Local(slot) if self.locals[slot] == Type::Int => Some(slot),
+            _ => None,
+        };
+        let inputs = [local(a)?, local(b)?];
+        if inputs != [local(x)?, local(y)?]
+            || overwritten.is_some_and(|slot| inputs.contains(&slot))
+            || [quotient, a, b]
+                .into_iter()
+                .all(|e| self.ranges.integer(e).is_some())
+        {
+            return None;
+        }
+        let [left, right] = inputs.map(|slot| self.borrow_slot(slot).operand);
+        Some(self.divmod_words(&left, &right))
+    }
+
+    fn divmod_words(&mut self, left: &str, right: &str) -> [Value; 2] {
+        let (small, wide, pack, done) = (self.label(), self.label(), self.label(), self.label());
+        let tags = self.instruction(format!("and i64 {left}, {right}"));
+        let tagged = self.instruction(format!("trunc i64 {tags} to i1"));
+        let nonzero = self.instruction(format!("icmp ne i64 {right}, 1"));
+        let fast = self.instruction(format!("and i1 {tagged}, {nonzero}"));
+        self.branch(&fast, &small, &wide);
+
+        self.start(&small);
+        let x = self.instruction(format!("ashr i64 {left}, 1"));
+        let y = self.instruction(format!("ashr i64 {right}, 1"));
+        let q = self
+            .body
+            .small_division(Binary::FloorDivide, &x, &y, true, None);
+        // MIN_SMALL // -1 fits i64 but needs a heap integer.
+        let overflow = self.instruction(format!("icmp sgt i64 {q}, 4611686018427387903"));
+        self.branch(&overflow, &wide, &pack);
+
+        self.start(&pack);
+        // Recover the signed remainder from the floor quotient. The product
+        // differs from x by less than |y|, so two 63-bit inputs fit in i64.
+        let product = self.instruction(format!("mul nsw i64 {q}, {y}"));
+        let r = self.instruction(format!("sub nsw i64 {x}, {product}"));
+        let immediate = [q, r].map(|raw| self.tag_small(&raw).operand);
+        self.jump(&done);
+
+        self.start(&wide);
+        let fields = self.entry_alloca("[2 x i64]");
+        self.checked_status(format!(
+            "call i32 @imre_int_divmod(i64 {left}, i64 {right}, ptr {fields})"
+        ));
+        let pair = self.instruction(format!("load [2 x i64], ptr {fields}"));
+        let words = [0, 1].map(|i| self.instruction(format!("extractvalue [2 x i64] {pair}, {i}")));
+        let exit = self.body.current.clone();
+        self.jump(&done);
+
+        self.start(&done);
+        [0, 1].map(|i| {
+            let operand = self.instruction(format!(
+                "phi i64 [{}, %{pack}], [{}, %{exit}]",
+                immediate[i], words[i]
+            ));
+            self.unpack_word(operand, Type::Int)
+        })
+    }
+
+    fn assign_divmod(&mut self, first: &Statement, second: &Statement) -> bool {
+        if let (Statement::Assign(q, quotient), Statement::Assign(r, remainder)) = (first, second)
+            && [*q, *r]
+                .into_iter()
+                .all(|slot| self.locals[slot] == Type::Int && self.owns_slot(slot))
+            && let Some([a, b]) = self.integer_divmod(quotient, remainder, Some(*q))
+        {
+            self.store(*q, &a);
+            self.store(*r, &b);
+            return true;
+        }
+        false
+    }
+
     fn fused_statements(&mut self, remaining: &[Statement]) -> usize {
         if self.plain_native {
             return 0;
@@ -753,6 +845,7 @@ impl Emitter<'_, '_> {
         if grouped == 0
             && let [statement, next, ..] = remaining
             && (self.move_cleared_local(statement, next)
+                || self.assign_divmod(statement, next)
                 || self.append_pair(statement, next)
                 || self.guarded_dict_update(statement, next))
         {

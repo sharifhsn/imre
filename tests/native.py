@@ -4,6 +4,7 @@
     python3 tests/native.py containers             one topic
     python3 tests/native.py containers/dict_pop    one case (or any prefix)
     python3 tests/native.py --changed              only cases whose generated code or runtime changed
+    python3 tests/native.py --shard 1/4            a quarter of everything, for one of four machines
     python3 tests/native.py --bless                rewrite expected diagnostics after an intended change
 
 A case is a program. It lives in one of two places:
@@ -39,9 +40,14 @@ import time
 import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import argparse_cli
 import comparison_allocation
 import deferred_diff_allocation
+import differential
+import files
 import float_programs
+import paths
+import processes
 from run_suites import run_suite
 import upstream_definitions
 
@@ -59,12 +65,15 @@ FIXTURE_TOPICS = (
     "unpacking",
 )
 
-# Tests that need their own process, descriptor or directory setup.
-# They share this pool; the longest start first.
-SCRIPTS = (
-    "processes", "files", "differential", "paths", "argparse_cli", "io", "workspaces", "imports",
-    "luhn", "base45",
-)
+# Tests that need their own process, descriptor or directory setup. They share this pool.
+SCRIPTS = ("io", "workspaces", "imports", "luhn", "base45")
+# These hold many independent programs. Each part is a case of its own: processes/timeouts.
+DIVIDED = {
+    "processes": processes, "files": files, "paths": paths, "differential": differential,
+    "argparse_cli": argparse_cli,
+}
+# Parts that measure or limit a process's memory, so they link the runtime as a user's program does.
+ARCHIVE_ONLY = {"processes/pipe_buffer_allocation", "paths/fnmatch_allocation"}
 
 # Checks that need only a directory. They run in this process.
 FUNCTIONS = {
@@ -128,6 +137,8 @@ class Case:
     check_only: bool = False  # compiles, but is not meant to run
     flags: tuple[str, ...] = ()  # repeat the case with these extra compiler flags
     where: str = ""
+
+    script: bool = False  # NAME is a part of tests/TOPIC.py
 
     @property
     def id(self) -> str:
@@ -211,6 +222,11 @@ def load_cases() -> list[Case]:
         cases += fixture_cases(topic)
     for name, source in float_programs.generated().items():
         cases.append(Case("floats", name, {"main.py": source}, where=float_programs.__file__))
+    for topic, module in DIVIDED.items():
+        cases += [
+            Case(topic, name, {}, program, where=str(program or module.__file__), script=True)
+            for name, program in module.parts().items()
+        ]
     for case in cases:
         case.raises = case.raises or FIXTURE_RAISES.get(case.id)
         case.flags = case.flags or FIXTURE_FLAGS.get(case.id, ())
@@ -289,7 +305,8 @@ class Harness:
         self.compiler = str(options.compiler)
         self.limits = sys.platform == "linux" and not options.sanitize
         self.build_timeout = 300 if options.lto_linker else 60
-        self.flags = ["--quiet", "--runtime", str(options.runtime), "--clang", options.clang]
+        self.shared = self.link_runtime()
+        self.flags = ["--quiet", "--clang", options.clang]
         if options.target:
             self.flags += ["--target", options.target]
         if options.lto_linker:
@@ -300,14 +317,36 @@ class Harness:
         if options.changed:
             self.passed = options.changed_dir
             self.passed.mkdir(parents=True, exist_ok=True)
-            inputs = [Path(__file__), options.runtime, Path(shutil.which(options.clang) or options.clang)]
+            inputs = [Path(__file__), *sorted(TESTS.glob("*.py")), options.runtime, Path(shutil.which(options.clang) or options.clang)]
             self.toolchain = hashlib.sha256(
                 b"".join(hashlib.sha256(path.read_bytes()).digest() for path in inputs)
                 + repr((self.flags, options.opt_levels, sys.version, options.python)).encode()
             )
 
+    def link_runtime(self) -> Path:
+        """Link the runtime once, as a shared library, instead of into every program.
+
+        Linking the archive takes about half of a small program's build. SCRIPTS, FUNCTIONS and
+        ARCHIVE_ONLY still link it, as do the wheel, cache and platform suites.
+        """
+        options = self.options
+        if sys.platform != "linux" or options.target or options.lto_linker:
+            return options.runtime
+        library = self.scratch / "libimre_runtime.so"
+        linker = [flag.removeprefix("link-arg=") for flag in os.environ.get("IMREFLAGS", "").split()
+                  if flag.startswith("link-arg=-fuse-ld=")]
+        result = execute([
+            options.clang, "-shared", *linker, "-Wl,--whole-archive", str(options.runtime), "-Wl,--no-whole-archive",
+            "-ldl", "-lpthread", "-lm", "-lrt", "-lutil", "-o", str(library),
+        ], self.scratch, timeout=self.build_timeout)
+        if result.returncode:
+            raise SystemExit(f"could not link the shared runtime\n{result.stderr.decode(errors='replace')}")
+        return library
+
     def run(self, case: Case) -> str | None:
         """Raise Failure unless the case behaves as written; return why it was skipped, if it was."""
+        if case.script:
+            return self.part(case)
         directory = self.scratch / "run" / case.topic / case.name
         directory.mkdir(parents=True)
         program = self.write_program(case, directory / "project")
@@ -375,7 +414,7 @@ class Harness:
     def build(self, program: Path, binary: Path, *extra: str):
         command = [
             self.compiler, "build", str(program), "--module-root", str(program.parent),
-            "-o", str(binary), *self.flags, *extra,
+            "-o", str(binary), "--runtime", str(self.shared), *self.flags, *extra,
         ]
         return execute(command, self.scratch, timeout=self.build_timeout)
 
@@ -397,7 +436,8 @@ class Harness:
         for level in self.options.opt_levels:
             for extra in ((), *((flag,) for flag in case.flags)):
                 binary = directory / "program"
-                built = self.build(program, binary, "--opt-level", level, *extra)
+                archive = ("--runtime", str(self.options.runtime)) if any(run.memory_mib for run in runs) else ()
+                built = self.build(program, binary, "--opt-level", level, *extra, *archive)
                 label = " ".join([f"-O{level}", *extra])
                 if built.returncode or built.stderr:
                     raise Failure(f"build failed at {label}\n{built.stderr.decode(errors='replace')}")
@@ -470,9 +510,28 @@ class Harness:
             except (AssertionError, subprocess.CalledProcessError) as error:
                 raise Failure("".join(traceback.format_exception(error))) from error
             return None
+        self.start_script(name, name, options.runtime)
+        return None
+
+    def part(self, case: Case) -> str | None:
+        key = None
+        if self.options.changed and case.fixture:
+            directory = self.scratch / "run" / case.topic / case.name
+            directory.mkdir(parents=True)
+            key = self.generated_code(case, case.fixture, directory)
+            if key and key.exists():
+                return "unchanged"
+        runtime = self.options.runtime if case.id in ARCHIVE_ONLY else self.shared
+        self.start_script(case.topic, f"{case.topic}-{case.name}", runtime, "--only", case.name)
+        if key:
+            key.touch()
+        return None
+
+    def start_script(self, name: str, log_name: str, runtime: Path, *arguments: str) -> None:
+        options = self.options
         command = [
-            sys.executable, str(TESTS / f"{name}.py"), "--compiler", self.compiler,
-            "--runtime", str(options.runtime), "--python", options.python, "--clang", options.clang,
+            sys.executable, str(TESTS / f"{name}.py"), *arguments, "--compiler", self.compiler,
+            "--runtime", str(runtime), "--python", options.python, "--clang", options.clang,
             "--opt-levels", *options.opt_levels,
         ]
         if options.target:
@@ -481,7 +540,7 @@ class Harness:
             command += ["--lto-linker", str(options.lto_linker.absolute())]
         if options.sanitize:
             command.append("--sanitize")
-        with (self.scratch / f"{name}.log").open("w+") as log:
+        with (self.scratch / f"{log_name}.log").open("w+") as log:
             if status := run_suite(command, log, options.kill_failed_children):
                 log.seek(0)
                 raise Failure(f"exited {status}\n" + "\n".join(log.read().splitlines()[-40:]))
@@ -553,6 +612,7 @@ def parse_options() -> argparse.Namespace:
     parser.add_argument("--changed", action="store_true", help="skip programs whose generated code already passed")
     parser.add_argument("--bless", action="store_true", help="accept the compiler's current diagnostics")
     parser.add_argument("--list", action="store_true", help="print the selected cases and stop")
+    parser.add_argument("--shard", metavar="I/N", help="run one of N equal shares, for N machines")
     parser.add_argument("--slowest", type=int, default=0, metavar="N", help="print the N slowest cases")
     parser.add_argument("--kill-failed-children", action="store_true",
                         help="stop processes left behind by a failed script (POSIX)")
@@ -575,6 +635,11 @@ def main() -> int:
     )
     cases = [case for case in load_cases() if selects(case.id)]
     scripts = [name for name in (*SCRIPTS, *FUNCTIONS) if selects(f"{name}/script")]
+    if options.shard:
+        index, count = map(int, options.shard.split("/"))
+        if not 1 <= index <= count:
+            raise SystemExit("--shard must be from 1/N to N/N")
+        cases, scripts = cases[index - 1 :: count], scripts[index - 1 :: count]
     if options.list:
         print("\n".join([*(f"{name}/script" for name in scripts), *(case.id for case in cases)]))
         return 0
@@ -595,7 +660,7 @@ def main() -> int:
             scratch = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="imre-native-"))
         harness = Harness(options, Path(scratch).resolve())
         # Copy fixtures, so that nothing a program or CPython writes can reach the repository.
-        for topic in {case.topic for case in cases if case.fixture}:
+        for topic in {case.topic for case in cases if case.fixture and not case.script}:
             shutil.copytree(FIXTURES / topic, harness.scratch / "fixtures" / topic,
                             ignore=shutil.ignore_patterns("__pycache__"))
         if options.bless:
@@ -611,7 +676,7 @@ def main() -> int:
                 return name, None, str(error), time.monotonic() - began
 
         # Rejections take milliseconds, so they fill in the end of the run.
-        cases.sort(key=lambda case: (case.rejected, -(case.fixture.stat().st_size if case.fixture else 0)))
+        cases.sort(key=lambda case: (case.rejected, not case.script, -(case.fixture.stat().st_size if case.fixture else 0)))
         with ThreadPoolExecutor(options.workers) as pool:
             pending = [pool.submit(timed, f"{name}/script", harness.script, name) for name in scripts]
             pending += [pool.submit(timed, case.id, harness.run, case) for case in cases]

@@ -1106,6 +1106,31 @@ pub unsafe extern "C" fn imre_int_binary(a: usize, b: usize, op: u32) -> usize {
     finish(integer_binary(&a, &b, op).map(Int::into_raw), 1)
 }
 
+/// # Safety
+/// Both inputs must be live integers. On success, `fields` receives two owned
+/// integer handles and must point to two writable, aligned words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_int_divmod(a: usize, b: usize, fields: *mut [usize; 2]) -> i32 {
+    // SAFETY: the caller roots both inputs through the call.
+    let (a, b) = unsafe { (Int::borrow(a), Int::borrow(b)) };
+    let pair = if let (Some(x), Some(y)) = (a.as_i128(), b.as_i128())
+        && (x, y) != (i128::MIN, -1)
+    {
+        // Avoid materializing BigInt digits for the divisor and remainder.
+        floor_divmod(&x, &y).map(|(q, r)| [prefix_words::scalar(q), prefix_words::scalar(r)])
+    } else {
+        floor_divmod(a.big().as_ref(), b.big().as_ref()).map(|(q, r)| [Int::new(q), Int::new(r)])
+    };
+    match pair {
+        Ok(values) => {
+            // SAFETY: the caller supplied space for both results.
+            unsafe { fields.write(values.map(Int::into_raw)) };
+            1
+        }
+        Err(error) => error.returning(0),
+    }
+}
+
 /// Add a signed machine immediate without materializing a second Python integer.
 ///
 /// # Safety
@@ -4236,13 +4261,32 @@ mod tests {
     }
 
     #[test]
+    fn divmod_promotes_the_overflowing_signed_quotient() {
+        for n in [i128::from(MIN_SMALL), i128::MIN] {
+            let (a, b) = (Int::new(n.into()), Int::from(-1));
+            let mut pair = [0; 2];
+            // SAFETY: both integers are rooted and both output words are writable.
+            assert_eq!(unsafe { imre_int_divmod(a.0, b.0, &mut pair) }, 1);
+            let [q, r] = pair.map(Int);
+            assert_eq!(*q.big(), -BigInt::from(n));
+            assert_eq!(r.as_small(), Some(0));
+        }
+    }
+
+    #[test]
     fn zero_integer_divisors_report_the_python_message() {
         let zero = Int::small(0).unwrap();
         for numerator in [Int::small(7).unwrap(), Int::new(BigInt::from(1) << 130_u32)] {
-            for op in [3, 4] {
+            for op in [Some(3), Some(4), None] {
                 // SAFETY: both integer handles remain live. Take the owned error and message.
                 unsafe {
-                    assert_eq!(imre_int_binary(numerator.0, zero.0, op), 1);
+                    if let Some(op) = op {
+                        assert_eq!(imre_int_binary(numerator.0, zero.0, op), 1);
+                    } else {
+                        let mut pair = [0; 2];
+                        assert_eq!(imre_int_divmod(numerator.0, zero.0, &mut pair), 0);
+                        assert_eq!(pair, [0; 2]);
+                    }
                     let error = imre_error_take();
                     assert_eq!(
                         imre_exception_matches(error, Kind::ZeroDivisionError as u32),

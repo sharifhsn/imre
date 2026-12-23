@@ -8,6 +8,7 @@ python3 tests/native.py                      # everything
 python3 tests/native.py containers           # one topic
 python3 tests/native.py containers/dict_pop  # one case, or any prefix
 python3 tests/native.py --changed            # skip cases whose generated code already passed
+python3 tests/native.py --shard 1/4          # a quarter of everything, for one of four machines
 python3 tests/native.py --list
 ```
 
@@ -67,5 +68,11 @@ After an intended change to a message, run `python3 tests/native.py --bless` and
 ## Tests with their own setup
 
 Programs that need special processes, descriptors, permissions or directories keep a script, such as
-`tests/processes.py`. `SCRIPTS` in `tests/native.py` lists them, and they run in the same pool.
+`tests/processes.py`. `DIVIDED` in `tests/native.py` lists the scripts that hold many programs. Each
+program is a case of its own, so `processes/timeouts` runs alone. To add one, put it in the script's
+fixture directory. `SCRIPTS` lists the scripts that run whole.
 `tests/run_suites.py` runs the socket, clock and terminal suites.
+
+On Linux the runtime is linked once, as a shared library, because linking the archive into every
+program took about half of the build. Programs with a memory limit, the whole scripts and the wheel, cache and
+platform suites still link the archive.

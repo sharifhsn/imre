@@ -890,6 +890,14 @@ def broken_pipe(command: list[str], directory: Path) -> bytes:
             process.communicate(timeout=10)
 
 
+def parts() -> dict[str, Path | None]:
+    """The independent parts of this suite, with the program each one builds."""
+    fixtures = {path.stem: path for path in sorted((Path(__file__).parent / "fixtures/files").glob("*.py"))}
+    here = dict.fromkeys([*ACCEPTED, *ERRORS, "gzip_writer", "invalid_argument", "broken_pipe"])
+    assert not fixtures.keys() & here.keys()
+    return {**fixtures, **here}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", required=True, type=Path)
@@ -900,6 +908,7 @@ def main() -> None:
     parser.add_argument("--target")
     parser.add_argument("--opt-levels", nargs="+", default=["0", "3"])
     parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--only", nargs="+", choices=list(parts()), default=list(parts()), help="run only these parts")
     args = parser.parse_args()
     compiler = str(args.compiler.resolve())
     flags = ["--runtime", str(args.runtime.resolve()), "--clang", args.clang]
@@ -916,7 +925,7 @@ def main() -> None:
             'gzip.open("out.gz", "wb")',
             'gzip.open("out.gz", mode="ab")',
             'gzip.GzipFile("out.gz", "xb")',
-        ):
+        ) if "gzip_writer" in args.only else ():
             path = temporary / "gzip_writer.py"
             path.write_text(f"import gzip\nwith {call} as f:\n    f.write(b'x')\n")
             result = run([compiler, "check", str(path)], temporary)
@@ -924,7 +933,7 @@ def main() -> None:
             passed += 1
         cases = [(name, source, None) for name, source in ACCEPTED.items()]
         for fixture in sorted((Path(__file__).parent / "fixtures/files").glob("*.py")):
-            if fixture.stem == "copy_file_range" and (
+            if fixture.stem == "copy_file_range" and fixture.stem in args.only and (
                 sys.platform != "linux"
                 or run([args.python, "-c", "import os, sys; sys.exit(not hasattr(os, 'copy_file_range'))"], temporary).returncode
             ):
@@ -935,6 +944,8 @@ def main() -> None:
             (name, source, category) for name, (source, category) in ERRORS.items()
         ]
         for name, source, category in cases:
+            if name not in args.only:
+                continue
             project = temporary / name
             project.mkdir()
             path = project / "main.py"
@@ -1004,7 +1015,7 @@ def main() -> None:
         # deliberately rejects them. Check retry and cleanup at that explicit boundary.
         path = temporary / "invalid_argument.py"
         path.write_text(INVALID_ARGUMENT)
-        for level in args.opt_levels:
+        for level in args.opt_levels if "invalid_argument" in args.only else ():
             binary = temporary / f"invalid-argument-O{level}"
             built = run(
                 [
@@ -1024,31 +1035,32 @@ def main() -> None:
             check_result(actual, None, "invalid argument")
             assert actual.stdout == b"invalid UTF-8 argument\n" * 2, actual.stdout
             passed += 1
-        path = temporary / "broken_pipe.py"
-        path.write_text(BROKEN_PIPE)
-        reference = broken_pipe(
-            [args.python, "-I", str(path)], temporary / "pipe-cpython"
-        )
-        assert reference == f"ready\n{errno.EPIPE}\n{errno.EPIPE}\nTrue\n".encode(), reference
-        for level in args.opt_levels:
-            binary = temporary / f"broken-pipe-O{level}"
-            built = run(
-                [
-                    compiler,
-                    "build",
-                    str(path),
-                    "-o",
-                    str(binary),
-                    "--opt-level",
-                    level,
-                    *flags,
-                ],
-                temporary,
+        if "broken_pipe" in args.only:
+            path = temporary / "broken_pipe.py"
+            path.write_text(BROKEN_PIPE)
+            reference = broken_pipe(
+                [args.python, "-I", str(path)], temporary / "pipe-cpython"
             )
-            assert built.returncode == 0, built.stderr.decode()
-            actual = broken_pipe([str(binary)], temporary / f"pipe-imre-O{level}")
-            assert actual == reference, (level, actual, reference)
-            passed += 1
+            assert reference == f"ready\n{errno.EPIPE}\n{errno.EPIPE}\nTrue\n".encode(), reference
+            for level in args.opt_levels:
+                binary = temporary / f"broken-pipe-O{level}"
+                built = run(
+                    [
+                        compiler,
+                        "build",
+                        str(path),
+                        "-o",
+                        str(binary),
+                        "--opt-level",
+                        level,
+                        *flags,
+                    ],
+                    temporary,
+                )
+                assert built.returncode == 0, built.stderr.decode()
+                actual = broken_pipe([str(binary)], temporary / f"pipe-imre-O{level}")
+                assert actual == reference, (level, actual, reference)
+                passed += 1
     print(
         f"Passed {passed} file/argument checks (optimization levels {args.opt_levels}; ASan={args.sanitize})"
     )

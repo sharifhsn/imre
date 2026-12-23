@@ -124,9 +124,17 @@ def check_fnmatch_allocation(binary: Path) -> None:
     assert observed == (0, b"refused\nTrue\n", b""), observed
 
 
+def parts() -> dict[str, Path | None]:
+    """The independent parts of this suite, with the program each one builds."""
+    return {
+        **{path.stem: path for path in sorted(FIXTURES.glob("*.py"))},
+        **{path.parent.name: path for path in sorted(FIXTURES.glob("*/main.py"))},
+        "invalid_names": None,
+        "fnmatch_allocation": None,
+    }
+
+
 def main() -> None:
-    sources = [(p.stem, p) for p in sorted(FIXTURES.glob("*.py"))]
-    sources.extend((p.parent.name, p) for p in sorted(FIXTURES.glob("*/main.py")))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", required=True, type=Path)
     parser.add_argument("--runtime", required=True, type=Path)
@@ -135,9 +143,8 @@ def main() -> None:
     parser.add_argument("--target")
     parser.add_argument("--lto-linker", type=Path)
     parser.add_argument("--opt-levels", nargs="+", choices=["0", "1", "2", "3"], default=["0", "3"])
-    parser.add_argument("--fixture", action="append", choices=sorted(name for name, _ in sources),
-                        help="limit the positive filesystem comparisons to these fixtures")
     parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--only", nargs="+", choices=list(parts()), default=list(parts()), help="run only these parts")
     args = parser.parse_args()
     assert len(set(args.opt_levels)) == len(args.opt_levels)
     compiler = str(args.compiler.resolve())
@@ -154,8 +161,8 @@ def main() -> None:
     assert version.stdout.strip() == b"True", "path validation requires a CPython 3.14+ oracle; pass --python"
     with tempfile.TemporaryDirectory(prefix="imre-paths-") as directory:
         temporary = Path(directory)
-        for name, source in sources:
-            if args.fixture and name not in args.fixture:
+        for name, source in parts().items():
+            if source is None or name not in args.only:
                 continue
             runner = files.run_with_failing_output if name == "failures" else subprocess.run
             project = temporary / name
@@ -183,7 +190,7 @@ def main() -> None:
         source.write_text(INVALID_NAMES)
         bad = temporary / "invalid-names"
         bad.mkdir()
-        if files.write_non_utf8_filename(os.fsencode(bad) + b"/\xff.json"):
+        if "invalid_names" in args.only and files.write_non_utf8_filename(os.fsencode(bad) + b"/\xff.json"):
             (temporary / "input.txt").touch()
             for level in args.opt_levels:
                 binary = temporary / f"invalid-names-O{level}"
@@ -194,9 +201,7 @@ def main() -> None:
                 assert actual.stdout == (b"invalid directory entry\ninvalid glob entry\n" * 4 + b"True\n"), actual.stdout
                 binary.unlink()
                 checks += 1
-        if sys.platform == "linux" and not args.sanitize and (
-            not args.fixture or "fnmatch_py314" in args.fixture
-        ):
+        if sys.platform == "linux" and not args.sanitize and "fnmatch_allocation" in args.only:
             for level in args.opt_levels:
                 binary = Path(directory) / f"fnmatch-allocation-O{level}"
                 subprocess.run([compiler, "build", FIXTURES / "fnmatch_allocation/probe.py",

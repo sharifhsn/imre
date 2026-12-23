@@ -1,6 +1,7 @@
 [base58.b58encode]
 required = "wheel"
 input_bytes = 262144
+rust = "base58.rs"
 output = """b''
 b'111'
 b'115Q'

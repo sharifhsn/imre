@@ -135,6 +135,12 @@ def unobserved_children(result):
     assert not re.search(rb"(?:Error|Sanitizer|panicked):", result.stderr), result
 
 
+def parts() -> dict[str, Path | None]:
+    """The independent parts of this suite, with the program each one builds."""
+    programs = {path.stem: path for path in sorted(FIXTURES.glob("*.py")) if path.name != "child.py"}
+    return {**programs, "imported": FIXTURES / "imported" / "main.py", "invalid_environment": None}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", required=True, type=Path)
@@ -145,6 +151,7 @@ def main() -> None:
     parser.add_argument("--lto-linker", type=Path)
     parser.add_argument("--opt-levels", nargs="+", choices=["0", "1", "2", "3"], default=["0", "3"])
     parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--only", nargs="+", choices=list(parts()), default=list(parts()), help="run only these parts")
     args = parser.parse_args()
     assert len(set(args.opt_levels)) == len(args.opt_levels)
     compiler = str(args.compiler.resolve())
@@ -169,10 +176,9 @@ def main() -> None:
             built = files.run([args.clang or "clang-18", str(FIXTURES / "signal.c"), "-o", str(signal_child)], temporary)
             files.check_result(built, None, "signal probe build")
             arguments = [python, str(FIXTURES / "child.py"), str(descriptor), str(signal_child)]
-            sources = [source for source in sorted(FIXTURES.glob("*.py")) if source.name != "child.py"]
-            sources.append(FIXTURES / "imported" / "main.py")
-            for source in sources:
-                name = source.stem if source.parent == FIXTURES else "imported"
+            for name, source in parts().items():
+                if source is None or name not in args.only:
+                    continue
                 # ASan reserves more address space than this test can allow.
                 if name == "pipe_buffer_allocation" and (args.sanitize or sys.platform != "linux"):
                     continue
@@ -226,7 +232,7 @@ def main() -> None:
                     checks += 1
         source = temporary / "invalid_environment.py"
         source.write_text(INVALID_ENV)
-        for level in args.opt_levels:
+        for level in args.opt_levels if "invalid_environment" in args.only else ():
             binary = temporary / f"invalid-environment-O{level}"
             built = files.run([compiler, "build", str(source), "-o", str(binary), "--opt-level", level, *flags], temporary)
             files.check_result(built, None, "build invalid environment boundary")

@@ -75,7 +75,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Pull requests read the dependencies that main compiled.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -552,6 +552,25 @@ jobs:
           fi
           python3 tests/native.py "${topics[@]}" --kill-failed-children \
             --compiler target/release/imre --runtime target/lto/release/libimre_runtime.a --clang clang-18 --target "$imre_target" --lto-linker "$ci_lld" --opt-levels 3
+
+  quick:
+    needs: scope
+    runs-on: *linux-x64
+    steps:
+      - *checkout
+      - run: |
+          t() { local s=$(date +%s.%N); "${@:2}" > /dev/null 2>&1; echo "$1 $(echo "$(date +%s.%N) - $s" | bc)" >> "$GITHUB_STEP_SUMMARY"; echo "TIME $1 $(echo "$(date +%s.%N) - $s" | bc)"; }
+          for p in release quick; do
+            t "$p cold" cargo build --workspace --profile $p --locked --features imre-compiler/verify-ir
+            for f in crates/imre-compiler/src/lib.rs crates/imre-runtime/src/lib.rs; do
+              for i in 1 2 3; do
+                echo "pub const EDIT_$i: u32 = $i;" >> $f
+                t "$p edit $f $i" cargo build --workspace --profile $p --locked --features imre-compiler/verify-ir
+              done
+              git checkout $f
+              cargo build --workspace --profile $p --locked --features imre-compiler/verify-ir > /dev/null 2>&1
+            done
+          done
 
   # One result to require or to watch, whatever the jobs above are called.
   check:

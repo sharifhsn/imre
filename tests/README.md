@@ -12,6 +12,13 @@ python3 tests/native.py --shard 1/4          # a quarter of everything, for one 
 python3 tests/native.py --list
 ```
 
+While you change the compiler, build with `--profile quick`. It is optimized, but rebuilds only what changed:
+
+```sh
+cargo build --profile quick --features imre-compiler/verify-ir
+python3 tests/native.py --changed --compiler target/quick/imre --runtime target/quick/libimre_runtime.a
+```
+
 ## Add a case
 
 Put a small program in `tests/cases/TOPIC.py`, below a `#---` line that names it.

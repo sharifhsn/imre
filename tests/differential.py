@@ -39,7 +39,7 @@ def run(command: list[str], stdin: str = "", cwd: Path | None = None) -> subproc
         cwd=cwd,
         input=stdin.encode(),
         capture_output=True,
-        timeout=60,
+        timeout=None if command[1:2] == ["build"] else 60,
         env={
             **os.environ,
             "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",

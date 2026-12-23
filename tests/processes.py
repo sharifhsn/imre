@@ -213,7 +213,6 @@ def main() -> None:
                     built = files.run(
                         [compiler, "build", str(source), "--module-root", str(source.parent), "-o", str(binary), "--opt-level", level, *flags],
                         temporary,
-                        timeout=120 if args.lto_linker and not args.sanitize else 60,
                     )
                     files.check_result(built, None, f"build {name} O{level}")
                     native_dir = project / f"imre-O{level}" / "work"

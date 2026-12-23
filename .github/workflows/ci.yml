@@ -526,6 +526,10 @@ jobs:
     if: needs.scope.outputs.thinlto == 'true'
     runs-on: *linux-x64
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.full_thinlto && '[1, 2, 3, 4, 5, 6, 7, 8]' || '[1]') }}
     steps:
       - *checkout
       - *setup-python
@@ -548,10 +552,13 @@ jobs:
           export IMRE_CI_LTO_CACHE="$RUNNER_TEMP/imre-thinlto-cache"
           mkdir -p "$IMRE_CI_LTO_CACHE"
           ci_lld="$GITHUB_WORKSPACE/.github/scripts/ci-thinlto-ld.lld"
-          python3 tests/lto.py --compiler target/release/imre --runtime target/lto/release/libimre_runtime.a --clang clang-18 --target "$imre_target" --rust-lld "$ci_lld" --python python3
+          if [[ ${{ matrix.shard }} == 1 ]]; then
+            python3 tests/lto.py --compiler target/release/imre --runtime target/lto/release/libimre_runtime.a --clang clang-18 --target "$imre_target" --rust-lld "$ci_lld" --python python3
+          fi
           topics=(module_values)
           if [[ "$FULL_THINLTO" == true ]]; then
-            topics=()
+            # Every link uses all the cores, so run few at a time.
+            topics=(--shard ${{ matrix.shard }}/8 --workers 2)
           fi
           python3 tests/native.py "${topics[@]}" --kill-failed-children \
             --compiler target/release/imre --runtime target/lto/release/libimre_runtime.a --clang clang-18 --target "$imre_target" --lto-linker "$ci_lld" --opt-levels 3

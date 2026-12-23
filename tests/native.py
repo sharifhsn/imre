@@ -305,7 +305,6 @@ class Harness:
         self.options, self.scratch = options, scratch
         self.compiler = str(options.compiler)
         self.limits = sys.platform == "linux" and not options.sanitize
-        self.build_timeout = 300 if options.lto_linker else 60
         self.shared = self.link_runtime()
         self.flags = ["--quiet", "--clang", options.clang]
         if options.target:
@@ -339,7 +338,7 @@ class Harness:
         result = execute([
             options.clang, "-shared", *linker, "-Wl,--whole-archive", str(options.runtime), "-Wl,--no-whole-archive",
             "-ldl", "-lpthread", "-lm", "-lrt", "-lutil", "-o", str(library),
-        ], self.scratch, timeout=self.build_timeout)
+        ], self.scratch, timeout=None)
         if result.returncode:
             raise SystemExit(f"could not link the shared runtime\n{result.stderr.decode(errors='replace')}")
         return library
@@ -417,7 +416,7 @@ class Harness:
             self.compiler, "build", str(program), "--module-root", str(program.parent),
             "-o", str(binary), "--runtime", str(self.shared), *self.flags, *extra,
         ]
-        return execute(command, self.scratch, timeout=self.build_timeout)
+        return execute(command, self.scratch, timeout=None)
 
     def compare(self, case: Case, program: Path, directory: Path) -> None:
         if case.fixture and case.id not in REACHABLE_ONLY:

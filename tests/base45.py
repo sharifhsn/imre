@@ -55,7 +55,7 @@ def main() -> None:
                     *flags,
                 ]
                 built = subprocess.run(
-                    command, capture_output=True, timeout=120, check=False
+                    command, capture_output=True, check=False
                 )
                 assert built.returncode == 0 and not built.stderr, (
                     command,

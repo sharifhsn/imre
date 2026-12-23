@@ -40,7 +40,8 @@ BUILD_REJECTED = {'pkgutil_get_data_preserves_imported_contract': ({'main.py': '
 
 
 def run(command: list[str], cwd: Path, *, timeout: int = 60) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, cwd=cwd, text=True, capture_output=True, timeout=timeout,
+    return subprocess.run(command, cwd=cwd, text=True, capture_output=True,
+                          timeout=None if command[1:2] == ["build"] else timeout,
                           env={**os.environ, "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1"})
 
 

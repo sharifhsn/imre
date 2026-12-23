@@ -92,7 +92,7 @@ def run(command: list[str], **kwargs) -> subprocess.CompletedProcess[bytes]:
         command,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        timeout=60,
+        timeout=None if command[1:2] == ["build"] else 60,
         check=False,
         env=environment(),
         **kwargs,

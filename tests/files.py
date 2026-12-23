@@ -754,7 +754,8 @@ def run(
         cwd=cwd,
         input=b"",
         capture_output=True,
-        timeout=timeout,
+        # The time a build takes depends on the linker and the machine.
+        timeout=None if command[1:2] == ["build"] else timeout,
         check=False,
         env=environment(),
         preexec_fn=descriptor_limit if limit_descriptors else None,

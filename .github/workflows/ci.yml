@@ -67,7 +67,7 @@ jobs:
       fail-fast: false
       matrix:
         kind: [native, asan]
-        shard: [0, 1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     env:
       IMREFLAGS: --no-cache
     steps:
@@ -84,13 +84,11 @@ jobs:
         with: { name: "${{ matrix.kind == 'asan' && 'asan' || 'runtime' }}", path: target/release }
       - run: |
           chmod +x target/release/imre
-          python3 tests/native.py --list | sed 's:/script$::' | awk 'NR % 5 == ${{ matrix.shard }}' > shard.txt
-          wc -l shard.txt
           if [ '${{ matrix.kind }}' = asan ]; then flags="--sanitize --opt-levels 0 1"; else flags="--opt-levels 0 3"; fi
-          xargs -a shard.txt sh -c 'exec python3 tests/native.py --kill-failed-children --slowest 5 --clang clang-18 '"$flags"' -- "$@"' _
+          time python3 tests/native.py --kill-failed-children --slowest 12 --clang clang-18 $flags --shard ${{ matrix.shard }}/10
       - if: failure() && matrix.kind == 'native'
         run: python3 tests/native.py --clang clang-18 --bless; git diff
-      - if: matrix.shard == 0 && !cancelled()
+      - if: matrix.shard == 1 && !cancelled()
         run: |
           if [ '${{ matrix.kind }}' = asan ]; then flags="--sanitize"; else flags=""; fi
           python3 tests/extension_wheel.py --compiler target/release/imre --runtime target/release/libimre_runtime.a --clang clang-18 $flags

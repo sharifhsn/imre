@@ -128,6 +128,9 @@ jobs:
       # Artifacts do not keep file modes.
       - &make-executable
         run: chmod +x target/release/imre
+      - &install-oracles
+        name: Install native wheel and comparison dependencies
+        run: python3 -m pip install wheel==0.45.1 packaging==25.0 build==1.3.0 setuptools==81.0.0 tomli==2.4.0
       - name: Compare plain and optimized native programs with CPython and check refusals
         env:
           IMREFLAGS: --no-cache
@@ -148,6 +151,7 @@ jobs:
         env:
           CLANG: clang-18
         run: |
+          cargo rustc -p imre-runtime --lib --locked -- -Ccodegen-units=1 -Cdebuginfo=0
           cargo test --workspace --lib --locked slice_sum_validation::bounded_slice_sums -- --exact --ignored --nocapture
 
   linux-arm64:
@@ -232,9 +236,7 @@ jobs:
       - *install-llvm
       - *download-imre
       - *make-executable
-      - &install-oracles
-        name: Install native wheel and comparison dependencies
-        run: python3 -m pip install wheel==0.45.1 packaging==25.0 build==1.3.0 setuptools==81.0.0 tomli==2.4.0
+      - *install-oracles
       - name: Build and consume native extension wheels
         run: |
           for suite in extension_wheel setuptools_wheel uv_wheel_check wheel_record; do
@@ -416,6 +418,7 @@ jobs:
         run: |
           target/release/imre build examples/memory_report/__main__.py --module-root examples --runtime target/release/libimre_runtime.a --clang clang-18 --opt-level 3 -o /tmp/memory-report
           target/release/imre build examples/memory_report/compute.py --module-root examples --runtime target/release/libimre_runtime.a --clang clang-18 --opt-level 3 -o /tmp/memory-report-compute
+          cargo fetch --locked --manifest-path benchmarks/reference/memory_report/Cargo.toml
           python3 benchmarks/reference/memory_report/build.py --artifact-dir /tmp/imre-memory-reference
           python3 benchmarks/memory_validate.py --python python3 --binary /tmp/memory-report --compute-binary /tmp/memory-report-compute --rust /tmp/imre-memory-reference/memory-report-reference
 

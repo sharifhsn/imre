@@ -76,3 +76,10 @@ fixture directory. `SCRIPTS` lists the scripts that run whole.
 On Linux the runtime is linked once, as a shared library, because linking the archive into every
 program took about half of the build. Programs with a memory limit, the whole scripts and the wheel, cache and
 platform suites still link the archive.
+
+## CI
+
+`.github/workflows/ci.yml` builds Imre once and hands it to the jobs that need it, which run at the same
+time. `native`, `asan` and `upstream-python` are split with `--shard`; raise the number in `matrix` and in
+the command to split them further. Pull requests reuse the dependencies that `main` compiled. A change to
+prose alone runs only the Rust tests, which also check the documentation. `check` fails if any job failed.

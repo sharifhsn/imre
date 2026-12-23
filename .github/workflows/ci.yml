@@ -8,15 +8,24 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14.5'
       - run: |
-          t() { local s=$(date +%s.%N); "${@:2}" > /dev/null 2>&1; echo "$1 $(echo "$(date +%s.%N) - $s" | bc)" >> "$GITHUB_STEP_SUMMARY"; echo "TIME $1 $(echo "$(date +%s.%N) - $s" | bc)"; }
-          for p in release quick; do
-            t "$p cold" cargo build --workspace --profile $p --locked --features imre-compiler/verify-ir
-            for f in crates/imre-compiler/src/lib.rs crates/imre-runtime/src/lib.rs; do
-              for i in 1 2; do
-                echo "pub const EDIT_${p}_$i: u32 = $i;" >> $f
-                t "$p edit $f $i" cargo build --workspace --profile $p --locked --features imre-compiler/verify-ir
-              done
-            done
+          sudo apt-get update && sudo apt-get install -y clang-18 lld-18 libclang-rt-18-dev
+          python3 -m pip install wheel==0.45.1 packaging==25.0 build==1.3.0 setuptools==81.0.0 tomli==2.4.0
+      - run: cargo build --workspace --profile quick --locked --features imre-compiler/verify-ir
+      - name: edit
+        run: |
+          cp crates/imre-compiler/src/frontend.rs /tmp/orig
+          for i in 1 2 3; do
+            python3 .github/edit.py crates/imre-compiler/src/frontend.rs $i
+            s=$(date +%s.%N)
+            cargo build --workspace --profile quick --locked --features imre-compiler/verify-ir 2>&1 | tail -1
+            echo "TIME body edit $i $(echo "$(date +%s.%N) - $s" | bc)"
           done
-
+          cp /tmp/orig crates/imre-compiler/src/frontend.rs
+          cargo build --workspace --profile quick --locked --features imre-compiler/verify-ir
+      - env:
+          IMREFLAGS: --no-cache
+        run: python3 tests/native.py --compiler target/quick/imre --runtime target/quick/libimre_runtime.a

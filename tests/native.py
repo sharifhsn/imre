@@ -65,7 +65,8 @@ FIXTURE_TOPICS = (
     "unpacking",
 )
 
-# Tests that need their own process, descriptor or directory setup. They share this pool.
+# Tests that need their own process, descriptor or directory setup. They share this pool,
+# with one run for each optimization level.
 SCRIPTS = ("io", "workspaces", "imports", "luhn", "base45")
 # These hold many independent programs. Each part is a case of its own: processes/timeouts.
 DIVIDED = {
@@ -498,8 +499,8 @@ class Harness:
                 key.update(ir.read_bytes())
         return self.passed / key.hexdigest()
 
-    def script(self, name: str) -> str | None:
-        options = self.options
+    def script(self, script: tuple[str, str | None]) -> str | None:
+        options, (name, level) = self.options, script
         if check := FUNCTIONS.get(name):
             if name in ALLOCATOR_CHECKS and (not self.limits or options.target):
                 return "needs a native Linux build without ASan"
@@ -510,7 +511,7 @@ class Harness:
             except (AssertionError, subprocess.CalledProcessError) as error:
                 raise Failure("".join(traceback.format_exception(error))) from error
             return None
-        self.start_script(name, name, options.runtime)
+        self.start_script(name, f"{name}-O{level}", options.runtime, [level])
         return None
 
     def part(self, case: Case) -> str | None:
@@ -522,17 +523,17 @@ class Harness:
             if key and key.exists():
                 return "unchanged"
         runtime = self.options.runtime if case.id in ARCHIVE_ONLY else self.shared
-        self.start_script(case.topic, f"{case.topic}-{case.name}", runtime, "--only", case.name)
+        self.start_script(case.topic, f"{case.topic}-{case.name}", runtime, self.options.opt_levels, "--only", case.name)
         if key:
             key.touch()
         return None
 
-    def start_script(self, name: str, log_name: str, runtime: Path, *arguments: str) -> None:
+    def start_script(self, name: str, log_name: str, runtime: Path, levels: list[str], *arguments: str) -> None:
         options = self.options
         command = [
             sys.executable, str(TESTS / f"{name}.py"), *arguments, "--compiler", self.compiler,
             "--runtime", str(runtime), "--python", options.python, "--clang", options.clang,
-            "--opt-levels", *options.opt_levels,
+            "--opt-levels", *levels,
         ]
         if options.target:
             command += ["--target", options.target]
@@ -634,14 +635,16 @@ def main() -> int:
         name == f or name.startswith(f if "/" in f else f + "/") for f in options.filters
     )
     cases = [case for case in load_cases() if selects(case.id)]
-    scripts = [name for name in (*SCRIPTS, *FUNCTIONS) if selects(f"{name}/script")]
+    scripts = {f"{name}/script-O{level}": (name, level) for name in SCRIPTS for level in options.opt_levels}
+    scripts |= {f"{name}/script": (name, None) for name in FUNCTIONS}
+    scripts = [(label, script) for label, script in scripts.items() if selects(label)]
     if options.shard:
         index, count = map(int, options.shard.split("/"))
         if not 1 <= index <= count:
             raise SystemExit("--shard must be from 1/N to N/N")
         cases, scripts = cases[index - 1 :: count], scripts[index - 1 :: count]
     if options.list:
-        print("\n".join([*(f"{name}/script" for name in scripts), *(case.id for case in cases)]))
+        print("\n".join([*(label for label, _ in scripts), *(case.id for case in cases)]))
         return 0
     if not cases and not scripts:
         raise SystemExit(f"no case matches {shlex.join(options.filters)}; try --list")
@@ -678,7 +681,7 @@ def main() -> int:
         # Rejections take milliseconds, so they fill in the end of the run.
         cases.sort(key=lambda case: (case.rejected, not case.script, -(case.fixture.stat().st_size if case.fixture else 0)))
         with ThreadPoolExecutor(options.workers) as pool:
-            pending = [pool.submit(timed, f"{name}/script", harness.script, name) for name in scripts]
+            pending = [pool.submit(timed, label, harness.script, script) for label, script in scripts]
             pending += [pool.submit(timed, case.id, harness.run, case) for case in cases]
             where = {case.id: case.where for case in cases}
             for done in as_completed(pending):
@@ -697,7 +700,7 @@ def main() -> int:
             f"{len(scripts)} scripts" + (f"; {skipped} unchanged" if options.changed else "")
         )
         if failures:
-            print(f"Rerun: python3 tests/native.py {shlex.join(sorted(n.removesuffix('/script') for n in failures))}")
+            print(f"Rerun: python3 tests/native.py {shlex.join(sorted(failures))}")
         return bool(failures)
 
 

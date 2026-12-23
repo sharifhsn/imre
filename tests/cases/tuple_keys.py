@@ -30,5 +30,5 @@ class T(NamedTuple):
     a: "T"  # error: NamedTuple fields require an already resolved layout
 
 #--- runtime_type_alias
-type T = tuple[int, int]  # error: type alias declaration has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+type T = tuple[int, int]  # error: type alias declaration has no fixed native implementation for these operands
 print(T.__value__)

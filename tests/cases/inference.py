@@ -25,7 +25,7 @@ alias.append(9)  # error: expected str, got int
 #--- optional_mixed_loop
 def f():
     i = None
-    for i, x in enumerate(["one"]): pass  # error: expected None, got int. Annotate "i" at its definition to allow both types, or use separate variables
+    for i, x in enumerate(["one"]): pass  # error: expected None, got int
     for j, i in enumerate(["one"]): pass
     print(i)
 f()
@@ -58,10 +58,10 @@ def matches(rows) -> list[str]:
 print(matches(["a"]))
 
 #--- conflicting_returns
-def choose(flag: bool):  # error: inferred returns require one supported exact or nullable type
+def choose(flag: bool):
     if flag:
         return 1
-    return "one"
+    return "one"  # error: incompatible return types in `choose`
 choose(True)
 
 #--- conflicting_row_writes
@@ -77,7 +77,7 @@ collect("a b")
 def f(xs: list[str]) -> None:
     x = 1
     try:
-        for x in xs:  # error: expected int, got str. Annotate "x" at its definition to allow both types, or use separate variables
+        for x in xs:  # error: expected int, got str
             print(x)
     finally:
         print(x)
@@ -87,7 +87,7 @@ f([])
 def f() -> None:
     x = 1
     it = (str(x) + "!" for i in range(3))
-    for x in it:  # error: expected int, got str. Annotate "x" at its definition to allow both types, or use separate variables
+    for x in it:  # error: expected int, got str
         print(x)
 f()
 

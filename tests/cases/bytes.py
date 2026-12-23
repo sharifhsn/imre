@@ -43,12 +43,10 @@ from hashlib import blake2b
 blake2b(key="text")  # error: BLAKE2 parameter conversion requires native object dispatch
 
 #--- bytes_unicode_literal
-#: error main.py: bytes can only contain ASCII literal characters at byte range 10..12
-value = b"é"
+value = b"é"  # error: SyntaxError: bytes can only contain ASCII literal characters
 
 #--- bytes_mixed_literal
-#: error main.py: Bytes literal cannot be mixed with non-bytes literals at byte range 8..16
-value = b"a" "b"
+value = b"a" "b"  # error: SyntaxError: Bytes literal cannot be mixed with non-bytes literals
 
 #--- bytes_bool_count
 print(bytes(True))  # error: bytes expects an int, bytes, bytearray, integer list, or integer tuple
@@ -58,7 +56,7 @@ def read(order: str) -> int:
     return int.from_bytes(b"ab", order)  # error: int.from_bytes byte order must be literal 'big' or 'little'
 
 #--- bytes_mixed_add
-print(b"a" + "b")  # error: arithmetic requires int or float operands
+print(b"a" + "b")  # error: cannot add `bytes` and `str`
 
 #--- split_duplicate_separator
 b"a".split(b"b", sep=None)  # error: multiple values for argument "sep"
@@ -68,7 +66,7 @@ print(memoryview(b"a") in b"abc")  # error: memoryview requires a writable nativ
 
 #--- shadowed_fromhex
 def convert(bytes: int) -> int:
-    return bytes.fromhex("41")  # error: fromhex has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+    return bytes.fromhex("41")  # error: fromhex has no fixed native implementation for these operands
 print(convert(1))
 
 #--- decode_errors

@@ -311,7 +311,7 @@ import concurrent.futures
 
 #--- reload_needs_a_module_object
 import importlib, scores
-def unused() -> None: importlib.reload(scores)  # error: importlib.reload has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+def unused() -> None: importlib.reload(scores)  # error: importlib.reload has no fixed native implementation for these operands
 print(scores.take(7))
 #+++ scores.py
 def take(value: int) -> int: return value
@@ -515,7 +515,7 @@ import html as h
 h.unescape('&amp;')  # error: unsupported module member `html.unescape`
 
 #--- dynamic
-__import__("helper")  # error: __import__ has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+__import__("helper")  # error: __import__ has no fixed native implementation for these operands
 #+++ helper.py
 def f(value: int) -> int:
     return value + 1

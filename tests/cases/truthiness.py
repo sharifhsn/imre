@@ -16,7 +16,7 @@ if fail():
     print("unreachable")
 
 #--- unrelated_or_result
-value = 1 or "text"  # error: and/or result storage has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+value = 1 or "text"  # error: and/or result storage has no fixed native implementation for these operands
 
 #--- existing_walrus_slot_stays_exact
 existing: list[int] = []

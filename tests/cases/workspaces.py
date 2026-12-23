@@ -17,12 +17,12 @@ async def f() -> None:
 #--- manual_enter
 from pathlib import Path
 from tempfile import TemporaryDirectory
-print(TemporaryDirectory().__enter__())  # error: __enter__ has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+print(TemporaryDirectory().__enter__())  # error: __enter__ has no fixed native implementation for these operands
 
 #--- manual_cleanup
 from pathlib import Path
 from tempfile import TemporaryDirectory
-TemporaryDirectory().cleanup()  # error: cleanup has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+TemporaryDirectory().cleanup()  # error: cleanup has no fixed native implementation for these operands
 
 #--- bytes_directory
 from pathlib import Path

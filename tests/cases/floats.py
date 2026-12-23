@@ -2,19 +2,19 @@
 
 #--- math_string
 import math
-print(math.isfinite('1'))  # error: math.isfinite has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+print(math.isfinite('1'))  # error: math.isfinite has no fixed native implementation for these operands
 
 #--- math_gcd_float
 import math
-print(math.gcd(1, 2.5))  # error: math.gcd has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+print(math.gcd(1, 2.5))  # error: math.gcd has no fixed native implementation for these operands
 
 #--- math_unknown_keyword
 import math
-print(math.isclose(1, 2, tolerance=1))  # error: math.isclose has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+print(math.isclose(1, 2, tolerance=1))  # error: math.isclose has no fixed native implementation for these operands
 
 #--- math_steps_float
 import math
-print(math.nextafter(1, 2, steps=1.5))  # error: math.nextafter has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+print(math.nextafter(1, 2, steps=1.5))  # error: math.nextafter has no fixed native implementation for these operands
 
 #--- statistics_mixed
 import statistics
@@ -73,4 +73,4 @@ value: int = 1
 value /= 2  # error: expected int, got float
 
 #--- float_none
-print(float(None))  # error: float has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+print(float(None))  # error: float has no fixed native implementation for these operands

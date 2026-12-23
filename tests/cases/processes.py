@@ -5,7 +5,7 @@ import os
 import subprocess
 from subprocess import run, CompletedProcess, CalledProcessError, SubprocessError, TimeoutExpired
 from pathlib import Path
-run(['command'], capture_output=True, encoding='utf-8', env=os.environ)  # error: environment mapping has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+run(['command'], capture_output=True, encoding='utf-8', env=os.environ)  # error: environment mapping has no fixed native implementation for these operands
 
 #--- rebound_async_capture
 import os
@@ -155,7 +155,7 @@ except CalledProcessError as redirected:
         run(['command'], capture_output=True, text=True, check=True)
     except CalledProcessError as captured:
         captured = redirected
-        print(len(captured.stderr))  # error: len has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+        print(len(captured.stderr))  # error: `len()` cannot take `None`
 
 #--- reraised_error_stream
 import os
@@ -171,4 +171,4 @@ except CalledProcessError:
     try:
         raise
     except CalledProcessError as again:
-        print(len(again.output))  # error: len has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+        print(len(again.output))  # error: len has no fixed native implementation for these operands

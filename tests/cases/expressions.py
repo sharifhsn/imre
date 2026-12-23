@@ -9,7 +9,7 @@ def recursive(value: int) -> int:
     return value if True else recursive(value)
 
 #--- conditional_int_string
-print(1 if True else "wrong")  # error: conditional result storage has no fixed native implementation for these operands. Return the same type from both branches
+print(1 if True else "wrong")  # error: conditional result storage has no fixed native implementation for these operands
 
 #--- slice_optional_bool
 def bad(step: bool | None) -> str:

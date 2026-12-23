@@ -367,7 +367,7 @@ class Cell:
         self.value += amount
         return self.value
 
-print(getattr(Cell(1), "value"))  # error: getattr has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+print(getattr(Cell(1), "value"))  # error: getattr has no fixed native implementation for these operands
 
 #--- field_default
 class Cell:

@@ -83,7 +83,7 @@ change()
 import json
 from typing import Any
 def change(row: dict[str, Any]) -> None:
-    row.setdefault("key", {})["x"] = 1  # error: setdefault has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+    row.setdefault("key", {})["x"] = 1  # error: setdefault has no fixed native implementation for these operands
 change(json.loads("{}"))
 
 #--- temporary_updated_root

@@ -46,7 +46,7 @@ def bad() -> None:
 
 #--- starred_comprehension_target_is_private
 values = [first for first, *rest in [[1, 2]]]
-print(rest)  # error: cannot resolve the value of "rest" at this read
+print(rest)  # error: cannot find `rest` in this scope
 
 #--- set_expansion_bool_element
 values = {*[True]}  # error: set elements must be int, str, bytes, Path, or immutable scalar tuples

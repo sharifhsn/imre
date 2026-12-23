@@ -38,7 +38,7 @@ for word in ["a", "b"]:
         ord = len
 
 #--- heterogeneous_source
-values = [value for value in [1, "wrong"]]  # error: this operation needs a fixed type. Use separate variables for different types
+values = [value for value in [1, "wrong"]]  # error: incompatible list elements
 
 #--- readonly_sequence_alias
 from typing import Sequence

@@ -23,7 +23,7 @@ print(~1.0)  # error: expected int, got float
 pair = divmod(True, 2)  # error: expected int, got bool
 
 #--- divmod_missing
-pair = divmod(1)  # error: divmod has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+pair = divmod(1)  # error: divmod has no fixed native implementation for these operands
 
 #--- extend_integer
 values = [1]
@@ -35,7 +35,7 @@ values.extend()  # error: extend: supported list methods are append(value), inse
 
 #--- extend_optional
 def bad(values: list[int] | None) -> None:
-    values.extend([1])  # error: extend has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+    values.extend([1])  # error: extend has no fixed native implementation for these operands
 
 #--- sorted_optional_key
 def key(value: int) -> int | None:

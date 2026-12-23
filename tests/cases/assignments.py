@@ -16,7 +16,7 @@ def bad(flag: bool) -> None:
     values = ["a"]
     items = [b"b"]
     if flag:
-        values = items  # error: expected list[str], got list[bytes]. Annotate "values" at its definition to allow both types, or use separate variables
+        values = items  # error: expected list[str], got list[bytes]
 
 #--- invalid_alias_initializer
 values = {1} ^ {2}
@@ -44,12 +44,12 @@ required: str = value  # error: expected str, got None
 
 #--- optional_loop_stale
 value: str | None = "ok"
-while len(value) > 0 and (value := None) is None:  # error: len has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+while len(value) > 0 and (value := None) is None:  # error: `len()` cannot take `None`
     pass
 
 #--- comprehension_backedge_stale
 value: str | None = "ok"
-values = [(value := None) for index in range(2) if len(value) > 0]  # error: len has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+values = [(value := None) for index in range(2) if len(value) > 0]  # error: `len()` cannot take `None`
 
 #--- empty_comprehension_binding
 values = [(saved := item) for item in range(0)]
@@ -69,19 +69,18 @@ def bad(flag: bool) -> list[int]:
     return [saved for index in range(2) if flag or (saved := index) > 0]  # error: local may be uninitialized on this path
 
 #--- attribute_target
-#: error main.py: Assignment expression target must be an identifier at byte range 103..113
 class Item:
     value: int
     def __init__(self) -> None:
         self.value = 1
 item = Item()
-print((item.value := 2))
+print((item.value := 2))  # error: SyntaxError: Assignment expression target must be an identifier
 
 #--- conditional_field_rebind
 def f(flag: bool):
     text = '4'
     if flag:
-        text = int(text)  # error: expected str, got int. Annotate "text" at its definition to allow both types, or use separate variables
+        text = int(text)  # error: expected str, got int
     print(text)
 f(False)
 f(True)
@@ -105,7 +104,7 @@ f(True)
 def f():
     import argparse
     argparse = 7
-    parser = argparse.ArgumentParser()  # error: ArgumentParser has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+    parser = argparse.ArgumentParser()  # error: ArgumentParser has no fixed native implementation for these operands
     parser.add_argument("--arg")
     print(parser.parse_args([]).arg)
 f()

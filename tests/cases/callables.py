@@ -20,7 +20,7 @@ run()
 
 #--- bare_tuple_inconsistent
 def run() -> None:
-    def key(n: int) -> tuple:  # error: local function return storage has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+    def key(n: int) -> tuple:  # error: local function return storage has no fixed native implementation for these operands
         if n: return (n,)
         return (1, 2)
     print(sorted([2, 1], key=key))

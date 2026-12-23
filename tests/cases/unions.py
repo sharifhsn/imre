@@ -2,7 +2,7 @@
 
 #--- numeric_registration
 from numbers import Number
-Number.register(str)  # error: cannot resolve the value of "Number" at this read
+Number.register(str)  # error: cannot find `Number` in this scope
 
 #--- none_needs_optional
 value: str | bytes = None  # error: expected str | bytes, got None
@@ -15,7 +15,7 @@ def bad(value: str | None) -> None:
 
 #--- member_needs_guard
 def bad(value: str | bytes) -> str:
-    return value.decode()  # error: decode has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+    return value.decode()  # error: decode has no fixed native implementation for these operands
 
 #--- invariant_lists
 texts: list[str] = []
@@ -42,7 +42,7 @@ print(bad('a', 'a'))
 #--- dead_branch_still_checked
 def bad(value: bytes) -> None:
     if isinstance(value, str):
-        missing()  # error: missing has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+        missing()  # error: missing has no fixed native implementation for these operands
 
 #--- parameterized_isinstance
 print(isinstance([], list[int]))  # error: isinstance requires supported static classes

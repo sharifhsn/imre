@@ -65,37 +65,37 @@ import heapq
 print(list(heapq.merge([1], ["a"])))  # error: heapq.merge requires matching list types
 
 #--- mixed_elements
-values = ["text", 1]  # error: this operation needs a fixed type. Use separate variables for different types
+values = ["text", 1]  # error: incompatible list elements
 print(values)
 
 #--- deque_ordering
 from collections import deque
 a, b = deque([2]), deque([2, 3])
-print(a < b, a <= b, b > a, b >= a)  # error: collections.deque ordering has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+print(a < b, a <= b, b > a, b >= a)  # error: collections.deque ordering has no fixed native implementation for these operands
 
 #--- saved_deque_comparison
 from collections import deque
-less = deque.__lt__  # error: collections.deque.__lt__ has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+less = deque.__lt__  # error: collections.deque.__lt__ has no fixed native implementation for these operands
 a, b = deque([1]), deque([2])
 print(less(a, b), a.__ge__(b))
 
 #--- set_empty_without_context
-values = set()  # error: set has no fixed native implementation for these operands. Use a typed set, for example values: set[int] = set()
+values = set()  # error: set has no fixed native implementation for these operands
 print(type(values) is set, len(values))
 
 #--- set_iterable_constructor
 values: set[int] = set([1, 2])
-print(type(values) is set, sorted(values))  # error: type has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+print(type(values) is set, sorted(values))  # error: type has no fixed native implementation for these operands
 
 #--- dict_keys_view_escape
 values = {"one": 1}
-view = values.keys()  # error: dictionary view has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+view = values.keys()  # error: dictionary view has no fixed native implementation for these operands
 values["one"] = 2
 print(view.mapping["one"])
 
 #--- saved_dict_view_method
 owner = {"one": 1}
-items = owner.items  # error: bound dictionary view method has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+items = owner.items  # error: bound dictionary view method has no fixed native implementation for these operands
 owner = {"two": 2}
 print(items().mapping["one"])
 
@@ -243,7 +243,7 @@ values[0] = 2  # error: indexed assignment requires a mutable typed list or dict
 
 #--- set_optional_receiver
 def add(values: set[int] | None) -> None:
-    values.add(1)  # error: add has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+    values.add(1)  # error: add has no fixed native implementation for these operands
 
 #--- set_optional_membership
 def has(values: set[int] | None) -> bool:
@@ -365,7 +365,7 @@ v = memoryview(a)[::2]  # error: slicing requires a concrete list, string, or by
 #--- readonly_alias
 from array import array
 a = array("f", [1.0, 2.0])
-v = memoryview(a).toreadonly()  # error: numeric view of array('f').toreadonly has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+v = memoryview(a).toreadonly()  # error: numeric view of array('f').toreadonly has no fixed native implementation for these operands
 
 #--- reinterpreted_floats
 from array import array
@@ -388,7 +388,7 @@ v = memoryview(a).cast("B").cast(">f")  # error: native cast requires the litera
 #--- array_resize
 from array import array
 a = array("f", [1.0, 2.0])
-a.append(3.0)  # error: array('f').append has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+a.append(3.0)  # error: array('f').append has no fixed native implementation for these operands
 
 #--- array_dynamic_typecode
 import sys

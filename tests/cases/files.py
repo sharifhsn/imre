@@ -71,7 +71,7 @@ mode = "r"
 open("input.txt", mode, encoding="utf-8")  # error: open requires a literal string mode. Move open into separate branches with literal modes
 
 #--- append_update
-open("input.txt", "a+", encoding="utf-8")  # error: buffered update open has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+open("input.txt", "a+", encoding="utf-8")  # error: buffered update open has no fixed native implementation for these operands
 
 #--- encoding
 open("input.txt", "r", encoding="latin1")  # error: text open requires encoding='utf-8'. Omit the encoding or pass the literal 'utf-8'
@@ -79,7 +79,7 @@ open("input.txt", "r", encoding="latin1")  # error: text open requires encoding=
 #--- escaped_file_target
 with open("input.txt", "rt") as f:
     print(f.read())
-with open("input.txt", "rb") as f:  # error: expected typing.TextIO, got typing.BinaryIO. Annotate "f" at its definition to allow both types, or use separate variables
+with open("input.txt", "rb") as f:  # error: expected typing.TextIO, got typing.BinaryIO
     print(f.read())
 print(f.closed)
 
@@ -98,7 +98,7 @@ with open("input.txt", "r", encoding="utf-8") as stream:
 open("input.txt", "rb").readlines()  # error: readlines: supported file methods are read(), binary read(size), readline(), text readlines([hint]), write(data), text writelines(lines), flush(), and close()
 
 #--- binary_writelines
-open("output.txt", "wb").writelines([b"x"])  # error: binary writelines has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+open("output.txt", "wb").writelines([b"x"])  # error: binary writelines has no fixed native implementation for these operands
 
 #--- private_zip_index
 from imre._zipimport import open_index  # error: the private zipimport directory opener is not importable
@@ -147,7 +147,7 @@ TextCapture()
 #--- optional_access
 from typing import TextIO
 stream: TextIO | None = None
-stream.read()  # error: read has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+stream.read()  # error: read has no fixed native implementation for these operands
 
 #--- with_uninitialized
 if False:

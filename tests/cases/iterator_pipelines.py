@@ -28,7 +28,7 @@ for x in values():
     print(x)
 
 #--- sentinel_escaped
-saved = iter(lambda: 'x', 'x')  # error: iter has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+saved = iter(lambda: 'x', 'x')  # error: iter has no fixed native implementation for these operands
 
 #--- sentinel_types
 for x in iter(lambda: b'x', 'x'):  # error: iter requires a producer and sentinel of the same exact str or bytes type
@@ -133,7 +133,7 @@ def bad() -> list[int]:
 bad()
 
 #--- generator_dynamic_dead_element
-print(any(eval("1") for value in range(0)))  # error: builtins.eval cannot execute Python source at runtime. Define the handlers as Python functions and select one by name
+print(any(eval("1") for value in range(0)))  # error: builtins.eval cannot execute Python source at runtime
 
 #--- generator_target_rebound
 print(any((value := 1) for value in range(3)))  # error: SyntaxError: assignment expression cannot rebind comprehension iteration variable 'value'
@@ -167,7 +167,7 @@ print(any())  # error: any and all require one positional iterable
 
 #--- generator_inner_backedge_optional
 value: str | None = "ok"
-print(any((value := None) for outer in range(1) if value is not None for inner in range(2) if len(value) > 0))  # error: len has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+print(any((value := None) for outer in range(1) if value is not None for inner in range(2) if len(value) > 0))  # error: `len()` cannot take `None`
 
 #--- generator_after_start_optional
 value: int | None = None

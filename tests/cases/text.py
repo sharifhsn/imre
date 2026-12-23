@@ -114,7 +114,7 @@ import re
 def f(new: str) -> None:
     pattern = "(a)"
     pattern = new
-    re.compile(pattern)  # error: re.compile has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+    re.compile(pattern)  # error: re.compile has no fixed native implementation for these operands
 f("b")
 
 #--- regex_non_pattern
@@ -222,7 +222,7 @@ def unused() -> None:
 
 #--- regex_bytes_ignorecase
 import re
-re.compile(b"x", re.IGNORECASE)  # error: bytes regex with re.IGNORECASE has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+re.compile(b"x", re.IGNORECASE)  # error: bytes regex with re.IGNORECASE has no fixed native implementation for these operands
 
 #--- sub_nullable_lookahead
 import re

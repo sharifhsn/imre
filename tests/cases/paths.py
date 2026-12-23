@@ -95,7 +95,7 @@ print(Path('a').drives)  # error: unsupported native path attribute
 #--- windows_sort
 from pathlib import Path
 from pathlib import PureWindowsPath
-sorted([PureWindowsPath('b'), PureWindowsPath('a')])  # error: comparing Python sort keys has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+sorted([PureWindowsPath('b'), PureWindowsPath('a')])  # error: comparing Python sort keys has no fixed native implementation for these operands
 
 #--- iterdir_arguments
 from pathlib import Path

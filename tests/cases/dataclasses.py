@@ -36,7 +36,7 @@ from imre import struct
 @struct
 class Point:
     x: float
-print(id(Point(1.0)))  # error: id has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+print(id(Point(1.0)))  # error: id has no fixed native implementation for these operands
 
 #--- struct_subclass
 from imre import struct
@@ -91,7 +91,7 @@ class Holder:
     data: Wrapper
     def __post_init__(self) -> None:
         if isinstance(self.data, dict):
-            object.__setattr__(self, "data", Wrapper(value=self.data))  # error: __setattr__ has no fixed native implementation for these operands. Rewrite this operation with supported concrete types
+            object.__setattr__(self, "data", Wrapper(value=self.data))  # error: __setattr__ has no fixed native implementation for these operands
 Holder({"a": 1})
 
 #--- asdict_copy_unknown_keyword

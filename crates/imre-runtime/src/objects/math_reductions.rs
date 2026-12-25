@@ -262,7 +262,7 @@ fn distance(left: Point<'_>, right: Option<Point<'_>>) -> Result<f64> {
             "both points must have the same number of dimensions",
         ));
     }
-    let mut coords = SmallVec::<[f64; 16]>::new();
+    let mut coords = SmallVec::<f64, 16>::new();
     coords
         .try_reserve(left.len())
         .map_err(|_| Error::allocation())?;

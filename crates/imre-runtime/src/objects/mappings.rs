@@ -112,7 +112,7 @@ impl Drop for TupleKey {
 /// # Safety
 /// The rooted tuple has only exact immutable scalar, optional, or tuple fields.
 unsafe fn hash_tuple<H: Hasher>(value: *const usize, state: &mut H) -> Result<(), Error> {
-    let mut pending = smallvec::SmallVec::<[_; 2]>::new();
+    let mut pending = smallvec::SmallVec::<_, 2>::new();
     let mut current = (value, 0);
     'tuples: loop {
         let (value, position) = current;

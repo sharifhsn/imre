@@ -55,14 +55,14 @@ pub(super) struct ProcessError {
 
 impl ProcessError {
     /// run(check=True) passes output by keyword; CompletedProcess.check_returncode uses positional streams.
-    pub(super) fn arguments(&self) -> smallvec::SmallVec<[OwnedWord; 5]> {
-        let mut fields = smallvec::smallvec![
+    pub(super) fn arguments(&self) -> smallvec::SmallVec<OwnedWord, 5> {
+        let mut fields = smallvec::SmallVec::from([
             OwnedWord {
                 kind: WordKind::new(2),
                 word: exit_word(self.returncode)
             },
             self.cmd.clone()
-        ];
+        ]);
         if self.positional_streams {
             fields.extend([self.stdout.clone(), self.stderr.clone()]);
         }
@@ -153,7 +153,7 @@ pub(super) struct TimeoutError {
 }
 
 impl TimeoutError {
-    pub(super) fn arguments(&self) -> smallvec::SmallVec<[OwnedWord; 5]> {
+    pub(super) fn arguments(&self) -> smallvec::SmallVec<OwnedWord, 5> {
         let timeout = match (&self.timeout, self.wait_budget) {
             (_, Some(n)) => OwnedWord {
                 kind: WordKind::new(7),
@@ -168,7 +168,7 @@ impl TimeoutError {
                 word: n.to_bits() as usize,
             },
         };
-        smallvec::smallvec![self.cmd.clone(), timeout]
+        smallvec::SmallVec::from([self.cmd.clone(), timeout])
     }
     /// The compiler proves the numeric field's exact kind at every read.
     pub(super) fn field(&self, field: u32) -> usize {

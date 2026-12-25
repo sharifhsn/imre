@@ -47,7 +47,7 @@ thread_local! {
 pub(super) struct ArgumentCache(Cell<Option<Rc<Boxed>>>);
 
 #[derive(Default)]
-pub(super) struct TupleItems(SmallVec<[Py; 2]>);
+pub(super) struct TupleItems(SmallVec<Py, 2>);
 
 impl TupleItems {
     pub(super) fn as_slice(&self) -> &[Py] {
@@ -111,7 +111,7 @@ pub(super) unsafe fn with_arguments<T>(
         // SAFETY: the compiler supplied argc rooted handles.
         items
             .0
-            .extend_from_slice(unsafe { std::slice::from_raw_parts(args, argc) });
+            .extend_from_slice_copy(unsafe { std::slice::from_raw_parts(args, argc) });
     }
     call(Py(Rc::as_ptr(tuple).cast_mut().cast()))
 }

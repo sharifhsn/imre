@@ -220,6 +220,9 @@ enum StringOrder {
     Unsorted,
 }
 
+/// The words a list holds before it needs its own buffer.
+pub(super) const INLINE_WORDS: usize = 3;
+
 /// A homogeneous buffer; the descriptor is shared by all element words.
 /// Three words fit inline; spilling preserves their existing owned references.
 #[repr(C)]
@@ -230,7 +233,7 @@ pub(super) struct Words {
     // Fits beside the nine-bit word kind without growing a sequence handle.
     string_order: Cell<StringOrder>,
     pub(super) mock_call_list: Cell<bool>,
-    pub(super) values: SmallVec<[usize; 3]>,
+    pub(super) values: SmallVec<usize, INLINE_WORDS>,
 }
 
 impl Words {
@@ -375,7 +378,7 @@ impl Words {
                 result.values.resize(length, *word);
             } else {
                 for _ in 0..count {
-                    result.values.extend_from_slice(&self.values);
+                    result.values.extend_from_slice_copy(&self.values);
                 }
             }
         } else {
@@ -648,7 +651,7 @@ mod tests {
         let mut source = Words::new(NULLABLE | 3);
         let first = StrOwner::into_raw(owner.clone()) as usize;
         let second = StrOwner::into_raw(owner.clone()) as usize;
-        source.values.extend_from_slice(&[first, 0, second]);
+        source.values.extend_from_slice_copy(&[first, 0, second]);
 
         let Ok(result) = source.repeated(3) else {
             panic!("small repetition must fit")

@@ -79,7 +79,7 @@ pub unsafe extern "C" fn imre_os_mkdir(
 fn makedirs(dst: &Name, mode: Option<usize>, parents: bool, existing: bool) -> Result<()> {
     let spelling = dst.path().as_os_str().as_bytes();
     let mut path = spelling;
-    let mut pending = smallvec::SmallVec::<[&[u8]; 4]>::new();
+    let mut pending = smallvec::SmallVec::<&[u8], 4>::new();
     loop {
         let (head, tail) = crate::objects::posixpath::split(path);
         let (head, tail) = if tail.is_empty() {

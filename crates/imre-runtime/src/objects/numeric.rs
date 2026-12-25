@@ -4,7 +4,7 @@
 
 use super::{Object, Storage, bytes, exceptions::finish, finish_object, object};
 use crate::{Bytes, BytesOwner, Error, Int, Kind, List, Shared, Str, fail};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 use std::cell::{Cell, UnsafeCell};
 use std::ffi::{CStr, c_int, c_void};
 
@@ -125,14 +125,14 @@ pub(super) struct View {
     data: Shared<Data>,
     format: Format,
     // Shape followed by byte strides. Ranks 0, 1 and 2 need no allocation.
-    layout: SmallVec<[isize; 4]>,
+    layout: SmallVec<isize, 4>,
 }
 
 fn contiguous_layout(
     shape: &[Int],
     itemsize: isize,
     nbytes: isize,
-) -> Result<SmallVec<[isize; 4]>, Error> {
+) -> Result<SmallVec<isize, 4>, Error> {
     let mut layout = SmallVec::new();
     layout
         .try_reserve_exact(2 * shape.len())
@@ -186,7 +186,7 @@ impl View {
             }
         };
         Ok(Self {
-            layout: smallvec![data.len() as isize, format.itemsize()],
+            layout: SmallVec::from([data.len() as isize, format.itemsize()]),
             data: Shared::try_new(data).map_err(|_| Error::memory_error())?,
             format,
         })
@@ -242,7 +242,7 @@ impl View {
         let width = format.itemsize();
         let layout = match shape {
             Some(dims) => contiguous_layout(dims, width, nbytes)?,
-            None => smallvec![nbytes / width, width],
+            None => SmallVec::from([nbytes / width, width]),
         };
         Ok(Self {
             data: self.data.clone(),

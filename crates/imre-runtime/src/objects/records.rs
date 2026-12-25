@@ -13,7 +13,7 @@ pub(super) mod weak;
 mod wrappers;
 
 // Keep the first queue block available even when destruction cannot allocate.
-type ReleaseQueue = RefCell<smallvec::SmallVec<[Release; 4]>>;
+type ReleaseQueue = RefCell<smallvec::SmallVec<Release, 4>>;
 
 enum Release {
     Fields(*const usize, usize),

@@ -529,7 +529,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
  "ordermap",
- "smallvec",
+ "smallvec 1.16.3",
  "thin-vec",
 ]
 
@@ -705,7 +705,7 @@ dependencies = [
  "ruff_python_trivia",
  "ruff_text_size",
  "ryu",
- "smallvec",
+ "smallvec 2.0.0",
  "stacker",
  "unicode_names2",
 ]
@@ -797,7 +797,7 @@ dependencies = [
  "sha2",
  "sha3",
  "siphasher",
- "smallvec",
+ "smallvec 2.0.0",
  "stacker",
  "toml",
  "toml_datetime",
@@ -1152,7 +1152,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "redox_syscall",
- "smallvec",
+ "smallvec 1.16.3",
  "windows-link",
 ]
 
@@ -1250,7 +1250,7 @@ checksum = "eeaf08a13de400bc215877b5bdc088f241b12eb42f0a548d3390dc1c56bb7071"
 dependencies = [
  "proc-macro2",
  "quote",
- "smallvec",
+ "smallvec 1.16.3",
 ]
 
 [[package]]
@@ -1432,7 +1432,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e025feb26210bc196b908e72deb063b1b4000754304341cbc168a1e72c857ebc"
 dependencies = [
  "archery",
- "smallvec",
+ "smallvec 1.16.3",
 ]
 
 [[package]]
@@ -1697,7 +1697,7 @@ dependencies = [
  "fallible-streaming-iterator",
  "hashlink",
  "libsqlite3-sys",
- "smallvec",
+ "smallvec 1.16.3",
 ]
 
 [[package]]
@@ -1753,7 +1753,7 @@ dependencies = [
  "rustc-hash",
  "salsa-macro-rules",
  "salsa-macros",
- "smallvec",
+ "smallvec 1.16.3",
  "thin-vec",
  "tracing",
  "typeid",
@@ -1907,6 +1907,12 @@ name = "smallvec"
 version = "1.16.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
+
+[[package]]
+name = "smallvec"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
 
 [[package]]
 name = "stable_deref_trait"
@@ -2206,7 +2212,7 @@ dependencies = [
  "ruff_text_size",
  "rustc-hash",
  "salsa",
- "smallvec",
+ "smallvec 1.16.3",
  "static_assertions",
  "thin-vec",
  "tracing",
@@ -2248,7 +2254,7 @@ dependencies = [
  "ruff_text_size",
  "rustc-hash",
  "salsa",
- "smallvec",
+ "smallvec 1.16.3",
  "static_assertions",
  "strum",
  "strum_macros",

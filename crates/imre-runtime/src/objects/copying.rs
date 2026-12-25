@@ -26,7 +26,7 @@ impl Graph {
             Visit(OwnedWord),
             Tuple(OwnedWord, usize),
         }
-        let mut work = smallvec::SmallVec::from_buf([Task::Visit(source)]);
+        let mut work = smallvec::SmallVec::<_, 1>::from([Task::Visit(source)]);
         let mut results = Vec::<OwnedWord>::new();
         while let Some(task) = work.pop() {
             let source = match task {

@@ -689,7 +689,7 @@ impl<'de> Visitor<'de> for Fields<'_, '_> {
 struct RootSpans;
 
 impl<'de> Visitor<'de> for RootSpans {
-    type Value = SmallVec<[(&'de RawValue, &'de RawValue); 8]>;
+    type Value = SmallVec<(&'de RawValue, &'de RawValue), 8>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a JSON object")
@@ -698,7 +698,7 @@ impl<'de> Visitor<'de> for RootSpans {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut spans = Self::Value::new();
         while let Some(key) = map.next_key()? {
-            if spans.len() == spans.inline_size() {
+            if !spans.spilled() && spans.len() == spans.capacity() {
                 return Err(A::Error::custom("too many fields to index inline"));
             }
             spans.push((key, map.next_value()?));
@@ -1336,7 +1336,7 @@ pub unsafe extern "C" fn imre_json_sorted_field(
                 return Ok(std::ptr::null());
             }
             let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, len));
-            let mut keys = SmallVec::<[&str; 4]>::new();
+            let mut keys = SmallVec::<&str, 4>::new();
             keys.try_reserve_exact(rows.len())
                 .map_err(|_| Error::allocation())?;
             for &row in rows {

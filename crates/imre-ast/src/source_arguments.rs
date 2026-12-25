@@ -11,9 +11,9 @@ pub struct Shape<'a, N> {
 
 pub struct Binding {
     /// Each evaluated keyword binds this numbered formal, or goes into **kwargs.
-    pub keywords: SmallVec<[Option<usize>; 8]>,
+    pub keywords: SmallVec<Option<usize>, 8>,
     /// Omitted formals whose defaults belong to the function.
-    pub defaults: SmallVec<[usize; 8]>,
+    pub defaults: SmallVec<usize, 8>,
 }
 
 pub enum Error {
@@ -46,7 +46,7 @@ impl<N: AsRef<str>> Shape<'_, N> {
         // Positional arguments have already filled a contiguous prefix of the formals.
         let filled = positional.min(npos);
         let remaining = count - filled;
-        let mut supplied = SmallVec::<[bool; 8]>::new();
+        let mut supplied = SmallVec::<bool, 8>::new();
         supplied.try_reserve(remaining).map_err(|_| Error::Memory)?;
         supplied.resize(remaining, false);
         let mut targets = SmallVec::new();
@@ -95,7 +95,7 @@ impl<N: AsRef<str>> Shape<'_, N> {
             )));
         }
         let mut defaults = SmallVec::new();
-        let mut missing = SmallVec::<[&str; 4]>::new();
+        let mut missing = SmallVec::<&str, 4>::new();
         for (kind, slots) in [("positional", filled..npos), ("keyword-only", npos..count)] {
             for slot in slots.filter(|&slot| !supplied[slot - filled]) {
                 let formal = self.parameter(slot);

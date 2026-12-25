@@ -66,13 +66,13 @@ fn push<T>(values: &mut Vec<T>, value: T) -> Result<(), Error> {
 
 struct Matcher<'a, T> {
     right: &'a [T],
-    positions: HashMap<T, SmallVec<[usize; 1]>>,
+    positions: HashMap<T, SmallVec<usize, 1>>,
     junk: fn(T) -> bool,
 }
 
 impl<'a, T: Copy + Eq + Hash> Matcher<'a, T> {
     fn new(right: &'a [T], junk: fn(T) -> bool) -> Result<Self, Error> {
-        let mut positions = HashMap::<T, SmallVec<[usize; 1]>>::new();
+        let mut positions = HashMap::<T, SmallVec<usize, 1>>::new();
         allocation(positions.try_reserve(right.len()))?;
         for (index, &item) in right.iter().enumerate() {
             let hits = positions.entry(item).or_default();

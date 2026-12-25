@@ -14,7 +14,7 @@ use super::{Error, Node, View, deep_values};
 pub(in crate::objects) unsafe fn key_order(
     words: &[usize],
     reverse: bool,
-) -> Result<smallvec::SmallVec<[usize; 4]>, Error> {
+) -> Result<smallvec::SmallVec<usize, 4>, Error> {
     use crate::objects::stdlib::ordered_indices;
     enum Key {
         Text(crate::StrOwner),
@@ -25,7 +25,7 @@ pub(in crate::objects) unsafe fn key_order(
     if words.len() < 2 {
         return Ok((0..words.len()).collect());
     }
-    let mut keys = smallvec::SmallVec::<[Key; 4]>::new();
+    let mut keys = smallvec::SmallVec::<Key, 4>::new();
     keys.try_reserve_exact(words.len())
         .map_err(|_| Error::allocation())?;
     for &word in words {

@@ -2,7 +2,7 @@
 use super::*;
 use crate::objects::records::{self, RecordDescriptor, RecordSemantics};
 use crate::objects::words::Words;
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 /// A task group can be a member's cause. Its projected tuple must not retain that cycle.
 #[derive(Clone)]
@@ -58,7 +58,7 @@ impl Exception {
     }
 }
 
-type Fields = SmallVec<[OwnedWord; 5]>;
+type Fields = SmallVec<OwnedWord, 5>;
 
 const TUPLE: RecordSemantics = RecordSemantics {
     kind: 1,
@@ -112,7 +112,7 @@ fn tuple(fields: Fields) -> Result<OwnedWord> {
         _ => unreachable!("source arguments already have an exact tuple"),
     };
     // Root every fallible view before exposing the raw record's uninitialized slots.
-    let mut views = SmallVec::<[crate::ObjectOwner; 5]>::new();
+    let mut views = SmallVec::<crate::ObjectOwner, 5>::new();
     for field in fields {
         views.push(view(field)?);
     }
@@ -146,8 +146,8 @@ fn empty() -> Result<crate::ObjectOwner> {
 fn project(exception: &Exception, owner: &crate::ObjectOwner) -> Result<crate::ObjectOwner> {
     let fields = match &exception.payload {
         Payload::Empty | Payload::Exit(None) => return empty(),
-        Payload::Message(text) => smallvec![string(text.clone())],
-        Payload::Key(key) | Payload::Exit(Some(key)) => smallvec![key.clone()],
+        Payload::Message(text) => SmallVec::from([string(text.clone())]),
+        Payload::Key(key) | Payload::Exit(Some(key)) => SmallVec::from([key.clone()]),
         Payload::Arguments(arguments) => arguments.args.clone(),
         Payload::Import(import) => return view(import.args.0.clone()),
         Payload::Positional(args) | Payload::ExitArguments(args) => {
@@ -156,10 +156,10 @@ fn project(exception: &Exception, owner: &crate::ObjectOwner) -> Result<crate::O
         Payload::Tree(errors) => return view(errors.args(layout::<1>())?),
         Payload::Json(error) => {
             // JSONDecodeError calls ValueError.__init__ with this fully rendered string.
-            smallvec![text_argument(format_args!(
+            SmallVec::from([text_argument(format_args!(
                 "{}: line {} column {} (char {})",
                 error.msg, error.lineno, error.colno, error.pos
-            ))?]
+            ))?])
         }
         Payload::Process(error) => error.arguments(),
         Payload::Timeout(error) => error.arguments(),
@@ -186,13 +186,13 @@ fn project(exception: &Exception, owner: &crate::ObjectOwner) -> Result<crate::O
                 crate::ObjectOwner::try_new(Object(StorageCell::new(Storage::Sequence(values))))
                     .map_err(|_| Error::allocation())?
             };
-            smallvec![
+            SmallVec::from([
                 text_argument(format_args!("unhandled errors in a TaskGroup"))?,
                 OwnedWord {
                     kind: WordKind::new(5),
                     word: crate::ObjectOwner::into_raw(list) as usize
                 }
-            ]
+            ])
         }
     };
     view(tuple(fields)?)

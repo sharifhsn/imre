@@ -116,9 +116,9 @@ impl ObjectFields {
     /// searching the source for each key while visiting the dictionary.
     pub(in crate::objects::json) fn unique_entries(
         &self,
-    ) -> Result<SmallVec<[(&Str, usize); 8]>, Error> {
-        let mut entries = SmallVec::<[(&Str, usize); 8]>::new();
-        if self.len() <= entries.inline_size() {
+    ) -> Result<SmallVec<(&Str, usize), 8>, Error> {
+        let mut entries = SmallVec::<(&Str, usize), 8>::new();
+        if self.len() <= entries.capacity() {
             for (key, value) in self.iter() {
                 if let Some((_, child)) = entries.iter_mut().find(|(name, _)| *name == key) {
                     *child = *value;

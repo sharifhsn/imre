@@ -636,7 +636,7 @@ unsafe fn append_sequence_word<const OWNED: bool>(
     sequence: &mut Words,
     word: usize,
     kind: u32,
-) -> Result<(), smallvec::CollectionAllocErr> {
+) -> Result<(), smallvec::SmallVecError> {
     sequence.check_kind(kind);
     sequence.values.try_reserve(1)?;
     let word = if OWNED {
@@ -1493,7 +1493,7 @@ pub unsafe extern "C" fn imre_str_split_whitespace(value: *const Str) -> *const 
     let value = unsafe { std::mem::ManuallyDrop::new(StrOwner::from_raw(value)) };
     let mut result = Words::new(3);
     for part in whitespace_words(&value) {
-        if result.values.len() == result.values.inline_size() {
+        if result.values.len() == words::INLINE_WORDS {
             // Once the split spills, leave some space for the rest of a
             // typical line. Failure still permits single-element growth.
             let _ = result.values.try_reserve((value.len() / 6).min(32));

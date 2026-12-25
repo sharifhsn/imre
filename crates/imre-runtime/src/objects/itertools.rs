@@ -205,7 +205,7 @@ impl Adapter {
     }
 
     fn next_composed(&self) -> Result<Option<OwnedWord>, Error> {
-        let mut nested = smallvec::SmallVec::<[Rc<Self>; 8]>::new();
+        let mut nested = smallvec::SmallVec::<Rc<Self>, 8>::new();
         let mut step = self.advance(None);
         loop {
             let item = match step {

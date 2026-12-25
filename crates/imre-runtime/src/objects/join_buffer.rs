@@ -10,7 +10,7 @@ pub(super) struct JoinBuffer {
     prefix: Option<StrOwner>,
     // When growing the prefix fails, keep later strings until the original
     // join. An append must not raise just because speculative copying failed.
-    rest: SmallVec<[StrOwner; 2]>,
+    rest: SmallVec<StrOwner, 2>,
 }
 
 fn checked_append_len(len: usize, extra: usize) -> Option<usize> {

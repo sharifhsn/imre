@@ -364,7 +364,7 @@ const HINT_SLOTS: usize = SORTING_EMPTY - 1;
 // A 56-byte shared header fits three machine words without growing the
 // 64-byte glibc allocation used for a list with a separate buffer.
 const INLINE_INTS: usize = 3;
-type IntWords = smallvec::SmallVec<[Int; INLINE_INTS]>;
+type IntWords = smallvec::SmallVec<Int, INLINE_INTS>;
 
 struct IntListStorage {
     words: StorageCell<IntWords>,

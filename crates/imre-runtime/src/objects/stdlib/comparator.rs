@@ -81,8 +81,8 @@ impl Callback {
     }
 }
 
-type Indices = SmallVec<[usize; 32]>;
-type Runs = SmallVec<[(usize, usize); 8]>;
+type Indices = SmallVec<usize, 32>;
+type Runs = SmallVec<(usize, usize), 8>;
 
 /// Stably order values using Python's fallible less-than operation.
 pub(crate) fn sort_by_less<T: Copy, E>(
@@ -124,7 +124,7 @@ pub(crate) fn sort_by_less<T: Copy, E>(
 fn sort_runs<T: Copy, E>(
     order: &mut [T],
     runs: &mut Runs,
-    scratch: &mut SmallVec<[T; 32]>,
+    scratch: &mut SmallVec<T, 32>,
     min_run: usize,
     mut less: impl FnMut(T, T) -> Result<bool, E>,
 ) -> Result<(), E> {
@@ -181,8 +181,8 @@ fn sort_runs<T: Copy, E>(
                     a += 1;
                 }
             }
-            scratch.extend_from_slice(&order[a..mid]);
-            scratch.extend_from_slice(&order[b..hi]);
+            scratch.extend_from_slice_copy(&order[a..mid]);
+            scratch.extend_from_slice_copy(&order[b..hi]);
             order[lo..hi].copy_from_slice(scratch);
             runs[written] = (lo, hi);
             written += 1;
@@ -227,7 +227,7 @@ pub unsafe extern "C" fn imre_sort_keys_by_comparator(
                 words
                     .try_reserve_exact(values.values.len())
                     .map_err(|_| Error::allocation())?;
-                words.extend_from_slice(&values.values);
+                words.extend_from_slice_copy(&values.values);
                 Ok(())
             })
         }

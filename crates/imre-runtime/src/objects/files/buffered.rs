@@ -712,7 +712,7 @@ struct TextBuffer {
     line_scratch: String,
     pos: usize,
     // A trailing CR and up to three UTF-8 prefix bytes can cross a chunk boundary.
-    carry: SmallVec<[u8; 4]>,
+    carry: SmallVec<u8, 4>,
 }
 
 impl TextBuffer {
@@ -758,7 +758,7 @@ impl TextBuffer {
             text = prefix;
         }
         self.carry.clear();
-        self.carry.extend_from_slice(&bytes[consumed..]);
+        self.carry.extend_from_slice_copy(&bytes[consumed..]);
         self.pos = 0;
         self.decoded.clear();
         if self.newlines != Newlines::Translate {

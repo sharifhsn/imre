@@ -42,7 +42,7 @@ pub(super) fn ordered_indices(
     length: usize,
     reverse: bool,
     compare: impl Fn(usize, usize) -> Ordering,
-) -> Option<SmallVec<[usize; 4]>> {
+) -> Option<SmallVec<usize, 4>> {
     let mut indices = SmallVec::new();
     indices.try_reserve_exact(length).ok()?;
     indices.extend(0..length);
@@ -59,11 +59,11 @@ pub(super) fn ordered_indices(
 
 /// Tuple comparison may run out of traversal space. Merge indices in scratch
 /// storage so an error can leave the caller's list and all its owners untouched.
-unsafe fn tuple_key_order(words: &[usize], reverse: bool) -> Option<SmallVec<[usize; 4]>> {
-    let mut order = SmallVec::<[usize; 4]>::new();
+unsafe fn tuple_key_order(words: &[usize], reverse: bool) -> Option<SmallVec<usize, 4>> {
+    let mut order = SmallVec::<usize, 4>::new();
     order.try_reserve_exact(words.len()).ok()?;
     order.extend(0..words.len());
-    let mut scratch = SmallVec::<[usize; 4]>::new();
+    let mut scratch = SmallVec::<usize, 4>::new();
     scratch.try_reserve_exact(words.len()).ok()?;
     scratch.resize(words.len(), 0);
     let mut width = 1;
@@ -173,7 +173,7 @@ fn sort_distinct_words(
     values: &mut [usize],
     compare: impl Fn(&usize, &usize) -> std::cmp::Ordering,
 ) {
-    let mut breaks = smallvec::SmallVec::<[usize; 8]>::new();
+    let mut breaks = smallvec::SmallVec::<usize, 8>::new();
     for index in 1..values.len() {
         if compare(&values[index - 1], &values[index]).is_gt() {
             if breaks.len() == breaks.capacity() {
@@ -275,7 +275,7 @@ pub(super) unsafe fn compare_key(kind: u32, left: usize, right: usize) -> Orderi
 /// # Safety
 /// `keys` is a rooted list with the exact nonnullable scalar element kind.
 /// No mutation or callback overlaps the short immutable storage access.
-unsafe fn key_order(keys: *const (), kind: u32, reverse: bool) -> Option<SmallVec<[usize; 4]>> {
+unsafe fn key_order(keys: *const (), kind: u32, reverse: bool) -> Option<SmallVec<usize, 4>> {
     if kind == 2 {
         // SAFETY: integer lists have their separate exact runtime allocation.
         return unsafe {

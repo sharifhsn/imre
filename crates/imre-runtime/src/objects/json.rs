@@ -366,7 +366,7 @@ impl<'de> Visitor<'de> for Seed<'_, '_, 'de> {
                     .try_reserve(1)
                     .map_err(|_| self.1.array_allocation::<A::Error>())?;
                 values.values.push(value.into_word());
-                if values.values.len() == values.values.inline_size() + 1 {
+                if values.values.len() == super::words::INLINE_WORDS + 1 {
                     // Once the array spills its inline slots, pack subsequent records.
                     // SAFETY: the element descriptor outlives this decode and its results.
                     self.1.records = RecordBatch::new(unsafe { &*child.record });

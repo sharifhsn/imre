@@ -65,7 +65,7 @@ pub unsafe extern "C" fn imre_bind_source_keywords(
         let name = qualified.rsplit('.').next().unwrap();
         object(source).0.with(|storage| {
             let dict = storage.dictionary();
-            let mut keys = SmallVec::<[&str; 8]>::new();
+            let mut keys = SmallVec::<&str, 8>::new();
             keys.try_reserve(records::descriptor(explicit).length)
                 .map_err(|_| Error::memory_error())?;
             keys.extend(tuple_names(explicit, 0).iter().map(|key| key.as_str()));

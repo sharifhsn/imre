@@ -40,7 +40,7 @@ pub(super) fn copy(view: &View, root: usize, output: &mut Vec<Node>) -> Result<u
 
 /// Compare a child at a time; a wide array needs only one pending frame.
 pub(super) fn equal(left: &View, right: &View) -> Result<bool, Error> {
-    let mut stack = SmallVec::from_buf([(left, left.index, right, right.index, 0)]);
+    let mut stack = SmallVec::<_, 1>::from([(left, left.index, right, right.index, 0)]);
     while let Some((a, i, b, j, mut next)) = stack.pop() {
         let (a, i) = a.try_resolved(i)?;
         let (b, j) = b.try_resolved(j)?;
@@ -91,7 +91,7 @@ pub(super) fn write_repr(
     out: &mut crate::objects::values::ReprWriter<'_>,
 ) -> Result<(), Error> {
     use std::fmt::Write as _;
-    let mut stack = SmallVec::from_buf([(view, view.index, 0)]);
+    let mut stack = SmallVec::<_, 1>::from([(view, view.index, 0)]);
     while let Some((view, index, next)) = stack.pop() {
         let (view, index) = view.try_resolved(index)?;
         let node = &view.nodes[index];

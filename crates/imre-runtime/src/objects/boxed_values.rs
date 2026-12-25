@@ -362,7 +362,7 @@ pub(super) unsafe fn try_equal(
     // Only unvisited siblings occupy the worklist. A wide tuple costs no
     // auxiliary space, and ordinary scalar comparisons do not allocate.
     type Field = (WordKind, usize);
-    let mut pending = smallvec::SmallVec::<[(Field, Field, usize, usize); 4]>::new();
+    let mut pending = smallvec::SmallVec::<(Field, Field, usize, usize), 4>::new();
     let mut next = (left, right);
     loop {
         // SAFETY: both current fields stay rooted by the original comparison operands.

@@ -135,7 +135,7 @@ enum Payload {
 #[derive(Clone)]
 struct BuiltinArguments {
     message: StrOwner,
-    args: smallvec::SmallVec<[OwnedWord; 5]>,
+    args: smallvec::SmallVec<OwnedWord, 5>,
     os_paths: Option<Box<os::Filenames>>,
 }
 
@@ -438,7 +438,7 @@ impl Error {
             kind,
             payload: Some(Payload::Arguments(Box::new(BuiltinArguments {
                 message: StrOwner::new(message.into()),
-                args: smallvec::smallvec![argument],
+                args: smallvec::SmallVec::from([argument]),
                 os_paths: None,
             }))),
             cause: None,
@@ -451,7 +451,7 @@ impl Error {
             kind: Kind::StatisticsError,
             payload: Some(Payload::Arguments(Box::new(BuiltinArguments {
                 message: StrOwner::new(format!("('{MESSAGE}', {repr})").into()),
-                args: smallvec::smallvec![Self::string_arg(MESSAGE), value],
+                args: smallvec::SmallVec::from([Self::string_arg(MESSAGE), value]),
                 os_paths: None,
             }))),
             cause: None,
@@ -515,10 +515,10 @@ impl Error {
         os_paths: Option<Box<os::Filenames>>,
         accepted: Option<usize>,
     ) -> Self {
-        let mut args = smallvec::smallvec![
+        let mut args = smallvec::SmallVec::from([
             Self::int_arg(crate::Int::small(i64::from(errno)).unwrap()),
             Self::string_arg(description),
-        ];
+        ]);
         if let Some(count) = accepted {
             args.push(Self::int_arg(crate::Int::from_usize(count)));
         }
@@ -542,13 +542,13 @@ impl Error {
         reason: &str,
         message: String,
     ) -> Self {
-        let args = smallvec::smallvec![
+        let args = smallvec::SmallVec::from([
             Self::string_arg(codec),
             object,
             Self::int_arg(crate::Int::from_usize(bounds.start)),
             Self::int_arg(crate::Int::from_usize(bounds.end)),
             Self::string_arg(reason),
-        ];
+        ]);
         Self {
             kind,
             payload: Some(Payload::Arguments(Box::new(BuiltinArguments {

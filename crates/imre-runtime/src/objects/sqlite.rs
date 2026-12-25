@@ -179,7 +179,7 @@ unsafe fn bind(stmt: &mut Statement<'_>, tuple: *const usize) -> Result<()> {
 }
 
 fn read_row(row: &rusqlite::Row<'_>) -> Result<OwnedWord> {
-    let mut fields = SmallVec::<[OwnedWord; 4]>::new();
+    let mut fields = SmallVec::<OwnedWord, 4>::new();
     for index in 0..row.as_ref().column_count() {
         let word = match row.get_ref(index).map_err(sql_error)? {
             ValueRef::Null => 0,

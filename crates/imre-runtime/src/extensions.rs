@@ -61,7 +61,7 @@ struct CallRoot {
 
 struct LoadedModule {
     handle: Owned,
-    roots: RefCell<SmallVec<[Rc<CallRoot>; 1]>>,
+    roots: RefCell<SmallVec<Rc<CallRoot>, 1>>,
 }
 
 impl LoadedModule {

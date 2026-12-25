@@ -213,6 +213,7 @@ impl Drop for OwnedWord {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 enum StringOrder {
     Unknown,
     Scanned,
@@ -255,9 +256,7 @@ impl Words {
         let mut words = Self::new(3);
         words.header = u32::MAX;
         words.kind = WordKind::DEFERRED;
-        words
-            .values
-            .push(allocator_api2::boxed::Box::into_raw(owner) as usize);
+        words.set_view(allocator_api2::boxed::Box::into_raw(owner) as usize);
         Ok(words)
     }
 
@@ -274,31 +273,44 @@ impl Words {
     fn with_rows(rows: RowOwner) -> Self {
         let mut words = Self::new(6);
         words.kind = WordKind::STRUCT_ROWS;
-        words.values.push(RowOwner::into_raw(rows) as usize);
+        words.set_view(RowOwner::into_raw(rows) as usize);
         words.update_header();
         words
+    }
+
+    /// Keep the address of packed rows or a plan in the first word. The length
+    /// stays zero, so generated code never takes the address for an element.
+    fn set_view(&mut self, address: usize) {
+        self.values.push(address);
+        // SAFETY: a shorter length exposes no uninitialized words.
+        unsafe { self.values.set_len(0) };
+    }
+
+    fn view(&self) -> usize {
+        debug_assert!(self.kind.0 >= WordKind::STRUCT_ROWS.0);
+        // SAFETY: only `set_view` creates these kinds, and it initializes the first word.
+        unsafe { self.values.as_ptr().read() }
     }
 
     pub(super) fn rows(&self) -> Option<&super::structs::Rows> {
         (self.kind == WordKind::STRUCT_ROWS).then(|| {
             // SAFETY: only from_rows installs this sentinel and owned box.
-            unsafe { &*(self.values[0] as *const super::structs::Rows) }
+            unsafe { &*(self.view() as *const super::structs::Rows) }
         })
     }
 
     pub(super) fn rows_mut(&mut self) -> Option<&mut super::structs::Rows> {
         (self.kind == WordKind::STRUCT_ROWS).then(|| {
             // SAFETY: the unique Words borrow exclusively owns this box.
-            unsafe { &mut *(self.values[0] as *mut super::structs::Rows) }
+            unsafe { &mut *(self.view() as *mut super::structs::Rows) }
         })
     }
 
     pub(super) fn plan(&self) -> Option<&Deferred> {
         if self.kind == WordKind::DEFERRED {
             debug_assert_eq!(self.header, u32::MAX);
-            debug_assert_eq!(self.values.len(), 1);
             // SAFETY: only deferred() installs this sentinel and owned box.
-            Some(unsafe { &*(self.values[0] as *const Deferred) })
+            Some(unsafe { &*(self.view() as *const Deferred) })
         } else {
             None
         }
@@ -433,14 +445,6 @@ impl Words {
         })
     }
 
-    /// Deferred words live in their plan even when their resolved list is
-    /// small. Its inline bit must never address the plan pointer as an element.
-    pub(super) fn resolved_header(&self) -> Result<u32, super::exceptions::Error> {
-        self.plan().map_or(Ok(self.header), |plan| {
-            Ok(Self::header_for(plan.len()?, false))
-        })
-    }
-
     /// An empty inline buffer normally has header 1. Publishing length zero
     /// without its inline flag lets a later append/pop remain observable to sort.
     pub(super) fn sorting_empty(kind: u32) -> Self {
@@ -450,7 +454,10 @@ impl Words {
     }
 
     pub(super) fn is_sorting_empty(&self) -> bool {
-        self.header == 0 && self.values.is_empty() && !self.values.spilled()
+        self.header == 0
+            && self.kind.0 < WordKind::STRUCT_ROWS.0
+            && self.values.is_empty()
+            && !self.values.spilled()
     }
 
     /// Publish a fully initialized buffer after bulk initialization by a decoder or splitter.
@@ -567,16 +574,33 @@ impl Words {
     }
 }
 
-#[repr(C)]
-pub struct SequenceLayout {
-    header: usize,
-    inline_words: usize,
-}
+// Generated code reads these fields in place. `sequence.ll` in the compiler
+// repeats their offsets.
+const _: () = {
+    let storage = ManuallyDrop::new(super::Storage::Sequence(Words {
+        header: 1,
+        kind: WordKind(0),
+        string_order: Cell::new(StringOrder::Unknown),
+        mock_call_list: Cell::new(false),
+        values: SmallVec::new(),
+    }));
+    // SAFETY: each pointer stays inside `storage`.
+    unsafe {
+        let base = (&raw const storage).cast::<u8>();
+        let super::Storage::Sequence(words) = &*(&raw const storage).cast::<super::Storage>()
+        else {
+            unreachable!()
+        };
+        assert!((&raw const words.header).byte_offset_from(base) == 8);
+        assert!((&raw const words.string_order).byte_offset_from(base) == 14);
+        assert!((&raw const words.values).byte_offset_from(base) == 16);
+        assert!(words.values.as_ptr().byte_offset_from(base) == 24);
+    }
+};
 
-/// Acknowledge the launcher before user code runs. Only programs that access
-/// sequence storage directly need the runtime's header and inline-buffer offsets.
+/// Acknowledge the launcher before user code runs.
 #[unsafe(no_mangle)]
-pub extern "C" fn imre_typed_start(want_original: u32, layout: Option<&mut SequenceLayout>) {
+pub extern "C" fn imre_typed_start(want_original: u32) {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let args = crate::run_start::wait_for_cleanup(want_original != 0);
@@ -587,36 +611,18 @@ pub extern "C" fn imre_typed_start(want_original: u32, layout: Option<&mut Seque
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = want_original;
     crate::initialize_io();
-    if let Some(layout) = layout {
-        *layout = sequence_layout();
-    }
-}
-
-fn sequence_layout() -> SequenceLayout {
-    let mut sample = Words::new(0);
-    sample.values.push(0);
-    // One non-owning word fits inline and needs no destructor.
-    let storage = ManuallyDrop::new(super::Storage::Sequence(sample));
-    let super::Storage::Sequence(words) = &*storage else {
-        unreachable!()
-    };
-    let base = std::ptr::from_ref(&*storage).addr();
-    SequenceLayout {
-        header: std::ptr::from_ref(&words.header).addr() - base,
-        inline_words: words.values.as_ptr().addr() - base,
-    }
 }
 
 impl Drop for Words {
     fn drop(&mut self) {
         if self.kind == WordKind::STRUCT_ROWS {
             // SAFETY: the sentinel transfers the unique Rows allocation back to Box.
-            drop(unsafe { RowOwner::from_raw(self.values[0] as *mut super::structs::Rows) });
+            drop(unsafe { RowOwner::from_raw(self.view() as *mut super::structs::Rows) });
             return;
         }
         if self.kind == WordKind::DEFERRED {
             // SAFETY: the deferred header owns exactly this one boxed plan.
-            drop(unsafe { allocator_api2::boxed::Box::from_raw(self.values[0] as *mut Deferred) });
+            drop(unsafe { allocator_api2::boxed::Box::from_raw(self.view() as *mut Deferred) });
             return;
         }
         if self.kind.is_bitwise_copy() {
@@ -644,6 +650,40 @@ impl Drop for Words {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_code_finds_the_words_of_every_ordinary_list() {
+        /// The same steps as `list_data` in the compiler.
+        unsafe fn words(list: *const super::super::Object) -> *const usize {
+            // SAFETY: the caller passes a live list of an ordinary kind.
+            unsafe {
+                let words = list.byte_add(16).cast::<usize>();
+                if words.read() & 1 == 0 {
+                    words.add(1)
+                } else {
+                    words.add(1).cast::<*const usize>().read()
+                }
+            }
+        }
+        use super::super::{imre_seq_append, imre_seq_data_readonly, imre_seq_pop};
+        let list = Words::new(7).into_object();
+        let list = crate::ObjectOwner::as_ptr(&list);
+        // SAFETY: the list stays alive, and no buffer address outlives an edit.
+        unsafe {
+            for length in 1..200_u32 {
+                assert_eq!(
+                    imre_seq_append(list, f64::from(length).to_bits() as usize, 7),
+                    1
+                );
+                assert_eq!(words(list), imre_seq_data_readonly(list));
+                assert_eq!(words(list).read(), 1_f64.to_bits() as usize);
+            }
+            for _ in 1..199 {
+                imre_seq_pop(list);
+                assert_eq!(words(list), imre_seq_data_readonly(list));
+            }
+        }
+    }
 
     #[test]
     fn repeated_nullable_words_keep_each_alias_alive() {
@@ -692,9 +732,8 @@ mod tests {
             let word = crate::ObjectOwner::as_ptr(&child) as usize;
             let sequence = crate::ObjectOwner::from_raw(imre_seq_new(5));
             let alias = crate::ObjectOwner::clone(&sequence);
-            let layout = sequence_layout();
             let cached = crate::ObjectOwner::as_ptr(&sequence)
-                .byte_add(layout.header)
+                .byte_add(8)
                 .cast::<u32>();
             assert_eq!(cached.read(), 1);
             for _ in 0..3 {
@@ -714,9 +753,7 @@ mod tests {
                 let view = imre_seq_data_readonly(crate::ObjectOwner::as_ptr(&sequence));
                 assert_eq!(
                     view,
-                    crate::ObjectOwner::as_ptr(&sequence)
-                        .byte_add(layout.inline_words)
-                        .cast()
+                    crate::ObjectOwner::as_ptr(&sequence).byte_add(24).cast()
                 );
                 assert_eq!(std::slice::from_raw_parts(view, 3), &[word; 3]);
             }
@@ -763,10 +800,8 @@ mod tests {
 
     #[test]
     fn deferred_header_never_exposes_the_plan_as_an_inline_string() {
-        use super::super::deferred_diff::{
-            imre_ndiff_deferred, imre_seq_resolve_header, imre_str_list_copy,
-        };
-        use super::super::{imre_seq_append, imre_seq_data_readonly};
+        use super::super::deferred_diff::{imre_ndiff_deferred, imre_str_list_copy};
+        use super::super::{imre_seq_append, imre_seq_data_readonly, imre_seq_len};
 
         let held = StrOwner::new(Str::new("rooted"));
         let weak = StrOwner::downgrade(&held);
@@ -787,15 +822,12 @@ mod tests {
                 crate::ObjectOwner::from_raw(imre_str_list_copy(crate::ObjectOwner::as_ptr(&diff)));
             drop(held);
             drop(input);
-            let layout = sequence_layout();
             let handle = crate::ObjectOwner::as_ptr(&diff);
-            assert_eq!(
-                handle.byte_add(layout.header).cast::<u32>().read(),
-                u32::MAX
-            );
-            assert_eq!(imre_seq_resolve_header(handle), 2);
+            assert_eq!(handle.byte_add(8).cast::<u32>().read(), u32::MAX);
+            assert_eq!(imre_seq_len(handle), 3);
+            assert_eq!(handle.byte_add(16).cast::<usize>().read(), 0);
             let data = imre_seq_data_readonly(handle);
-            assert_ne!(data, handle.byte_add(layout.inline_words).cast());
+            assert_ne!(data, handle.byte_add(24).cast());
             assert_eq!((&*(data.read() as *const Str)).as_str(), "  rooted");
             drop(diff);
             assert!(weak.upgrade().is_some());

@@ -201,10 +201,6 @@ fn raw_reads_and_writes_respect_snapshots_and_copy_identity() {
             3,
         );
         drop(input);
-        assert_eq!(
-            imre_seq_resolve_header(crate::ObjectOwner::as_ptr(&diff)),
-            2
-        );
         assert_eq!(imre_seq_len(crate::ObjectOwner::as_ptr(&diff)), 3);
         let word = imre_seq_data_readonly(crate::ObjectOwner::as_ptr(&diff)).read();
         assert_eq!((&*(word as *const Str)).as_str(), "  same");

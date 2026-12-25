@@ -1047,7 +1047,7 @@ def total(rows: list[Row], fail: bool) -> int:
         );
         let module = module(vec![function]);
         let body = emitted_body(&module, 0);
-        assert_eq!(body.matches("call i64 @imre_list_len").count(), 3, "{body}");
+        assert_eq!(body.matches("call i64 @list_length").count(), 3, "{body}");
         assert!(!body.contains("icmp eq ptr"));
     }
 

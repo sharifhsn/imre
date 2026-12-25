@@ -502,12 +502,12 @@ mod tests {
     }
 
     #[test]
-    fn sequence_layout_follows_inline_reads() {
+    fn list_helpers_follow_inline_reads() {
         let options = crate::CompileOptions::default();
         assert!(
             !crate::compile("print(42)", &options)
                 .unwrap()
-                .contains("@sequence_layout")
+                .contains("@list_slot")
         );
 
         let temp = tempfile::tempdir().unwrap();
@@ -530,16 +530,9 @@ mod tests {
         for unit in units {
             let ir = unit.llvm_ir;
             assert_eq!(
-                ir.contains("define internal i32 @sequence_header"),
+                ir.contains("define internal ptr @list_slot("),
                 unit.name == "lists"
             );
-            match unit.name.as_str() {
-                "lists" => assert!(ir.contains("@sequence_layout = external hidden global")),
-                "main" => {
-                    assert!(ir.contains("call void @imre_typed_start(i32 0, ptr @sequence_layout)"))
-                }
-                _ => assert!(!ir.contains("@sequence_layout")),
-            }
         }
     }
 

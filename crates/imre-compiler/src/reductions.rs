@@ -485,7 +485,7 @@ def total(text: str) -> int:
         let llvm = crate::llvm::emit(&module, &ranges, false).unwrap();
         assert!(llvm.contains("call void @llvm.assume"));
         assert!(llvm.contains("call i64 @int_add"));
-        assert!(llvm.contains("call i64 @imre_list_borrow_index(ptr"));
+        assert!(llvm.contains("call i64 @imre_list_borrow(ptr"));
         let (_, view) = llvm
             .split_once("call ptr @imre_list_data_readonly(")
             .unwrap();

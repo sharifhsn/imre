@@ -460,18 +460,3 @@ pub unsafe extern "C" fn imre_str_list_nonempty(list: *const Object) -> u32 {
         })
     }
 }
-
-/// Resolves the sentinel-length entry of the compiler's sequence layout.
-///
-/// # Safety
-/// The caller roots an exact sequence. The returned inline bit is clear for a
-/// deferred list because its backing words live in its separately owned plan.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_seq_resolve_header(list: *const Object) -> u32 {
-    // SAFETY: initialization uses only independently owned immutable snapshots.
-    unsafe {
-        object(list)
-            .0
-            .with(|storage| crate::finish(storage.sequence_storage().resolved_header(), 0))
-    }
-}

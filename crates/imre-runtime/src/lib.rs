@@ -351,6 +351,7 @@ impl<T> StorageCell<T> {
 }
 
 /// An opaque, nonmoving list allocation. Only a proven readonly loop borrows its buffer.
+#[repr(transparent)]
 pub struct List(IntListStorage);
 
 // Lower bits count slots charged to the bounded speculative capacity budget.
@@ -366,10 +367,17 @@ const HINT_SLOTS: usize = SORTING_EMPTY - 1;
 const INLINE_INTS: usize = 3;
 type IntWords = smallvec::SmallVec<Int, INLINE_INTS>;
 
+// Generated code reads the words in place and clears the width proof.
+#[repr(C)]
 struct IntListStorage {
     words: StorageCell<IntWords>,
     flags: Cell<usize>,
 }
+
+const _: () = {
+    assert!(std::mem::offset_of!(IntListStorage, words) == 0);
+    assert!(std::mem::offset_of!(IntListStorage, flags) == 32);
+};
 
 impl IntListStorage {
     #[inline(always)]

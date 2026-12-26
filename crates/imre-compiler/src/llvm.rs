@@ -1424,12 +1424,12 @@ impl Emitter<'_, '_> {
         Some(match &expression.kind {
             ExprKind::Local(slot) => self.borrow_slot(*slot),
             ExprKind::Call(..) => self.selected_list_field(expression)?,
-            // An inert index cannot replace a field in the receiver. The
-            // selected nonnullable handle already has an owner in the list,
-            // except when reading a packed value struct creates a new record.
+            // The index cannot replace a field in the receiver. The selected
+            // nonnullable handle already has an owner in the list, except when
+            // reading a packed value struct creates a new record.
             ExprKind::Builtin(op @ Builtin::ListGet(_), args)
                 if matches!(args[0].ty, Type::List(_))
-                    && matches!(args[1].kind, ExprKind::Local(_) | ExprKind::Int(_))
+                    && borrows::preserves_operands(&args[1])
                     && matches!(
                         expression.ty,
                         Type::Str | Type::ListInt | Type::List(_) | Type::Class(_)

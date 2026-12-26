@@ -175,6 +175,24 @@ fn preserves_edges(
     safe
 }
 
+/// Whether an operand borrowed from a container outlives this evaluation: it
+/// rebinds no local, runs no user code and drops no owner in another object.
+pub(crate) fn preserves_operands(value: &Expr) -> bool {
+    let mut safe = true;
+    ir::walk_operand_expressions(value, &mut |expression| {
+        safe &= match &expression.kind {
+            ExprKind::Bind(..)
+            | ExprKind::Scope { .. }
+            | ExprKind::Call(..)
+            | ExprKind::Invoke { .. }
+            | ExprKind::Construct { .. } => false,
+            ExprKind::Builtin(operation, args) => operation.contract(args).preserves_owners(),
+            _ => true,
+        };
+    });
+    safe
+}
+
 /// Returns the local anchoring a nonallocating projection, independently of
 /// whether that local has a proven caller root. Optional float boxes are owned.
 pub(crate) fn projection_root(

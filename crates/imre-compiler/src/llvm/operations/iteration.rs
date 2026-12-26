@@ -1,5 +1,6 @@
 //! Emit loops, scoped slots, and item updates.
-use super::{Expr, ExprKind, Statement, Value};
+use super::{Expr, ExprKind, Operand, Statement, Value};
+use crate::borrows;
 use crate::ir::{self, Binary, Builtin, Compare, ItemOrder, Type};
 use crate::llvm::{Emitter, LoopTarget, NativeLoop, small};
 
@@ -240,7 +241,7 @@ impl Emitter<'_, '_> {
             self.branch(&hit, &present, &end);
             self.start(&present);
             absent = Some(end);
-            Some(super::Operand {
+            Some(Operand {
                 value,
                 ownership: super::Ownership::Borrowed,
             })
@@ -416,7 +417,11 @@ impl Emitter<'_, '_> {
             return;
         }
         let sign = self.index_sign(key);
-        let table = self.operand(table);
+        let table = if borrows::preserves_operands(rhs) {
+            self.updated_receiver(table, key)
+        } else {
+            self.operand(table)
+        };
         let key = self.operand(key);
         if !self.plain_native && self.accumulate_int_item(&table.value, &key.value, op, rhs) {
             self.release_operand(&key);
@@ -443,6 +448,23 @@ impl Emitter<'_, '_> {
         self.release_operand(&table);
     }
 
+    /// A list whose element is about to be replaced. Its container keeps it
+    /// alive, since releasing the old number or text cannot run user code.
+    fn updated_receiver(&mut self, list: &Expr, key: &Expr) -> Operand {
+        let element = self.module.types.element(list.ty);
+        if matches!(list.ty, Type::ListInt | Type::List(_))
+            && matches!(
+                element,
+                Some(Type::Int | Type::Float | Type::Bool | Type::Str)
+            )
+            && borrows::preserves_operands(key)
+        {
+            self.immediate_receiver(list)
+        } else {
+            self.operand(list)
+        }
+    }
+
     pub(super) fn store_item(&mut self, order: ItemOrder, table: &Expr, key: &Expr, value: &Expr) {
         if !self.plain_native
             && (self.copy_item(table, key, value)
@@ -453,7 +475,13 @@ impl Emitter<'_, '_> {
         }
         let buffer = self.fixed_int_buffer_slot(table);
         let sign = self.index_sign(key);
-        let (list, index, value) = order.evaluate(table, key, value, |expr| self.operand(expr));
+        let (list, index, value) = order.evaluate(table, key, value, |expr| {
+            if order == ItemOrder::Assignment && std::ptr::eq(expr, table) {
+                self.updated_receiver(table, key)
+            } else {
+                self.operand(expr)
+            }
+        });
         if let Some(slot) = buffer {
             self.fixed_int_set(slot, &index.value, &value.value);
         } else {

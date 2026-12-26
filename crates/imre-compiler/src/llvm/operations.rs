@@ -18,6 +18,7 @@ use super::records;
 use super::{Binary, Builtin, Expr, ExprKind, Statement, Type};
 use super::{Emitter, Value, none, small};
 use super::{IndexSign, Operand, Ownership, body::FunctionBody};
+use crate::borrows;
 
 impl Emitter<'_, '_> {
     fn body(&mut self) -> &mut FunctionBody {
@@ -142,9 +143,7 @@ impl Emitter<'_, '_> {
         if let Some(value) = self.selected_split(op, operands) {
             return value;
         }
-        let base = if matches!(op, Builtin::ListGet(_))
-            && matches!(key_expr.kind, ExprKind::Local(_) | ExprKind::Int(_))
-        {
+        let base = if matches!(op, Builtin::ListGet(_)) && borrows::preserves_operands(key_expr) {
             self.immediate_receiver(base_expr)
         } else {
             self.operand(base_expr)

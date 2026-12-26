@@ -67,6 +67,12 @@ impl RangeFacts<'_> {
         self.intervals.get(expression)
     }
 
+    /// Whether every value is below zero, even one too large to be immediate.
+    pub(crate) fn negative(&self, expression: &Expr) -> bool {
+        let interval = self.intervals.0.get(&std::ptr::from_ref(expression));
+        interval.is_some_and(|interval| interval.max.is_some_and(|max| max < 0))
+    }
+
     /// A rewrite may query these facts only on original expressions before moving them.
     pub(crate) fn into_original_integers(self) -> IntegerFacts {
         self.intervals

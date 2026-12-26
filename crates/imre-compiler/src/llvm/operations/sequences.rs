@@ -2,8 +2,8 @@
 //! or streamed operand before evaluating the following expression.
 use crate::ir::STACK_USE_GUIDELINE;
 use crate::llvm::{
-    Emitter, Expr, LIST_APPEND_PAIR, Operand, Ownership, Type, Value, representation_kind,
-    structs::PackedRow,
+    Emitter, Expr, IndexSign, LIST_APPEND_PAIR, Operand, Ownership, Type, Value,
+    representation_kind, structs::PackedRow,
 };
 
 enum Element {
@@ -160,7 +160,7 @@ impl Emitter<'_, '_> {
                 },
                 |e, _, index| {
                     let item = Operand {
-                        value: e.get_item(source, &index, element, true),
+                        value: e.get_item(source, &index, element, IndexSign::Nonnegative),
                         ownership: Ownership::Owned,
                     };
                     e.append(result, &item);

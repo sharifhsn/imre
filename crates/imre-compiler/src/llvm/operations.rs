@@ -17,7 +17,7 @@ use super::callables::NativeCallTarget;
 use super::records;
 use super::{Binary, Builtin, Expr, ExprKind, Statement, Type};
 use super::{Emitter, Value, none, small};
-use super::{Operand, Ownership, body::FunctionBody};
+use super::{IndexSign, Operand, Ownership, body::FunctionBody};
 
 impl Emitter<'_, '_> {
     fn body(&mut self) -> &mut FunctionBody {
@@ -154,9 +154,12 @@ impl Emitter<'_, '_> {
             let result = if let Some(slot) = e.fixed_int_buffer_slot(base_expr) {
                 e.fixed_int_get(slot, &key.value)
             } else {
-                let nonnegative = matches!(op, Builtin::ListGet(_) | Builtin::BytesGet)
-                    && e.nonnegative_index(key_expr);
-                e.get_item(&base.value, &key.value, returns, nonnegative)
+                let sign = if matches!(op, Builtin::ListGet(_) | Builtin::BytesGet) {
+                    e.index_sign(key_expr)
+                } else {
+                    IndexSign::Unknown
+                };
+                e.get_item(&base.value, &key.value, returns, sign)
             };
             e.release_operand(&base);
             e.release_operand(&key);

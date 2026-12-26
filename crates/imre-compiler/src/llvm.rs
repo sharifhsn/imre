@@ -788,6 +788,14 @@ enum CheckedFaultOrigin {
     },
 }
 
+/// What the range analysis proves about an index.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexSign {
+    Negative,
+    Nonnegative,
+    Unknown,
+}
+
 struct Emitter<'a, 'units> {
     module: &'a Module,
     plain_native: bool,
@@ -1429,8 +1437,10 @@ impl Emitter<'_, '_> {
                     && !self.module.types.is_value_struct(expression.ty) =>
             {
                 let list = self.immediate_projection(&args[0])?;
+                let sign = self.index_sign(&args[1]);
                 let index = self.operand(&args[1]);
-                let word = self.at_builtin_origin(op, |e| e.borrow_list_word(&list, &index.value));
+                let word =
+                    self.at_builtin_origin(op, |e| e.borrow_list_word(&list, &index.value, sign));
                 self.release_operand(&index);
                 self.decode_word(word, expression.ty)
             }
@@ -4376,7 +4386,7 @@ impl Emitter<'_, '_> {
     fn indexed_codepoint(&mut self, args: &[Expr]) -> String {
         let source = self.operand(&args[0]);
         let index = self.operand(&args[1]);
-        let value = self.get_item(&source.value, &index.value, Type::Int, false);
+        let value = self.get_item(&source.value, &index.value, Type::Int, IndexSign::Unknown);
         self.release_operand(&source);
         self.release_operand(&index);
         value.operand
@@ -4520,18 +4530,22 @@ impl Emitter<'_, '_> {
             && let [receiver, index] = args.as_slice()
             && let Some(list) = self.immediate_projection(receiver)
         {
-            let nonnegative = self.nonnegative_index(index);
+            let sign = self.index_sign(index);
             let index = self.operand(index);
             let borrowed = self.at_builtin_origin(op, |e| {
                 if let ExprKind::Local(slot) = receiver.kind
                     && e.int_buffers.contains_key(&slot)
                 {
                     Operand {
-                        value: e.int_buffer_borrow(slot, &index.value, nonnegative),
+                        value: e.int_buffer_borrow(
+                            slot,
+                            &index.value,
+                            sign == IndexSign::Nonnegative,
+                        ),
                         ownership: Ownership::Borrowed,
                     }
                 } else {
-                    e.borrow_int_item(&list, &index.value, nonnegative)
+                    e.borrow_int_item(&list, &index.value, sign)
                 }
             });
             self.release_operand(&index);
@@ -4540,17 +4554,16 @@ impl Emitter<'_, '_> {
         self.operand(expression)
     }
 
-    fn borrow_int_item(&mut self, list: &Value, index: &Value, nonnegative: bool) -> Operand {
+    fn borrow_int_item(&mut self, list: &Value, index: &Value, sign: IndexSign) -> Operand {
         if self.plain_native {
-            return if nonnegative {
+            return if sign == IndexSign::Nonnegative {
                 let at = self.native_index(index);
                 self.runtime_call(&LIST_BORROW_INDEX, [list, &at])
             } else {
                 self.runtime_call(&LIST_BORROW, [list, index])
             };
         }
-        self.index_word(index, nonnegative);
-        let word = self.borrow_list_word(list, index);
+        let word = self.borrow_list_word(list, index, sign);
         Operand {
             value: self.decode_word(word, Type::Int),
             ownership: Ownership::Borrowed,
@@ -8308,14 +8321,23 @@ impl Emitter<'_, '_> {
                     }
                 }
             }
-            Builtin::ListGetStable(_) => self
-                .guarded_owned_integer(&expressions[0], &args[0].value, &args[1].value, false)
+            // A guard only covers indexes from the start.
+            Builtin::ListGetStable(_) => (!self.ranges.negative(&expressions[1]))
+                .then(|| {
+                    self.guarded_owned_integer(
+                        &expressions[0],
+                        &args[0].value,
+                        &args[1].value,
+                        false,
+                    )
+                })
+                .flatten()
                 .unwrap_or_else(|| {
                     self.get_item(
                         &args[0].value,
                         &args[1].value,
                         returns,
-                        self.nonnegative_index(&expressions[1]),
+                        self.index_sign(&expressions[1]),
                     )
                 }),
             Builtin::SequenceGetInBounds
@@ -8424,8 +8446,8 @@ impl Emitter<'_, '_> {
                 {
                     value.operand
                 } else {
-                    let nonnegative = self.nonnegative_index(&expressions[1]);
-                    self.borrow_int_item(&args[0].value, &args[1].value, nonnegative)
+                    let sign = self.index_sign(&expressions[1]);
+                    self.borrow_int_item(&args[0].value, &args[1].value, sign)
                         .value
                         .operand
                 };
@@ -9124,7 +9146,7 @@ impl Emitter<'_, '_> {
             Builtin::DequeMaxlen => self.call("imre_deque_maxlen", returns, &[&args[0].value]),
             Builtin::DequeGet { method } => {
                 self.check_deque_method_index(&args[1].value, *method);
-                self.get_item(&args[0].value, &args[1].value, returns, false)
+                self.get_item(&args[0].value, &args[1].value, returns, IndexSign::Unknown)
             }
             Builtin::DequeIndex => {
                 let word = self.word(&args[1].value);
@@ -9153,7 +9175,12 @@ impl Emitter<'_, '_> {
             }
             Builtin::DequeSet => {
                 self.check_deque_method_index(&args[1].value, true);
-                self.set_item(&args[0].value, &args[1].value, &args[2].value, false);
+                self.set_item(
+                    &args[0].value,
+                    &args[1].value,
+                    &args[2].value,
+                    IndexSign::Unknown,
+                );
                 none()
             }
             Builtin::DequeDelete { method } => {
@@ -10731,6 +10758,16 @@ impl Emitter<'_, '_> {
         }
     }
 
+    fn index_sign(&self, expression: &Expr) -> IndexSign {
+        if self.nonnegative_index(expression) {
+            IndexSign::Nonnegative
+        } else if self.ranges.negative(expression) {
+            IndexSign::Negative
+        } else {
+            IndexSign::Unknown
+        }
+    }
+
     fn nonnegative_index(&self, expression: &Expr) -> bool {
         self.ranges
             .integer(expression)
@@ -10901,12 +10938,14 @@ impl Emitter<'_, '_> {
     }
 
     /// Address an element of any list, or null when the runtime has to handle the index.
-    fn list_slot(&mut self, list: &Value, index: &Value) -> (String, String) {
+    fn list_slot(&mut self, list: &Value, index: &Value, sign: IndexSign) -> (String, String) {
+        self.index_word(index, sign == IndexSign::Nonnegative);
         let words = self.list_words(list);
         let helper = self.sequence_helper("list_slot");
         let slot = self.instruction(format!(
-            "call ptr @{helper}(ptr {words}, i64 {})",
-            index.operand
+            "call ptr @{helper}(ptr {words}, i64 {}, i1 {})",
+            index.operand,
+            sign == IndexSign::Negative
         ));
         let found = self.instruction(format!("icmp ne ptr {slot}, null"));
         (slot, found)
@@ -10929,10 +10968,11 @@ impl Emitter<'_, '_> {
         &mut self,
         list: &Value,
         index: &Value,
+        sign: IndexSign,
         found: impl FnOnce(&mut Self, &str),
         other: impl FnOnce(&mut Self) -> String,
     ) -> String {
-        let (slot, present) = self.list_slot(list, index);
+        let (slot, present) = self.list_slot(list, index, sign);
         let (fast, slow, end) = (self.label(), self.label(), self.label());
         self.branch(&present, &fast, &slow);
         self.start(&fast);
@@ -10951,7 +10991,7 @@ impl Emitter<'_, '_> {
     }
 
     /// Read an element without acquiring it. The list must keep it alive.
-    fn borrow_list_word(&mut self, list: &Value, index: &Value) -> String {
+    fn borrow_list_word(&mut self, list: &Value, index: &Value, sign: IndexSign) -> String {
         let family = if list.ty == Type::ListInt {
             "list"
         } else {
@@ -10960,6 +11000,7 @@ impl Emitter<'_, '_> {
         self.list_word(
             list,
             index,
+            sign,
             |_, _| {},
             |e| {
                 e.checked_int_word(format!(
@@ -10971,10 +11012,11 @@ impl Emitter<'_, '_> {
     }
 
     /// Read an element of any list and acquire it as its type requires.
-    fn list_get(&mut self, list: &Value, index: &Value, returns: Type) -> Value {
+    fn list_get(&mut self, list: &Value, index: &Value, sign: IndexSign, returns: Type) -> Value {
         let word = self.list_word(
             list,
             index,
+            sign,
             |e, word| {
                 let element = e.decode_word(word.to_owned(), returns);
                 e.retain(&element);
@@ -10998,8 +11040,8 @@ impl Emitter<'_, '_> {
 
     /// Replace an element of any list. The list acquires the new value before
     /// it releases the old one, and forgets what it had proved about its elements.
-    fn list_set(&mut self, list: &Value, index: &Value, value: &Value) {
-        let (slot, present) = self.list_slot(list, index);
+    fn list_set(&mut self, list: &Value, index: &Value, sign: IndexSign, value: &Value) {
+        let (slot, present) = self.list_slot(list, index, sign);
         let (fast, slow, end) = (self.label(), self.label(), self.label());
         self.branch(&present, &fast, &slow);
         self.start(&fast);
@@ -11042,13 +11084,8 @@ impl Emitter<'_, '_> {
     }
 
     /// Read the indexed value using the receiver's checked storage.
-    fn get_item(
-        &mut self,
-        table: &Value,
-        index: &Value,
-        returns: Type,
-        nonnegative: bool,
-    ) -> Value {
+    fn get_item(&mut self, table: &Value, index: &Value, returns: Type, sign: IndexSign) -> Value {
+        let nonnegative = sign == IndexSign::Nonnegative;
         match table.ty {
             Type::Tuple(_) => {
                 let len = self.module.types.fields(table.ty).unwrap().len();
@@ -11130,8 +11167,7 @@ impl Emitter<'_, '_> {
                 self.unpack_word(word, returns)
             }
             Type::ListInt | Type::List(_) if !self.plain_native && index.ty == Type::Int => {
-                self.index_word(index, nonnegative);
-                self.list_get(table, index, returns)
+                self.list_get(table, index, sign, returns)
             }
             Type::ListInt => {
                 if nonnegative {
@@ -11153,7 +11189,8 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn set_item(&mut self, list: &Value, index: &Value, value: &Value, nonnegative: bool) {
+    fn set_item(&mut self, list: &Value, index: &Value, value: &Value, sign: IndexSign) {
+        let nonnegative = sign == IndexSign::Nonnegative;
         if matches!(list.ty, Type::Deque(_)) {
             let word = self.word(value);
             self.checked_line(format!(
@@ -11175,8 +11212,7 @@ impl Emitter<'_, '_> {
             && index.ty == Type::Int
             && self.module.types.element(list.ty) == Some(value.ty)
         {
-            self.index_word(index, nonnegative);
-            self.list_set(list, index, value);
+            self.list_set(list, index, sign, value);
         } else if list.ty == Type::ListInt {
             if nonnegative {
                 let index = self.native_index(index);

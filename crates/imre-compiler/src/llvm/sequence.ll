@@ -5,16 +5,11 @@
 
 ; Find an element, or return null for the runtime to handle. A tagged index is
 ; also doubled plus one. As unsigned words, negative indexes and those past the
-; end are too large, and big integers have no tag. An index that LLVM knows to be
-; negative, as in `items[-1]`, counts from the end and gains the doubled length.
-; Asking only about what it knows adds nothing to the other lookups.
-declare i1 @llvm.is.constant.i1(i1)
-define internal ptr @list_slot(ptr %words, i64 %index) alwaysinline nounwind {
+; end are too large, and big integers have no tag. An index proved negative, as
+; in `items[-1]` or `items[-i]`, counts from the end and gains the doubled length.
+define internal ptr @list_slot(ptr %words, i64 %index, i1 %from_end) alwaysinline nounwind {
   %state = load i64, ptr %words
   %end = or i64 %state, 1
-  %negative = icmp slt i64 %index, 0
-  %known = call i1 @llvm.is.constant.i1(i1 %negative)
-  %from_end = and i1 %known, %negative
   %length = and i64 %state, -2
   %start = select i1 %from_end, i64 %length, i64 0
   %place = add i64 %index, %start

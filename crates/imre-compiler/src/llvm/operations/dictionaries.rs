@@ -1,6 +1,6 @@
 use super::Emitter;
 use crate::ir::{Binary, Builtin, DictEntry, Expr, ExprKind, ItemOrder, Statement, Type};
-use crate::llvm::{Value, representation_kind};
+use crate::llvm::{IndexSign, Value, representation_kind};
 
 /// Bare locals keep the dictionary and key stable between adjacent operations.
 struct GuardedEntry {
@@ -208,7 +208,7 @@ impl Emitter<'_, '_> {
         for entry in entries {
             let key = self.operand(entry.key.as_ref().expect("explicit dictionary entry"));
             let value = self.operand(&entry.value);
-            self.set_item(&dict, &key.value, &value.value, false);
+            self.set_item(&dict, &key.value, &value.value, IndexSign::Unknown);
             self.release_operand(&value);
             self.release_operand(&key);
         }

@@ -415,7 +415,7 @@ impl Emitter<'_, '_> {
             self.int_buffer_add(slot, key, rhs);
             return;
         }
-        let nonnegative = self.nonnegative_index(key);
+        let sign = self.index_sign(key);
         let table = self.operand(table);
         let key = self.operand(key);
         if !self.plain_native && self.accumulate_int_item(&table.value, &key.value, op, rhs) {
@@ -432,10 +432,10 @@ impl Emitter<'_, '_> {
             .indexed_element(ty)
             .or_else(|| self.module.types.mapping(ty).map(|(_, value)| value))
             .unwrap();
-        let old = self.get_item(&table.value, &key.value, element, nonnegative);
+        let old = self.get_item(&table.value, &key.value, element, sign);
         let right = self.operand(rhs);
         let value = self.binary(op, &old, &right.value);
-        self.set_item(&table.value, &key.value, &value, nonnegative);
+        self.set_item(&table.value, &key.value, &value, sign);
         self.release(&value);
         self.release_operand(&right);
         self.release(&old);
@@ -452,12 +452,12 @@ impl Emitter<'_, '_> {
             return;
         }
         let buffer = self.fixed_int_buffer_slot(table);
-        let nonnegative = self.nonnegative_index(key);
+        let sign = self.index_sign(key);
         let (list, index, value) = order.evaluate(table, key, value, |expr| self.operand(expr));
         if let Some(slot) = buffer {
             self.fixed_int_set(slot, &index.value, &value.value);
         } else {
-            self.set_item(&list.value, &index.value, &value.value, nonnegative);
+            self.set_item(&list.value, &index.value, &value.value, sign);
         }
         if order == ItemOrder::Assignment
             && self.module.types.mapping(list.value.ty).is_some()

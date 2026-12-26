@@ -2,6 +2,7 @@
 
 pub(crate) mod getters;
 mod private;
+mod census;
 
 use crate::callables::Targets;
 use crate::ir::{self, Builtin, Expr, ExprKind, Function, Module, Statement, Type};
@@ -53,6 +54,9 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
             facts.length_roots = length_roots(function, &facts, &module.types);
         }
         result.push(facts);
+    }
+    if std::env::var_os("IMRE_CENSUS").is_some() {
+        census::report(module, targets, &result);
     }
     result
 }

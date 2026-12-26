@@ -741,7 +741,7 @@ fn emit_program(
     emitter
         .output
         .common()
-        .push_str(&nullable_pointer_helpers());
+        .push_str(&reference_helpers());
     for (slot, ty) in module.globals.iter().enumerate() {
         writeln!(
             emitter.output.global(
@@ -1131,10 +1131,12 @@ impl Emitter<'_, '_> {
             format!("{operation}_int_nonzero")
         } else if ty == Type::Int {
             format!("{operation}_int")
-        } else if matches!(family, "str" | "object" | "record" | "list")
-            && (operation == "release" || value.ty != ty)
-        {
-            format!("{family}_{operation}_if_present")
+        } else if matches!(family, "str" | "object" | "record" | "list") {
+            if operation == "release" || value.ty != ty {
+                format!("{family}_{operation}_if_present")
+            } else {
+                format!("{family}_{operation}")
+            }
         } else {
             format!("imre_{family}_{operation}")
         };
@@ -12951,11 +12953,43 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
     );
 }
 
-/// Expose zero-owner cleanup to LLVM even when the runtime is linked without LTO.
-/// After mem2reg, a cleared or never-filled slot needs no runtime call at all.
-fn nullable_pointer_helpers() -> String {
+/// Count owners in place even when the runtime is linked without LTO, and leave
+/// destruction to the runtime. The runtime asserts where each count is, and that
+/// releasing a record or function with `last` owners may destroy it.
+/// After mem2reg, a cleared or never-filled slot needs no work at all.
+fn reference_helpers() -> String {
     let mut output = String::new();
-    for family in ["str", "object", "record", "list"] {
+    for (family, count, last) in [
+        ("str", 24, 1),
+        ("list", 40, 1),
+        ("object", 48, 1),
+        ("record", -16, 2),
+    ] {
+        writeln!(
+            output,
+            r#"
+define internal void @{family}_retain(ptr %value) alwaysinline nounwind {{
+  %count = getelementptr inbounds i8, ptr %value, i64 {count}
+  %owners = load i64, ptr %count
+  %more = add nuw i64 %owners, 1
+  store i64 %more, ptr %count
+  ret void
+}}
+define internal void @{family}_release(ptr %value) alwaysinline {{
+  %count = getelementptr inbounds i8, ptr %value, i64 {count}
+  %owners = load i64, ptr %count
+  %shared = icmp ugt i64 %owners, {last}
+  br i1 %shared, label %keep, label %drop
+keep:
+  %fewer = sub nuw i64 %owners, 1
+  store i64 %fewer, ptr %count
+  ret void
+drop:
+  call void @imre_{family}_release(ptr %value)
+  ret void
+}}"#
+        )
+        .unwrap();
         for operation in ["release", "retain"] {
             writeln!(
                 output,
@@ -12965,7 +12999,7 @@ entry:
   %absent = icmp eq ptr %value, null
   br i1 %absent, label %done, label %present
 present:
-  call void @imre_{family}_{operation}(ptr %value)
+  call void @{family}_{operation}(ptr %value)
   br label %done
 done:
   ret void

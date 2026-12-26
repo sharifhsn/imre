@@ -68,6 +68,10 @@ const _: () = {
     assert!(std::mem::offset_of!(Allocation<crate::Str>, value) == 0);
     assert!(std::mem::offset_of!(Allocation<crate::List>, value) == 0);
     assert!(std::mem::offset_of!(Allocation<crate::objects::Object>, value) == 0);
+    // Generated code counts owners in place.
+    assert!(std::mem::offset_of!(Allocation<crate::Str>, strong) == 24);
+    assert!(std::mem::offset_of!(Allocation<crate::List>, strong) == 40);
+    assert!(std::mem::offset_of!(Allocation<crate::objects::Object>, strong) == 48);
 };
 struct SlotAlloc;
 

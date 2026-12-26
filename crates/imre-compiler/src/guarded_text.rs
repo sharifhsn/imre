@@ -193,7 +193,7 @@ def tally(urls: list[str], skip: bool) -> int:
             );
             compile(&python, &CompileOptions::default())
                 .unwrap()
-                .matches("call void @imre_str_retain(")
+                .matches("call void @str_retain(")
                 .count()
         };
         assert_eq!(retain_calls("continue"), retain_calls("pass"));

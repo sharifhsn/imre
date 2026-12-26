@@ -507,7 +507,7 @@ mod tests {
                 .split_once("\n}")
                 .unwrap()
                 .0
-                .matches("call void @imre_str_retain(")
+                .matches("call void @str_retain(")
                 .count()
         };
         assert_eq!(retains("@fn_1(") + 1, retains("@fn_2("));
@@ -537,7 +537,7 @@ print(apply(increment, 4))
         assert!(body.contains("call i64 @fn_0("), "{body}");
         assert!(!body.contains("getelementptr %callable"), "{body}");
         assert!(!body.contains("call i32 @imre_error_pending("), "{body}");
-        assert!(!body.contains("call void @imre_record_retain("), "{body}");
+        assert!(!body.contains("call void @record_retain("), "{body}");
     }
 
     #[test]

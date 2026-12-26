@@ -200,7 +200,11 @@ struct Header {
     descriptor: Cell<*const RecordDescriptor>,
 }
 
-const _: () = assert!(size_of::<Header>() == 16 && align_of::<Header>() == 8);
+// Generated code counts owners in place, 16 bytes before the payload.
+const _: () = {
+    assert!(size_of::<Header>() == 16 && align_of::<Header>() == 8);
+    assert!(std::mem::offset_of!(Header, references) == 0);
+};
 
 /// # Safety
 /// `payload` is a rooted native record or a live read-only tuple probe.

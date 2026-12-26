@@ -738,10 +738,7 @@ fn emit_program(
             .push_str(include_str!("llvm/next_utf8_scalar.ll"));
     }
     emitter.output.common().push_str(&integer_helpers());
-    emitter
-        .output
-        .common()
-        .push_str(&nullable_pointer_helpers());
+    emitter.output.common().push_str(&reference_helpers());
     for (slot, ty) in module.globals.iter().enumerate() {
         writeln!(
             emitter.output.global(
@@ -1119,10 +1116,9 @@ impl Emitter<'_, '_> {
             WordKind::Str | WordKind::BuiltinClass => "str",
             WordKind::Bytes => "bytes",
             WordKind::IntList => "list",
-            WordKind::Record
-            | WordKind::ForwardRef
-            | WordKind::Function
-            | WordKind::AnnotationValue => "record",
+            WordKind::Record if matches!(ty, Type::Callable(_)) => "function",
+            WordKind::Function => "function",
+            WordKind::Record | WordKind::ForwardRef | WordKind::AnnotationValue => "record",
             WordKind::Object => "object",
             WordKind::None | WordKind::Bool | WordKind::Enum => return,
             WordKind::Nullable => unreachable!("optional types are flattened"),
@@ -1131,10 +1127,12 @@ impl Emitter<'_, '_> {
             format!("{operation}_int_nonzero")
         } else if ty == Type::Int {
             format!("{operation}_int")
-        } else if matches!(family, "str" | "object" | "record" | "list")
-            && (operation == "release" || value.ty != ty)
-        {
-            format!("{family}_{operation}_if_present")
+        } else if matches!(family, "str" | "object" | "record" | "function" | "list") {
+            if operation == "release" || value.ty != ty {
+                format!("{family}_{operation}_if_present")
+            } else {
+                format!("{family}_{operation}")
+            }
         } else {
             format!("imre_{family}_{operation}")
         };
@@ -12951,11 +12949,44 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
     );
 }
 
-/// Expose zero-owner cleanup to LLVM even when the runtime is linked without LTO.
-/// After mem2reg, a cleared or never-filled slot needs no runtime call at all.
-fn nullable_pointer_helpers() -> String {
+/// Count owners in place even when the runtime is linked without LTO, and leave
+/// destruction to the runtime, which asserts where each count is. A function
+/// with one owner left may be part of a cycle, so the runtime sees that too.
+/// After mem2reg, a cleared or never-filled slot needs no work at all.
+fn reference_helpers() -> String {
     let mut output = String::new();
-    for family in ["str", "object", "record", "list"] {
+    for (family, runtime, count, last) in [
+        ("str", "str", 24, 1),
+        ("list", "list", 40, 1),
+        ("object", "object", 48, 1),
+        ("record", "record", -16, 1),
+        ("function", "record", -16, 2),
+    ] {
+        writeln!(
+            output,
+            r#"
+define internal void @{family}_retain(ptr %value) alwaysinline nounwind {{
+  %count = getelementptr inbounds i8, ptr %value, i64 {count}
+  %owners = load i64, ptr %count
+  %more = add nuw i64 %owners, 1
+  store i64 %more, ptr %count
+  ret void
+}}
+define internal void @{family}_release(ptr %value) alwaysinline {{
+  %count = getelementptr inbounds i8, ptr %value, i64 {count}
+  %owners = load i64, ptr %count
+  %shared = icmp ugt i64 %owners, {last}
+  br i1 %shared, label %keep, label %drop
+keep:
+  %fewer = sub nuw i64 %owners, 1
+  store i64 %fewer, ptr %count
+  ret void
+drop:
+  call void @imre_{runtime}_release(ptr %value)
+  ret void
+}}"#
+        )
+        .unwrap();
         for operation in ["release", "retain"] {
             writeln!(
                 output,
@@ -12965,7 +12996,7 @@ entry:
   %absent = icmp eq ptr %value, null
   br i1 %absent, label %done, label %present
 present:
-  call void @imre_{family}_{operation}(ptr %value)
+  call void @{family}_{operation}(ptr %value)
   br label %done
 done:
   ret void
@@ -13777,7 +13808,7 @@ print(show("x"))
             .unwrap()
             .0;
         assert!(!body.contains("@imre_str_static_literal("));
-        assert!(body.contains("@imre_str_retain("));
+        assert!(body.contains("@str_retain("));
         let main = llvm.split_once("define i32 @main(").unwrap().1;
         assert_eq!(main.matches("call void @imre_init_literals()").count(), 1);
         assert_eq!(main.matches("call void @imre_clear_literals()").count(), 1);
@@ -14000,12 +14031,12 @@ print(count)"
             (
                 "def tail(text: str) -> bool:\n    return text.endswith('!')\n",
                 "@imre_str_affix(",
-                "@imre_str_retain(",
+                "@str_retain(",
             ),
             (
                 "def trimmed(text: str) -> str:\n    return text.strip(' .')\n",
                 "@imre_str_strip(",
-                "@imre_str_retain(",
+                "@str_retain(",
             ),
             (
                 "def matches(blob: bytes) -> bool:\n    return blob == b'start'\n",
@@ -14060,16 +14091,16 @@ print(count)"
         });
         let separated = emit(vec![copy, read, Statement::Clear(0)]);
         assert_eq!(
-            separated.matches("call void @imre_str_retain(").count(),
-            moved.matches("call void @imre_str_retain(").count() + 1
+            separated.matches("call void @str_retain(").count(),
+            moved.matches("call void @str_retain(").count() + 1
         );
 
         // A self-assignment followed by clear must leave the source empty.
         let own_copy = emit(vec![Statement::Assign(0, local), Statement::Clear(0)]);
         let just_clear = emit(vec![Statement::Clear(0)]);
         assert_eq!(
-            own_copy.matches("call void @imre_str_retain(").count(),
-            just_clear.matches("call void @imre_str_retain(").count() + 1
+            own_copy.matches("call void @str_retain(").count(),
+            just_clear.matches("call void @str_retain(").count() + 1
         );
     }
 
@@ -14097,8 +14128,8 @@ print(count)"
                 .count(),
             4
         );
-        assert!(plain.contains("call void @imre_str_retain(ptr %arg1)"));
-        assert!(!body.contains("call void @imre_str_retain(ptr %arg1)"));
+        assert!(plain.contains("call void @str_retain(ptr %arg1)"));
+        assert!(!body.contains("call void @str_retain(ptr %arg1)"));
     }
 
     #[test]
@@ -14114,10 +14145,7 @@ print(count)"
             .unwrap();
         assert!(reads.contains("call i32 @imre_dict_try_get("));
         let (before_default, _) = later.split_once("call ptr @fn_0(").unwrap();
-        for retain in [
-            "call void @imre_object_retain(",
-            "call void @imre_record_retain(",
-        ] {
+        for retain in ["call void @object_retain(", "call void @record_retain("] {
             assert!(!reads.contains(retain));
             assert!(before_default.contains(retain));
         }
@@ -14144,10 +14172,7 @@ print(count)"
             ));
             let (_, probe) = body.split_once("call ptr @imre_tuple_probe(").unwrap();
             let (fields, _) = probe.split_once("@imre_dict_").unwrap();
-            assert_eq!(
-                fields.matches("call void @imre_str_retain(").count(),
-                retains
-            );
+            assert_eq!(fields.matches("call void @str_retain(").count(), retains);
         }
     }
 
@@ -14699,7 +14724,7 @@ def handler(a: defaultdict[str, list[int]], b: defaultdict[str, list[int]]) -> l
         );
         assert!(parse.contains("@imre_seq_borrow("));
         assert!(!parse.contains("@imre_seq_get("));
-        assert!(!parse.contains("@imre_str_retain("));
+        assert!(!parse.contains("@str_retain("));
         let append = function_body(
             "def append(rows: list[list[int]], i: int) -> None:\n    rows[i].append(i)\n",
         );
@@ -14729,12 +14754,12 @@ def handler(a: defaultdict[str, list[int]], b: defaultdict[str, list[int]]) -> l
     #[test]
     fn proven_sequence_reads_acquire_the_static_element_without_an_error_poll() {
         for (ty, retain) in [
-            ("str", Some("@imre_str_retain(")),
+            ("str", Some("@str_retain(")),
             ("str | None", Some("@str_retain_if_present(")),
             ("int | None", Some("@retain_int(")),
             ("float | None", Some("@imre_float_box_retain(")),
-            ("list[int]", Some("@imre_list_retain(")),
-            ("tuple[int]", Some("@imre_record_retain(")),
+            ("list[int]", Some("@list_retain(")),
+            ("tuple[int]", Some("@record_retain(")),
             ("bool | None", None),
             ("float", None),
             ("None", None),
@@ -14983,7 +15008,7 @@ def total(text: str) -> int:
         );
         assert!(ranged.contains("call i32 @append_private_bytes("));
         assert!(ranged.contains("call ptr @imre_byte_output_finish_window("));
-        assert!(!eligible.contains("call void @imre_object_retain("));
+        assert!(!eligible.contains("call void @object_retain("));
         assert!(!eligible.contains("call ptr @imre_bytes_list("));
 
         for observer in [

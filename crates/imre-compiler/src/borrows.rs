@@ -843,7 +843,7 @@ def scan(left: list[Row], right: list[Row]) -> int:
         let body = emitted_body(&module, id);
         assert!(body.contains("call ptr @imre_seq_data_readonly"), "{body}");
         assert!(body.contains("call i64 @imre_seq_borrow_index_proven_fast("));
-        assert!(!body.contains("call void @imre_record_retain"), "{body}");
+        assert!(!body.contains("call void @record_retain"), "{body}");
         assert!(!body.contains("call void @imre_record_release"), "{body}");
     }
 
@@ -869,7 +869,7 @@ def first(rows: list[Row]) -> Row:
             .unwrap();
         let body = emitted_body(&module, id);
         assert_eq!(
-            body.matches("call void @imre_record_retain").count(),
+            body.matches("call void @record_retain").count(),
             1,
             "{body}"
         );
@@ -913,7 +913,7 @@ def total(rows: list[Row], fail: bool) -> int:
         );
         let body = emitted_body(&module, id);
         assert!(body.contains("call void @imre_exception_raise"));
-        assert!(!body.contains("call void @imre_record_retain"), "{body}");
+        assert!(!body.contains("call void @record_retain"), "{body}");
         assert!(!body.contains("call void @imre_record_release"), "{body}");
     }
 
@@ -949,7 +949,7 @@ def total(rows: list[Row], fail: bool) -> int:
             .unwrap()
             .0;
         let acquisition = body
-            .find(&format!("call void @imre_str_retain(ptr {source})"))
+            .find(&format!("call void @str_retain(ptr {source})"))
             .unwrap();
         let replacement = body[acquisition..]
             .find("call void @str_release_if_present")

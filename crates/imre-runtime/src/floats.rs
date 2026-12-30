@@ -362,6 +362,13 @@ pub extern "C" fn imre_float_cos(value: f64) -> f64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_float_int(value: f64) -> Word {
+    // The cast truncates toward zero. Both saturation endpoints lie outside
+    // the tag range, but NaN would silently become zero.
+    if value.is_finite()
+        && let Some(integer) = Int::small(value as i64)
+    {
+        return integer.into_raw();
+    }
     finish(float_to_integer(value).map(|n| Int::new(n).into_raw()), 1)
 }
 
@@ -587,8 +594,17 @@ pub(crate) fn compare(integer: &Int, float: f64) -> i32 {
     if float.is_infinite() {
         return if float.is_sign_positive() { -1 } else { 1 };
     }
-    let truncated = BigInt::from_f64(float).unwrap();
-    match integer.big().as_ref().cmp(&truncated) {
+    let order = if let Some(small) = integer.as_small() {
+        // Even if the cast saturates, every tagged integer is strictly
+        // between i64::MIN and i64::MAX, so the ordering is unchanged.
+        small.cmp(&(float as i64))
+    } else {
+        integer
+            .big()
+            .as_ref()
+            .cmp(&BigInt::from_f64(float).unwrap())
+    };
+    match order {
         Ordering::Less => -1,
         Ordering::Greater => 1,
         Ordering::Equal => {
@@ -762,6 +778,47 @@ mod tests {
             ),
             0.9999999999999999
         );
+    }
+
+    #[test]
+    fn truncation_preserves_exact_values_and_canonical_tags() {
+        let bound = -(crate::MIN_SMALL as f64);
+        for magnitude in [
+            0.0,
+            f64::from_bits(1),
+            0.5,
+            1.75,
+            9_007_199_254_740_992.0,
+            bound.next_down(),
+            bound,
+            bound.next_up(),
+            2.0 * bound,
+            f64::MAX,
+        ] {
+            for value in [magnitude, -magnitude] {
+                let expected = Int::new(BigInt::from_f64(value).unwrap());
+                let converted = Int(imre_float_int(value));
+                assert_eq!(converted.as_small(), expected.as_small(), "{value}");
+                assert_eq!(converted.big(), expected.big(), "{value}");
+            }
+        }
+    }
+
+    #[test]
+    fn comparison_orders_tag_limits_against_wide_floats() {
+        let lo = Int::small(crate::MIN_SMALL).unwrap();
+        let hi = Int::small(crate::MAX_SMALL).unwrap();
+        let bound = -(crate::MIN_SMALL as f64);
+        assert_eq!(compare(&lo, -bound), 0);
+        assert_eq!(compare(&lo, -bound.next_down()), -1);
+        assert_eq!(compare(&hi, bound.next_down()), 1);
+        for value in [bound, bound.next_up(), 2.0 * bound, f64::MAX] {
+            assert_eq!(compare(&hi, value), -1);
+            assert_eq!(compare(&lo, -value), i32::from(value > bound));
+        }
+        let zero = Int::small(0).unwrap();
+        assert_eq!(compare(&zero, f64::from_bits(1)), -1);
+        assert_eq!(compare(&zero, -f64::from_bits(1)), 1);
     }
 
     #[test]

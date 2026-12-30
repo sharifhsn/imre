@@ -58,6 +58,23 @@ print(huge < float("inf"))
 print(huge == float("nan"))
 print(huge != float("nan"))
 
+for fraction in (0.0, -0.0, 5e-324, -5e-324, 1.75, -1.75):
+    truncated = int(fraction)
+    print(truncated, truncated < fraction, fraction == truncated, fraction < truncated)
+
+for boundary in (2**53, 2**62, 2**63, 2**100):
+    for signed in (boundary, -boundary):
+        exact = float(signed)
+        print(int(exact), signed == exact, signed - 1 < exact, signed + 1 > exact)
+
+for special in (float("inf"), float("-inf"), float("nan")):
+    try:
+        print(int(special))
+    except OverflowError as error:
+        print("overflow", str(error))
+    except ValueError as error:
+        print("value", str(error))
+
 print(floating("real receiver", -0.0).real)
 print(floating("imaginary receiver", float("nan")).imag)
 try:

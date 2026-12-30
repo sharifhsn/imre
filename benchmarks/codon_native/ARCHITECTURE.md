@@ -292,6 +292,17 @@ runtime](../../crates/imre-runtime/src/lib.rs) builds exceptions off the
 successful path. Assignment acquires the new value before it releases the
 old one, including when the slot holds the only reference to a wide integer.
 
+For a [stable integer buffer](../../crates/imre-compiler/src/llvm/int_buffers.rs),
+an index such as `row + 3` can add the offset directly to the decoded
+integer before normalizing a negative subscript. This keeps the length
+check and avoids allocating an intermediate Python integer on success.
+An eight-byte list has fewer than 2⁶⁰ elements. With an offset of at
+most 2⁶¹ in magnitude, a heap integer of magnitude at least 2⁶² cannot
+reach a valid slot. The error path computes the original Python sum so
+it can distinguish a missing slot from an index too large for the
+platform. [Larger displacements](../../tests/fixtures/primitives/index_offsets.py)
+use arbitrary precision from the start because the terms can cancel.
+
 The [borrow analysis](../../crates/imre-compiler/src/borrows.rs) separately
 tracks writes to integer lists and scalar dictionary entries. A scan can
 borrow a flat row from the caller while updating a separate array of

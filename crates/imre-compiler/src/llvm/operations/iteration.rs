@@ -479,6 +479,8 @@ impl Emitter<'_, '_> {
         };
         let buffer = self.fixed_int_buffer_slot(table);
         let nonnegative = self.nonnegative_index(key);
+        let (key, offset) =
+            self.view_index(key, buffer.is_some() && order == ItemOrder::Assignment);
         let (list, index, value) =
             if order == ItemOrder::Assignment && self.can_borrow_int_list(table, key) {
                 // The RHS runs before we select the list, even if it mutates
@@ -489,7 +491,7 @@ impl Emitter<'_, '_> {
                 order.evaluate(table, key, value, |expr| self.operand(expr))
             };
         if let Some(slot) = buffer {
-            self.fixed_int_set(slot, &index.value, &value.value);
+            self.fixed_int_set(slot, &index.value, offset, &value.value);
         } else {
             self.set_item(&list.value, &index.value, &value.value, nonnegative);
         }

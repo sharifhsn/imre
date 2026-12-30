@@ -4543,11 +4543,13 @@ impl Emitter<'_, '_> {
             && let Some(list) = self.immediate_projection(receiver)
         {
             let nonnegative = self.nonnegative_index(index);
+            let view = self.integer_view(receiver);
+            let (index, offset) = self.view_index(index, view.is_some());
             let index = self.operand(index);
             let borrowed = self.at_builtin_origin(op, |e| {
-                if let Some(view) = e.integer_view(receiver) {
+                if let Some(view) = view {
                     Operand {
-                        value: e.int_view_borrow(view, &index.value, nonnegative),
+                        value: e.int_view_borrow(view, &index.value, offset, nonnegative),
                         ownership: Ownership::Borrowed,
                     }
                 } else {

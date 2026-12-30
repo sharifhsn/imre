@@ -315,16 +315,53 @@ impl Emitter<'_, '_> {
         self.int_buffers.insert(slot, (data, len));
     }
 
+    /// Defer the literal part of a stable subscript to the bounds check.
+    /// Neither a direct integer local nor a literal can call Python. Keep
+    /// the usual expression whenever the receiver has no fixed view.
+    pub(super) fn view_index<'a>(&self, index: &'a Expr, fixed: bool) -> (&'a Expr, i64) {
+        let ordinary = (index, 0);
+        if !fixed || self.plain_native || self.uses_threads || index.ty != Type::Int {
+            return ordinary;
+        }
+        let ExprKind::Binary(op, left, right, ..) = &index.kind else {
+            return ordinary;
+        };
+        let (local, delta) = match op {
+            Binary::Add if matches!(right.kind, ExprKind::Local(_)) => {
+                (right, left.tagged_integer_literal())
+            }
+            Binary::Add => (left, right.tagged_integer_literal()),
+            Binary::Subtract => (left, right.tagged_integer_literal().map(|n| -n)),
+            _ => return ordinary,
+        };
+        // An untagged base has magnitude at least 2^62. Even after
+        // displacement by 2^61 it cannot index a Vec of eight-byte words.
+        // Larger offsets can cancel a heap integer into the valid range.
+        if let ExprKind::Local(slot) = local.kind
+            && local.ty == Type::Int
+            && !self.expression_rebound[slot]
+            && let Some(delta) = delta
+            && delta != 0
+            && delta.unsigned_abs() <= 1 << 61
+        {
+            (local, delta)
+        } else {
+            ordinary
+        }
+    }
+
     fn int_buffer_address(
         &mut self,
         slot: usize,
         index: &Value,
+        offset: i64,
         nonnegative: bool,
         assignment: bool,
     ) -> String {
         self.int_view_address(
             self.int_buffers[&slot].clone(),
             index,
+            offset,
             nonnegative,
             assignment,
         )
@@ -337,14 +374,20 @@ impl Emitter<'_, '_> {
         &mut self,
         (data, len): (String, String),
         index: &Value,
+        offset: i64,
         nonnegative: bool,
         assignment: bool,
     ) -> String {
         let word = self.word(index);
-        let at = if nonnegative {
+        let at = if nonnegative && offset == 0 {
             self.index_word(index, true)
         } else {
-            let raw = self.instruction(format!("ashr i64 {word}, 1"));
+            let mut raw = self.instruction(format!("ashr i64 {word}, 1"));
+            if offset != 0 {
+                // A shifted word is in [-2^62, 2^62). Add the offset
+                // before normalizing negatives, in the full signed range.
+                raw = self.instruction(format!("add nsw i64 {raw}, {offset}"));
+            }
             let negative = self.instruction(format!("icmp slt i64 {raw}, 0"));
             let shift = self.instruction(format!("select i1 {negative}, i64 {len}, i64 0"));
             self.instruction(format!("add nsw i64 {raw}, {shift}"))
@@ -357,45 +400,42 @@ impl Emitter<'_, '_> {
         let (read, error) = (self.label(), self.label());
         self.body.conditional(&valid, &read, &error, Some(true));
         self.start(&error);
-        // Keep the original diagnostic (including oversized indices) and
-        // source location. No runtime call or join on the successful edge.
+        // Recreate the exact Python index only on failure. Promotion and
+        // cancellation at the platform index limit change the diagnostic.
+        let exact = (offset != 0).then(|| self.binary(Binary::Add, index, &small(offset)));
+        let diagnostic = exact.as_ref().map_or(&word, |v| &v.operand);
         self.line(format!(
-            "call void @imre_list_index_error(i64 {word}, i32 {})",
+            "call void @imre_list_index_error(i64 {diagnostic}, i32 {})",
             u32::from(assignment)
         ));
+        if let Some(exact) = exact {
+            self.release(&exact);
+        }
         self.propagate_pending(None);
         self.start(&read);
         self.instruction(format!("getelementptr inbounds i64, ptr {data}, i64 {at}"))
-    }
-
-    pub(super) fn int_buffer_borrow(
-        &mut self,
-        slot: usize,
-        at: &Value,
-        nonnegative: bool,
-    ) -> Value {
-        self.int_view_borrow(self.int_buffers[&slot].clone(), at, nonnegative)
     }
 
     pub(super) fn int_view_borrow(
         &mut self,
         view: (String, String),
         at: &Value,
+        offset: i64,
         nonnegative: bool,
     ) -> Value {
-        let address = self.int_view_address(view, at, nonnegative, false);
+        let address = self.int_view_address(view, at, offset, nonnegative, false);
         let word = self.instruction(format!("load i64, ptr {address}"));
         self.decode_word(word, Type::Int)
     }
 
-    pub(super) fn fixed_int_get(&mut self, slot: usize, at: &Value) -> Value {
-        let value = self.int_buffer_borrow(slot, at, false);
+    pub(super) fn fixed_int_get(&mut self, slot: usize, at: &Value, offset: i64) -> Value {
+        let value = self.int_view_borrow(self.int_buffers[&slot].clone(), at, offset, false);
         self.retain(&value);
         value
     }
 
-    pub(super) fn fixed_int_set(&mut self, slot: usize, at: &Value, value: &Value) {
-        let address = self.int_buffer_address(slot, at, false, true);
+    pub(super) fn fixed_int_set(&mut self, slot: usize, at: &Value, offset: i64, value: &Value) {
+        let address = self.int_buffer_address(slot, at, offset, false, true);
         let word = self.word(value);
         self.replace_int_word(&address, &word);
     }
@@ -416,8 +456,9 @@ impl Emitter<'_, '_> {
             return false;
         }
         let nonnegative = self.nonnegative_index(index);
+        let (index, offset) = self.view_index(index, true);
         let index = self.integer_operand(index, None);
-        let address = self.int_buffer_address(slot, &index.value, nonnegative, false);
+        let address = self.int_buffer_address(slot, &index.value, offset, nonnegative, false);
         let old = Value {
             ty: Type::Int,
             operand: self.instruction(format!("load i64, ptr {address}")),
@@ -620,6 +661,44 @@ impl Emitter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crate::{CompileOptions, compile};
+
+    #[test]
+    fn offset_checks_add_to_decoded_indices_and_keep_oversized_cancellation() {
+        let source = include_str!("../../../../tests/fixtures/primitives/index_offsets.py");
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        let body = |id| {
+            let start = format!("define internal i8 @fn_{id}(");
+            llvm.split_once(&start)
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0
+        };
+        let transfer = body(0);
+        assert!(transfer.contains("call ptr @imre_list_update_view("));
+        for delta in [-2, -1, 1, 2] {
+            let suffix = format!(", {delta}");
+            assert!(
+                transfer
+                    .lines()
+                    .any(|line| line.contains(" = add nsw i64 ") && line.ends_with(&suffix)),
+                "{transfer}"
+            );
+        }
+        // A large constant and a heap integer can cancel. Adding the literal
+        // must then precede the bounds check, even on the successful edge.
+        let cancel = body(3);
+        assert!(cancel.contains("call ptr @imre_list_update_view("));
+        let before = cancel
+            .split_once("call void @imre_list_index_error(")
+            .unwrap()
+            .0;
+        assert!(before.contains("call i64 @int_add("));
+        assert!(!before.lines().any(
+            |line| line.contains(" = add nsw i64 ") && line.ends_with(", 4611686018427387903")
+        ));
+    }
 
     #[test]
     fn mixed_integer_updates_share_storage_until_an_operand_can_grow_it() {

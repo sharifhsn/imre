@@ -796,7 +796,7 @@ mod tests {
             f64::MAX,
         ] {
             for value in [magnitude, -magnitude] {
-                let expected = Int::new(float_to_integer(value).unwrap());
+                let expected = Int::new(BigInt::from_f64(value).unwrap());
                 let converted = Int(imre_float_int(value));
                 assert_eq!(converted.as_small(), expected.as_small(), "{value}");
                 assert_eq!(converted.big(), expected.big(), "{value}");

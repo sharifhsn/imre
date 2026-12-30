@@ -114,6 +114,8 @@ string is a build error. Mutable aliases must agree on element storage.
 
 `list()` creates an empty list with the contextual element type, defaulting to `list[int]`. `list(source)` makes a shallow copy of a concrete list, string, bytes, dictionary keys/items, set, range, enumeration, or fixed tuple. All copied elements must fit one supported destination type; an existing source container retains its own layout and alias behavior.
 
+`items.copy()` takes no arguments. Like `items[:]`, it creates a new outer list and shares the elements with the original. Replacing an entry affects only that list. Mutating a shared element is visible through both lists.
+
 `left + right` evaluates both lists before copying their elements into a fresh list. Both inputs have the same element type. If an element is a nested list or a record, the result shares that object with the input lists.
 
 `in` and `not in` support integer and string lists. An integer needle may be optional: a subprocess return code of `None` is absent from `[0, 1]`. Integer membership uses value equality, including for integers too large to fit in a machine word.

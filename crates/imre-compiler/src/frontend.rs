@@ -14400,6 +14400,12 @@ impl<'a> Checker<'a> {
                     args.push(value);
                     (operation, Type::None)
                 }
+                "copy" => {
+                    if !call.arguments.is_empty() {
+                        return Err(error(self.source, call, "list.copy() takes no arguments"));
+                    }
+                    return Ok(self.list_snapshot(receiver));
+                }
                 "pop" if call.arguments.args.is_empty() => (Builtin::Pop, element),
                 "clear" if call.arguments.args.is_empty() => (Builtin::ListClear, Type::None),
                 "index" => return self.list_index(receiver, element, call),
@@ -14414,7 +14420,7 @@ impl<'a> Checker<'a> {
                         &format!(
                             "{}: {}",
                             attribute.attr,
-                            "supported list methods are append(value), insert(index, value), extend(iterable), pop(), and clear()"
+                            "supported list methods are append(value), insert(index, value), extend(iterable), copy(), pop(), and clear()"
                         ),
                     ));
                 }
@@ -15843,6 +15849,14 @@ fn fixed_arguments(args: &ast::Arguments, expanded: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn list_copy_rejects_arguments() {
+        for arguments in ["1", "extra=1"] {
+            let source = format!("values = [1, 2]\nprint(values.copy({arguments}))\n");
+            assert!(crate::compile(&source, &crate::CompileOptions::default()).is_err());
+        }
+    }
 
     #[test]
     fn checked_conversions_keep_their_operand_fault_sites() {

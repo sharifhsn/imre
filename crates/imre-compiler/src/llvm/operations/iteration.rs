@@ -372,6 +372,7 @@ impl Emitter<'_, '_> {
         let raw_subtotal = self.raw_subtotal(body);
         if !self.plain_native && raw_subtotal.is_none() {
             self.indexed_prefix(test, body);
+            self.sift_prefix(test, body);
         }
         self.loop_region(
             |this, edges| {

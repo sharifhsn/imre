@@ -4089,12 +4089,9 @@ impl Emitter<'_, '_> {
                     };
                     self.instruction(format!("icmp {pred} i32 {equal}, 0"))
                 }
-                Type::Int if left.small_integer && right.small_integer => self.instruction(
-                    format!("icmp {predicate} i64 {}, {}", left.operand, right.operand),
-                ),
                 Type::Int => {
                     let (a, b) = (&left.operand, &right.operand);
-                    self.integer_relation(op, a, b, |code| {
+                    self.integer_relation(op, left, right, |code| {
                         let rank = code.instruction(format!(
                             "call i32 @imre_int_compare(i64 {a}, i64 {b}) cold"
                         ));

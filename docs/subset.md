@@ -376,7 +376,14 @@ For simple filters and projections over a text stream or `enumerate(stream)`, Im
 
 `reversed` accepts concrete lists, Unicode strings, bytes, ranges, and homogeneous fixed tuples. A reversed list captures its starting index at construction, then reads live elements at descending indexes. Appended tail elements are not visited; an index outside the current list bounds exhausts the iterator when the next item is requested. String traversal yields Unicode scalar strings, and reversed ranges preserve arbitrary-precision bounds. Dictionaries, sets, generator expressions, and other iterator pipelines cannot be passed to `reversed`.
 
-`min(values)` and `max(values)` accept a single iterable of exact integers, including a list, range, or generator expression. They visit each item once and keep the first minimum or maximum. With no default, an empty iterable raises `ValueError`.
+`min` and `max` accept two or more positional values of the same numeric type
+or one iterable of exact integers or floats. Each item is visited once.
+The first minimum or maximum wins, including ties between signed zeros.
+An initial NaN remains the winner and a later NaN cannot replace it.
+Lists of integers, floats, or strings also support a matching `default`.
+The default expression runs even when the list has items.
+With no default, an empty iterable raises `ValueError`.
+Mixed integer and float inputs and the `key` argument are unsupported.
 
 `any` and `all` truth-test yielded values and return a boolean. `any` stops at the first true value and returns false for an empty input; `all` stops at the first false value and returns true for an empty input. Skipped elements, conversions, filters, and strict-zip probes do not execute. All source expressions still must type-check.
 

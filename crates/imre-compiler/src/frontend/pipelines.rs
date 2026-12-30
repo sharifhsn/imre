@@ -3487,7 +3487,7 @@ impl<'s> Checker<'s> {
         }
     }
 
-    /// Reduce fixed scalar operands in one pass, retaining the first equal item.
+    /// Reduce homogeneous operands in one pass, retaining the first equal item.
     pub(super) fn extremum_call(
         &mut self,
         call: &ast::ExprCall,
@@ -3505,11 +3505,20 @@ impl<'s> Checker<'s> {
                 .arguments
                 .args
                 .iter()
-                .map(|arg| self.expr_expected(arg, Type::Int))
-                .collect::<std::result::Result<_, _>>()?;
+                .map(|arg| self.expr_expected_or(arg, Type::Int, Some(Type::Float)))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let ty = args[0].ty;
+            for (value, node) in args.iter().zip(call.arguments.args.iter()).skip(1) {
+                self.expect(ty, value.ty, node)?;
+            }
+            let operation = if ty == Type::Float {
+                Builtin::FloatExtremum { minimum }
+            } else {
+                Builtin::IntExtremum { minimum }
+            };
             return Ok(Expr {
-                ty: Type::Int,
-                kind: ExprKind::Builtin(Builtin::IntExtremum { minimum }, args),
+                ty,
+                kind: ExprKind::Builtin(operation, args),
             });
         }
         let mut default = None;
@@ -3518,7 +3527,13 @@ impl<'s> Checker<'s> {
             call.arguments.keywords.as_ref(),
         ) {
             ([source], []) if !matches!(source, ast::Expr::Starred(_)) => {
-                Some(self.expansion_input(source, Some(Type::Int))?)
+                // An empty display still needs a concrete layout to raise ValueError.
+                // A nonempty display or generator supplies its own element type.
+                let empty = self.empty_argument_type(source).is_some()
+                    || ["list", "dict", "set"]
+                        .iter()
+                        .any(|name| self.empty_constructor(source, name));
+                Some(self.expansion_input(source, empty.then_some(Type::Int))?)
             }
             ([source], [keyword])
                 if keyword.arg.as_deref() == Some("default")
@@ -3527,7 +3542,7 @@ impl<'s> Checker<'s> {
             {
                 let iterable = self.expr(source)?;
                 let value = self.expr(&keyword.value)?;
-                if matches!(value.ty, Type::Int | Type::Str)
+                if matches!(value.ty, Type::Int | Type::Float | Type::Str)
                     && self.types.element(iterable.ty) == Some(value.ty)
                 {
                     default = Some(value);
@@ -3543,10 +3558,30 @@ impl<'s> Checker<'s> {
             return Err(error(
                 self.source,
                 call,
-                &format!("{name} requires at least two integers or one iterable of integers"),
+                &format!("{name} requires at least two like-typed numbers or one numeric iterable"),
             ));
         };
-        let element = default.as_ref().map_or(Type::Int, |value| value.ty);
+        let element = if let Some(value) = &default {
+            value.ty
+        } else {
+            let item = match &input {
+                Iteration::Range(_) => Some(Type::Int),
+                Iteration::Prepared(p) => Some(self.locals[p.value]),
+                Iteration::Container { iterable, items } => self
+                    .types
+                    .iteration_element(iterable.ty, *items)
+                    .or_else(|| {
+                        let fields = self.types.fields(iterable.ty)?;
+                        self.types.tuple_iteration_element(&fields)
+                    }),
+            };
+            // Empty tuples never yield. All actual items are checked below.
+            if item == Some(Type::Float) {
+                Type::Float
+            } else {
+                Type::Int
+            }
+        };
         let best = self.hidden(element);
         let empty = self.hidden(Type::Bool);
         let mut clear = vec![empty, best];

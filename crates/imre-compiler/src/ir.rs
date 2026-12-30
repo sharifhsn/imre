@@ -1784,8 +1784,12 @@ pub(crate) enum Builtin {
     NonnegativePower,
     Int(Option<Box<FixedOrigin>>),
     Float(Option<Box<FixedOrigin>>),
-    /// Represents an exact integer by its sign for a proved zero-comparison parameter.
+    /// Choose the first extremum of two or more exact integers.
     IntExtremum {
+        minimum: bool,
+    },
+    /// Compare in encounter order, keeping the incumbent on ties or unordered pairs.
+    FloatExtremum {
         minimum: bool,
     },
     MathComb,

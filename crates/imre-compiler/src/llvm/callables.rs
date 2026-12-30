@@ -384,6 +384,54 @@ impl Emitter<'_, '_> {
         result
     }
 
+    /// A local record keeps its integer list alive until the call returns
+    /// when neither a later argument nor the callee can replace the field.
+    /// The callee may still change the contents. Never cache the buffer here.
+    fn direct_operands(&mut self, id: usize, args: &CallArgs) -> Vec<Operand> {
+        if !self
+            .callee_borrows
+            .get(id)
+            .is_some_and(|f| f.preserves_list_fields)
+            || self.uses_threads
+            || self.has_extensions
+            || !args
+                .values
+                .iter()
+                .any(|arg| arg.ty == Type::ListInt && matches!(arg.kind, ExprKind::Field(..)))
+        {
+            return self.call_operands(args);
+        }
+        // CallArgs::order is parameter order. Analyze and evaluate the
+        // written order instead, including keywords and fallible arguments.
+        let start = args
+            .values
+            .iter()
+            .rposition(|arg| !read_only_field_operand(arg) && !read_only_integer(arg))
+            .map_or(0, |index| index + 1);
+        args.values
+            .iter()
+            .enumerate()
+            .map(|(index, arg)| {
+                if index >= start
+                    && arg.ty == Type::ListInt
+                    && let ExprKind::Field(receiver, field) = &arg.kind
+                    && matches!(receiver.ty, Type::Class(_))
+                    && let ExprKind::Local(slot) = receiver.kind
+                    && !self.expression_rebound[slot]
+                {
+                    let record = self.borrow_slot(slot);
+                    let pointer = self.field_pointer(&record, *field);
+                    Operand {
+                        value: self.field_value(&pointer, arg.ty),
+                        ownership: Ownership::Borrowed,
+                    }
+                } else {
+                    self.operand(arg)
+                }
+            })
+            .collect()
+    }
+
     /// Transfer resources only after every operand has been captured in source order.
     pub(super) fn native_call(
         &mut self,
@@ -406,7 +454,14 @@ impl Emitter<'_, '_> {
                 args.site.fixed(),
             );
         }
-        let mut values = self.call_operands(args);
+        let mut values = match target {
+            NativeCallTarget::Function(id)
+                if matches!(returns, Type::Int | Type::Bool | Type::Float | Type::None) =>
+            {
+                self.direct_operands(id, args)
+            }
+            _ => self.call_operands(args),
+        };
         self.transfer_call_operands(&mut values);
         let inputs: Vec<_> = args
             .order
@@ -492,6 +547,46 @@ impl Emitter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crate::{CompileOptions, compile};
+
+    #[test]
+    fn call_borrows_only_fields_preserved_by_later_operands_and_the_callee() {
+        let source = include_str!("../../../../tests/fixtures/primitives/call_fields.py");
+        // Check the actual operands. Printing the lists needs independent
+        // owners too, and counting those would hide the call boundary.
+        for plain_native in [false, true] {
+            let output = compile(
+                source,
+                &CompileOptions {
+                    plain_native,
+                    ..CompileOptions::default()
+                },
+            )
+            .unwrap();
+            let body = output
+                .split_once("define internal i8 @fn_3(")
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0;
+            let retained = |id| {
+                let call = format!("call i64 @fn_{id}(ptr ");
+                body.lines()
+                    .filter_map(|line| {
+                        let (_, args) = line.split_once(&call)?;
+                        let (list, _) = args.split_once(',').unwrap();
+                        Some(body.contains(&format!("call void @imre_list_retain(ptr {list})")))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            // A later swap forces acquisition. Swapping before loading the
+            // field is safe, even when keyword order reverses the two.
+            let b = plain_native;
+            assert_eq!(retained(0), [b, b, b, b, true, b], "{body}");
+            // A transitive write through another parameter requires an owner.
+            assert_eq!(retained(2), [true], "{body}");
+        }
+    }
 
     #[test]
     fn known_infallible_target_avoids_dispatch_and_redundant_callable_owners() {

@@ -10,6 +10,9 @@ use crate::types::Types;
 
 #[derive(Default)]
 pub(crate) struct FunctionBorrows {
+    /// The transitive call cannot replace an incoming record's list field.
+    /// This says nothing about the elements or the backing allocation.
+    pub preserves_list_fields: bool,
     /// Includes stable incoming parameters and their proven local projections.
     pub rooted: Vec<bool>,
     /// These local slots carry borrowed words, never independent owners.
@@ -33,6 +36,7 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
             local_roots(function, module, &writes[id], summary.owners)
         } else {
             FunctionBorrows {
+                preserves_list_fields: false,
                 rooted: vec![false; function.locals.len()],
                 locals: vec![false; function.locals.len()],
                 length_roots: vec![None; function.locals.len()],
@@ -400,6 +404,8 @@ fn local_roots(
         candidates[slot] &= roots[slot];
     }
     FunctionBorrows {
+        // Only functions with the settled row-preservation proof reach here.
+        preserves_list_fields: true,
         rooted: roots,
         locals: candidates,
         length_roots: vec![None; function.locals.len()],

@@ -281,6 +281,15 @@ selection, so it must preserve the row too. The [indexed store tests](../../test
 replace the last owner during each of these steps and check the surviving
 aliases, large integers and out-of-range indices.
 
+For a direct call returning a scalar, the [call emitter](../../crates/imre-compiler/src/llvm/callables.rs)
+can borrow a local record's integer list until the call returns. The
+callee and every function it calls must preserve the field. A separate
+check looks at later arguments in source order, before keyword arguments
+move into parameter order. Changing an element is allowed. The callee
+still reads the current length and storage. The [call tests](../../tests/fixtures/primitives/call_fields.py)
+replace a field before and after argument capture, pass an alias to a
+helper that replaces the field, and raise errors during capture and use.
+
 The [integer update pass](../../crates/imre-compiler/src/integer_updates.rs)
 rewrites subtraction of an exact small integer literal as addition of its
 negation. Both literals must fit the tagged range. This lets a decrement

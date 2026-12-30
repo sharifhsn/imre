@@ -489,6 +489,7 @@ fn emit_program(
     };
     let mut emitter = Emitter {
         plain_native,
+        callee_borrows: borrows.as_deref().unwrap_or_default(),
         module,
         output,
         body: body::FunctionBody::new("entry", ""),
@@ -788,6 +789,7 @@ enum CheckedFaultOrigin {
 struct Emitter<'a, 'units> {
     module: &'a Module,
     plain_native: bool,
+    callee_borrows: &'a [FunctionBorrows],
     output: &'a mut Output<'units>,
     body: body::FunctionBody,
     mapping_words: usize,

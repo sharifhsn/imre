@@ -3,6 +3,7 @@
 import csv
 import io
 import os
+import re
 import runpy
 import tempfile
 import unittest
@@ -47,6 +48,49 @@ class LayoutTests(unittest.TestCase):
                         runpy.run_path(str(script), init_globals={"sys": module})
         with self.assertRaises(ValueError):
             native_apis("galaxy-fasta", original.replace("2, 4", "3, 8"))
+
+    def test_palette_preserves_captures_on_each_line(self):
+        pattern = r"^\$(\w+)_([1-5]):\s*(#\w+);$"
+        source = f"re.compile('{pattern}')"
+        adapted = native_apis("libadwaita-palette", source)
+        self.assertEqual(adapted, f"re.compile(r'(?m){pattern}')")
+        for line in (
+            "$green_2: #7799ab;\n",
+            "$pink_4:\t#529;",
+            "$red_1: #fab;  \n",
+            "$x_7: #fff;\n",
+            "/* comment */\n",
+        ):
+            original = re.match(pattern, line)
+            rewritten = re.match("(?m)" + pattern, line)
+            if original is None:
+                self.assertIsNone(rewritten)
+            else:
+                self.assertEqual(rewritten.regs, original.regs)
+                self.assertEqual(rewritten.groups(), original.groups())
+        with self.assertRaises(ValueError):
+            native_apis("libadwaita-palette", source.replace("[1-5]", "[0-9]"))
+
+    def test_blender_multiline_keeps_matches_and_offsets(self):
+        source = r"""import re
+file_data = '# header\noption (WITH_FIRST "x")\n# option (WITH_SKIP "y")\n  option(WITH_NEXT "z")'
+found = []
+for m in re.finditer(r"^\s*option\s*\(\s*(WITH_[a-zA-Z0-9_]+)\s+(\")", file_data, re.MULTILINE):
+    found.append((m.group(1), file_data[m.span(2)[1]], m.span()))
+"""
+        adapted = native_apis("blender-cmake", source)
+        self.assertIn("(?m)^", adapted)
+        self.assertNotIn("re.MULTILINE", adapted)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "options.py"
+            path.write_text(source)
+            original = runpy.run_path(str(path))["found"]
+            self.assertEqual([row[1] for row in original], ["x", "z"])
+            path.write_text(adapted)
+            self.assertEqual(runpy.run_path(str(path))["found"], original)
+        for token in ("^", "re.MULTILINE"):
+            with self.assertRaises(ValueError):
+                native_apis("blender-cmake", source.replace(token, ""))
 
     def test_blender_flushes_before_process_exit(self):
         source = """def main():

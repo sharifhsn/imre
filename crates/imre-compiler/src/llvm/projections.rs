@@ -98,8 +98,10 @@ fn projection(m: &Module, f: &Function) -> Option<usize> {
             };
             *selected.get_or_insert(at) == at
         }
+        // Widening an operand to Optional[T] does not introduce another
+        // input. The walk still checks its value and every reachable call.
         Node::Expression(Expr {
-            kind: ExprKind::Call(..) | ExprKind::Field(..) | ExprKind::Int(_),
+            kind: ExprKind::Call(..) | ExprKind::Field(..) | ExprKind::Int(_) | ExprKind::Present(_),
             ..
         }) => true,
         _ => false,
@@ -280,6 +282,39 @@ impl Emitter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crate::{CompileOptions, compile};
+
+    #[test]
+    fn a_fresh_record_can_flow_to_an_optional_parameter() {
+        let fixture = include_str!("../../../../tests/fixtures/classes/earlier_links.py");
+        let (defs, _) = fixture.split_once("def exercise()").unwrap();
+        let source = format!(
+            r#"{defs}
+def observe(n: int) -> int:
+    print(n)
+    return n
+
+def total(n: int) -> int:
+    rows: list[tuple[int, int]] = []
+    for i in range(n):
+        rows.append((i, i // 5))
+    return sum(map(estimate, rows))
+print(weight(tree(3)))
+print(total(32))
+"#
+        );
+        let matches = |source: &str| {
+            compile(source, &CompileOptions::default())
+                .unwrap()
+                .contains("%last_key")
+        };
+        assert!(matches(&source));
+        assert!(!matches(
+            &source.replace("factory(depth)", "factory(depth + _tag)")
+        ));
+        assert!(!matches(
+            &source.replace("factory(depth)", "factory(observe(depth))")
+        ));
+    }
 
     #[test]
     fn reuse_only_expensive_closed_operations_with_a_single_key() {

@@ -554,7 +554,23 @@ impl Checker<'_> {
             let fields = fields
                 .elts
                 .iter()
-                .map(|e| self.graph.session.scalar_type(self.module, e))
+                .map(|e| {
+                    if let Some(ty) = self.graph.session.scalar_type(self.module, e) {
+                        return Some(ty);
+                    }
+                    // The Python type checker may not have an annotation
+                    // for an input of an inferred generator. Its native
+                    // signature and a range cursor supply exact scalars.
+                    if let Some(loop_) = insertion.for_loop
+                        && loop_.target.as_name_expr()?.id == e.as_name_expr()?.id
+                        && !loop_.is_async
+                        && self.unshadowed_builtin(&loop_.iter.as_call_expr()?.func, "range")
+                    {
+                        return Some(Type::Int);
+                    }
+                    self.known_storage(e)
+                        .filter(|ty| ty.builtin_scalar_name().is_some())
+                })
                 .collect::<Option<Vec<_>>>()?;
             return Some(self.types.tuple(fields));
         }
@@ -2933,6 +2949,15 @@ impl Checker<'_> {
                                 if let Some(layout) = nullable(expected, value.ty) {
                                     inference.widen_parameter(signature.id, index, layout);
                                     return direct_value(checker, value, layout, site);
+                                }
+                                // A recursive visitor may receive both a
+                                // record and one of its optional links.
+                                if inferred && let Type::Class(owner) = expected
+                                    && types.payload(value.ty) == Some(expected)
+                                    && checker.classes.fields[owner].contains(&value.ty)
+                                {
+                                    inference.widen_parameter(signature.id, index, value.ty);
+                                    return Ok(value);
                                 }
                                 // The bound operand supplies storage evidence for this parameter.
                                 if value.ty == Type::Unrepresented

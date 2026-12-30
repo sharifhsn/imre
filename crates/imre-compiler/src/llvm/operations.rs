@@ -4,6 +4,7 @@ mod branches;
 mod comparisons;
 mod dictionaries;
 mod handlers;
+mod indexed_walk;
 mod iteration;
 mod join;
 mod list_parts;
@@ -12,6 +13,7 @@ mod sequences;
 
 pub(super) use iteration::LoopEdges;
 use join::ValueJoin;
+pub(super) use list_parts::filtered_lists;
 use ruff_python_ast::UnaryOp;
 
 use super::callables::NativeCallTarget;
@@ -77,7 +79,9 @@ impl Emitter<'_, '_> {
 
     pub(super) fn integer_word(&mut self, op: Binary, left: &str, right: &str) -> Value {
         let value = self.body().integer_arithmetic(op, left, right, false);
-        if !op.is_plain_arithmetic() {
+        if matches!(op, Binary::FloorDivide | Binary::Modulo) {
+            self.check_int_word(&value.operand);
+        } else if !op.is_plain_arithmetic() {
             self.check_error();
         }
         self.owned(value)
@@ -744,7 +748,8 @@ impl Emitter<'_, '_> {
         let grouped = self.integer_assignments(remaining);
         if grouped == 0
             && let [statement, next, ..] = remaining
-            && (self.move_cleared_local(statement, next)
+            && (self.filter_row_parts(statement, next)
+                || self.move_cleared_local(statement, next)
                 || self.append_pair(statement, next)
                 || self.accumulate_pair(statement, next)
                 || self.insert_set_member(statement, next))

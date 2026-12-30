@@ -370,6 +370,9 @@ impl Emitter<'_, '_> {
         let lengths = self.snapshot_loop_lengths(stmt);
         let buffers = self.int_buffer_loop(stmt);
         let raw_subtotal = self.raw_subtotal(body);
+        if !self.plain_native && raw_subtotal.is_none() {
+            self.indexed_prefix(test, body);
+        }
         self.loop_region(
             |this, edges| {
                 if !this.plain_native

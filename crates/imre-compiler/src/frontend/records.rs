@@ -537,6 +537,17 @@ impl Checker<'_> {
             // None shares special methods with strings, but has none of
             // their public operations. Lookup precedes argument evaluation.
             Type::Str | Type::Bytes if !attr.attr.as_str().starts_with('_') => {}
+            // Access through one recursive child does not prove that a
+            // sibling exists. Preserve the missing-receiver check on every
+            // optional link, including an argument of a recursive call.
+            Type::Class(owner)
+                if self.classes.fields[owner]
+                    .iter()
+                    .any(|&ty| self.types.payload(ty) == Some(payload))
+                    && self.classes.declarations.definitions[owner]
+                        .fields
+                        .iter()
+                        .any(|f| f.name == attr.attr.as_str()) => {}
             Type::Class(_)
                 if matches!(&*attr.value, ast::Expr::Attribute(_))
                     && self

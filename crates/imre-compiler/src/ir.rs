@@ -1419,6 +1419,7 @@ pub(crate) enum Combinatorial {
 pub(crate) enum PairTableOp {
     New,
     AddRow,
+    SortRow,
     Index,
     Push,
     Len,

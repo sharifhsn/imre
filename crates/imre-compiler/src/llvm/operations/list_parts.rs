@@ -1,6 +1,10 @@
 //! Collapse a concatenation of local lists, contiguous slices and displays
 //! when delaying the shallow copies cannot observe a later mutation.
 
+mod filter;
+mod predicate;
+pub(in crate::llvm) use filter::filtered_lists;
+
 use super::{Binary, Builtin, Emitter, Expr, ExprKind, Operand, Type, Value};
 use crate::ir::omitted;
 use crate::llvm::representation_kind;

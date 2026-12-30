@@ -432,13 +432,25 @@ impl Emitter<'_, '_> {
             }
             (NativeCallTarget::Function(id), _, _)
             | (_, ir::CallSite::SavedFunction(_, id), _)
-            | (_, _, Some(id)) => self.user_call(
-                *id,
-                returns,
-                &inputs,
-                args.exhaustive_enum_match,
-                args.site.fixed(),
-            ),
+            | (_, _, Some(id)) => {
+                if self.stable_frame
+                    && !self.loops.is_empty()
+                    && let Some(&field) = self.projected_calls.get(id)
+                    && let [input] = inputs.as_slice()
+                    && !self.resource_types.contains(&input.ty)
+                    && self.module.types.is_plain_tuple(input.ty)
+                {
+                    self.projected_result(*id, input, field, args)
+                } else {
+                    self.user_call(
+                        *id,
+                        returns,
+                        &inputs,
+                        args.exhaustive_enum_match,
+                        args.site.fixed(),
+                    )
+                }
+            }
             (NativeCallTarget::Callable(callable), _, None) => {
                 let may_raise = targets.is_empty()
                     || targets

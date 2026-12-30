@@ -340,17 +340,41 @@ impl Words {
     }
 
     /// Acquire all owners together when each output word can then be copied directly.
-    fn retain_repeated_words(&self, copies: usize) -> bool {
-        // SAFETY: all non-null words are rooted by this buffer and have its declared type.
+    ///
+    /// # Safety
+    /// Each word must be rooted and use the exact representation of this buffer.
+    #[inline]
+    unsafe fn retain_block(&self, words: &[Word], copies: usize) -> bool {
+        // SAFETY: the caller supplies rooted words of this buffer's declared kind.
         unsafe {
             match self.kind.base() {
-                3 | 11 => StrOwner::retain_repeated_words(&self.values, copies),
-                4 => crate::ListOwner::retain_repeated_words(&self.values, copies),
-                5 => crate::ObjectOwner::retain_repeated_words(&self.values, copies),
+                3 | 11 => StrOwner::retain_repeated_words(words, copies),
+                4 => crate::ListOwner::retain_repeated_words(words, copies),
+                5 => crate::ObjectOwner::retain_repeated_words(words, copies),
                 _ => return self.kind.is_bitwise_copy(),
             }
         }
         true
+    }
+
+    /// Append a pre-sized piece of a shallow copy, including repeated references.
+    ///
+    /// # Safety
+    /// All source values are live, match the destination kind and are disjoint
+    /// from its storage. The caller has reserved capacity for the entire copy.
+    #[inline]
+    pub(super) unsafe fn extend_rooted(&mut self, words: &[Word]) {
+        debug_assert!(words.len() <= self.values.capacity() - self.values.len());
+        // SAFETY: all source owners are rooted until copied into our fresh buffer.
+        if unsafe { self.retain_block(words, 1) } {
+            self.values.extend_from_slice(words);
+        } else {
+            for &word in words {
+                // SAFETY: the caller guarantees a live value of the specified kind.
+                self.values
+                    .push(unsafe { self.kind.acquire(word) }.into_word());
+            }
+        }
     }
 
     /// Repeat the resolved sequence, acquiring shared owners only for reference-bearing kinds.
@@ -370,7 +394,8 @@ impl Words {
             return Ok(result);
         }
         // The full result has capacity before any additional strong owners are acquired.
-        if self.retain_repeated_words(count) {
+        // SAFETY: the buffer roots every word with its declared kind.
+        if unsafe { self.retain_block(&self.values, count) } {
             if let [word] = self.values.as_slice() {
                 result.values.resize(length, *word);
             } else {
@@ -624,6 +649,14 @@ impl Drop for Words {
                 // SAFETY: each non-transferred word owns a string. The raw
                 // word buffer itself has no element destructor.
                 unsafe { StrOwner::decrement_strong_count(word as *const Str) };
+            }
+            return;
+        }
+        if self.kind.base() == 4 {
+            for &word in self.values.iter().rev() {
+                // SAFETY: the buffer owns each list word. Null denotes an
+                // absent value or a slot whose owner was transferred.
+                unsafe { crate::imre_list_release(word as *const List) };
             }
             return;
         }

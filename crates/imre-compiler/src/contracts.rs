@@ -72,7 +72,7 @@ impl Builtin {
                 use crate::ir::PairTableOp::*;
                 match op {
                     New | Index | Snapshot(_) | Field(_) => Contract::new(true, PreservesLists),
-                    AddRow | Push => Contract::new(true, Unknown),
+                    AddRow | Push | SortRow => Contract::new(true, Unknown),
                     Len | RowLen | ViewLen(_) | ViewField(..) => {
                         Contract::new(false, PreservesLists)
                     }
@@ -1206,6 +1206,7 @@ impl Builtin {
                     && match op {
                         New => signature(&[], table),
                         AddRow => signature(&[table], Type::None),
+                        SortRow => signature(&[table, Type::Int, Type::Bool], Type::None),
                         Index | Snapshot(_) | RowLen | ViewLen(_) => {
                             signature(&[table, Type::Int], Type::Int)
                         }

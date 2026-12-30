@@ -1,4 +1,4 @@
-//! Pack append-only tables of integer pairs. Locals sharing a table or
+//! Pack private lists and append-only tables of integer pairs. Locals sharing a table or
 //! borrowing its rows must agree on storage, including across direct calls.
 //! Validate and commit each connected group independently.
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -6,6 +6,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::ir::{
     self, Builtin, ChildMut, Expr, ExprKind, Module, PairTableOp as Op, Statement, Type,
 };
+
+mod flat;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Place {
@@ -92,6 +94,26 @@ impl Flow {
         self.links.entry(b).or_default().push(a);
     }
 
+    fn components(&self, mut visit: impl FnMut(&HashSet<Place>)) {
+        let mut visited = HashSet::new();
+        for &build in &self.builds {
+            if visited.contains(&build) {
+                continue;
+            }
+            let mut selected = HashSet::new();
+            let mut pending = vec![build];
+            while let Some(place) = pending.pop() {
+                if selected.insert(place)
+                    && let Some(links) = self.links.get(&place)
+                {
+                    pending.extend(links);
+                }
+            }
+            visited.extend(selected.iter().copied());
+            visit(&selected);
+        }
+    }
+
     /// Discover only supported transfers. The rewrite rejects all other
     /// producers of a selected slot and all other consumers of selected values.
     fn store(&mut self, dst: Place, id: usize, mut value: &Expr, table: Type) {
@@ -107,6 +129,7 @@ impl Flow {
 }
 
 pub(crate) fn specialize(module: &mut Module) {
+    flat::specialize(module);
     let functions = module.functions.iter().chain([&module.entry]);
     let Some((table, row)) = functions.flat_map(|f| &f.locals).find_map(|&table| {
         let row = module.types.element(table)?;
@@ -120,23 +143,7 @@ pub(crate) fn specialize(module: &mut Module) {
         return;
     };
     let flow = Flow::discover(module, table, row);
-    let mut visited = HashSet::new();
-    for &build in &flow.builds {
-        if visited.contains(&build) {
-            continue;
-        }
-        let mut selected = HashSet::new();
-        let mut pending = vec![build];
-        while let Some(place) = pending.pop() {
-            if selected.insert(place)
-                && let Some(links) = flow.links.get(&place)
-            {
-                pending.extend(links);
-            }
-        }
-        visited.extend(selected.iter().copied());
-        rewrite_group(module, &flow, &selected, table, row);
-    }
+    flow.components(|selected| rewrite_group(module, &flow, selected, table, row));
 }
 
 fn rewrite_group(
@@ -552,6 +559,35 @@ impl Rewrite<'_> {
 mod tests {
     fn compile(source: &str) -> String {
         crate::compile(source, &crate::CompileOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn flat_rows_keep_a_snapshot_only_for_single_field_observers() {
+        let source = r#"
+def total(n: int) -> int:
+    items: list[tuple[int, int]] = []
+    for i in range(n):
+        items.append((-i, i + 2))
+    a = items
+    a.sort(reverse=True)
+    value = 0
+    for row in items:
+        value += row[1]
+    return value
+print(total(3))
+"#;
+        let op = "@imre_pair_table_sort_row(";
+        let packed = compile(source);
+        assert!(packed.contains(&format!("call i32 {op}")));
+        assert!(packed.contains("call i64 @imre_pair_table_field("));
+        for action in [
+            "value += row[0] + row[1]",
+            "print(row[1], row)",
+            "print(row[1], a[0])",
+        ] {
+            let escaped = compile(&source.replace("value += row[1]", action));
+            assert!(!escaped.contains(&format!("call i32 {op}")), "{action}");
+        }
     }
 
     #[test]

@@ -207,9 +207,11 @@ mod tests {
             unreachable!()
         };
         for n in (0..360).step_by(3).rev() {
-            t.store_hashed::<true>(&key(&format!("r{n:03}")), n + 3)
-                .ok()
-                .unwrap();
+            t.store_hashed(&key(&format!("r{n:03}")), n + 3, |slot, value| {
+                *slot = value
+            })
+            .ok()
+            .unwrap();
         }
         t.insert(key("r002"), 77).ok().unwrap();
         assert!(matches!(t.prefix.locator, Locator::Numbered(_)));
@@ -256,7 +258,10 @@ mod tests {
             if i % 2 == 0 {
                 table.insert(k, i + 7).ok().unwrap();
             } else {
-                table.store_hashed::<true>(&k, i + 7).ok().unwrap();
+                table
+                    .store_hashed(&k, i + 7, |slot, value| *slot = value)
+                    .ok()
+                    .unwrap();
             }
         }
         assert!(matches!(table.prefix.locator, Locator::Numbered(_)));

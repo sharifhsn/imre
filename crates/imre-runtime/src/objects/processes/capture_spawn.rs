@@ -112,8 +112,13 @@ mod tests {
     fn launch() -> Launch {
         let argv = ["/bin/sh", "-c", "printf '%s' \"$ITEM\"; pwd >&2; exit 9"]
             .map(|s| CString::new(s).unwrap());
-        let mut launch = Launch::new(argv.to_vec(), None).unwrap();
-        launch.env = Some(CStrings::new(vec![CString::new("ITEM=captured").unwrap()]).unwrap());
+        let Ok(mut launch) = Launch::new(argv.to_vec(), None) else {
+            panic!("could not build the test command")
+        };
+        let Ok(env) = CStrings::new(vec![CString::new("ITEM=captured").unwrap()]) else {
+            panic!("could not build the test environment")
+        };
+        launch.env = Some(env);
         launch
     }
 

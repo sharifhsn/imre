@@ -2376,7 +2376,10 @@ mod tests {
         let index = asm.alloc_node(Const::I32(1));
         let addr = asm.ld_elem_addr(array, index, i32_ty);
         let checked = asm.get_node(addr).clone().typecheck(sig, &[], &mut asm);
-        assert!(matches!(checked, Ok(Type::Ref(t)) if t == i32_ty), "typed as ref int32");
+        assert!(
+            matches!(checked, Ok(Type::Ref(t)) if t == i32_ty),
+            "typed as ref int32"
+        );
         let pop = asm.alloc_root(CILRoot::Pop(addr));
         let ret = asm.alloc_root(CILRoot::VoidRet);
         let block = BB::new(vec![pop, ret], 0, None);
@@ -2405,6 +2408,11 @@ mod tests {
         let array = asm.alloc_node(CILNode::LdArg(0));
         let index = asm.alloc_node(Const::I32(0));
         let addr = asm.ld_elem_addr(array, index, i64_ty);
-        assert!(asm.get_node(addr).clone().typecheck(sig, &[], &mut asm).is_err());
+        assert!(
+            asm.get_node(addr)
+                .clone()
+                .typecheck(sig, &[], &mut asm)
+                .is_err()
+        );
     }
 }

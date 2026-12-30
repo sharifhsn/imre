@@ -250,6 +250,14 @@ subscription error.
 
 ## List traversal and dictionary order
 
+Codon's [list.copy](https://github.com/exaloop/codon/blob/e0cf82cc/stdlib/internal/types/collections/list.codon#L503-L504)
+uses its existing shallow-copy operation. Imre lowers a zero-argument
+call on a concrete list to the same snapshot as `copy.copy(items)`.
+The receiver is evaluated once. The new outer storage owns references
+to the original elements. A [differential test](../../tests/fixtures/primitives/list_copy.py)
+mutates both lists and their shared contents. Shape inference preserves
+known list nesting through a copy so a following pop removes one level.
+
 Codon [lowers iteration after generator fusion](https://github.com/exaloop/codon/blob/e0cf82cc/codon/cir/transform/manager.cpp#L246-L257).
 Imre shares a [traversal check](../../crates/imre-compiler/src/borrows/slices.rs)
 between its slice and record transformations. A loop over a suffix can

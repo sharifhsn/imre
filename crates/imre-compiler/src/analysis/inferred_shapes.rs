@@ -315,13 +315,16 @@ impl<'a> Shapes<'a> {
                     )
                 };
                 if let Some(attr) = node.func.as_attribute_expr()
-                    && attr.attr.as_str() == "pop"
+                    && (attr.attr.as_str() == "pop"
+                        || (attr.attr.as_str() == "copy" && node.arguments.is_empty()))
                 {
                     let receiver = self.shape(&attr.value, locals);
-                    return if receiver.list_layers() > 0 {
-                        receiver.element(None)
-                    } else {
+                    return if receiver.list_layers() == 0 {
                         Shape::plain(unknown_call_depth(receiver.depth))
+                    } else if attr.attr.as_str() == "copy" {
+                        receiver
+                    } else {
+                        receiver.element(None)
                     };
                 }
                 if matches!(name, Some("list" | "sorted")) {
@@ -1015,6 +1018,8 @@ mod tests {
             "[[v]].pop().pop()",
             "[[v]][0].pop()",
             "list([v]).pop()",
+            "[v].copy().pop()",
+            "[[v]].copy().pop().pop()",
             "sorted([v]).pop()",
         ] {
             let mut source = String::from("def f() -> int:\n    v = 1\n");

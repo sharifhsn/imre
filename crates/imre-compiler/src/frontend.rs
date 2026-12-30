@@ -55,6 +55,7 @@ mod count_elements;
 mod counter;
 mod csv;
 mod dataclass_values;
+mod default_callbacks;
 mod defaultdict;
 mod defaultdict_factory;
 mod deque;
@@ -120,6 +121,7 @@ mod patchset;
 mod paths;
 mod pipelines;
 mod posixpath;
+mod power_bounds;
 mod powers;
 mod processes;
 mod projected_equality;
@@ -128,6 +130,7 @@ mod random;
 mod readiness;
 mod record_inputs;
 mod records;
+mod recursive_records;
 mod regex;
 mod sequences;
 mod shutil;
@@ -497,7 +500,9 @@ impl<'a> ClassInfo<'a> {
     fn validate_fields(&self, graph: &SourceGraph) -> StdResult<(), Diagnostic> {
         // Reference counting is sufficient only while no accepted field graph can
         // close a cycle. This concerns storage types, not method signatures.
-        if let Some(id) = Self::cyclic_field_root(&self.fields, self.types) {
+        if let Some(id) = Self::cyclic_field_root(&self.fields, self.types)
+            .and_then(|_| self.unproven_cycle(graph))
+        {
             let class = &self.declarations.definitions[id];
             return Err(graph.modules[class.definition.module].diagnostic(class.node.as_ref(),
                 "cyclic heap types are unsupported; class fields must form an acyclic ownership graph"));
@@ -766,6 +771,9 @@ fn lower_graph(
                     let cached = function_caches::policy(graph, module_id, function)?;
                     let plain_signature = module.is_program_source() && fixed_frame_entry(function);
                     let mut function = Cow::Borrowed(function);
+                    if cached.is_none() && !module.overloads.contains(&statement_id) {
+                        default_callbacks::prepare(graph, owner, &mut function);
+                    }
                     if module.overloads.contains(&statement_id) {
                         graph.runtime_overload(module_id, function.name.range());
                         typing::strip_overload(function.to_mut());
@@ -2162,6 +2170,12 @@ annotation_in_class(value, graph,module,classes,types,owner)
             (Some(_), "__str__" | "__repr__") => Some(Type::Str),
             (Some(_), "__bool__") => Some(Type::Bool),
             _ => None,
+        });
+    let returns = returns
+        .or_else(|| recursive_records::conditional_constructor(function, graph, module, classes))
+        .or_else(|| {
+            (receiver.is_none() && recursive_records::integer_fold(function, graph, module))
+                .then_some(Type::Int)
         });
     let id = inference.register(parameter_types, returns, none_defaults);
     let document_return = if inert {

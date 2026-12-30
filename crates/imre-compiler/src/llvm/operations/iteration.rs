@@ -1,7 +1,7 @@
 //! Emit loops, scoped slots, and item updates.
 use super::{Expr, ExprKind, Statement, Value};
 use crate::ir::{self, Binary, Builtin, Compare, ItemOrder, Type};
-use crate::llvm::{Emitter, LoopTarget, NativeLoop, small};
+use crate::llvm::{Emitter, LoopTarget, NativeLoop, read_only_integer, small};
 
 #[derive(Clone)]
 pub(crate) struct LoopEdges {
@@ -370,6 +370,9 @@ impl Emitter<'_, '_> {
         let lengths = self.snapshot_loop_lengths(stmt);
         let buffers = self.int_buffer_loop(stmt);
         let raw_subtotal = self.raw_subtotal(body);
+        if !self.plain_native && raw_subtotal.is_none() {
+            self.indexed_prefix(test, body);
+        }
         self.loop_region(
             |this, edges| {
                 if !this.plain_native
@@ -432,7 +435,13 @@ impl Emitter<'_, '_> {
             return;
         }
         let nonnegative = self.nonnegative_index(key);
-        let table = self.operand(table);
+        // An augmented assignment evaluates its RHS while the target is
+        // live. Either the index or the RHS could remove its last owner.
+        let table = if self.can_borrow_int_list(table, key) && read_only_integer(rhs) {
+            self.immediate_receiver(table)
+        } else {
+            self.operand(table)
+        };
         let key = self.operand(key);
         if !self.plain_native && self.accumulate_int_item(&table.value, &key.value, op, rhs) {
             self.release_operand(&key);
@@ -474,7 +483,15 @@ impl Emitter<'_, '_> {
         };
         let buffer = self.fixed_int_buffer_slot(table);
         let nonnegative = self.nonnegative_index(key);
-        let (list, index, value) = order.evaluate(table, key, value, |expr| self.operand(expr));
+        let (list, index, value) =
+            if order == ItemOrder::Assignment && self.can_borrow_int_list(table, key) {
+                // The RHS runs before we select the list, even if it mutates
+                // the target. Only the index must preserve the selected owner.
+                let value = self.operand(value);
+                (self.immediate_receiver(table), self.operand(key), value)
+            } else {
+                order.evaluate(table, key, value, |expr| self.operand(expr))
+            };
         if let Some(slot) = buffer {
             self.fixed_int_set(slot, &index.value, &value.value);
         } else {
@@ -576,5 +593,33 @@ impl Emitter<'_, '_> {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CompileOptions, compile};
+
+    #[test]
+    fn indexed_stores_borrow_only_across_read_only_integer_expressions() {
+        let source = include_str!("../../../../../tests/fixtures/primitives/indexed_owners.py");
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        let body = |name| {
+            llvm.split_once(name)
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0
+        };
+        let borrow = "call i64 @imre_seq_borrow(";
+        // Both stores and both reads of rows[i] in touch.
+        let touch = body("@fn_0(");
+        assert_eq!(touch.matches(borrow).count(), 4);
+        assert!(!touch.contains("call i64 @imre_seq_get"));
+        // Only the plain assignment with an effectful RHS selects its
+        // target after replace(). Every use in sole_owner needs a copy.
+        assert_eq!(body("@fn_2(").matches(borrow).count(), 1);
+        assert!(!body("@fn_3(").contains(borrow));
     }
 }

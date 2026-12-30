@@ -124,6 +124,7 @@ impl Checker<'_> {
             }
             ExprKind::Builtin(Builtin::Len | Builtin::Abs, _) => false,
             _ if exponent.ty == Type::Bool => false,
+            _ if power_bounds::nonnegative(self, node.range()).is_some() => false,
             _ => {
                 return Err(error(
                     self.source,

@@ -265,6 +265,13 @@ field can be the integer array, keep the ordinary element owners. The
 [alias fixture](../../tests/fixtures/primitives/borrowed_rows.py) replaces
 the only list owner of a large integer before consuming the old value.
 
+For `rows[i][j] = value`, Python evaluates the value before selecting the
+row. An exact integer index that cannot replace the row lets the emitter
+borrow it until the store completes. For `+=`, the increment runs after
+selection, so it must preserve the row too. The [indexed store tests](../../tests/fixtures/primitives/indexed_owners.py)
+replace the last owner during each of these steps and check the surviving
+aliases, large integers and out-of-range indices.
+
 A different pattern copies a prefix or suffix using a filter on the
 index from `enumerate`. The [selection pass](../../crates/imre-compiler/src/list_specialization/selection.rs)
 requires an empty destination, an exact comparison against a constant,
@@ -386,6 +393,159 @@ that requires a heap object or an observable list takes the general path.
 [The tests](../../tests/fixtures/containers/literal_integer_rows.py) check
 counter updates, early exit, exhaustion, and the effect of evaluating
 every element before the first iteration.
+
+## Recursive records and projected calls
+
+A declared recursive edge in a class does not by itself imply a cycle
+between instances. Imre permits a narrow case in which each edge must
+point to an earlier instance. The [constructor check](../../crates/imre-compiler/src/frontend/recursive_records.rs)
+requires direct stores of the parameters in order, with missing children
+defaulting to `None`. It rules out subclasses, other writers, explicit
+initialization calls and containers that could hide a back edge. Removing
+just those proven edges leaves the usual cycle check in force. Two fields
+may own the same child. Accessing a missing child still raises, even when
+another child was present. The [link tests](../../tests/fixtures/classes/earlier_links.py)
+exercise all three cases.
+
+Direct calls to the same class in both arms of a conditional can establish
+a result layout before checking the constructor arguments. Similarly, an
+integer leaf and an integer recurrence can establish a fold's return
+type. These hints do not bypass checking either branch. The inferred
+parameter of a recursive visitor can widen to admit an optional link.
+The [batch test](../../tests/fixtures/primitives/inferred_batches.py)
+uses a separate fact about range cursors to infer the integer fields of
+tuples appended to an empty list.
+
+For a default that names another function, [Codon's initialization
+history](https://github.com/exaloop/codon/commit/d8f88f9c) explains the
+importance of binding time. A [closed wrapper](../../crates/imre-compiler/src/frontend/default_callbacks.rs)
+in one module can call an earlier undecorated function directly. The
+wrapper can be invoked positionally or as the sole callable in unary
+`map`. A changed binding, an escaping wrapper or a caller overriding a
+default invalidates this transformation.
+
+The integer power operator can return a float for a negative exponent.
+The [range proof](../../crates/imre-compiler/src/frontend/power_bounds.rs)
+accepts `end - i` only if `i` comes from an increasing range whose
+exclusive stop is at most `end + 1`. Follow single assignments through
+checked constant offsets. A parameter's default is a constant only if
+every call omits it. The [test](../../tests/fixtures/primitives/loop_powers.py)
+includes the zero exponent at the final iteration.
+
+[Codon's recursive effect analysis](https://github.com/exaloop/codon/commit/f9174b97)
+distinguishes the provisional status of a recursive call from the effects
+of a completed body. Imre checks every reachable body before allowing a
+loop to [reuse a result](../../crates/imre-compiler/src/llvm/projections.rs).
+A scalar function over an integer tuple must depend on exactly one
+field. Only local arithmetic, field reads, construction of fresh records
+and a small set of control operations are eligible. Effects anywhere
+in the call graph invalidate reuse. Each call site has its own slot in
+the calling frame for the last successful immediate key and result.
+Boxed values clear it. A failed call cannot populate it. Suspension,
+changing the recursion limit and observable identity preclude this
+optimization. [Differential tests](../../tests/fixtures/callables/projected_calls.py)
+vary the unused field, call an observable helper, repeat exceptions and
+cross the immediate range.
+
+## Checking row lengths before construction
+
+Two independent costs arise when a generator builds a new list of rows,
+tests it, and yields it conditionally. Most of the work on a rejected
+list can be avoided if all the predicate sees is row lengths. Accepted
+lists still have to be shallow copies with the right references.
+
+The [consumer proof](../../crates/imre-compiler/src/llvm/operations/list_parts/filter.rs)
+counts reads of the assigned local throughout the function. Every
+read must belong to a direct test and its conditional yield immediately
+following a definition. A use after the branch, a saved alias or a move
+out of the local prevents this rewrite. This also handles a producer
+that assigns the same local at multiple suspension points.
+
+The [predicate analysis](../../crates/imre-compiler/src/llvm/operations/list_parts/predicate.rs)
+accepts a single forward traversal that adds integer contributions,
+possibly guarded by an integer comparison. It follows the cursor and
+the source all the way from initialization to exhaustion. A contribution
+may use constants, scalar arguments and the current row length. No call,
+row access by value, mutation or observation of a previous temporary
+can enter the computation.
+
+The fast path walks a bounded number of rows in each source list. It
+computes the lengths of newly joined integer lists from the lengths of
+their parts. The input and operation bounds keep all intermediate sums
+in range. Clipping, negative slice bounds, wide arguments, large lists,
+pending signals and a full recursion budget resume the original
+assignment and call. On success the ordinary materializer still builds
+the actual list. The [differential fixture](../../tests/fixtures/containers/filtered_rows.py)
+also exercises a predicate that changes an input and an unsuccessful
+candidate that remains observable.
+
+For all shallow copies the runtime normalizes unit-stride slices
+directly. It reserves the entire destination before acquiring a block
+of owners. The same acquisition primitive serves list repetition.
+Every occurrence needs a reference, even if the source contains the
+same row several times or two pieces overlap.
+
+## Sorting private pairs
+
+A sorted list of integer pairs can share the existing packed table
+representation if it stays local and the program only observes one
+field of each extracted tuple. The [analysis](../../crates/imre-compiler/src/pair_tables/flat.rs)
+follows aliases and checks every use of a connected group before changing
+its layout. Read the field when the tuple is extracted. A later sort,
+append or reassignment through a second name must leave that value
+unchanged. Passing out a row or reading two different fields of the same
+tuple retains the ordinary representation.
+
+For compact pairs the [runtime](../../crates/imre-runtime/src/objects/pair_tables.rs)
+orders the two signed components together. Rotating the packed word puts
+the primary field first. Flipping each sign bit gives the associated
+unsigned order. Complementing that key reverses the ordering while the
+stable sort preserves ties. If either component needs a wider representation,
+compare the owned integers directly. [Tests](../../tests/fixtures/containers/sorted_pair_list.py)
+check ties, sign and representation boundaries, empty lists, exceptions
+and values that survive another sort.
+
+## Integer scans and exact division
+
+[Codon's factorial table](https://github.com/exaloop/codon/commit/30152fba)
+also makes it possible to remove a division from a numeric worker.
+A nonnegative dividend below `2**62` and an immediately available
+factorial divisor determine an exact quotient from the high half of a
+widening product and a shift. The compiler rounds the reciprocal up.
+For divisor `d` greater than one, choose `s = floor(log2(d)) - 1`.
+The upward error in the scaled quotient is strictly less than
+`1 / (4 * 2**s)`, which is at most `1 / d`. Even the last dividend
+before a multiple of `d` stays below the next quotient. Subtracting the
+product yields the remainder. A divisor of one has a separate identity
+case. A new definition or control-flow join invalidates the saved table
+index. Negative operands, boxed integers and unsupported operations keep
+Python arithmetic and its exceptions.
+
+The [private-list scan](../../crates/imre-compiler/src/llvm/integer_workers/scan.rs)
+can carry one updated element in a register if a unit-stride traversal
+of the same list never reads that element as a scanned value. Check both
+endpoints, the target, remaining iteration budget and overlap first. An
+empty scan leaves the loop variable alone. For a nonempty scan restore
+the last visited index and publish the result only after the width
+check. [The fixture](../../tests/fixtures/primitives/private_scans.py)
+covers overlapping reads, a conditional divisor replacement, both scan
+directions and a failure after earlier successful reads.
+
+For ordinary floor division and remainder the tagged result cannot be a
+raw zero. The runtime fallback alone inspects pending errors. It converts
+the placeholder result to zero on failure. Generated code checks that word
+before treating it as an owner. [Division tests](../../tests/fixtures/primitives/checked_quotients.py)
+keep a second heap integer live across both error handlers.
+
+The [bounded integer traversal](../../crates/imre-compiler/src/llvm/operations/indexed_walk.rs)
+uses an existing stable list view. Each iteration checks the signal flag,
+the element tag and signed overflow before committing a write. A guard
+failure returns the index of the untouched iteration and the subtotal.
+The ordinary loop resumes there, including its exhaustion suite. This
+preserves prior mutations through aliases when a later addition raises
+or grows a heap integer. [Tests](../../tests/fixtures/primitives/indexed_walk.py)
+exercise constant strides, lowest-set-bit steps, reversed ranges and
+loop limits that change inside the body.
 
 ## Launching an explicit helper
 

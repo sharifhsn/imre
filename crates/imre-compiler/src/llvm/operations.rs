@@ -4,6 +4,7 @@ mod branches;
 mod comparisons;
 mod dictionaries;
 mod handlers;
+mod indexed_walk;
 mod iteration;
 mod join;
 mod list_parts;
@@ -12,6 +13,7 @@ mod sequences;
 
 pub(super) use iteration::LoopEdges;
 use join::ValueJoin;
+pub(super) use list_parts::filtered_lists;
 use ruff_python_ast::UnaryOp;
 
 use super::callables::NativeCallTarget;
@@ -77,7 +79,9 @@ impl Emitter<'_, '_> {
 
     pub(super) fn integer_word(&mut self, op: Binary, left: &str, right: &str) -> Value {
         let value = self.body().integer_arithmetic(op, left, right, false);
-        if !op.is_plain_arithmetic() {
+        if matches!(op, Binary::FloorDivide | Binary::Modulo) {
+            self.check_int_word(&value.operand);
+        } else if !op.is_plain_arithmetic() {
             self.check_error();
         }
         self.owned(value)
@@ -137,6 +141,12 @@ impl Emitter<'_, '_> {
         none()
     }
 
+    /// The index may raise, but it cannot replace a field or row that owns
+    /// the list. Updating an exact integer cannot run a finalizer either.
+    fn can_borrow_int_list(&self, table: &Expr, key: &Expr) -> bool {
+        !self.plain_native && table.ty == Type::ListInt && super::read_only_integer(key)
+    }
+
     fn subscript(&mut self, op: &Builtin, operands: &[Expr], returns: Type) -> Value {
         let [base_expr, key_expr] = operands else {
             unreachable!("checked subscript operands")
@@ -145,7 +155,8 @@ impl Emitter<'_, '_> {
             return value;
         }
         let base = if matches!(op, Builtin::ListGet(_))
-            && matches!(key_expr.kind, ExprKind::Local(_) | ExprKind::Int(_))
+            && (matches!(key_expr.kind, ExprKind::Local(_) | ExprKind::Int(_))
+                || self.can_borrow_int_list(base_expr, key_expr))
         {
             self.immediate_receiver(base_expr)
         } else {
@@ -744,7 +755,8 @@ impl Emitter<'_, '_> {
         let grouped = self.integer_assignments(remaining);
         if grouped == 0
             && let [statement, next, ..] = remaining
-            && (self.move_cleared_local(statement, next)
+            && (self.filter_row_parts(statement, next)
+                || self.move_cleared_local(statement, next)
                 || self.append_pair(statement, next)
                 || self.accumulate_pair(statement, next)
                 || self.insert_set_member(statement, next))

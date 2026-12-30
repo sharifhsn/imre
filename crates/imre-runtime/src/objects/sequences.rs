@@ -339,6 +339,29 @@ pub struct ListPart {
 
 type Spans = smallvec::SmallVec<[std::ops::Range<usize>; 4]>;
 
+/// Parts have no stride. Clamp both ends exactly as for a positive slice,
+/// without forming a general (possibly reversed) slice iterator.
+///
+/// # Safety
+/// Each nonzero component is a rooted integer. The storage length fits isize.
+#[inline]
+unsafe fn contiguous(length: usize, start: Word, stop: Word) -> std::ops::Range<usize> {
+    if start == 0 && stop == 0 {
+        return 0..length;
+    }
+    let bound = |component: isize| {
+        if component < 0 {
+            length.saturating_sub(component.unsigned_abs())
+        } else {
+            length.min(component as usize)
+        }
+    };
+    // SAFETY: both components remain live throughout normalization.
+    let (first, last) = unsafe { (slice_component(start), slice_component(stop)) };
+    let first = first.map_or(0, bound);
+    first..last.map_or(length, bound).max(first)
+}
+
 /// Size the result without materializing a slice or borrowing any storage
 /// across a call. The compiler has already evaluated and rooted all parts.
 ///
@@ -363,8 +386,7 @@ unsafe fn spans(
             let size = length(part.source)?;
             // SAFETY: the caller supplies canonical optional bounds. The
             // omitted step always selects a forward contiguous interval.
-            let slice = unsafe { SliceIndices::new(size, part.first, part.stop, 0) }?;
-            slice.at..slice.at + slice.len()
+            unsafe { contiguous(size, part.first, part.stop) }
         };
         if span.len() > crate::MAX_LIST_LEN - total {
             return Err(Error::memory_error());
@@ -403,7 +425,9 @@ pub unsafe extern "C" fn imre_list_parts(parts: *const ListPart, count: usize) -
             } else {
                 list(part.source).0.with(|source| -> Result<()> {
                     for block in source[span].chunks(4096) {
-                        super::stdlib::check_interrupt()?;
+                        if total > 4096 {
+                            super::stdlib::check_interrupt()?;
+                        }
                         values.extend(block.iter().cloned());
                     }
                     Ok(())
@@ -443,16 +467,14 @@ pub unsafe extern "C" fn imre_seq_parts(
             .map_err(|_| Error::allocation())?;
         for (part, span) in parts.iter().zip(spans) {
             if part.source.is_null() {
-                result
-                    .values
-                    .push(result.kind.acquire(part.first).into_word());
+                result.extend_rooted(std::slice::from_ref(&part.first));
             } else {
                 object(part.source.cast()).0.with(|storage| -> Result<()> {
                     for block in storage.sequence()?.values[span].chunks(4096) {
-                        super::stdlib::check_interrupt()?;
-                        for &word in block {
-                            result.values.push(result.kind.acquire(word).into_word());
+                        if total > 4096 {
+                            super::stdlib::check_interrupt()?;
                         }
+                        result.extend_rooted(block);
                     }
                     Ok(())
                 })?;
@@ -1114,6 +1136,37 @@ mod tests {
 
     fn integer(value: i64) -> Word {
         Int::small(value).unwrap().into_raw()
+    }
+
+    #[test]
+    fn contiguous_parts_follow_positive_slice_rules_even_for_boxed_bounds() {
+        let wide = BigInt::from(1_u8) << 128_u32;
+        let bounds = [
+            None,
+            Some(Int::new(-&wide)),
+            Some(Int::new(wide)),
+            Some(Int::small(-9).unwrap()),
+            Some(Int::small(-1).unwrap()),
+            Some(Int::small(0).unwrap()),
+            Some(Int::small(2).unwrap()),
+            Some(Int::small(7).unwrap()),
+        ];
+        let words = bounds.each_ref().map(|b| b.as_ref().map_or(0, |n| n.0));
+        for length in 0..=9 {
+            for first in words {
+                for stop in words {
+                    // SAFETY: bounds owns every nonzero component until the test finishes.
+                    let (span, indices) = unsafe {
+                        (
+                            contiguous(length, first, stop),
+                            SliceIndices::new(length, first, stop, 0)
+                                .unwrap_or_else(|_| panic!("unexpected slice error")),
+                        )
+                    };
+                    assert!(span.eq(indices));
+                }
+            }
+        }
     }
 
     fn indices(length: usize, components: [Option<BigInt>; 3]) -> Vec<usize> {

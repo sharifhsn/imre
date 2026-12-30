@@ -35,6 +35,13 @@ pub extern "C" fn imre_recursion_enter() {
     }
 }
 
+/// A caller can elide a leaf call only when entering the frame would succeed.
+/// Leave the counter and exceptions untouched for the normal call on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_recursion_available() -> bool {
+    DEPTH.get() < recursion_limit() as u32
+}
+
 /// Release one source frame, including an entry rejected at the limit.
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_recursion_leave() {
@@ -152,5 +159,22 @@ pub unsafe extern "C" fn imre_sys_setrecursionlimit(raw: Word) {
                 error.raise();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEPTH, imre_recursion_available, recursion_limit};
+
+    #[test]
+    fn leaf_frame_probe_has_no_effect_on_depth() {
+        let limit = recursion_limit() as u32;
+        let saved = DEPTH.replace(limit - 1);
+        let last = imre_recursion_available();
+        let previous = DEPTH.replace(limit);
+        let full = imre_recursion_available();
+        let actual = DEPTH.replace(saved);
+        assert!(last && !full);
+        assert_eq!((previous, actual), (limit - 1, limit));
     }
 }

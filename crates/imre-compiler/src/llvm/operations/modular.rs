@@ -124,7 +124,7 @@ impl Emitter<'_, '_> {
     /// Isolate the least significant set bit, optionally followed by one
     /// addition or subtraction. Repeated loads must refer to the very same
     /// local. A global, subscription, walrus or call may change between reads.
-    pub(super) fn lowest_bit(&mut self, expr: &Expr) -> Option<Value> {
+    pub(super) fn low_bit_operands(expr: &Expr) -> Option<(usize, bool, bool)> {
         if expr.ty != Type::Int {
             return None;
         }
@@ -153,13 +153,17 @@ impl Emitter<'_, '_> {
         if base.is_some_and(|x| local(x) != Some(slot)) {
             return None;
         }
+        Some((slot, base.is_some(), subtract))
+    }
+
+    pub(super) fn lowest_bit(&mut self, expr: &Expr) -> Option<Value> {
+        let (slot, update, subtract) = Self::low_bit_operands(expr)?;
         self.output
             .local_helper("int_low_bit", include_str!("low_bit.ll"));
         let word = self.borrow_slot(slot);
         let operand = self.instruction(format!(
-            "call i64 @int_low_bit(i64 {}, i1 {}, i1 {subtract})",
-            word.operand,
-            base.is_some()
+            "call i64 @int_low_bit(i64 {}, i1 {update}, i1 {subtract})",
+            word.operand
         ));
         Some(self.owned(Value {
             ty: Type::Int,

@@ -1,4 +1,4 @@
-//! Append-only rows of integer pairs whose row and tuple identities never escape.
+//! Rows of integer pairs whose row and tuple identities never escape.
 use super::{Object, Storage, StorageCell, object};
 use crate::objects::exceptions::{Error, finish};
 use crate::{Int, ObjectOwner, index, list_subscript_index};
@@ -29,6 +29,40 @@ pub(super) struct Table {
 }
 
 impl Table {
+    fn sort_row(&mut self, row: usize, reverse: bool) {
+        let row = &mut self.rows[row];
+        let cells = match inline_len(row[3]) {
+            Some(n) => &mut row[..n],
+            None => &mut self.overflow[usize_of((row[3] >> 2) - 4)][..],
+        };
+        if self.wide.is_empty() {
+            // Put the first component in the high half, then bias both
+            // signed tagged words. One unsigned comparison orders the pair.
+            let bias = if reverse {
+                0x7fff_ffff_7fff_ffff
+            } else {
+                0x8000_0000_8000_0000
+            };
+            let key = |cell: &Word| cell.rotate_left(32) ^ bias;
+            super::stdlib::stable_sort(cells, |a, b| key(a).cmp(&key(b)));
+            return;
+        }
+        let field = |cell: Word, i: usize| {
+            if cell & 1 != 0 {
+                (cell >> (32 * i)) as i32 as i64 as Word
+            } else {
+                self.wide[usize_of(cell >> 2)][i].0
+            }
+        };
+        super::stdlib::stable_sort(cells, |&a, &b| {
+            // SAFETY: a compact component is an immediate; the wide pool
+            // roots every other integer until after the sort.
+            let compare = |i| unsafe { super::stdlib::compare_int(field(a, i), field(b, i)) };
+            let order = compare(0).then_with(|| compare(1));
+            if reverse { order.reverse() } else { order }
+        });
+    }
+
     fn values(&self, row: usize) -> &[Word] {
         let row = &self.rows[row];
         match inline_len(row[3]) {
@@ -125,6 +159,27 @@ pub unsafe extern "C" fn imre_pair_table_add_row(table: *const Object) -> u32 {
         })
     };
     finish(result, 0)
+}
+
+/// Stable lexicographic order, preserving the exact integer owners.
+///
+/// # Safety
+/// The caller roots the table, owns the only active access to its storage
+/// and supplies an in-bounds tagged row index.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_pair_table_sort_row(
+    table: *const Object,
+    row: Word,
+    reverse: u32,
+) -> u32 {
+    // SAFETY: the scalar comparison cannot reenter the caller.
+    unsafe {
+        object(table).0.with_mut(|s| {
+            s.pair_table_mut()
+                .sort_row(usize_of(row >> 1), reverse != 0);
+        });
+    }
+    1
 }
 
 /// Try a whole unit-step range of empty-row appends. A refused reservation
@@ -273,4 +328,42 @@ pub unsafe extern "C" fn imre_pair_table_view(
         })
     };
     finish(result, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_pair_order_keeps_indices_and_distinct_wide_owners() {
+        for reverse in [false, true] {
+            for n in [0, 1, 2, 3, 4, 5, 130, 1041] {
+                for wide in [false, true] {
+                    let mut list = Table::default();
+                    list.rows.push(Row::default());
+                    let mut expected = Vec::new();
+                    let keys = [
+                        [1, 0],
+                        [0, -3],
+                        [1, -(1 << 30)],
+                        [-1, 1],
+                        [(1 << 30) - 1, (1 << 30) - 1],
+                        if wide { [i64::MIN, i64::MAX] } else { [1, -2] },
+                        if wide { [1, i64::MAX] } else { [0, 0] },
+                    ];
+                    for i in 0..n {
+                        let key = keys[i % keys.len()];
+                        assert!(list.push(0, &Int::from(key[0]), &Int::from(key[1])).is_ok());
+                        expected.push((key, list.values(0)[i]));
+                    }
+                    expected.sort_by(|(a, _), (b, _)| if reverse { b.cmp(a) } else { a.cmp(b) });
+                    list.sort_row(0, reverse);
+                    assert_eq!(
+                        list.values(0),
+                        expected.iter().map(|t| t.1).collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    }
 }

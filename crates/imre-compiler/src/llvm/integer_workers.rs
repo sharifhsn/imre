@@ -5,6 +5,9 @@
 //! owners or publish writes. Every guard failure, including an exhausted
 //! inner-loop budget, abandons all results and re-enters the original loop.
 //! That loop remains the sole authority for exceptions and their order.
+mod division;
+mod scan;
+
 use super::{
     Binary, Builtin, CmpOp, Emitter, Expr, ExprKind, Statement, Type, body::FunctionBody, ir,
 };
@@ -21,6 +24,8 @@ struct Frame<'a> {
     callee: bool,
     defined: BTreeSet<usize>,
     list: Option<usize>,
+    // Valid only within a straight-line sequence in the current suite.
+    factorial: Option<(usize, String)>,
 }
 
 impl<'a> Frame<'a> {
@@ -30,6 +35,7 @@ impl<'a> Frame<'a> {
             callee,
             defined: BTreeSet::new(),
             list: None,
+            factorial: None,
         }
     }
 
@@ -44,6 +50,9 @@ impl<'a> Frame<'a> {
 
     fn clear(&mut self, slots: &[usize]) {
         for slot in slots {
+            if self.factorial.as_ref().is_some_and(|(s, _)| s == slot) {
+                self.factorial = None;
+            }
             self.defined.remove(slot);
             if self.list == Some(*slot) {
                 self.list = None;
@@ -58,6 +67,7 @@ struct Worker {
     writes: BTreeSet<usize>,
     length: String,
     factorials: bool,
+    reciprocals: bool,
 }
 
 impl Worker {
@@ -83,6 +93,9 @@ impl Worker {
 
     fn assign(&mut self, frame: &mut Frame<'_>, slot: usize, value: &str) -> Option<()> {
         let address = frame.address(slot)?;
+        if frame.factorial.as_ref().is_some_and(|(s, _)| *s == slot) {
+            frame.factorial = None;
+        }
         frame.defined.insert(slot);
         self.store(&address, value);
         Some(())
@@ -122,10 +135,14 @@ impl Worker {
         // A sum or difference of two signed 63-bit values always fits i64.
         let op = if subtract { "sub" } else { "add" };
         let result = self.ir.instruction(format!("{op} nsw i64 {a}, {b}"));
+        self.guard_integer(&result);
+        result
+    }
+
+    fn guard_integer(&mut self, result: &str) {
         let biased = self.ir.instruction(format!("add i64 {result}, {BIAS}"));
         let fits = self.ir.instruction(format!("icmp sge i64 {biased}, 0"));
         self.guard(&fits);
-        result
     }
 
     fn item(&mut self, frame: &mut Frame<'_>, list: &Expr, index: &Expr) -> Option<String> {
@@ -168,6 +185,12 @@ impl Worker {
                             .ir
                             .instruction(format!("and i1 {nonnegative}, {positive}"));
                         self.guard(&valid);
+                        if let ExprKind::Local(slot) = y.kind
+                            && let Some((source, index)) = &frame.factorial
+                            && *source == slot
+                        {
+                            return Some(self.divide_factorial(&a, &b, index, *op));
+                        }
                         let op = if *op == Binary::Modulo {
                             "urem"
                         } else {
@@ -195,18 +218,7 @@ impl Worker {
             ExprKind::Builtin(Builtin::Len, args) if matches!(args.as_slice(), [list] if frame.is_list(list)) => {
                 Some(self.length.clone())
             }
-            ExprKind::Builtin(Builtin::MathFactorial, args) => {
-                let [arg] = args.as_slice() else { return None };
-                let n = self.expr(frame, arg)?;
-                let fits = self.ir.instruction(format!("icmp ult i64 {n}, 21"));
-                self.guard(&fits);
-                self.factorials = true;
-                let address = self.ir.instruction(format!(
-                    "getelementptr inbounds [21 x i64], ptr @imre_small_factorials, i64 0, i64 {n}"
-                ));
-                let word = self.load(&address);
-                Some(self.ir.instruction(format!("lshr i64 {word}, 1")))
-            }
+            ExprKind::Builtin(Builtin::MathFactorial, args) => Some(self.factorial(frame, args)?.0),
             ExprKind::Scope { body, value, clear } if body.is_empty() => {
                 let word = self.expr(frame, value)?;
                 frame.clear(clear);
@@ -267,14 +279,28 @@ impl Worker {
 
     fn suite(&mut self, frame: &mut Frame<'_>, statements: &[Statement]) -> Option<()> {
         for statement in statements {
+            // A nested loop or branch can redefine a local along another path.
+            if !matches!(
+                statement,
+                Statement::Assign(..) | Statement::SetItem(..) | Statement::AugmentItem(..)
+            ) {
+                frame.factorial = None;
+            }
             match statement {
                 Statement::Scope { body, clear } => {
                     self.suite(frame, body)?;
                     frame.clear(clear);
+                    frame.factorial = None;
                 }
                 Statement::Assign(slot, expr) => {
-                    let value = self.expr(frame, expr)?;
-                    self.assign(frame, *slot, &value)?;
+                    if let ExprKind::Builtin(Builtin::MathFactorial, args) = &expr.kind {
+                        let (value, index) = self.factorial(frame, args)?;
+                        self.assign(frame, *slot, &value)?;
+                        frame.factorial = Some((*slot, index));
+                    } else {
+                        let value = self.expr(frame, expr)?;
+                        self.assign(frame, *slot, &value)?;
+                    }
                 }
                 Statement::SetItem(ir::ItemOrder::Assignment, list, index, expr) => {
                     let value = self.expr(frame, expr)?;
@@ -334,6 +360,10 @@ impl Worker {
                         -1 => "sgt",
                         _ => return None,
                     };
+                    if let Some(scan) = scan::Scan::recognize(frame, *target, body) {
+                        self.scan(frame, scan, &first, &stop, step)?;
+                        continue;
+                    }
                     let cursor = self.scratch("i64");
                     self.store(&cursor, &first);
                     let [head, next, end] = std::array::from_fn(|_| self.ir.label());
@@ -489,6 +519,7 @@ impl Worker {
             writes,
             length: String::new(),
             factorials: false,
+            reciprocals: false,
         };
         let mut frame = Frame::new(&emitter.locals, false);
         worker.prepare_frame(&frame)?;
@@ -546,6 +577,10 @@ impl Emitter<'_, '_> {
         if worker.factorials {
             self.output
                 .local_helper("imre_small_factorials", include_str!("small_factorials.ll"));
+        }
+        if worker.reciprocals {
+            self.output
+                .local_helper("imre_factorial_reciprocals", &division::table());
         }
         let name = self.output.integer_worker(worker.ir);
         let count = worker.captures.len();
@@ -623,6 +658,29 @@ mod tests {
         ] {
             assert!(!lowered(&source(body, output), false), "{body}, {output}");
         }
+    }
+
+    #[test]
+    fn scans_require_a_disjoint_interval_and_divisors_need_a_reaching_definition() {
+        let source = include_str!("../../../../tests/fixtures/primitives/private_scans.py");
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        let workers: Vec<_> = llvm
+            .split("define internal i64 @int_reduce_")
+            .skip(1)
+            .map(|body| body.split_once("\n}").unwrap().0)
+            .collect();
+        assert_eq!(workers.len(), 4);
+        for body in &workers[..2] {
+            assert!(body.contains("sub nuw i64"), "{body}");
+            assert!(body.contains("select i1"), "{body}");
+        }
+        assert!(workers[2].contains("@imre_factorial_reciprocals"));
+        assert!(!workers[2].contains("udiv i64"));
+        assert!(!workers[2].contains("urem i64"));
+        // The first use is straight-line. A conditional assignment between
+        // the two uses invalidates the old divisor on the join edge.
+        assert!(workers[3].contains("@imre_factorial_reciprocals"));
+        assert!(workers[3].contains("udiv i64"));
     }
 
     #[test]

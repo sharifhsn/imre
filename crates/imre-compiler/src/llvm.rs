@@ -46,6 +46,7 @@ pub(crate) mod operations;
 mod paths;
 mod posixpath;
 mod processes;
+mod projections;
 mod records;
 mod runtime;
 mod scalar_scans;
@@ -529,6 +530,8 @@ fn emit_program(
         borrowed_params: Vec::new(),
         resource_types,
         unobserved_identity: !plain_native && crate::split_fields::no_identity_observers(module),
+        projected_calls: HashMap::new(),
+        stable_frame: false,
         label_calls: HashSet::new(),
         borrowed_locals: Vec::new(),
         struct_locals: Vec::new(),
@@ -541,6 +544,7 @@ fn emit_program(
         line_slots: Vec::new(),
         line_read: line_views::Read::Bytes,
         affine_literal_lengths: Vec::new(),
+        filtered_lists: Vec::new(),
         cached_string_lengths: BTreeSet::new(),
         length_roots: Vec::new(),
         length_snapshots: Vec::new(),
@@ -581,6 +585,9 @@ fn emit_program(
     } else {
         " align 64"
     };
+    if emitter.unobserved_identity && !emitter.uses_threads && !emitter.has_extensions {
+        emitter.projected_calls = projections::candidates(module);
+    }
     let label_parsers = if emitter.unobserved_identity {
         labels::parsers(
             module,
@@ -821,6 +828,8 @@ struct Emitter<'a, 'units> {
     borrowed_params: Vec<bool>,
     resource_types: HashSet<Type>,
     unobserved_identity: bool,
+    projected_calls: HashMap<usize, usize>,
+    stable_frame: bool,
     label_calls: HashSet<*const CallArgs>,
     borrowed_locals: Vec<bool>,
     struct_locals: Vec<bool>,
@@ -833,6 +842,7 @@ struct Emitter<'a, 'units> {
     line_slots: Vec<bool>,
     line_read: line_views::Read,
     affine_literal_lengths: Vec<(usize, i32)>,
+    filtered_lists: Vec<bool>,
     cached_string_lengths: BTreeSet<usize>,
     length_roots: Vec<Option<usize>>,
     length_snapshots: Vec<Option<LengthSnapshot>>,
@@ -933,9 +943,13 @@ impl Emitter<'_, '_> {
     /// error before entering handlers/finally. Do not decode or own the sentinel.
     fn checked_int_word(&mut self, instruction: impl AsRef<str>) -> String {
         let word = self.instruction(instruction);
+        self.check_int_word(&word);
+        word
+    }
+
+    fn check_int_word(&mut self, word: &str) {
         let failed = self.instruction(format!("icmp eq i64 {word}, 0"));
         self.check_failed(&failed);
-        word
     }
 
     /// Checked writes return one on success and zero with a pending error
@@ -2301,6 +2315,7 @@ impl Emitter<'_, '_> {
             return;
         };
         self.borrowed_locals = borrows.locals.clone();
+        self.filtered_lists = operations::filtered_lists(self.module, function);
         self.rooted_locals = borrows.rooted.clone();
         // The sole owner stays live while extend() evaluates and uses its receiver.
         let aliases =
@@ -2366,6 +2381,7 @@ impl Emitter<'_, '_> {
             && (self.plain_native || regex_positions_may_escape(self.module, function));
         self.body.entry.clear();
         self.mapping_words = 0;
+        self.stable_frame = !self.projected_calls.is_empty() && projections::stable_frame(function);
         self.prepare_local_storage(function, borrows);
         let mut cleanup_slots: Vec<_> = (0..self.locals.len())
             .filter(|&slot| {
@@ -5028,6 +5044,7 @@ impl Emitter<'_, '_> {
                 let name = match op {
                     New => "new",
                     AddRow => "add_row",
+                    SortRow => "sort_row",
                     Index => "index",
                     Push => "push",
                     Len => "len",
@@ -5046,6 +5063,11 @@ impl Emitter<'_, '_> {
                 if let Snapshot(slot) = op {
                     operands.push(format!("ptr %pair_view{slot}"));
                 }
+                if let SortRow = op {
+                    let reverse =
+                        self.instruction(format!("zext i1 {} to i32", args[2].value.operand));
+                    operands[2] = format!("i32 {reverse}");
+                }
                 let params = operands.join(", ");
                 let call = |ret| format!("call {ret} @imre_pair_table_{name}({params})");
                 match op {
@@ -5057,7 +5079,7 @@ impl Emitter<'_, '_> {
                             small_integer: false,
                         })
                     }
-                    AddRow | Push => {
+                    AddRow | Push | SortRow => {
                         self.checked_status(call("i32"));
                         none()
                     }
@@ -12159,6 +12181,7 @@ declare i32 @imre_seq_append(ptr, i64, i32)
 declare i32 @imre_seq_append_owned(ptr, i64, i32)
 declare ptr @imre_pair_table_new()
 declare i32 @imre_pair_table_add_row(ptr)
+declare i32 @imre_pair_table_sort_row(ptr, i64, i32)
 declare i1 @imre_pair_table_try_add_rows(ptr, i64)
 declare i64 @imre_pair_table_index(ptr, i64)
 declare i64 @imre_pair_table_view(ptr, i64, ptr)
@@ -12446,6 +12469,7 @@ declare void @imre_sys_displayhook(i32, i64)
 declare ptr @imre_sys_argv()
 declare ptr @imre_sys_orig_argv()
 declare void @imre_recursion_enter()
+declare i1 @imre_recursion_available()
 declare void @imre_recursion_leave()
 declare void @imre_named_frame_enter(ptr)
 declare void @imre_named_frame_leave()
@@ -12957,6 +12981,9 @@ fn remainder_mask(divisor: i64) -> Option<i64> {
 /// Decoded small integers cannot overflow i64 division. Guard zero before any
 /// division, apply Python's floor/sign rule, and promote MIN_SMALL / -1 rather
 /// than wrapping its result back into a tagged integer.
+/// A successful result is never raw zero. Only the runtime fallback can
+/// install an exception. Convert its tagged placeholder to the checked-word
+/// sentinel here so ordinary division does not read thread-local state.
 fn division_helper(op: Binary) -> String {
     let (name, number) = match op {
         Binary::FloorDivide => ("floordiv", 3),
@@ -12990,7 +13017,10 @@ fast:
   ret i64 %encoded
 slow:
   %fallback = call i64 @imre_int_binary(i64 %a, i64 %b, i32 {number})
-  ret i64 %fallback
+  %pending = call i32 @imre_error_pending()
+  %failed = icmp ne i32 %pending, 0
+  %result = select i1 %failed, i64 0, i64 %fallback
+  ret i64 %result
 }}
 "#,
         fast = fast.code
@@ -14900,6 +14930,22 @@ def total(text: str) -> int:
         );
         assert!(!body.contains("call i32 @imre_list_append_pair("));
         assert_eq!(body.matches("call i32 @imre_list_append(").count(), 2);
+    }
+
+    #[test]
+    fn division_checks_the_word_before_ownership_and_polls_only_on_fallback() {
+        for (op, helper) in [("//", "floordiv"), ("%", "mod")] {
+            let body = function_body(&format!(
+                "def calculate(x: int, y: int) -> int:\n    return x {op} y\n"
+            ));
+            let call = body
+                .lines()
+                .find(|line| line.contains(&format!("call i64 @int_{helper}(")))
+                .unwrap();
+            let word = call.split_whitespace().next().unwrap();
+            assert!(body.contains(&format!("icmp eq i64 {word}, 0")), "{body}");
+            assert!(!body.contains("@imre_error_pending()"), "{body}");
+        }
     }
 
     #[test]

@@ -1880,6 +1880,9 @@ impl IntrinsicModule {
                     padded: name == "CMSG_SPACE",
                 }
             }
+            (Self::Socket, "gethostbyname") => Intrinsic::SocketGetHostByName,
+            (Self::Socket, "getaddrinfo") => Intrinsic::SocketGetAddrInfo,
+            (Self::Socket, "create_connection") => Intrinsic::SocketCreateConnection,
             (Self::Socket, "getfqdn") => Intrinsic::SocketGetFqdn,
             (Self::Socket, "socket") => Intrinsic::Socket,
             (Self::Socket, "gaierror") => Intrinsic::GaiError,

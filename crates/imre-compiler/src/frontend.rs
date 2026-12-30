@@ -12204,6 +12204,15 @@ impl<'a> Checker<'a> {
                     args,
                 ));
             }
+            Some(Binding::Intrinsic(Intrinsic::SocketGetHostByName)) => {
+                return self.socket_gethostbyname(call);
+            }
+            Some(Binding::Intrinsic(Intrinsic::SocketGetAddrInfo)) => {
+                return self.socket_getaddrinfo(call);
+            }
+            Some(Binding::Intrinsic(Intrinsic::SocketCreateConnection)) => {
+                return self.socket_create_connection(call);
+            }
             Some(Binding::Intrinsic(Intrinsic::SocketGetFqdn)) => {
                 let params = [parameter(
                     "name",

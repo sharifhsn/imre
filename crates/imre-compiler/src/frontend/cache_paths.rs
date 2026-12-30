@@ -76,7 +76,7 @@ impl Checker<'_> {
             | Type::Exception
             | Type::NamedException(_) => Expr {
                 ty: Type::Str,
-                kind: ExprKind::Builtin(Builtin::Str, vec![value]),
+                kind: ExprKind::Builtin(Builtin::Str(None), vec![value]),
             },
             _ if dataclass_values::can_format(value.ty, self.types, self.classes) => Expr {
                 ty: Type::Str,

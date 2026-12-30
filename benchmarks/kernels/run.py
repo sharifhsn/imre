@@ -45,12 +45,19 @@ def groups(smoke):
     yield ("churn",), 4, 128 if smoke else 1_048_576
     yield ("window",), 32 if smoke else 8192, 128 if smoke else 262_144
     yield ("mixed_mutation",), 32 if smoke else 8192, 128 if smoke else 262_144
+    yield ("global_counter",), 19, 37 if smoke else 8_388_608
     yield ("sparse_edits",), 256 if smoke else 1_048_576, 8 if smoke else 4096
     for bins in (1, 256):
         yield ("histogram",), bins, 2 if smoke else 512
+    scan_size = 128 if smoke else 65_536
     for kernels in SCANS:
-        yield kernels, 128 if smoke else 65_536, 2 if smoke else 64
+        yield kernels, scan_size, 2 if smoke else 64
     yield SCANS[0], 256 if smoke else 4_194_304, 1
+    yield ("prefix_direct", "prefix_named"), scan_size, 2 if smoke else 32
+    yield ("prefix_short",), 32, 2 if smoke else 65_536
+    yield ("prefix_early",), scan_size, 2 if smoke else 262_144
+    yield ("prefix_empty",), 0, 2 if smoke else 262_144
+    yield ("prefix_skipped",), 512, 2 if smoke else 8192
     for kernels in (MASKED, ("masked_xor", "masked_xor_split")):
         yield kernels, 12345, 37 if smoke else 4_194_304
 
@@ -62,7 +69,9 @@ def summary(values):
     }
 
 
-def measure_group(commands, group, samples, stdin=b"", expected=None, *, argv=None):
+def measure_group(
+    commands, group, samples, stdin=b"", expected=None, *, argv=None, timed=True
+):
     kernels, size, rounds = group
     wall = {k: {name: [] for name in commands} for k in kernels}
     execution = {k: {name: [] for name in commands} for k in kernels}
@@ -71,6 +80,8 @@ def measure_group(commands, group, samples, stdin=b"", expected=None, *, argv=No
         expected = str(size * (size - 1) // 2)
     elif kernels[0] == "sparse_edits":
         expected = str(size * (size - 1) // 2 + rounds)
+    elif kernels[0].startswith("prefix_"):
+        expected = str(rounds if kernels[0] == "prefix_early" else size * rounds)
     orders = list(permutations(commands))
     # Where there is no independent oracle, use the first CPython warmup
     # for every spelling. Alternate directions to balance variant order.
@@ -82,8 +93,8 @@ def measure_group(commands, group, samples, stdin=b"", expected=None, *, argv=No
             for name in order:
                 result = shared.run(commands[name] + args, stdin, timeout=120)
                 actual = result["stdout"]
-                if not app:
-                    actual, duration = actual.splitlines()
+                if timed:
+                    actual, duration = actual.removesuffix("\n").rsplit("\n", 1)
                     ns = int(duration)
                     if not 0 <= ns <= result["elapsed_ns"]:
                         raise ValueError(
@@ -109,7 +120,9 @@ def measure_group(commands, group, samples, stdin=b"", expected=None, *, argv=No
         }
         if len(kernels) > 1:
             row["equivalent"] = kernels[0]
-        if not app and kernel != "startup":
+        if app:
+            row["input_sha256"] = sha256(stdin).hexdigest()
+        if timed and kernel != "startup":
             row["execution"] = summary(execution[kernel])
         for label, stats in (("wall", row), ("execution", row.get("execution"))):
             if stats:
@@ -121,10 +134,12 @@ def measure_group(commands, group, samples, stdin=b"", expected=None, *, argv=No
         yield row
 
 
-def measure(commands, case, samples, stdin=b"", expected=None, *, argv=None):
+def measure_app(commands, case, samples, stdin=b"", *, expected, argv=None):
     name, size, rounds = case
     group = ((name,), size, rounds)
-    return next(measure_group(commands, group, samples, stdin, expected, argv=argv))
+    return next(
+        measure_group(commands, group, samples, stdin, expected, argv=argv, timed=False)
+    )
 
 
 def peak_rss(commands, case):
@@ -178,12 +193,12 @@ def planner(args):
         "imre": [imre],
         comparison: [other],
     }
-    case = measure(
+    case = measure_app(
         commands,
         ("dependency_planner", size, 1),
         args.samples,
         stdin,
-        app.expected_output(tasks, lookup),
+        expected=app.expected_output(tasks, lookup),
     )
     reference = HERE.parent / "reference/dependency_planner"
     sources = [validator, *app.package_sources()]
@@ -216,6 +231,9 @@ def main():
     shared.link_options(parser)
     parser.add_argument(
         "--codon", help="compare identical kernel sources with Codon in the Rust slot"
+    )
+    parser.add_argument(
+        "--markdown", action="store_true", help="select the Markdown escaping replay"
     )
     parser.add_argument(
         "--planner",
@@ -271,7 +289,6 @@ def main():
         "sha256": {
             "compiler": shared.sha256(Path(compiler)),
             "runtime": shared.sha256(runtime),
-            "python_source": shared.sha256(PY),
             "harness": shared.sha256(Path(__file__)),
             "timer": shared.sha256(HERE.parent / "benchmark.py"),
         },
@@ -285,13 +302,25 @@ def main():
     if args.lto_linker:
         report["sha256"]["lto_linker"] = shared.sha256(args.lto_linker)
     with tempfile.TemporaryDirectory() as tmp:
+        if args.markdown:
+            replay = runpy.run_path(str(HERE / "markdown" / "replay.py"))
+            py, rs = Path(tmp) / "escape.py", HERE / "markdown" / "reference.rs"
+            runs = replay["capture"](shared.ROOT, py, args.smoke)
+            report["markdown_revision"] = replay["REVISION"]
+            report["execution"] = "Escaping and joining preloaded tokens"
+        else:
+            py, rs = PY, RS
+            runs = ({"group": group} for group in groups(args.smoke))
+        report["sha256"].update(
+            python_source=shared.sha256(py), rust_source=shared.sha256(rs)
+        )
         native = str(Path(tmp) / "native")
         reference = str(Path(tmp) / comparison)
         subprocess.run(
             [
                 compiler,
                 "build",
-                PY,
+                py,
                 "--opt-level",
                 "3",
                 "--no-cache",
@@ -318,34 +347,34 @@ def main():
                 report["sha256"][library] = shared.sha256(
                     codon.parent.parent / "lib/codon" / library
                 )
-            report["execution"] = (
-                "Kernel dispatch through return, including setup (time.time)"
-            )
-            subprocess.run([codon, "build", *flags, PY, "-o", reference], check=True)
+            if not args.markdown:
+                report["execution"] = (
+                    "Kernel dispatch through return, including setup (time.time)"
+                )
+            subprocess.run([codon, "build", *flags, py, "-o", reference], check=True)
             report["sha256"]["codon_binary"] = shared.sha256(Path(reference))
             report["sha256"]["imre_binary"] = shared.sha256(Path(native))
         else:
             report["tools"]["rustc"] = output("rustc", "-vV")
-            report["sha256"]["rust_source"] = shared.sha256(RS)
             subprocess.run(
-                ["rustc", "--edition=2024", "-O", RS, "-o", reference], check=True
+                ["rustc", "--edition=2024", "-O", rs, "-o", reference], check=True
             )
         commands = {
-            "cpython": [sys.executable, "-I", str(PY)],
+            "cpython": [sys.executable, "-I", str(py)],
             "imre": [native],
             comparison: [reference],
         }
         report["cases"] = [
             row
-            for group in groups(args.smoke)
-            for row in measure_group(commands, group, args.samples)
+            for run in runs
+            for row in measure_group(commands, samples=args.samples, **run)
         ]
         check_kernels(commands, report["cases"], args.smoke)
     if args.planner:
         report["cases"].append(planner(args))
     if args.applications:
         apps = runpy.run_path(str(HERE / "applications.py"))
-        for result in apps["applications"](args, measure, shared):
+        for result in apps["applications"](args, measure_app, shared):
             if "excluded" in result:
                 report.setdefault("excluded", []).append(result)
             else:

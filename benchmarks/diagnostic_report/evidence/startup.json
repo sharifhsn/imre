@@ -1,0 +1,57 @@
+{
+  "build": "152bad569178541e0675c5b90e1a373290fc3bc2efa2b299be6313884d09284f",
+  "memcheck": [
+    "--leak-check=full",
+    "--show-leak-kinds=all",
+    "--errors-for-leak-kinds=definite,indirect,possible",
+    "--error-exitcode=40"
+  ],
+  "runs": [
+    {
+      "executable_sha256": "4e85fb9368322c387a743371e40d0da2d15eebdad21cf74229d3496fb12f5ba7",
+      "exit": 40,
+      "label": "startup-old-O3",
+      "memstats": [
+        54,
+        51,
+        4546,
+        0,
+        0,
+        0,
+        0,
+        64,
+        1,
+        1029,
+        2,
+        0,
+        0,
+        1,
+        1
+      ]
+    },
+    {
+      "executable_sha256": "d342ca8a63ead849fa0276520fd3807726c862363d7ef6fd14cb2d9c8a685821",
+      "exit": 40,
+      "label": "startup-new-O3",
+      "memstats": [
+        54,
+        51,
+        4546,
+        0,
+        0,
+        0,
+        0,
+        64,
+        1,
+        1029,
+        2,
+        0,
+        0,
+        1,
+        1
+      ]
+    }
+  ],
+  "source_sha256": "9f56e761d79bfdb34304a012586cb04d16b435ef6130091a97702e559260a2f2",
+  "valgrind_sha256": "4652774bd116cb49951ef74115ad4237cad5021b2bd4d80002f09d986ec438b9"
+}

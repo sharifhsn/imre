@@ -337,7 +337,7 @@ impl State {
     }
 
     // Match the non-OpenSSL SHAKE provider's unsigned-long conversion and squeeze limit.
-    pub(crate) fn xof_digest(&self, length: &Int) -> Result<Bytes> {
+    pub(crate) fn xof_digest(&self, length: &Int) -> Result<Vec<u8>> {
         let length = length.big();
         if length.is_negative() {
             return Err(Error::new(Kind::ValueError, "Cannot convert negative int"));
@@ -363,7 +363,7 @@ impl State {
 }
 
 fn handle(state: DigestState) -> Result<*const Object> {
-    let state = allocator_api2::boxed::Box::try_new(state).map_err(|_| Error::allocation())?;
+    let state = crate::fallible_box::try_box(state).map_err(|_| Error::allocation())?;
     ObjectOwner::try_new(Object(StorageCell::new(Storage::Hash(state))))
         .map(ObjectOwner::into_raw)
         .map_err(|_| Error::allocation())
@@ -517,13 +517,13 @@ fn update_buffered_file(
         }
         "_io.BufferedReader" | "_io.BufferedRandom" => {}
         "_io.BufferedWriter" => {
-            let Some(path) = &file.name else {
+            let Some(path) = file.text_name() else {
                 return Err(Error::new(
                     Kind::NotImplementedError,
                     "file_digest does not support an unnamed buffered writer",
                 ));
             };
-            let name = super::exceptions::string_repr(path);
+            let name = super::exceptions::string_repr(&path);
             return Err(Error::new(
                 Kind::ValueError,
                 format!(

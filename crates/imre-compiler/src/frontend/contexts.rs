@@ -63,9 +63,78 @@ pub(super) fn decorated(method: &ast::StmtFunctionDef, graph: &SourceGraph, modu
         if graph.resolve(module, &decorator.expression) == Some(Binding::Intrinsic(Intrinsic::ContextManager)))
 }
 
-/// Early no-cleanup branches must yield and return together. The final yield
-/// can have a finally suite, which runs both on normal exit and on injection.
-pub(super) fn single_yield(method: &ast::StmtFunctionDef) -> bool {
+/// The source call constructs a suspended manager. Only entering it
+/// executes the body. Its checked frame returns None independently of the
+/// type of the value transferred at the single suspension point.
+pub(super) fn prepare(
+    function: &mut Cow<'_, ast::StmtFunctionDef>,
+    graph: &SourceGraph,
+    module: ModuleId,
+    classes: &Classes,
+    types: &Types,
+    owner: Option<usize>,
+) -> StdResult<Option<Type>, Report> {
+    if !decorated(function, graph, module) {
+        return Ok(None);
+    }
+    let element = match function.returns.as_deref() {
+        None | Some(ast::Expr::NoneLiteral(_)) => Type::None,
+        Some(annotation) => {
+            let payload = annotation
+                .as_subscript_expr()
+                .and_then(|sub| match graph.resolve_type(module, &sub.value) {
+                    Some(Binding::Intrinsic(Intrinsic::Iterator)) => Some(sub.slice.as_ref()),
+                    Some(Binding::Intrinsic(Intrinsic::Named("typing.Generator"))) => {
+                        if let Some(tuple) = sub.slice.as_tuple_expr() {
+                            ((2..=3).contains(&tuple.elts.len())
+                                && tuple.elts[1..].iter().all(ast::Expr::is_none_literal_expr))
+                            .then(|| &tuple.elts[0])
+                        } else {
+                            Some(sub.slice.as_ref())
+                        }
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    graph.modules[module].diagnostic(
+                        annotation,
+                        "a context manager requires Iterator[T] or Generator[T, None, None]",
+                    )
+                })?;
+            annotation_in_class(payload, graph, module, classes, types, owner)
+                .map_err(|report| report.with_path(&graph.modules[module].path))?
+        }
+    };
+    let Some(may_suppress) =
+        suspension(function, element != Type::None).filter(|_| !function.is_async)
+    else {
+        return Err(graph.modules[module].diagnostic(function.as_ref(),
+            "a context manager requires one matching yield on each successful path and checked cleanup"));
+    };
+    let handle = if element == Type::None && !may_suppress {
+        Type::GeneratorContext
+    } else {
+        let Type::Tuple(item) = types.tuple(vec![element]) else {
+            unreachable!()
+        };
+        Type::YieldingContext { item, may_suppress }
+    };
+    let range = function
+        .returns
+        .as_deref()
+        .map_or(function.name.range(), Ranged::range);
+    let function = function.to_mut();
+    function.decorator_list.clear();
+    function.returns = Some(Box::new(ast::Expr::NoneLiteral(ast::ExprNoneLiteral {
+        range,
+        node_index: ast::AtomicNodeIndex::NONE,
+    })));
+    Ok(Some(handle))
+}
+
+/// A nested with can suppress an injected exception. Carry that fact to
+/// the consumer so assignments after a throwing operation are not assumed.
+fn suspension(method: &ast::StmtFunctionDef, has_value: bool) -> Option<bool> {
     use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
     struct HasYield(bool);
     impl<'a> Visitor<'a> for HasYield {
@@ -77,26 +146,28 @@ pub(super) fn single_yield(method: &ast::StmtFunctionDef) -> bool {
             }
         }
     }
-    fn bare(stmt: &ast::Stmt) -> bool {
-        matches!(stmt, ast::Stmt::Expr(stmt) if matches!(&*stmt.value, ast::Expr::Yield(y) if y.value.is_none()))
+    fn yields(stmt: &ast::Stmt, has_value: bool) -> bool {
+        matches!(stmt, ast::Stmt::Expr(stmt) if matches!(&*stmt.value, ast::Expr::Yield(y) if y.value.is_some() == has_value))
     }
     fn none(body: &[ast::Stmt]) -> bool {
         let mut has = HasYield(false);
         has.visit_body(body);
         !has.0
     }
-    fn prelude(body: &[ast::Stmt]) -> bool {
+    fn prelude(body: &[ast::Stmt], has_value: bool) -> bool {
         match body {
-            [rest @ .., y, ast::Stmt::Return(ret)] if bare(y) && ret.value.is_none() => {
-                prelude(rest)
+            [rest @ .., y, ast::Stmt::Return(ret)]
+                if yields(y, has_value) && ret.value.is_none() =>
+            {
+                prelude(rest, has_value)
             }
             _ => body.iter().all(|stmt| {
                 if let ast::Stmt::If(branch) = stmt {
-                    prelude(&branch.body)
+                    prelude(&branch.body, has_value)
                         && branch
                             .elif_else_clauses
                             .iter()
-                            .all(|clause| prelude(&clause.body))
+                            .all(|clause| prelude(&clause.body, has_value))
                 } else {
                     none(std::slice::from_ref(stmt))
                 }
@@ -120,13 +191,35 @@ pub(super) fn single_yield(method: &ast::StmtFunctionDef) -> bool {
         exit.visit_body(body);
         !exit.0 && none(body)
     }
-    let Some((last, setup)) = method.body.split_last() else {
-        return false;
+    let (last, setup) = method.body.split_last()?;
+    if !prelude(setup, has_value) {
+        return None;
+    }
+    let terminal = match last {
+        ast::Stmt::Try(t)
+            if !t.is_star
+                && t.orelse.is_empty()
+                && t.body.len() == 1
+                && cleanup(&t.finalbody)
+                && t.handlers
+                    .iter()
+                    .all(|ast::ExceptHandler::ExceptHandler(handler)| {
+                        matches!(handler.body.last(), Some(ast::Stmt::Raise(_)))
+                            && cleanup(&handler.body)
+                    }) =>
+        {
+            &t.body[0]
+        }
+        other => other,
     };
-    prelude(setup)
-        && (bare(last)
-            || matches!(last, ast::Stmt::Try(t) if !t.is_star && t.handlers.is_empty()
-        && t.orelse.is_empty() && t.body.len() == 1 && bare(&t.body[0]) && cleanup(&t.finalbody)))
+    if let ast::Stmt::With(block) = terminal
+        && !block.is_async
+        && let [stmt] = block.body.as_slice()
+        && yields(stmt, has_value)
+    {
+        return Some(true);
+    }
+    yields(terminal, has_value).then_some(false)
 }
 
 pub(super) fn op(op: Op, ty: Type, args: Vec<Expr>) -> Expr {
@@ -205,6 +298,298 @@ pub(super) fn enter_native(
 }
 
 impl Checker<'_> {
+    /// Only direct, synchronous () -> None callbacks have the required ABI.
+    /// Capturing an owner of the stack would introduce an invisible record cycle.
+    pub(super) fn exit_stack_method(
+        &mut self,
+        stack: Expr,
+        name: &str,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        if name == "close" && call.arguments.is_empty() {
+            return Ok(op(Op::ExitStackClose, Type::None, vec![stack]));
+        }
+        if name == "__exit__"
+            && call.arguments.keywords.is_empty()
+            && call.arguments.args.len() == 3
+        {
+            // Only callback() registrations are admitted. Their wrappers cannot
+            // suppress an exception, but every argument must still be evaluated
+            // before cleanup, and remain alive until the last callback returns.
+            let mut scope = calls::ArgumentScope::default();
+            let stack = scope.hold(self, stack);
+            for (arg, ty) in call.arguments.args.iter().zip([
+                Type::ExceptionClass,
+                Type::Exception,
+                Type::ExceptionTraceback,
+            ]) {
+                let value = self.expr_expected(arg, self.types.optional(ty))?;
+                scope.hold(self, value);
+            }
+            scope.clear.reverse();
+            scope.body.push(Statement::Expr(op(
+                Op::ExitStackClose,
+                Type::None,
+                vec![stack],
+            )));
+            return Ok(scope.finish(Expr::boolean(false)));
+        }
+        if name != "callback" || !call.arguments.keywords.is_empty() {
+            return Err(self.unsupported_builtin("contextlib.ExitStack method", call));
+        }
+        let [arg] = call.arguments.args.as_ref() else {
+            return Err(self.unsupported_builtin("ExitStack.callback arguments", call));
+        };
+        let callback = self.expr(arg)?;
+        let direct = match &callback.kind {
+            ExprKind::Builtin(Builtin::StaticFunction(id), _) => {
+                !self.classes.contexts.contains_key(id) && !self.classes.cached.contains_key(id)
+            }
+            ExprKind::Callable {
+                receiver: Some(receiver),
+                function,
+            } if !self.classes.contexts.contains_key(function)
+                && !self.classes.cached.contains_key(function) =>
+            {
+                matches!(receiver.ty, Type::Class(id)
+                    if self.types.concrete_subclasses(id).is_empty()
+                    && self.classes.fields[id].iter().all(|ty| matches!(ty,
+                        Type::None | Type::Int | Type::Str | Type::Bool | Type::Float)))
+            }
+            _ => false,
+        };
+        if !direct
+            || !matches!(self.types.signature(callback.ty),
+            Some((params, Type::None)) if params.is_empty())
+        {
+            return Err(self.unsupported_builtin("ExitStack.callback target", arg));
+        }
+        Ok(op(Op::ExitStackPush, callback.ty, vec![stack, callback]))
+    }
+
+    pub(super) fn inherits_context_enter(&self, class: usize) -> bool {
+        let decl = &self.classes.declarations.definitions[class];
+        decl.context_manager
+            && !self.classes.has_concrete_subclasses(class)
+            && !decl.concrete_methods.contains("__enter__")
+            && !decl.abstract_methods.contains("__enter__")
+            && !decl.static_bindings.contains_key("__enter__")
+            && !decl.fields.iter().any(|field| field.name == "__enter__")
+    }
+
+    /// Preserve all three exit arguments when their annotations distinguish
+    /// the opaque class and traceback views from the exception itself.
+    pub(super) fn context_scope(
+        &mut self,
+        out: &mut Vec<Statement>,
+        item: &ast::WithItem,
+        remaining: &[ast::WithItem],
+        body: &[ast::Stmt],
+        class: usize,
+        manager: Expr,
+    ) -> Result<(), String> {
+        use ruff_python_ast::visitor::{Visitor, walk_expr};
+        struct Metadata<'a> {
+            ty: Option<&'a str>,
+            traceback: Option<&'a str>,
+            used: bool,
+        }
+        impl<'a> Visitor<'a> for Metadata<'_> {
+            fn visit_expr(&mut self, expr: &'a ast::Expr) {
+                if let ast::Expr::Name(n) = expr
+                    && (Some(n.id.as_str()) == self.ty || Some(n.id.as_str()) == self.traceback)
+                {
+                    self.used = true;
+                }
+                walk_expr(self, expr);
+            }
+        }
+        let at = &item.context_expr;
+        let decl = &self.classes.declarations.definitions[class];
+        if self.classes.has_concrete_subclasses(class) || !decl.can_instantiate() {
+            return Err(error(
+                self.source,
+                at,
+                "context manager requires a concrete leaf class",
+            ));
+        }
+        let method = |name: &str, arity: usize| {
+            let ctx = self.classes.methods[class].get(name)?.method?;
+            let f = &self.classes.declarations.definitions[ctx.class].methods[ctx.index];
+            (ctx.kind(self.classes.declarations) == crate::classes::MethodKind::Instance
+                && !f.is_async
+                && f.parameters.len() == arity
+                && f.parameters.posonlyargs.len() + f.parameters.args.len() == arity)
+                .then_some(f)
+        };
+        let Some(exit) = method("__exit__", 4) else {
+            return Err(error(
+                self.source,
+                at,
+                "expected __exit__(self, exc_type, exc_value, traceback)",
+            ));
+        };
+        let signature = &self.classes.methods[class]["__exit__"].params;
+        let typed = |index: usize, ty| {
+            signature
+                .get(index)
+                .is_some_and(|p| p.ty == self.types.optional(ty))
+        };
+        let has_type = typed(1, Type::ExceptionClass);
+        let has_traceback = typed(3, Type::ExceptionTraceback);
+        let mut params = exit.parameters.iter_non_variadic_params().skip(1);
+        let mut meta = Metadata {
+            ty: (!has_type).then_some(params.next().unwrap().name().as_str()),
+            traceback: (!has_traceback).then_some(params.nth(1).unwrap().name().as_str()),
+            used: false,
+        };
+        meta.visit_body(&exit.body);
+        if meta.used {
+            return Err(error(
+                self.source,
+                at,
+                "context exit cannot inspect exception type or traceback",
+            ));
+        }
+        let default_entry = self.inherits_context_enter(class);
+        if !default_entry && method("__enter__", 1).is_none() {
+            return Err(error(self.source, at, "expected __enter__(self)"));
+        }
+
+        let saved = self.hidden(manager.ty);
+        let failed = self.hidden(Type::Bool);
+        let exc = self.hidden(Type::Exception);
+        let mut setup = vec![
+            Statement::Assign(saved, manager),
+            Statement::Assign(failed, Expr::boolean(false)),
+        ];
+        let entered = if default_entry {
+            self.local(saved)
+        } else {
+            self.record_primitive(self.local(saved), "__enter__", &[], at)?
+        };
+        if let Some(target) = &item.optional_vars {
+            if !target.is_name_expr() {
+                return Err(error(
+                    self.source,
+                    target.as_ref(),
+                    "with targets must be local names",
+                ));
+            }
+            self.assign(target, entered, Some(&mut setup))?;
+        } else if !default_entry {
+            setup.push(Statement::Expr(entered));
+        }
+        let optional = self.types.optional(Type::Exception);
+        let absent = self.coerce(Expr::none(), optional, at)?;
+        let raised = self.coerce(self.local(exc), optional, at)?;
+        let normal = self.record_primitive(
+            self.local(saved),
+            "__exit__",
+            &[Expr::none(), absent, Expr::none()],
+            at,
+        )?;
+        let metadata = |present, ty| {
+            if present {
+                Expr {
+                    ty,
+                    kind: ExprKind::Builtin(Builtin::RecordView, vec![self.local(exc)]),
+                }
+            } else {
+                Expr::none()
+            }
+        };
+        let throwing = self.record_primitive(
+            self.local(saved),
+            "__exit__",
+            &[
+                metadata(has_type, Type::ExceptionClass),
+                raised,
+                metadata(has_traceback, Type::ExceptionTraceback),
+            ],
+            at,
+        )?;
+        let suppress = self.test_truth(throwing, at)?;
+        let protected = self.suppressed_with_body(remaining, body)?;
+        // Mark before dispatch so an exception raised by __exit__ replaces
+        // the original and never triggers a second cleanup.
+        enter_native(
+            out,
+            setup,
+            protected,
+            vec![ir::ExceptHandler {
+                matcher: ir::ExceptionMatcher::Any,
+                name: Some(exc),
+                body: vec![
+                    Statement::Assign(failed, Expr::boolean(true)),
+                    Statement::If(suppress, vec![], vec![Statement::Raise(None)]),
+                ],
+            }],
+            Statement::If(self.local(failed), vec![], vec![Statement::Expr(normal)]),
+            vec![saved, failed],
+        );
+        Ok(())
+    }
+
+    pub(super) fn null_context(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let value = match (&call.arguments.args[..], &call.arguments.keywords[..]) {
+            ([], []) => Expr::none(),
+            ([arg], []) => self.expr(arg)?,
+            ([], [kw]) if kw.arg.as_deref() == Some("enter_result") => self.expr(&kw.value)?,
+            _ => return Err(self.unsupported_builtin("contextlib.nullcontext arguments", call)),
+        };
+        if value.ty == Type::Unrepresented {
+            return Err(self.unsupported_builtin("contextlib.nullcontext result", call));
+        }
+        let ty = self.types.tuple(vec![value.ty]);
+        let Type::Tuple(id) = ty else { unreachable!() };
+        let record = Expr {
+            ty,
+            kind: ExprKind::Tuple(vec![value]),
+        };
+        Ok(Expr {
+            ty: Type::NullContext(id),
+            kind: ExprKind::Builtin(Builtin::RecordView, vec![record]),
+        })
+    }
+
+    pub(super) fn null_result(&self, manager: Expr) -> Expr {
+        let Type::NullContext(id) = manager.ty else {
+            unreachable!()
+        };
+        let record = Expr {
+            ty: Type::Tuple(id),
+            kind: ExprKind::Builtin(Builtin::RecordView, vec![manager]),
+        };
+        Expr {
+            ty: self.types.fields(record.ty).unwrap()[0],
+            kind: ExprKind::Field(Box::new(record), 0),
+        }
+    }
+
+    pub(super) fn enter_null_context<'s>(
+        &mut self,
+        out: &'s mut Vec<Statement>,
+        item: &ast::WithItem,
+        manager: Expr,
+    ) -> Result<&'s mut Vec<Statement>, String> {
+        // Retain the manager even without an as-target. Its synchronous
+        // exit returns None, so exceptions propagate through the scope.
+        let slot = self.hidden(manager.ty);
+        let mut body = vec![Statement::Assign(slot, manager)];
+        if let Some(target) = &item.optional_vars {
+            let result = self.null_result(self.local(slot));
+            self.store_value(target, result, None, Some(&mut body))?;
+        }
+        Ok(open(
+            out,
+            Statement::Scope {
+                body,
+                clear: vec![slot],
+            },
+        ))
+    }
+
     pub(super) fn enter_generator_context<'s>(
         &mut self,
         out: &'s mut Vec<Statement>,
@@ -213,8 +598,16 @@ impl Checker<'_> {
     ) -> Result<&'s mut Vec<Statement>, String> {
         let slot = self.hidden(manager.ty);
         let mut protected = Vec::new();
+        let entered = if let Type::YieldingContext { item, .. } = manager.ty {
+            let element = self.types.fields(Type::Tuple(item)).unwrap()[0];
+            op(Op::GeneratorTake, element, vec![self.local(slot)])
+        } else {
+            Expr::none()
+        };
         if let Some(target) = &item.optional_vars {
-            self.assign(target, Expr::none(), Some(&mut protected))?;
+            self.assign(target, entered, Some(&mut protected))?;
+        } else if matches!(manager.ty, Type::YieldingContext { .. }) {
+            protected.push(Statement::Expr(entered));
         }
         let exception = self.hidden(Type::Exception);
         let handled = op(
@@ -236,6 +629,52 @@ impl Checker<'_> {
             }],
             Statement::Expr(op(Op::ContextExit, Type::None, vec![self.local(slot)])),
             vec![slot],
+        ))
+    }
+
+    // Each lexical entry saves its own binding, including None. Explicit
+    // protocol calls are unsupported, so exits are always properly nested.
+    pub(super) fn enter_redirect<'s>(
+        &mut self,
+        out: &'s mut Vec<Statement>,
+        item: &ast::WithItem,
+        manager: Expr,
+        stream: Type,
+    ) -> Result<&'s mut Vec<Statement>, String> {
+        let record = Expr {
+            ty: self.types.tuple(vec![stream]),
+            kind: ExprKind::Builtin(Builtin::RecordView, vec![manager]),
+        };
+        let target = self.hidden(stream);
+        let old = self.stdout_value();
+        let saved = self.hidden(old.ty);
+        let set = |value| {
+            Statement::Expr(Expr {
+                ty: Type::None,
+                kind: ExprKind::Builtin(Builtin::SysStdoutSet, vec![value]),
+            })
+        };
+        let mut binding = Vec::new();
+        if let Some(name) = &item.optional_vars {
+            self.assign(name, self.local(target), Some(&mut binding))?;
+        }
+        Ok(enter_native(
+            out,
+            vec![
+                Statement::Assign(
+                    target,
+                    Expr {
+                        ty: stream,
+                        kind: ExprKind::Field(Box::new(record), 0),
+                    },
+                ),
+                Statement::Assign(saved, old),
+                set(self.local(target)),
+            ],
+            binding,
+            Vec::new(),
+            set(self.local(saved)),
+            vec![target, saved],
         ))
     }
 }

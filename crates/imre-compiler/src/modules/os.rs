@@ -85,7 +85,7 @@ pub(super) fn symbol(name: &str) -> Option<Intrinsic> {
     }
     Some(match name {
         "abort" if cfg!(unix) => Intrinsic::Named("posix.abort"),
-        "access" if cfg!(unix) => Intrinsic::Named("posix.access"),
+        "access" if cfg!(unix) => Intrinsic::Fd(FdOperation::Access),
         #[cfg(target_os = "linux")]
         "MFD_CLOEXEC" => Intrinsic::IntConstant(i64::from(libc::MFD_CLOEXEC)),
         #[cfg(target_os = "linux")]
@@ -118,7 +118,7 @@ pub(super) fn symbol(name: &str) -> Option<Intrinsic> {
         "fchdir" if cfg!(unix) => Intrinsic::Named("posix.fchdir"),
         "fsync" if cfg!(unix) => Intrinsic::Named("posix.fsync"),
         "fdatasync" if cfg!(target_os = "linux") => Intrinsic::Named("posix.fdatasync"),
-        "chmod" if cfg!(unix) => Intrinsic::Named("posix.chmod"),
+        "chmod" if cfg!(unix) => Intrinsic::Fd(FdOperation::Chmod),
         "fchmod" if cfg!(unix) => Intrinsic::Named("posix.fchmod"),
         "chown" if cfg!(unix) => Intrinsic::Named("posix.chown"),
         "fchown" if cfg!(unix) => Intrinsic::Named("posix.fchown"),
@@ -219,6 +219,8 @@ pub(super) fn symbol(name: &str) -> Option<Intrinsic> {
         "eventfd_write" if cfg!(target_os = "linux") => Intrinsic::Named("posix.eventfd_write"),
         "strerror" => Intrinsic::Strerror,
         "stat_result" => Intrinsic::StatResult,
+        "stat" if cfg!(unix) => Intrinsic::Fd(FdOperation::Stat),
+        "lstat" if cfg!(unix) => Intrinsic::Fd(FdOperation::Lstat),
         "fstat" if cfg!(unix) => Intrinsic::Named("posix.fstat"),
         "confstr" if cfg!(target_os = "linux") => Intrinsic::Named("posix.confstr"),
         "confstr_names" if cfg!(target_os = "linux") => Intrinsic::Named("posix.confstr_names"),
@@ -254,8 +256,8 @@ pub(super) fn symbol(name: &str) -> Option<Intrinsic> {
         "write" => Intrinsic::Fd(FdOperation::Write),
         "open" => Intrinsic::Fd(FdOperation::Open),
         "unlink" => Intrinsic::Fd(FdOperation::Unlink),
-        "rename" if cfg!(unix) => Intrinsic::Named("posix.rename"),
-        "replace" if cfg!(unix) => Intrinsic::Named("posix.replace"),
+        "rename" if cfg!(unix) => Intrinsic::Fd(FdOperation::Rename),
+        "replace" if cfg!(unix) => Intrinsic::Fd(FdOperation::Replace),
         "link" if cfg!(unix) => Intrinsic::Named("posix.link"),
         "symlink" if cfg!(unix) => Intrinsic::Named("posix.symlink"),
         "remove" => Intrinsic::Fd(FdOperation::Remove),

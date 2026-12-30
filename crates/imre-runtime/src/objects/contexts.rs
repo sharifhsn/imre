@@ -34,6 +34,25 @@ pub(super) struct Manager {
 }
 
 impl Manager {
+    /// Take the yielded word with its original representation, including
+    /// across early returns from callers holding the cursor as a value.
+    pub(super) fn pull(&self) -> Result<Option<OwnedWord>, Error> {
+        let Ok(fiber) = self.fiber.try_borrow() else {
+            return Err(Error::new(Kind::ValueError, "generator already executing"));
+        };
+        if fiber.is_none() {
+            return Ok(None);
+        }
+        drop(fiber);
+        self.generator.set(true);
+        *self.active.borrow_mut() = active_exception();
+        match self.resume(None) {
+            CoroutineResult::Yield(()) => Ok(Some(self.item.take().expect("generator item"))),
+            CoroutineResult::Return(None) => Ok(None),
+            CoroutineResult::Return(Some(error)) => Err(Error::raised(error)),
+        }
+    }
+
     fn resume(&self, signal: Signal) -> CoroutineResult<(), Signal> {
         let previous = CURRENT.get();
         let owner = OWNER.replace(self);
@@ -116,7 +135,13 @@ pub unsafe extern "C" fn imre_context_enter(handle: *const Object) {
     // SAFETY: the caller roots the exact manager handle through this operation.
     let manager = unsafe { manager(handle) };
     if manager.entered.replace(true) {
-        return Error::new(Kind::RuntimeError, "context manager already entered").returning(());
+        // contextlib deletes its original arguments on the first entry.
+        // A second entry fails before the generator can run again.
+        return Error::new(
+            Kind::AttributeError,
+            "'_GeneratorContextManager' object has no attribute 'args'",
+        )
+        .returning(());
     }
     *manager.active.borrow_mut() = active_exception();
     match manager.resume(None) {
@@ -193,6 +218,15 @@ pub unsafe extern "C" fn imre_generator_yield(word: Word, kind: u32) -> u32 {
     *owner.item.borrow_mut() = Some(value);
     imre_context_yield();
     u32::from(!owner.closing.get())
+}
+
+/// # Safety
+/// The caller supplies a rooted generator frame with a checked item layout.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_generator_cursor(handle: *const Object) -> *const Object {
+    // SAFETY: acquire the manager independently before releasing its handle.
+    let owner = unsafe { manager(handle) };
+    crate::ObjectOwner::into_raw(itertools::adapter(itertools::Adapter::Producer(owner)))
 }
 
 /// Runs the producer until it yields, raises, or finishes.

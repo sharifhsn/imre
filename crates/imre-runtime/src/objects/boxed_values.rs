@@ -170,6 +170,195 @@ pub unsafe extern "C" fn imre_box_value(kind: u32, word: Word) -> *const Object 
     ))))
 }
 
+/// Order a boxed value against one exact builtin number. The compiler
+/// admits no user rich-comparison methods into this erased record domain.
+/// Keep the original operand order for exceptions and unordered floats.
+///
+/// # Safety
+/// The caller roots the boxed view and the concrete bool, int or float
+/// word of the indicated kind, and checks the pending error on return.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_object_number_order(
+    value: *const Object,
+    kind: u32,
+    word: usize,
+    op: u32,
+    reversed: u32,
+) -> u32 {
+    let symbol = match op {
+        0 => "<",
+        1 => "<=",
+        2 => ">",
+        3 => ">=",
+        _ => unreachable!("numeric order operator"),
+    };
+    let invalid = |name: &str| {
+        let number = match kind {
+            1 => "bool",
+            2 => "int",
+            7 => "float",
+            _ => unreachable!("concrete number"),
+        };
+        let (a, b) = if reversed == 0 {
+            (name, number)
+        } else {
+            (number, name)
+        };
+        Error::new(
+            super::exceptions::Kind::TypeError,
+            format!("'{symbol}' not supported between instances of '{a}' and '{b}'"),
+        )
+        .returning(0)
+    };
+    // SAFETY: the immutable view retains the source member during inspection.
+    let owner = unsafe { object(value) };
+    if let Some(name) = super::errno::with_nonscalar_member(owner, |member| member.type_name()) {
+        return invalid(name);
+    }
+    // SAFETY: the caller retains this scalar or boxed view throughout the call.
+    let (tag, payload) = unsafe { super::exceptions::exit_word(value) };
+    if !matches!(tag.raw(), 1 | 2 | 7) {
+        // SAFETY: the view owns its payload through this diagnostic.
+        let name = unsafe { super::exceptions::word_type_name(tag, payload) };
+        return invalid(&name);
+    }
+    // A bool is a numeric 0 or 1. Its integer representation is immediate.
+    let number = |tag: u32, bits: usize| {
+        if tag == 1 {
+            (2, (bits << 1) | 1)
+        } else {
+            (tag, bits)
+        }
+    };
+    let mut a = number(tag.raw(), payload);
+    let mut b = number(kind, word);
+    if reversed != 0 {
+        std::mem::swap(&mut a, &mut b);
+    }
+    let float = |bits: usize| f64::from_bits(bits as u64);
+    // SAFETY: the validated tags identify canonical integer words or
+    // unboxed double bits. Neither comparison consumes its operands.
+    let ordering = unsafe {
+        match (a.0, b.0) {
+            (2, 2) => crate::imre_int_compare(a.1, b.1),
+            (2, 7) => crate::floats::imre_int_float_compare(a.1, float(b.1)),
+            (7, 2) => -crate::floats::imre_int_float_compare(b.1, float(a.1)),
+            (7, 7) => match float(a.1).partial_cmp(&float(b.1)) {
+                Some(cmp) => cmp as i32,
+                None => return 0,
+            },
+            _ => unreachable!("two checked numbers"),
+        }
+    };
+    // Mixed comparisons return 2 for NaN (-2 after reversal).
+    u32::from(match op {
+        0 => ordering == -1,
+        1 => (-1..=0).contains(&ordering),
+        2 => ordering == 1,
+        3 => (0..=1).contains(&ordering),
+        _ => unreachable!(),
+    })
+}
+
+/// Compare class selectors without allocating another tagged wrapper.
+/// Only class handles compare their qualified names. Instance records
+/// compare their original addresses and never invoke __eq__.
+///
+/// # Safety
+/// The compiler roots both operands and supplies only class handles,
+/// records and nullable or tagged views of these owners.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_class_selector_is(ka: u32, a: usize, kb: u32, b: usize) -> i32 {
+    // SAFETY: the caller roots both selectors until this comparison completes.
+    let ((ka, a), (kb, b)) = unsafe {
+        (
+            concrete(WordKind::new(ka), a),
+            concrete(WordKind::new(kb), b),
+        )
+    };
+    i32::from(
+        ka == kb
+            && (a == b
+                || (ka.raw() == 11 && {
+                    // SAFETY: kind 11 holds a rooted class name on both sides.
+                    unsafe { *(a as *const Str) == *(b as *const Str) }
+                })),
+    )
+}
+
+/// Return the qualified name used by the compiler's native class values.
+/// This reads the payload's nominal metadata without invoking Python code.
+///
+/// # Safety
+/// The caller roots the erased value and registers any enum class names.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_object_class(value: *const Object) -> *const Str {
+    // SAFETY: the payload remains borrowed from the caller's rooted view.
+    let (kind, word) = unsafe { concrete(WordKind::OBJECT, value as usize) };
+    if kind.raw() == 10 {
+        return StrOwner::into_raw(super::string_enums::class_owner(word));
+    }
+    // SAFETY: read only the matching concrete layout. A record's immutable
+    // UTF-8 metadata outlives this call, including its copy below.
+    let qualified = unsafe {
+        match kind.raw() {
+            5 => object(word as *const Object).0.with(|storage| {
+                if let Storage::Exception(error) = storage {
+                    return Some(error.nominal_name());
+                }
+                match storage {
+                    Storage::Path { .. } => Some(if cfg!(windows) {
+                        "pathlib.WindowsPath"
+                    } else {
+                        "pathlib.PosixPath"
+                    }),
+                    Storage::PurePath(path) => Some(if path.class() == "PureWindowsPath" {
+                        "pathlib.PureWindowsPath"
+                    } else {
+                        "pathlib.PurePosixPath"
+                    }),
+                    Storage::ModuleMember(member) => Some(member.type_name()),
+                    _ => storage.mapping_or_set_class(),
+                }
+                .map(std::borrow::Cow::Borrowed)
+            }),
+            6 => records::descriptor(word as *const usize)
+                .semantics
+                .as_ref()
+                .filter(|s| s.qualified_name_len != 0 && !s.qualified_name.is_null())
+                .map(|s| {
+                    std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+                        s.qualified_name,
+                        s.qualified_name_len,
+                    ))
+                })
+                .map(std::borrow::Cow::Borrowed),
+            _ => None,
+        }
+    };
+    let name = qualified.unwrap_or_else(|| {
+        // SAFETY: the concrete scalar or remaining built-in is still rooted.
+        unsafe { super::exceptions::word_type_name(kind, word) }
+    });
+    let class = StrOwner::try_new(Str::new(name.as_ref()))
+        .ok()
+        .and_then(|name| crate::sys::try_intern_owner(&name))
+        .map(StrOwner::into_raw)
+        .ok_or_else(Error::allocation);
+    super::finish(class, std::ptr::null())
+}
+
+/// Return the one-based canonical member for a boxed enum, else zero.
+///
+/// # Safety
+/// The caller roots the erased view throughout this inspection.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_object_enum_tag(value: *const Object) -> usize {
+    // SAFETY: the view owns the original payload during projection.
+    let (kind, word) = unsafe { concrete(WordKind::OBJECT, value as usize) };
+    if kind.raw() == 10 { word } else { 0 }
+}
+
 /// Test the original allocation's type without assuming a tuple element layout.
 ///
 /// # Safety
@@ -208,6 +397,46 @@ pub unsafe extern "C" fn imre_object_exact_text(value: *const Object) -> *const 
         super::exceptions::Kind::TypeError,
         "expected an exact str",
         std::ptr::null(),
+    )
+}
+
+/// Acquire a text or buffer payload as a tagged owner. The mask uses the low
+/// three-bit union tags. A bytearray must keep its allocation across mutation.
+///
+/// # Safety
+/// The caller roots the erased view and its payload throughout the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_object_buffer(value: *const Object, mask: u32) -> usize {
+    // SAFETY: the view owns the word, including the nested Object for kind 5.
+    if let Some((kind, word)) = unsafe { object(value).0.with(super::exceptions::projected_word) }
+        && word != 0
+    {
+        let tag = match kind.raw() {
+            3 => Some(0),
+            8 => Some(1),
+            // SAFETY: only a rooted Object can have kind 5.
+            5 if unsafe {
+                object(word as *const Object)
+                    .0
+                    .with(|s| matches!(s, Storage::ByteArray(_)))
+            } =>
+            {
+                Some(2)
+            }
+            _ => None,
+        };
+        if let Some(tag) = tag
+            && mask & (1 << tag) != 0
+        {
+            // SAFETY: the payload is still rooted and its allocation has three
+            // spare low bits as required by unions::member.
+            return unsafe { kind.acquire(word) }.into_word() | tag;
+        }
+    }
+    Error::return_static_message(
+        super::exceptions::Kind::TypeError,
+        "unexpected text or buffer type",
+        0,
     )
 }
 
@@ -310,7 +539,10 @@ pub(super) fn python_length(kind: WordKind, word: Word) -> Result<Option<usize>,
         unsafe {
             object(word as *const Object)
                 .0
-                .with(Storage::mapping_or_set_len)
+                .with(|storage| match storage {
+                    Storage::ByteArray(bytes) => Some(bytes.len()),
+                    _ => storage.mapping_or_set_len(),
+                })
         }
     }))
 }
@@ -401,6 +633,18 @@ pub(super) unsafe fn try_equal(
                     continue;
                 }
             }
+        } else if matches!((ka.raw(), kb.raw()), (5, 8) | (8, 5)) {
+            let (buffer, bytes) = if ka.raw() == 5 { (wa, wb) } else { (wb, wa) };
+            // SAFETY: both inputs remain rooted during the read. Lists
+            // and tuples are distinct from either kind of byte buffer.
+            if !unsafe {
+                object(buffer as *const Object).0.with(|s| {
+                    matches!(s, Storage::ByteArray(data)
+                        if data.as_slice() == (&*(bytes as *const Bytes)).as_slice())
+                })
+            } {
+                return Ok(false);
+            }
         } else if matches!((ka.raw(), kb.raw()), (3, 10) | (10, 3)) {
             let (text, tag) = if ka.raw() == 3 { (wa, wb) } else { (wb, wa) };
             // SAFETY: the input owns the string while we compare the StrEnum's value.
@@ -443,5 +687,62 @@ pub(super) unsafe fn try_equal(
         }
         // SAFETY: the outer exception or comparison operand roots every tuple.
         next = unsafe { (sequence_item(a.0, a.1, i)?, sequence_item(b.0, b.1, i)?) };
+    }
+}
+
+#[cfg(test)]
+mod class_tests {
+    use super::*;
+    use crate::ObjectOwner;
+
+    #[test]
+    fn ordered_numbers_keep_integer_precision_and_nan_is_unordered() {
+        let integer = Int::small(9_007_199_254_740_993).unwrap().into_raw();
+        let adjacent = 9_007_199_254_740_992.0_f64.to_bits() as usize;
+        let nan = f64::NAN.to_bits() as usize;
+        // SAFETY: the integer is immediate. The two live object owners
+        // keep the borrowed views rooted across each non-consuming call.
+        unsafe {
+            let big = ObjectOwner::from_raw(imre_box_value(2, integer));
+            let qnan = ObjectOwner::from_raw(imre_box_value(7, nan));
+            let (n, q) = (ObjectOwner::as_ptr(&big), ObjectOwner::as_ptr(&qnan));
+            assert_eq!(imre_object_number_order(n, 7, adjacent, 2, 0), 1);
+            assert_eq!(imre_object_number_order(n, 7, adjacent, 0, 1), 1);
+            assert_eq!(imre_object_number_order(n, 7, adjacent, 1, 0), 0);
+            for op in 0..4 {
+                for reverse in 0..2 {
+                    assert_eq!(imre_object_number_order(n, 7, nan, op, reverse), 0);
+                    assert_eq!(imre_object_number_order(q, 2, integer, op, reverse), 0);
+                    assert_eq!(imre_object_number_order(q, 7, nan, op, reverse), 0);
+                }
+            }
+            assert_eq!(ObjectOwner::strong_count(&big), 1);
+            assert_eq!(ObjectOwner::strong_count(&qnan), 1);
+        }
+    }
+
+    #[test]
+    fn erased_enum_class_acquires_the_qualified_root_for_its_tag() {
+        let other = StrOwner::new(Str::new("other.Status"));
+        let expected = StrOwner::new(Str::new("package.Status"));
+        let roots = [StrOwner::as_ptr(&other), StrOwner::as_ptr(&expected)];
+        let names = roots.each_ref().map(std::ptr::from_ref);
+        // SAFETY: tag two is an immediate member. Take ownership of the box.
+        let value = unsafe { ObjectOwner::from_raw(imre_box_value(10, 2)) };
+        // SAFETY: the entries point to live string roots and value holds the
+        // boxed member. Take the owned class and clear the temporary table
+        // before either root drops.
+        let class = unsafe {
+            super::super::string_enums::imre_enum_class_table(names.as_ptr(), names.len());
+            let class = StrOwner::from_raw(imre_object_class(ObjectOwner::as_ptr(&value)));
+            super::super::string_enums::imre_enum_class_table(std::ptr::null(), 0);
+            class
+        };
+        drop(value);
+        assert!(StrOwner::ptr_eq(&class, &expected));
+        assert_eq!(StrOwner::strong_count(&expected), 2);
+        assert_eq!(StrOwner::strong_count(&other), 1);
+        drop(class);
+        assert_eq!(StrOwner::strong_count(&expected), 1);
     }
 }

@@ -1,4 +1,7 @@
 //! The sys.stdout binding and the original stream have independent lifetimes.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod getpass;
+
 use super::{Error, Kind, Object, files};
 use crate::ObjectOwner;
 use crate::Word;

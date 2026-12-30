@@ -495,6 +495,14 @@ pub(super) fn percent_text(
     }
     // SAFETY: the argument retains its concrete payload throughout representation.
     let (kind, word) = unsafe { boxed_values::concrete(value.kind, value.word) };
+    if conversion == 's' && kind.raw() == 5 && word != 0 {
+        // A retained exception has distinct str and repr renderings.
+        // The value root, rather than a storage borrow, spans formatting.
+        let value = boxed_values::word_text(kind, word, false).map_err(|_| Error::allocation())?;
+        let s = value.as_str();
+        append(&mut text, &s[..end(s)])?;
+        return Ok(text);
+    }
     if conversion != 's'
         || !boxed_values::write_string_value(&mut values::ReprWriter(&mut text), kind, word)
             .map_err(|_| Error::allocation())?
@@ -617,26 +625,30 @@ fn star_integer(args: &mut impl Iterator<Item = OwnedWord>) -> Result<Int> {
 }
 
 /// Supply the Python class name of a rejected format operand.
-fn operand_name(value: &OwnedWord) -> Option<&'static str> {
-    Some(match value.kind.raw() {
+fn operand_name(value: &OwnedWord) -> Option<std::borrow::Cow<'static, str>> {
+    let name = match value.kind.raw() {
         0 => "NoneType",
         1 => "bool",
         2 => "int",
         3 => "str",
         4 => "list",
-        // SAFETY: this non-null kind-five owner roots the storage during inspection.
-        5 if unsafe {
-            object(value.word as *const Object)
-                .0
-                .with(|s| matches!(s, Storage::Sequence(_)))
-        } =>
-        {
-            "list"
+        5 if value.word != 0 => {
+            // SAFETY: the value owns its non-null object throughout inspection.
+            let supported = unsafe {
+                object(value.word as *const Object)
+                    .0
+                    .with(|s| matches!(s, Storage::Sequence(_) | Storage::Exception(_)))
+            };
+            // SAFETY: the owner stays live until the name is copied.
+            return supported.then(|| unsafe {
+                super::super::exceptions::word_type_name(value.kind, value.word)
+            });
         }
         7 => "float",
         8 => "bytes",
         _ => return None,
-    })
+    };
+    Some(name.into())
 }
 
 /// The full format supplies the Unicode character offset for invalid conversions.
@@ -1307,6 +1319,18 @@ pub unsafe extern "C" fn imre_str_percent_pack(fmt: &Str, pack: &Object) -> *con
 pub unsafe extern "C" fn imre_str_percent_dict(fmt: &Str, dict: *const Object) -> *const Str {
     // SAFETY: kind five retains the rooted dictionary through named lookups.
     unsafe { percent(fmt, WordKind::new(5).acquire(dict as Word)) }
+}
+
+/// A boxed tuple on the right is the entire positional argument list.
+/// Unwrap before deciding how many arguments the format consumes.
+///
+/// # Safety
+/// Both inputs are rooted and the object carries a checked native value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_percent_object(fmt: &Str, value: *const Object) -> *const Str {
+    // SAFETY: acquire the argument before projecting the retained field.
+    let arg = unsafe { WordKind::new(5).acquire(value as usize) };
+    percent(fmt, unpack_object(arg))
 }
 
 /// Format the positional items of an exact tuple with the log-record formatter.

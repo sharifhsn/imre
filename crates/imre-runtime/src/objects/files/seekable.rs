@@ -11,7 +11,7 @@ pub(crate) struct Memory {
     position: u64,
 }
 
-fn copied(data: &[u8]) -> Result<Bytes> {
+fn copied(data: &[u8]) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(data.len())
@@ -35,7 +35,7 @@ impl Memory {
 
     // A failed __init__ resets the logical length while prior exports retain their full span.
 
-    pub(crate) fn storage_mut(&mut self) -> Result<&mut Vec<u8>> {
+    pub(crate) fn storage_mut(&mut self) -> Result<&mut Bytes> {
         if crate::BytesOwner::get_mut(&mut self.data).is_none() {
             self.data =
                 crate::BytesOwner::try_new(copied(&self.data)?).map_err(|_| Error::allocation())?;
@@ -49,7 +49,7 @@ impl Memory {
         self.bytes().get(start..).unwrap_or(&[])
     }
 
-    pub(crate) fn read(&mut self, size: Option<usize>) -> Result<Bytes> {
+    pub(crate) fn read(&mut self, size: Option<usize>) -> Result<Vec<u8>> {
         let data = self.remaining();
         let end = size.unwrap_or(usize::MAX).min(data.len());
         let result = copied(&data[..end])?;
@@ -66,16 +66,18 @@ impl Memory {
             .checked_add(bytes.len())
             .ok_or_else(Error::allocation)?;
         let old_size = self.size;
-        let data = self.storage_mut()?;
-        if end > data.len() {
-            data.try_reserve(end - data.len())
-                .map_err(|_| Error::allocation())?;
-            data.resize(end, 0);
-        }
-        if start > old_size {
-            data[old_size..start].fill(0);
-        }
-        data[start..end].copy_from_slice(bytes);
+        self.storage_mut()?.edit(|data| {
+            if end > data.len() {
+                data.try_reserve(end - data.len())
+                    .map_err(|_| Error::allocation())?;
+                data.resize(end, 0);
+            }
+            if start > old_size {
+                data[old_size..start].fill(0);
+            }
+            data[start..end].copy_from_slice(bytes);
+            Ok::<_, Error>(())
+        })?;
         self.size = old_size.max(end);
         self.position = end as u64;
         Ok(())
@@ -137,7 +139,9 @@ impl FileState {
         Self {
             fd: None,
             raw: false,
+            weak_keys: None,
             name: None,
+            mode: None,
             encoding: None,
             errors: None,
             kind: FileKind::Memory,
@@ -149,7 +153,9 @@ impl FileState {
         Self {
             fd: None,
             raw: false,
-            name: Some(member.name().clone()),
+            weak_keys: None,
+            name: Some(super::Filename::Str(member.name().clone())),
+            mode: None,
             encoding: None,
             errors: None,
             kind: FileKind::Member,
@@ -172,7 +178,7 @@ impl FileState {
         }
     }
 
-    pub(in crate::objects) fn read_bytes(&mut self, limit: Option<usize>) -> Result<Bytes> {
+    pub(in crate::objects) fn read_bytes(&mut self, limit: Option<usize>) -> Result<Vec<u8>> {
         match self.kind {
             FileKind::BinaryRandom => match self.stream.as_mut() {
                 Some(Stream::Random(file)) => file.read_bytes(limit),
@@ -189,6 +195,9 @@ impl FileState {
                     _ => unreachable!(),
                 }
             }
+            _ if matches!(self.stream, Some(Stream::ProcessInput)) => {
+                view::stdin_bytes(limit, false)
+            }
             _ => self.input()?.read_bytes(limit),
         }
     }
@@ -201,7 +210,7 @@ impl FileState {
         memory.seek_memory(offset, whence)
     }
 
-    pub(crate) fn read_line_bytes(&mut self) -> Result<Bytes> {
+    pub(crate) fn read_line_bytes(&mut self) -> Result<Vec<u8>> {
         match self.kind {
             FileKind::BinaryRandom => match self.stream.as_mut() {
                 Some(Stream::Random(file)) => file.readline(),
@@ -218,6 +227,7 @@ impl FileState {
                     _ => unreachable!(),
                 }
             }
+            _ if matches!(self.stream, Some(Stream::ProcessInput)) => view::stdin_bytes(None, true),
             _ => self.input()?.binary_line(),
         }
     }
@@ -313,8 +323,10 @@ impl FileState {
             Stream::Member(m) => m.seek(at),
             Stream::UnreadGzip { .. }
             | Stream::ProcessInput
+            | Stream::Shared(_)
             | Stream::Standard(_)
             | Stream::Write(_)
+            | Stream::Wrapped(_)
             | Stream::TextMemory(_) => Err(Error::new(Kind::UnsupportedOperation, "seek")),
         }
     }
@@ -336,9 +348,11 @@ impl FileState {
                 buf[..bytes.len()].copy_from_slice(&bytes);
                 Ok(bytes.len())
             }
-            Stream::ProcessInput
+            Stream::ProcessInput => io::stdin().lock().read(buf).map_err(errno_error),
+            Stream::Shared(_)
             | Stream::Standard(_)
             | Stream::Write(_)
+            | Stream::Wrapped(_)
             | Stream::TextMemory(_) => Err(Error::new(Kind::UnsupportedOperation, "read")),
         }
     }

@@ -1,6 +1,5 @@
 //! Preserve OS error fields as values; a rendered error is not a source of errno.
 use crate::Word;
-use allocator_api2::boxed::Box;
 
 use super::{
     Error, Kind, Object, Payload, Result, Str, Unicode16Repr, finish, object, write_quoted_repr,
@@ -19,6 +18,7 @@ pub(in crate::objects) enum Filename {
     Str(StrOwner),
     Bytes(crate::BytesOwner),
     Path(crate::ObjectOwner),
+    Descriptor(i32),
     /// A POSIX name decoded with surrogateescape, outside Imre's scalar str domain.
     SurrogateEscaped(crate::BytesOwner),
 }
@@ -31,8 +31,9 @@ impl Filename {
         }
     }
 
-    fn write_repr(&self, output: &mut ReprWriter<'_>) -> std::fmt::Result {
+    pub(in crate::objects) fn write_repr(&self, output: &mut ReprWriter<'_>) -> std::fmt::Result {
         match self {
+            Self::Descriptor(fd) => write!(output, "{fd}"),
             Self::Str(s) => write_quoted_repr(s, output),
             Self::Bytes(b) => crate::objects::bytes::write_quoted_repr(output, b),
             Self::SurrogateEscaped(raw) => push_fs_repr(raw, output),
@@ -51,6 +52,9 @@ impl Filename {
 
     fn union_word(&self) -> Result<Word> {
         Ok(match self {
+            Self::Descriptor(fd) => {
+                crate::objects::unions::integer(crate::Int::from(i64::from(*fd)))
+            }
             Self::Str(s) => StrOwner::into_raw(StrOwner::clone(s)) as Word,
             Self::Bytes(b) => crate::BytesOwner::into_raw(crate::BytesOwner::clone(b)) as Word | 1,
             Self::Path(p) => crate::ObjectOwner::into_raw(crate::ObjectOwner::clone(p)) as Word | 6,

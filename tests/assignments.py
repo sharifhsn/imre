@@ -10,11 +10,21 @@ from pathlib import Path
 
 # Validation also runs under -I; use only the trusted sibling harness directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from comprehensions import BOOTSTRAP, cases, check_programs, require_result, run, snapshot, write_files
+from comprehensions import cases, check_programs, require_result, run, snapshot, write_files
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "assignments"
 
 REJECTED = {
+    "removal_list_delete_index_invalid": "s = [1, 2]\ndel s[0.1]\n",
+    "removal_list_delete_receiver_invalid": "word = 'foo'\ndel word[0]\n",
+    "removal_list_delete_tuple_invalid": "pair = ('a', 'b')\ndel pair[:]\n",
+    "removal_list_delete_slice_invalid": "items = ['x']\ndel items[:'y']\n",
+    "removal_list_pop_float": "items = ['x']\nprint(items.pop(1.25))\n",
+    "removal_list_pop_none": "items = ['x']\nprint(items.pop(None))\n",
+    "removal_list_pop_arguments": "items = ['x']\nprint(items.pop(0,0))\n",
+    "removal_list_pop_keyword": "items = ['x']\nprint(items.pop(index=0))\n",
+    "removal_list_pop_tuple": "items = ('x',)\nprint(items.pop(0))\n",
+    "removal_list_pop_wrong": "items = ['x']\nvalue: int = items.pop(0)\nprint(value)\n",
     "conditional_list_rebind": 'def bad(flag: bool) -> None:\n    values = ["a"]\n    items = [b"b"]\n    if flag:\n        values = items\n',
     "invalid_literal_initializer": 'values = {1} ^ {2}\nunits: int = "three"\n',
     "invalid_alias_initializer": (
@@ -87,19 +97,11 @@ ERRORS = {
 def reference(
     python: str, source: Path, cwd: Path, error: str | None
 ) -> subprocess.CompletedProcess[str]:
-    # Like exceptions.py, exercise intentional finally returns on Python 3.14+.
+    # Run as a script. runpy.run_path sets __main__.__package__ to an
+    # empty string, unlike direct file execution. Ignore PYTHON* and user
+    # site packages while keeping the script directory for sibling imports.
     result = run(
-        [
-            python,
-            "-I",
-            "-B",
-            "-W",
-            "ignore::SyntaxWarning",
-            "-c",
-            BOOTSTRAP,
-            str(source.parent),
-            str(source),
-        ],
+        [python, "-E", "-s", "-B", "-W", "ignore::SyntaxWarning", str(source)],
         cwd,
     )
     require_result(result, error)
@@ -119,6 +121,7 @@ def main(
     require_imported: bool = False,
     checked: dict[str, str | dict[str, str]] | None = None,
     check_rejection: Callable[[str, str], None] | None = None,
+    reference_package: Path | None = None,
 ) -> None:
     """Run a fixture suite using the shared output, filesystem, and failure oracle."""
     parser = argparse.ArgumentParser(description=description)
@@ -152,10 +155,25 @@ def main(
         temporary = Path(directory)
         project = temporary / "project"
         shutil.copytree(fixtures, project, ignore=shutil.ignore_patterns("__pycache__"))
-        for name, source, error in cases(project, errors, require_imported=require_imported):
+        programs = cases(project, errors, require_imported=require_imported)
+        references = project
+        if reference_package is not None:
+            # CPython runs the script directly with -E, so PYTHONPATH is
+            # intentionally unavailable. Put its compatibility package next
+            # to each script in a separate tree outside native module lookup.
+            references = temporary / "python-project"
+            shutil.copytree(project, references)
+            for parent in {source.parent for _, source, _ in programs}:
+                shutil.copytree(
+                    reference_package,
+                    references / parent.relative_to(project) / reference_package.name,
+                    ignore=shutil.ignore_patterns("__pycache__"),
+                )
+        for name, source, error in programs:
             reference_dir = temporary / name / "reference"
             reference_dir.mkdir(parents=True)
-            expected = reference(python, source, reference_dir, error)
+            script = references / source.relative_to(project)
+            expected = reference(python, script, reference_dir, error)
             expected_files = snapshot(reference_dir)
             for level in args.opt_levels:
                 actual_dir = temporary / name / ("O" + level)

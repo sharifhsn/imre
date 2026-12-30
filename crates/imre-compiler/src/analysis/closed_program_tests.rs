@@ -625,7 +625,7 @@ fn a_dormant_module_call_keeps_its_required_imported_argument() {
         fs::write(&entry, format!("import scores\n{neighbor}print(42)\n")).unwrap();
         let error = compiler.check_file(&entry, None).unwrap_err();
         assert_eq!(
-            error,
+            error.lines().next().unwrap(),
             format!(
                 "{}:3:5: Imre: missing required argument \"n\"",
                 scores.canonicalize().unwrap().display()
@@ -716,11 +716,21 @@ fn an_unavailable_provider_layout_preserves_the_callers_argument_contract() {
             format!("import provider\ndef take(n: int) -> int: return n\nprint(take({argument}))\nprint(provider.get())\n"),
         )
         .unwrap();
-        crate::check_file_with_extensions(&entry, None, &[installed.path().to_owned()]).unwrap_err()
+        crate::check_file_with_extensions(&entry, None, &[installed.path().to_owned()])
     };
-    let error = check("'wrong'");
+    // A real local import supplies storage even when the type-only
+    // re-export does not. It must not mask the unrelated argument error.
+    let error = check("'wrong'").unwrap_err();
     assert!(error.contains("app.py:3:12"), "{error}");
-    let error = check("1");
+    check("1").unwrap();
+
+    fs::write(
+        package.join("__init__.py"),
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .model import Result\ntype Answer = Result\ndef get() -> Answer:\n    raise LookupError('unavailable')\n",
+    ).unwrap();
+    let error = check("'wrong'").unwrap_err();
+    assert!(error.contains("app.py:3:12"), "{error}");
+    let error = check("1").unwrap_err();
     assert!(error.contains("has no linked native layout"), "{error}");
 }
 

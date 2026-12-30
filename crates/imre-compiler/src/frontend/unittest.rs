@@ -52,16 +52,10 @@ impl Checker<'_> {
     /// Read the concrete case's class metadata even when a fixture receives a base-typed case.
     pub(super) fn testcase_class_text(
         &mut self,
+        receiver: Expr,
         attribute: &ast::ExprAttribute,
     ) -> Result<Option<Expr>, String> {
         let name = attribute.attr.as_str();
-        let Some(owner) = attribute.value.as_attribute_expr() else {
-            return Ok(None);
-        };
-        if owner.attr.as_str() != "__class__" || !matches!(name, "__module__" | "__qualname__") {
-            return Ok(None);
-        }
-        let receiver = self.expr(&owner.value)?;
         let Type::Class(base) = receiver.ty else {
             return Ok(None);
         };
@@ -85,7 +79,7 @@ impl Checker<'_> {
                 ));
             }
             let module = &checker.graph.modules[record.definition.module];
-            let text = if name == "__qualname__" {
+            let text = if matches!(name, "__name__" | "__qualname__") {
                 record.name.as_str()
             } else if record.definition.module == checker.graph.entry {
                 "__main__"
@@ -1009,7 +1003,7 @@ impl Checker<'_> {
     }
 
     /// A suppressing manager can resume after any throwing point in the protected suite.
-    fn suppressed_with_body(
+    pub(super) fn suppressed_with_body(
         &mut self,
         remaining: &[ast::WithItem],
         suite: &[ast::Stmt],

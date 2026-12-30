@@ -21,7 +21,7 @@ impl Emitter<'_, '_> {
                 };
                 // Resource parameters take an owner, as in transfer_call_operands.
                 let abi = abi | (u32::from(self.resource_types.contains(&key)) << 8);
-                let target = self.instruction(format!("load ptr, ptr {}", callable.operand));
+                let target = self.indirect_entry(callable);
                 let context = self.callable_context_slot(callable);
                 let context = self.instruction(format!("load ptr, ptr {context}"));
                 let reverse = self.instruction(format!("zext i1 {} to i32", args[3].value.operand));
@@ -140,7 +140,7 @@ impl Emitter<'_, '_> {
             Builtin::StringFormat(layout) => {
                 let (template, fields) = args.split_first().unwrap();
                 let count = fields.len();
-                let tagged = fields.iter().any(|field| field.value.ty == Type::Int);
+                let tagged = fields.iter().any(|field| field.value.ty != Type::Str);
                 let (function, slot_type, width) = if tagged {
                     ("imre_str_format_fields", "i64", 3)
                 } else {
@@ -180,8 +180,17 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 }
             }
+            Builtin::ObjectListJoin => self.call(
+                "imre_str_join_objects",
+                Type::Str,
+                &[&args[0].value, &args[1].value],
+            ),
             Builtin::StringJoin => self.call(
-                "imre_str_join",
+                if matches!(args[1].value.ty, Type::Tuple(_) | Type::VarTuple(_)) {
+                    "imre_str_join_tuple"
+                } else {
+                    "imre_str_join"
+                },
                 Type::Str,
                 &[&args[0].value, &args[1].value],
             ),
@@ -231,6 +240,17 @@ impl Emitter<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fallible_string_joins_propagate_errors_from_every_storage_kind() {
+        for symbol in [
+            "imre_str_join",
+            "imre_str_join_tuple",
+            "imre_str_join_objects",
+        ] {
+            assert!(crate::contracts::runtime_call_may_raise(symbol), "{symbol}");
+        }
+    }
+
     #[test]
     fn checked_math_fabs_uses_the_float_intrinsic() {
         let source = r#"
@@ -378,6 +398,16 @@ print(f"{abs(-0.125):.2%}")
     }
 
     #[test]
+    fn formatting_supports_integer_lists_in_literal_and_dynamic_named_fields() {
+        for source in [
+            "print('{x}'.format(x=[1]))",
+            "def render(fmt: str) -> str:\n    return fmt.format(x=[1])\nprint(render('{x!r}'))",
+        ] {
+            crate::compile(source, &crate::CompileOptions::default()).unwrap();
+        }
+    }
+
+    #[test]
     fn sorting_and_formatting_reject_unproved_dynamic_operations() {
         for source in [
             "values = sorted([1.0, 2.0])\nprint(len(values))",
@@ -393,7 +423,7 @@ print(f"{abs(-0.125):.2%}")
             "print(format(12, 3))",
             "print(format([1], ''))",
             "print(format(12, format_spec='d'))",
-            "print('{x}'.format(x=[1]))",
+            "print('{x}'.format(x=[1.0]))",
             "print('{x}'.format(x='first', x='second'))",
         ] {
             assert!(

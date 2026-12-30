@@ -1,0 +1,43 @@
+from typing import Any, Callable
+
+
+class Entry:
+    def __init__(self, label: str):
+        self.label = label
+
+
+def render(parts: list[Entry] | None = None, title: str | None = None, size: int = 5) -> str:
+    text = title if title is not None else "untitled"
+    if parts is not None:
+        for part in parts:
+            text += "|" + part.label
+    return text + " " + str(size)
+
+
+def store(callback: Callable[..., Any], value: Entry) -> None:
+    if not hasattr(callback, "__cargo__"):
+        callback.__cargo__ = []
+    callback.__cargo__.append(value)
+
+
+def sample() -> None:
+    print("executed")
+
+
+def gather(f: Callable[..., Any], **opts: Any) -> str:
+    supplied = None
+    fields = supplied if supplied is not None else []
+    try:
+        extra = f.__cargo__
+    except AttributeError:
+        pass
+    else:
+        del f.__cargo__
+        fields.extend(reversed(extra))
+    return render(parts=fields)
+
+
+store(sample, Entry("a"))
+store(sample, Entry("b"))
+print(gather(sample))
+print(gather(sample))

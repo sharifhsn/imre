@@ -32,32 +32,55 @@ impl Plan {
 
 /// Only a leftmost iterable is acquired once. An inner clause or filter
 /// could run many times even if the name has only one syntactic use.
-fn source(expr: &ast::Expr, iterable: bool) -> Option<&ast::ExprName> {
+fn source<'a>(
+    checker: &Checker<'_>,
+    expr: &'a ast::Expr,
+    iterable: bool,
+) -> Option<&'a ast::ExprName> {
     match expr {
         ast::Expr::Name(name) if iterable => Some(name),
-        ast::Expr::Generator(g) => source(&g.generators.first()?.iter, true),
-        ast::Expr::Call(call) => match call.func.as_name_expr()?.id.as_str() {
-            "sum" | "any" | "all" => source(call.arguments.args.first()?, true),
-            "print" => source(call.arguments.args.first()?, false),
-            _ => None,
-        },
+        ast::Expr::Generator(g) => source(checker, &g.generators.first()?.iter, true),
+        ast::Expr::Call(call) => {
+            let consumes = match call.func.as_name_expr()?.id.as_str() {
+                name @ ("sum" | "any" | "all") if checker.unshadowed_builtin(&call.func, name) => {
+                    true
+                }
+                // Look inside print(sum(g)). Only the inner call consumes g.
+                // The outer callee is still resolved and evaluated normally.
+                "print" => false,
+                _ => return None,
+            };
+            source(checker, call.arguments.args.first()?, consumes)
+        }
         _ => None,
     }
 }
 
-#[derive(Default)]
-struct Uses<'a>(HashMap<&'a str, (TextRange, TextRange)>);
+struct Uses<'a, 'm> {
+    candidates: HashMap<&'a str, (TextRange, TextRange)>,
+    module: &'m crate::modules::SourceModule,
+}
 
-impl<'a> Uses<'a> {
-    fn collect(&mut self, body: &'a [ast::Stmt], checker: &Checker<'_>) {
+impl<'a> Uses<'a, '_> {
+    fn collect(&mut self, checker: &Checker<'_>, body: &'a [ast::Stmt]) {
         for (index, stmt) in body.iter().enumerate() {
             let assign = match stmt {
+                // Check each suite separately. Creation and consumption
+                // must stay adjacent on the same path. A loop could
+                // reacquire a suspended input and is not traversed.
+                ast::Stmt::If(branch) => {
+                    self.collect(checker, &branch.body);
+                    for clause in &branch.elif_else_clauses {
+                        self.collect(checker, &clause.body);
+                    }
+                    continue;
+                }
                 ast::Stmt::With(w) => {
-                    self.collect(&w.body, checker);
+                    self.collect(checker, &w.body);
                     continue;
                 }
                 ast::Stmt::Try(t) => {
-                    self.collect(&t.body, checker);
+                    self.collect(checker, &t.body);
                     continue;
                 }
                 ast::Stmt::Assign(a) if !checker.module_scope && a.value.is_generator_expr() => a,
@@ -73,6 +96,7 @@ impl<'a> Uses<'a> {
             let [ast::Expr::Name(name)] = assign.targets.as_slice() else {
                 continue;
             };
+            let source = |expr: &'a ast::Expr, iterable| source(checker, expr, iterable);
             // Acquiring the generator remains at this assignment. Initializing
             // scalar counters in between cannot observe the private handle.
             let consumer = body[index + 1..].iter().find(|stmt| {
@@ -90,35 +114,43 @@ impl<'a> Uses<'a> {
             if let Some(reader) = reader
                 && reader.id == name.id
             {
-                self.0
+                self.candidates
                     .insert(name.id.as_str(), (name.range(), reader.range()));
             }
         }
     }
 }
 
-impl<'ast> Visitor<'ast> for Uses<'_> {
+impl<'ast> Visitor<'ast> for Uses<'_, '_> {
     fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
         // These can introduce bindings or captures without Name expressions.
         match stmt {
             ast::Stmt::ClassDef(_)
             | ast::Stmt::FunctionDef(_)
-            | ast::Stmt::Import(_)
-            | ast::Stmt::ImportFrom(_)
             | ast::Stmt::Match(_)
             | ast::Stmt::Global(_)
             | ast::Stmt::Nonlocal(_)
-            | ast::Stmt::TypeAlias(_) => self.0.clear(),
+            | ast::Stmt::TypeAlias(_) => self.candidates.clear(),
+            ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => {
+                // The loader has proved a single inert binding and
+                // recorded its actual local name, including any alias.
+                // Unknown initializers remain a barrier to elision.
+                if let Some(bound) = self.module.static_import_target(stmt) {
+                    self.candidates.remove(bound);
+                } else {
+                    self.candidates.clear();
+                }
+            }
             ast::Stmt::Try(t) => {
                 for ast::ExceptHandler::ExceptHandler(handler) in &t.handlers {
                     if let Some(name) = &handler.name {
-                        self.0.remove(name.as_str());
+                        self.candidates.remove(name.as_str());
                     }
                 }
             }
             _ => {}
         }
-        if !self.0.is_empty() {
+        if !self.candidates.is_empty() {
             walk_stmt(self, stmt);
         }
     }
@@ -127,16 +159,16 @@ impl<'ast> Visitor<'ast> for Uses<'_> {
         if let ast::Expr::Name(name) = expr {
             let id = name.id.as_str();
             if matches!(id, "locals" | "vars" | "eval" | "exec") {
-                self.0.clear();
-            } else if let Some(&(store, load)) = self.0.get(id)
+                self.candidates.clear();
+            } else if let Some(&(store, load)) = self.candidates.get(id)
                 && expr.range() != store
                 && expr.range() != load
             {
-                self.0.remove(id);
+                self.candidates.remove(id);
             }
         } else if matches!(expr, ast::Expr::Attribute(a) if matches!(a.attr.as_str(), "_getframe" | "currentframe" | "f_locals"))
         {
-            self.0.clear();
+            self.candidates.clear();
         } else {
             walk_expr(self, expr);
         }
@@ -145,11 +177,14 @@ impl<'ast> Visitor<'ast> for Uses<'_> {
 
 impl Checker<'_> {
     pub(super) fn plan_named_generators(&mut self, body: &[ast::Stmt]) {
-        let mut uses = Uses::default();
-        uses.collect(body, self);
-        if !uses.0.is_empty() {
+        let mut uses = Uses {
+            candidates: HashMap::new(),
+            module: &self.graph.modules[self.module],
+        };
+        uses.collect(self, body);
+        if !uses.candidates.is_empty() {
             uses.visit_body(body);
-            self.named_generators.sites = uses.0.into_values().collect();
+            self.named_generators.sites = uses.candidates.into_values().collect();
         }
     }
 

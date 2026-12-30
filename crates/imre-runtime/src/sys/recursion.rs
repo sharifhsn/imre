@@ -6,9 +6,14 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 static LIMIT: AtomicI32 = AtomicI32::new(1000);
+struct NamedFrame {
+    module: StrOwner,
+    position: Option<(StrOwner, u32)>,
+}
+
 thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
-    static MODULES: RefCell<Vec<StrOwner>> = const { RefCell::new(Vec::new()) };
+    static MODULES: RefCell<Vec<NamedFrame>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Keep native calls on growable stack segments while they enter Python frames.
@@ -65,7 +70,12 @@ pub(crate) fn with_recursion_frame<T>(call: impl FnOnce() -> T) -> Option<T> {
 pub unsafe extern "C" fn imre_named_frame_enter(module: *const Str) {
     // SAFETY: the pooled name's reference is transferred to this frame.
     let name = unsafe { StrOwner::from_raw(module) };
-    MODULES.with_borrow_mut(|frames| frames.push(name));
+    MODULES.with_borrow_mut(|frames| {
+        frames.push(NamedFrame {
+            module: name,
+            position: None,
+        })
+    });
     imre_recursion_enter();
 }
 
@@ -76,6 +86,45 @@ pub extern "C" fn imre_named_frame_leave() {
         frames.pop();
     });
     imre_recursion_leave();
+}
+
+/// Save a suspended caller's location after evaluating the call operands.
+/// A later call replaces it. Popping a frame releases the last filename.
+///
+/// # Safety
+/// A non-null filename transfers one owned reference to the frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_warning_position(filename: *const Str, line: u32) {
+    let location = (!filename.is_null()).then(|| {
+        // SAFETY: the caller transferred this reference to its pooled filename.
+        (unsafe { StrOwner::from_raw(filename) }, line)
+    });
+    MODULES.with_borrow_mut(|frames| {
+        if let Some(frame) = frames.last_mut() {
+            frame.position = location;
+        }
+    });
+}
+
+/// Copy the selected owners before consulting linecache or writing to stderr.
+pub(crate) fn warning_caller(depth: usize) -> crate::Result<(StrOwner, StrOwner, u32)> {
+    MODULES.with_borrow(|frames| {
+        let Some(frame) = frames.iter().rev().nth(depth) else {
+            // CPython uses sys's registry beyond the oldest frame.
+            return Ok((
+                StrOwner::new(Str::new("sys")),
+                StrOwner::new(Str::new("<sys>")),
+                0,
+            ));
+        };
+        let Some((file, line)) = &frame.position else {
+            return Err(Error::new(
+                Kind::RuntimeError,
+                "warning stacklevel crosses a native call without a source position",
+            ));
+        };
+        Ok((frame.module.clone(), file.clone(), *line))
+    })
 }
 
 /// Return a retained module name, or the absent optional string beyond the stack.
@@ -98,7 +147,7 @@ pub unsafe extern "C" fn imre_sys_getframemodulename(raw: Word) -> Word {
             .iter()
             .rev()
             .nth(depth.max(0) as usize)
-            .map_or(0, |name| StrOwner::into_raw(name.clone()) as Word)
+            .map_or(0, |frame| StrOwner::into_raw(frame.module.clone()) as Word)
     })
 }
 

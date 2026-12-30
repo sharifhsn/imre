@@ -41,6 +41,57 @@ pub unsafe extern "C" fn imre_bind_source_keywords(
     explicit: *const Word,
     positional: Word,
 ) {
+    // SAFETY: the source binder has no implicit receiver.
+    unsafe {
+        bind_keywords(
+            source, slots, rest, qualified, signature, explicit, positional, None,
+        )
+    }
+}
+
+/// Bind a class call against the selected initializer, including its receiver.
+///
+/// # Safety
+/// The source binder's ownership requirements apply. The class name is
+/// rooted and the table contains pairs of qualified class and initializer
+/// names for every possible target. The signature includes the receiver.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bind_constructor_keywords(
+    source: *const Object,
+    slots: *const Object,
+    rest: *const Object,
+    qualified: *const Str,
+    signature: *const usize,
+    explicit: *const usize,
+    positional: usize,
+    initializers: *const usize,
+) {
+    // SAFETY: the compiler emits the checked signature and name table.
+    unsafe {
+        bind_keywords(
+            source,
+            slots,
+            rest,
+            qualified,
+            signature,
+            explicit,
+            positional,
+            Some(initializers),
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn bind_keywords(
+    source: *const Object,
+    slots: *const Object,
+    rest: *const Object,
+    qualified: *const Str,
+    signature: *const usize,
+    explicit: *const usize,
+    positional: usize,
+    initializers: Option<*const usize>,
+) {
     // SAFETY: tuple fields, strings and tagged small counts follow the checked call ABI.
     let bind = || unsafe {
         let item = |t, i| tuple_item(t as Word, i).1;
@@ -63,7 +114,20 @@ pub unsafe extern "C" fn imre_bind_source_keywords(
         };
         let given = Int::borrow(positional).as_small().unwrap() as usize;
         let qualified = (&*qualified).as_str();
-        let name = qualified.rsplit('.').next().unwrap();
+        let receiver = usize::from(initializers.is_some());
+        let name = if let Some(table) = initializers {
+            tuple_names(table, 0)
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .find(|pair| pair[0].as_str() == qualified)
+                .map(|pair| pair[1].as_str())
+                .ok_or_else(|| {
+                    Error::new(Kind::TypeError, "unknown class initializer".to_owned())
+                })?
+        } else {
+            qualified.rsplit('.').next().unwrap()
+        };
         object(source).0.with(|storage| {
             let dict = storage.dictionary();
             let mut keys = SmallVec::<[&str; 8]>::new();
@@ -84,7 +148,7 @@ pub unsafe extern "C" fn imre_bind_source_keywords(
             let bound = shape
                 .bind(
                     name,
-                    given,
+                    given + receiver,
                     keys.iter().copied(),
                     positional_defaults,
                     |_, k| kwdefaults.iter().any(|key| key.as_str() == k),
@@ -103,7 +167,8 @@ pub unsafe extern "C" fn imre_bind_source_keywords(
                 .zip(bound.keywords.into_iter().skip(prefix))
             {
                 if let Some(slot) = slot {
-                    mappings::dict_set(slots, Int::from_usize(slot).into_raw(), value)?;
+                    // A second binding of the receiver already raised in Shape::bind.
+                    mappings::dict_set(slots, Int::from_usize(slot - receiver).into_raw(), value)?;
                 } else {
                     mappings::dict_set(rest, std::ptr::from_ref(key) as Word, value)?;
                 }

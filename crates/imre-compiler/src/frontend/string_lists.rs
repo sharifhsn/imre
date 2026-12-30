@@ -244,13 +244,9 @@ impl Checker<'_> {
             };
             if or.op != ast::BoolOp::Or
                 || bound.ops.as_ref() != [ast::CmpOp::Lt]
-                || !same_name(&call.func, "ord")
-                || name == "ord"
+                || !self.unshadowed_builtin(&call.func, "ord")
                 || !same_name(arg, name)
                 || !call.arguments.keywords.is_empty()
-                || self.names.contains_key("ord")
-                || self.local_functions.contains_key("ord")
-                || self.resolve(&call.func).is_some()
             {
                 return None;
             }
@@ -457,7 +453,7 @@ impl Checker<'_> {
             return Ok(None);
         }
         Ok(Some(Expr {
-            ty: source.ty,
+            ty: self.types.list(Type::Str),
             kind: ExprKind::Builtin(Builtin::StringListSortSuffix(skip), vec![source]),
         }))
     }

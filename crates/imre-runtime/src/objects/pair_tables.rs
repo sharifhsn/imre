@@ -133,7 +133,7 @@ impl Storage {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_pair_table_new() -> *const Object {
-    let result = allocator_api2::boxed::Box::try_new(Table::default()).and_then(|table| {
+    let result = crate::fallible_box::try_box(Table::default()).and_then(|table| {
         ObjectOwner::try_new(Object(StorageCell::new(Storage::PairTable(table))))
     });
     finish(

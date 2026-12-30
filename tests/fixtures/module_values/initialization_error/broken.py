@@ -16,4 +16,16 @@ def fail() -> TextIO:
     raise ValueError("initializer failed")
 
 
+class Log:
+    stream: TextIO
+
+    def __init__(self, path: str):
+        self.stream = buffered(path)
+
+
+active = Log("rotated.txt")
+active = Log("active.txt")
+with open("rotated.txt", "r", encoding="utf-8") as saved:
+    print(saved.read())
+
 BROKEN = [buffered("temporary.txt"), fail()]

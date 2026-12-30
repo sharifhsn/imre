@@ -1,11 +1,10 @@
 //! Evaluate display operands before packing a small prefix, then consume each starred
 //! or streamed operand before evaluating the following expression.
+use crate::ir::STACK_USE_GUIDELINE;
 use crate::llvm::{
     Emitter, Expr, LIST_APPEND_PAIR, Operand, Ownership, Type, Value, representation_kind,
     structs::PackedRow,
 };
-
-const STACK_USE_GUIDELINE: usize = 30;
 
 enum Element {
     Value(Operand),
@@ -34,10 +33,24 @@ impl Emitter<'_, '_> {
                 .position(|item| item.spread_operand().is_some())
                 .unwrap_or(items.len())
         };
-        let values: Vec<_> = items[..prefix]
-            .iter()
-            .map(|expr| self.display_element(expr, packed))
-            .collect();
+        let values: Vec<_> = if tuple
+            && !self.plain_native
+            && let [q, r] = items
+            && let Some(pair) = self.integer_divmod(q, r, None)
+        {
+            pair.map(|value| {
+                Element::Value(Operand {
+                    value,
+                    ownership: Ownership::Owned,
+                })
+            })
+            .into()
+        } else {
+            items[..prefix]
+                .iter()
+                .map(|expr| self.display_element(expr, packed))
+                .collect()
+        };
         let container = if tuple {
             self.record(ty)
         } else {

@@ -1,6 +1,7 @@
 """Compare native text parsing, fixed regexes and bounded URL decoding with CPython."""
 
 import argparse
+import os
 from pathlib import Path
 import resource
 import subprocess
@@ -62,6 +63,10 @@ REJECTED = {
     "find_wrong_start": '"abc".find("a", 1.5)',
     "partition_keyword": '"abc".partition(sep="b")',
     "partition_missing": '"abc".partition()',
+    "rpartition_keyword": '"abc".rpartition(sep="b")',
+    "rpartition_missing": '"abc".rpartition()',
+    "rpartition_extra": '"abc".rpartition("a", "c")',
+    "rpartition_wrong_type": '"abc".rpartition(b"b")',
     "translate_sequence": 'def tr(table: list[str]) -> str:\n    return "a".translate(table)',
     "translate_counter_missing": 'from collections import Counter\ntable = Counter({97: 98})\n"a".translate(table)',
     "translate_nested_keyword": 'def number(value: int, /) -> int:\n    return value\n"a".translate(table=number(value=1))',
@@ -77,11 +82,18 @@ REJECTED = {
     "regex_optional_subscript": 'import re\ndef bad() -> str:\n    for m in re.finditer("(x)?y", "y"):\n        return m[1]\n    return ""',
     "regex_rebound_compile": 'import re\ndef f(new: str) -> None:\n    pattern = "(a)"\n    pattern = new\n    re.compile(pattern)\nf("b")',
     "regex_non_pattern": 'import re\nre.compile(17)',
-    "regex_flags": 'import re\nre.compile("x", re.IGNORECASE)',
+    "regex_bytes_ignorecase": 'import re\nre.compile(b"x", re.IGNORECASE)',
     "regex_compiled_flags": 'import re\np = re.compile("x")\nre.search(p, "x", re.UNICODE)',
     "regex_search_bytes": 'import re\nre.search("x", b"x")',
     "regex_dynamic_group": 'import re\ndef bad(index: int) -> None:\n    if m := re.search("(x)", "x"):\n        m.group(index)',
-    "regex_match_bounds": 'import re\nre.compile("x").search("text", 2)',
+    "regex_region_missing": 'import re\np = re.compile("x")\np.match(pos=1)',
+    "regex_region_duplicate": 'import re\np = re.compile("x")\np.search("x",1,pos=0)',
+    "regex_region_typestart": 'import re\np = re.compile("x")\np.match("x", "1")',
+    "regex_region_typeend": 'import re\np = re.compile("x")\np.fullmatch("x",1,None)',
+    "regex_region_unknown": 'import re\np = re.compile("x")\np.search("x",start=1)',
+    "regex_region_overflow": 'import re\np = re.compile("x")\np.search("x",0,5,6)',
+    "regex_region_nested": 'import re\np = re.compile("x")\np.match(b"x", len(3), 4)',
+    "regex_region_unsupported": 'import re\np = re.compile("x")\np.finditer("xxx",1)',
     "regex_backreference": 'import re\nre.compile(r"(x)\\1")',
     "regex_interior_end_anchor": 'import re\nre.compile("x$y")',
     "regex_branch_group_arity": 'import re\ndef bad(first: bool) -> None:\n    if first:\n        match = re.match("(a)", "a")\n    else:\n        match = re.match("(a)(b)", "ab")\n    print(match.groups())',
@@ -93,6 +105,9 @@ REJECTED = {
     "fullmatch_lookahead": 'import re\nre.fullmatch("(?=a)a", "a")',
     "finditer_nullable": 'import re\nre.finditer("a?", "a")',
     "sub_nullable_choice": 'import re\nre.sub("a?|b", "", "x")',
+    "sub_nullable_lookahead": 'import re\nre.sub("x*(?=y)", "!", "xy")',
+    "sub_variable_lookahead": 'import re\nre.sub("x(?=y+)", "!", "xy")',
+    "sub_hidden_group": 'import re\nre.sub("(x)(?=y)", r"\\2", "xy")',
     "subn_nullable_choice": 'import re\nre.compile("(a+|b)?").subn("!", "x")',
     "finditer_nullable_choice": 'import re\nre.finditer("a?|b", "x")',
     "repeat_nullable_choice": 'import re\nre.compile("(?:a?|b)+")',
@@ -101,6 +116,15 @@ REJECTED = {
     "subn_invalid_group": 'import re\nre.subn("(a)", r"\\2", "none")',
     "escape_invalid_type": 'import re\nre.escape(42)',
     "purge_invalid_arity": 'import re\nre.purge("a")',
+    "escaped_sub_group": "import re\nre.sub(re.escape(\"x\"), r\"\\1\", \"x\")",
+    "escaped_sub_function": "import re\ndef escape(value: str) -> str: return \".\"\nre.sub(escape(\"x\"), \"r\", \"x\")",
+    "escaped_sub_prefix": "import re\nre.sub(\".*\" + re.escape(\"x\"), \"\", \"\")",
+    "escaped_sub_suffix": "import re\nre.sub(re.escape(\"x\") + \"$\", \"\", \"\")",
+    "escaped_sub_rebind": "import re\ndef replace() -> str:\n    return re.sub(re.escape(\"x\"), text, \"xxx\")\ntext = \"a\"\ntext = \"b\"\nprint(replace())",
+    "escaped_sub_bad_flags": "import re\nre.sub(re.escape(\"x\"), \"r\", \"X\", flags=re.IGNORECASE)",
+    "escaped_sub_bytes": "import re\nre.sub(re.escape(b\"x\"), \"r\", \"x\")",
+    "escaped_sub_unknown_template": "import re\ndef run(template: str) -> str:\n    return re.sub(re.escape(\"x\"), template, \"x\")\nprint(run(\"r\"))",
+    "escaped_sub_arbitrary": "import re\ndef run(pattern: str) -> str:\n    return re.sub(pattern, \"\", \"\")\nprint(run(\".\"))",
     "sub_nullable": 'import re\nre.sub("x*", "!", "xxx")',
     # Only the text pattern can consume a character outside the byte range.
     "sub_text_after_bytes_layout": (
@@ -126,7 +150,13 @@ def limit_address_space() -> None:
 
 def limited_output(command: list[str]) -> bytes:
     result = subprocess.run(
-        command, check=True, capture_output=True, preexec_fn=limit_address_space, timeout=60
+        command,
+        check=True,
+        capture_output=True,
+        preexec_fn=limit_address_space,
+        timeout=60,
+        # CPython runs in isolated mode and ignores this override.
+        env={k: v for k, v in os.environ.items() if k != "PYTHONINTMAXSTRDIGITS"},
     )
     assert not result.stderr and result.stdout.startswith(b"MemoryError()\n"), result
     return result.stdout

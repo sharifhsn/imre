@@ -406,6 +406,9 @@ impl Emitter<'_, '_> {
                 });
                 this.emit_block(body);
                 this.loops.pop();
+                if !this.plain_native && !this.body.terminated {
+                    this.masked_bytes(test, body);
+                }
             },
             (!otherwise.is_empty()).then_some(|this: &mut Self| this.emit_block(otherwise)),
         );
@@ -566,6 +569,9 @@ impl Emitter<'_, '_> {
             && let [Statement::Scope { body, clear }] = yes
             && self.sorted_set_loop(body, clear, Some(test))
         {
+            return;
+        }
+        if !self.plain_native && self.guarded_read(test, yes, no) {
             return;
         }
         let facts = self.if_facts(test, yes);

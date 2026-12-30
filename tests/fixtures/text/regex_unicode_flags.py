@@ -25,3 +25,9 @@ for value in ["cat 42", "café 42", "cat\u00a042", "cat ٤٢"]:
     print(bool(ascii_pattern.match(value)))
 print(bool(re.search(r"\bé", "xé", flags=re.ASCII)))
 print(bool(re.match(r"\D", "١", re.A)))
+
+letters = re.compile(r"^[A-Z]+$", re.IGNORECASE)
+ascii_letters = re.compile(r"^[A-Z]+$", re.I | re.ASCII)
+for name in ["abc", "AnY", "İıſK", "Ω", "a1"]:
+    print(bool(letters.match(name)), bool(ascii_letters.match(name)))
+print(re.sub("a", "-", "aAb", flags=re.IGNORECASE))

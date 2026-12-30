@@ -5,7 +5,6 @@
 //! Keep the ordinary hash index for mutations and irregular input.
 
 use super::{Locator, ScalarKey};
-use allocator_api2::boxed::Box;
 
 const PREFIX_BYTES: usize = 8;
 const MAX_DIGITS: usize = 9;
@@ -113,7 +112,7 @@ impl Numbered {
             slots.try_reserve(past.max(n + 1) as usize).ok()?;
             slots.resize(self.first as usize, u32::MAX);
             slots.extend(0..self.count);
-            self.scattered = Some(Box::try_new(Positions { slots }).ok()?);
+            self.scattered = Some(crate::fallible_box::try_box(Positions { slots }).ok()?);
         }
         let slots = &mut self.scattered.as_mut()?.slots;
         let required = n as usize + 1;

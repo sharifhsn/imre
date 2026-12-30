@@ -8,6 +8,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+mod arguments;
+pub(crate) use arguments::scalarize_arguments;
+
 use crate::ir::{
     Builtin, ChildMut, Expr, ExprKind, Function, Module, Statement, TUPLE_PROBE_ARITY, Type,
     children, children_mut, statement_children_mut,

@@ -169,25 +169,6 @@ impl Checker<'_> {
             },
         })
     }
-    /// Like the file iteration path, iter checks closed state immediately, and
-    /// returns the original stream with its shared character position.
-    pub(super) fn open_string_io(&mut self, stream: Expr) -> Expr {
-        let slot = self.hidden(Type::StringIO);
-        Expr {
-            ty: Type::StringIO,
-            kind: ExprKind::Scope {
-                body: vec![
-                    Statement::Assign(slot, stream),
-                    Statement::Expr(Expr {
-                        ty: Type::None,
-                        kind: ExprKind::Builtin(Builtin::TextEnter, vec![self.local(slot)]),
-                    }),
-                ],
-                value: Box::new(self.local(slot)),
-                clear: vec![slot],
-            },
-        }
-    }
 
     /// Distinguish the omitted newline (LF) from a supplied None (universal newlines).
     pub(super) fn string_io(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
@@ -221,7 +202,7 @@ impl Checker<'_> {
                 let text = self.expr(value)?;
                 self.text_stream_write(receiver.clone(), text, value)?
             }
-            ("__iter__", []) => self.open_string_io(receiver.clone()),
+            ("__iter__", []) => self.iter_stream(receiver.clone()),
             ("__next__", []) => self.next_value(receiver.clone(), &[], call)?,
             ("writable" | "readable" | "seekable", []) => string_io_flag(receiver, true),
             ("isatty", []) => Expr {

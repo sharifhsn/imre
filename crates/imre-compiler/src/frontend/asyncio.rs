@@ -122,9 +122,18 @@ impl Checker<'_> {
         result: Type,
         mut args: ir::CallArgs,
     ) -> Expr {
-        let context = self.classes.contexts.contains(&signature.id)
-            || self.classes.producer_items.contains_key(&signature.id);
-        if !signature.asynchronous && !context {
+        let context = self
+            .classes
+            .contexts
+            .get(&signature.id)
+            .copied()
+            .or_else(|| {
+                self.classes
+                    .producer_items
+                    .contains_key(&signature.id)
+                    .then_some(Type::GeneratorContext)
+            });
+        if !signature.asynchronous && context.is_none() {
             if let ir::CallSite::Written(range, end) = args.site {
                 args.site = ir::CallSite::Fixed(self.fixed_origin(range, Some((end, b'('))));
             }
@@ -133,9 +142,9 @@ impl Checker<'_> {
                 kind: ExprKind::Call(signature.id, args),
             };
         }
-        let (ty, op) = if context {
+        let (ty, op) = if let Some(handle) = context {
             (
-                Type::GeneratorContext,
+                handle,
                 Op::ContextNew {
                     function: signature.id,
                 },

@@ -11,7 +11,8 @@ impl Checker<'_> {
         &mut self,
         expression: &ast::Expr,
         limit: Option<usize>,
-    ) -> Result<Option<Expr>, String> {
+        target: &ast::Expr,
+    ) -> Result<Option<(Expr, unpacking::Row)>, String> {
         let Some(call) = expression.as_call_expr() else {
             return Ok(None);
         };
@@ -37,18 +38,17 @@ impl Checker<'_> {
         ) {
             return Err(self.unsupported_builtin("map", call));
         }
-        // The fixed pattern can consume this private split directly. Leave
-        // starred assignments and escaped cursors on the ordinary iterator.
         if !self.graph.plain_native
             && matches!(limit, Some(1..=8))
             && matches!(source.kind, ExprKind::Builtin(Builtin::Split, _))
         {
-            return Ok(Some(source));
+            return Ok(Some((source, unpacking::Row::MappedSplit)));
         }
         let input = self.iteration_value(source, false, mapped.unwrap_or(expression))?;
         let (body, result) =
             self.collect_list_body(input, Type::Int, call, |checker, result, item| {
-                let item = checker.consumer_value(item, true, call)?;
+                let site = checker.fixed_origin(target.range(), None);
+                let item = checker.consumer_int(item, call, Some(Box::new(site)))?;
                 let mut element = Some(Type::Int);
                 let mut body = checker.expansion_insert(result, &mut element, item, false, call)?;
                 if let Some(limit) = limit {
@@ -70,7 +70,10 @@ impl Checker<'_> {
                 }
                 Ok(body)
             })?;
-        Ok(Some(Expr::scope(body, self.local(result), vec![result])))
+        Ok(Some((
+            Expr::scope(body, self.local(result), vec![result]),
+            unpacking::Row::Mapped,
+        )))
     }
 
     pub(super) fn list_call(
@@ -145,24 +148,8 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::CollectIntCursor, vec![cursor]),
             });
         }
-        if let Some(call) = call_input
-            && binding == Some(Binding::Intrinsic(Intrinsic::Ndiff))
-        {
-            let diff = self.materialize_ndiff(call)?;
-            if let Some(element) = element {
-                self.expect(element, Type::Str, source)?;
-            }
-            return Ok(diff);
-        }
-        if !self.graph.plain_native
-            && let ast::Expr::Generator(generator) = source
-            && let Some(filtered) = self.string_list_filter(
-                &imre_ast::comprehension::Plan::generator(generator),
-                element,
-                None,
-            )?
-        {
-            return Ok(filtered);
+        if let Some(list) = self.collect_lazy_list(source, element)? {
+            return Ok(list);
         }
         let (input, mapped) = self.consumer_source(source, element)?;
         match input {
@@ -185,7 +172,7 @@ impl Checker<'_> {
                         Builtin::StringIntList(self.call_origin(call)),
                     )
                 } else {
-                    (iterable.ty, Builtin::StringListCopy)
+                    (self.types.list(Type::Str), Builtin::StringListCopy)
                 };
                 Ok(Expr {
                     ty,
@@ -257,8 +244,27 @@ impl Checker<'_> {
         Ok((body, result))
     }
 
-    /// Materializes the default line differ where the caller immediately exhausts it.
-    fn materialize_ndiff(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    /// Both `list(source)` and `[*source]` immediately exhaust the iterable.
+    pub(super) fn collect_lazy_list(
+        &mut self,
+        source: &ast::Expr,
+        element: Option<Type>,
+    ) -> Result<Option<Expr>, String> {
+        if let ast::Expr::Generator(generator) = source
+            && !self.graph.plain_native
+        {
+            return self.string_list_filter(
+                &imre_ast::comprehension::Plan::generator(generator),
+                element,
+                None,
+            );
+        }
+        let Some(call) = source
+            .as_call_expr()
+            .filter(|call| self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::Ndiff)))
+        else {
+            return Ok(None);
+        };
         self.reject_builtin_keywords(call)?;
         let [before, after] = call.arguments.args.as_ref() else {
             return Err(error(
@@ -268,12 +274,27 @@ impl Checker<'_> {
             ));
         };
         let ty = self.types.list(Type::Str);
-        let before = self.expr_expected(before, ty)?;
-        let after = self.expr_expected(after, ty)?;
-        Ok(Expr {
+        let mut lines = |source: &ast::Expr| -> Result<Expr, String> {
+            let mut value = self.expr_expected(source, Type::StringIterable)?;
+            if let ExprKind::Builtin(Builtin::UnionInject, args) = &mut value.kind
+                && args[0].ty == ty
+            {
+                return Ok(args.remove(0));
+            }
+            Ok(Expr {
+                ty,
+                kind: ExprKind::Builtin(Builtin::StringIterationList, vec![value]),
+            })
+        };
+        let before = lines(before)?;
+        let after = lines(after)?;
+        if let Some(element) = element {
+            self.expect(element, Type::Str, source)?;
+        }
+        Ok(Some(Expr {
             ty,
             kind: ExprKind::Builtin(Builtin::Ndiff, vec![before, after]),
-        })
+        }))
     }
 
     /// `map` acquires its source iterator before `start` is evaluated, but
@@ -369,7 +390,7 @@ impl Checker<'_> {
                 imre_ast::comprehension::Output::List(&display.elt),
             );
             let subtotal =
-                self.comprehension_display(&plan, comprehensions::Collector::IntegerSum)?;
+                self.comprehension_display(&plan, comprehensions::Collector::IntegerSum, None)?;
             let start = self.integer_fold_start(call)?;
             return Ok(add_start(subtotal, start));
         }
@@ -667,8 +688,13 @@ impl Checker<'_> {
                     source
                 }
                 mapped => {
-                    let input =
-                        self.callback_input(call, element, mapped, pipelines::Consumption::Eager)?;
+                    let input = self.callback_input(
+                        call,
+                        element,
+                        mapped,
+                        pipelines::Consumption::Eager,
+                        None,
+                    )?;
                     self.hint_empty_iteration(&input, element);
                     return Ok((ExpansionSource::Iteration(Iteration::Prepared(input)), None));
                 }
@@ -680,10 +706,10 @@ impl Checker<'_> {
                     "map requires the builtin int converter and one concrete iterable",
                 ));
             }
-            let input = self.expansion_source(source, None)?;
+            let input = self.expansion_source(source, None, None)?;
             return Ok((input, Some(source)));
         }
-        Ok((self.expansion_source(expression, element)?, None))
+        Ok((self.expansion_source(expression, element, None)?, None))
     }
 
     pub(super) fn consumer_value(
@@ -695,6 +721,15 @@ impl Checker<'_> {
         if !convert {
             return Ok(value);
         }
+        self.consumer_int(value, node, None)
+    }
+
+    fn consumer_int(
+        &self,
+        value: Expr,
+        node: &impl Ranged,
+        origin: Option<Box<ir::FixedOrigin>>,
+    ) -> Result<Expr, String> {
         if value.ty == Type::Unrepresented
             && self.missing_operation(&self.unsupported_builtin("int", node))
         {
@@ -712,7 +747,7 @@ impl Checker<'_> {
         }
         Ok(Expr {
             ty: Type::Int,
-            kind: ExprKind::Builtin(Builtin::Int(None), vec![value]),
+            kind: ExprKind::Builtin(Builtin::Int(origin), vec![value]),
         })
     }
 

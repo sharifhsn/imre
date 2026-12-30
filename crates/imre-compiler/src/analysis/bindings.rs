@@ -3,6 +3,12 @@ use super::*;
 use ruff_db::files::FileRange;
 use ty_python_core::definition::{Definition, DefinitionKind, DefinitionState};
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ModuleMember {
+    Data,
+    Method,
+}
+
 impl Session {
     pub(crate) fn class_declaration(&self, id: crate::modules::DefinitionId) -> FileRange {
         let file = self.files[id.module];
@@ -66,7 +72,11 @@ impl Session {
             (Type::Union(_), Expr::BinOp(union))
                 if union.op == ruff_python_ast::Operator::BitOr =>
             {
-                crate::frontend::union_annotation(types, union, nested, || ()).ok()
+                let members = crate::frontend::union_arms(union)
+                    .map(nested)
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()?;
+                types.union(&members)
             }
             _ => Self::scalar_layout(db, &model.program_environment(), ty, ScalarMatch::Exact),
         }
@@ -76,6 +86,57 @@ impl Session {
         let mut defs = bindings(&self.db, file, name);
         let def = defs.next()?.definition()?;
         (defs.next().is_none() && def.file(&self.db) == file).then_some(def)
+    }
+
+    /// A fresh module can already have this attribute. A from-import
+    /// must find it before consulting the filesystem for a child module.
+    pub(crate) fn initial_module_member(&self, module: usize, name: &str) -> Option<ModuleMember> {
+        use ty_python_core::scope::NodeWithScopeRef;
+        use ty_python_semantic::types::{KnownClass, ProgramEnvironment};
+
+        if !name.starts_with("__") {
+            return None;
+        }
+        if name == "__conditional_annotations__"
+            || ruff_python_stdlib::builtins::python_magic_globals(crate::PYTHON_VERSION.minor)
+                .any(|n| n == name)
+        {
+            return Some(ModuleMember::Data);
+        }
+
+        let db = &self.db;
+        let env = ProgramEnvironment::from_file(db.program_file(self.files[module]));
+        for class in [KnownClass::ModuleType, KnownClass::Object] {
+            let Some(def) = class
+                .to_instance(db, &env)
+                .definition(db, &env)
+                .and_then(|d| d.definition())
+            else {
+                // Missing builtin declarations cannot prove absence.
+                return Some(ModuleMember::Data);
+            };
+            let DefinitionKind::Class(class) = def.kind(db) else {
+                return Some(ModuleMember::Data);
+            };
+            let parsed = self.parsed(def.file(db));
+            let index = ty_python_core::semantic_index(db, def.program_file(db));
+            let scope = index.node_scope(NodeWithScopeRef::Class(class.node(&parsed)));
+            let Some(id) = index.place_table(scope).symbol_id(name) else {
+                continue;
+            };
+            let method = name_lookup::stores_to(db, index, scope, id).any(|kind| {
+                let DefinitionKind::Function(f) = kind else { return false };
+                f.node(&parsed).decorator_list.iter().all(|d| {
+                    matches!(&d.expression, Expr::Name(n) if matches!(n.id.as_str(), "classmethod" | "staticmethod"))
+                })
+            });
+            return Some(if method {
+                ModuleMember::Method
+            } else {
+                ModuleMember::Data
+            });
+        }
+        None
     }
 
     /// The initializer selects the object when every binding at normal exit is an import.

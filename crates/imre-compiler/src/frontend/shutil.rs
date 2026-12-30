@@ -21,7 +21,7 @@ impl Checker<'_> {
             comprehensions::Helper {
                 module: self.module,
                 calls: HashSet::new(),
-                class_reads: HashSet::new(),
+                binding_reads: HashSet::new(),
                 source_frame: false,
                 function: ir::Function {
                     params: (0..locals.len()).collect(),

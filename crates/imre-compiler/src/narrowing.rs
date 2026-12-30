@@ -6,6 +6,29 @@ use ruff_python_ast as ast;
 use ruff_python_ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_pattern, walk_stmt};
 use ruff_text_size::{Ranged, TextRange};
 
+#[derive(Clone, Copy)]
+pub(crate) struct Branch<'a> {
+    pub truth: bool,
+    pub stable_selections: &'a HashSet<TextRange>,
+    pub is_builtin_bool: &'a dyn Fn(&ast::Expr) -> bool,
+}
+
+impl Branch<'_> {
+    fn negated(self) -> Self {
+        Self {
+            truth: !self.truth,
+            ..self
+        }
+    }
+
+    fn bool_arg(self, call: &ast::ExprCall) -> Option<&ast::Expr> {
+        let [arg] = call.arguments.args.as_ref() else {
+            return None;
+        };
+        (call.arguments.keywords.is_empty() && (self.is_builtin_bool)(&call.func)).then_some(arg)
+    }
+}
+
 /// Return the other operand of a single identity test with None and whether it is present.
 pub(crate) fn none_identity(compare: &ast::ExprCompare, truth: bool) -> Option<(&ast::Expr, bool)> {
     let present = match compare.ops.as_ref() {
@@ -26,9 +49,10 @@ pub(crate) fn none_identity(compare: &ast::ExprCompare, truth: bool) -> Option<(
 /// subscript values can change through aliases without rebinding the receiver.
 pub(crate) fn facts(
     test: &ast::Expr,
-    truth: bool,
+    branch: Branch<'_>,
     always_truthy: &impl Fn(&str) -> bool,
 ) -> HashMap<String, bool> {
+    let truth = branch.truth;
     match test {
         ast::Expr::Name(name) => {
             if truth || always_truthy(name.id.as_str()) {
@@ -37,13 +61,9 @@ pub(crate) fn facts(
                 HashMap::new()
             }
         }
-        ast::Expr::Named(named) => facts(&named.target, truth, always_truthy),
-        ast::Expr::Call(call)
-            if matches!(&*call.func, ast::Expr::Name(name) if name.id == "bool")
-                && call.arguments.args.len() == 1
-                && call.arguments.keywords.is_empty() =>
-        {
-            facts(&call.arguments.args[0], truth, always_truthy)
+        ast::Expr::Named(named) => facts(&named.target, branch, always_truthy),
+        ast::Expr::Call(call) if let Some(arg) = branch.bool_arg(call) => {
+            facts(arg, branch, always_truthy)
         }
         ast::Expr::Compare(compare) => {
             let Some((value, present)) = none_identity(compare, truth) else {
@@ -62,7 +82,7 @@ pub(crate) fn facts(
             })
         }
         ast::Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::Not => {
-            facts(&unary.operand, !truth, always_truthy)
+            facts(&unary.operand, branch.negated(), always_truthy)
         }
         ast::Expr::BoolOp(boolean)
             if (boolean.op == ast::BoolOp::And && truth)
@@ -77,7 +97,7 @@ pub(crate) fn facts(
                     result.remove(&name);
                     conflicting.remove(&name);
                 }
-                for (name, present) in facts(value, truth, always_truthy) {
+                for (name, present) in facts(value, branch, always_truthy) {
                     if let Some(previous) = result.insert(name.clone(), present)
                         && previous != present
                     {
@@ -121,25 +141,21 @@ pub(crate) fn expression_assignments(expression: &ast::Expr) -> HashSet<String> 
 /// on every path; a true `and` or false `or` proves all of its operands ran.
 pub(crate) fn guaranteed_assignments(
     expression: &ast::Expr,
-    branch: Option<(bool, &HashSet<TextRange>)>,
+    branch: Option<Branch<'_>>,
 ) -> HashSet<String> {
-    let truth = branch.map(|(truth, _)| truth);
+    let truth = branch.map(|b| b.truth);
     match expression {
-        ast::Expr::Call(call)
-            if matches!(&*call.func, ast::Expr::Name(name) if name.id == "bool")
-                && call.arguments.args.len() == 1
-                && call.arguments.keywords.is_empty() =>
-        {
-            guaranteed_assignments(&call.arguments.args[0], branch)
+        ast::Expr::Call(call) if let Some(arg) = branch.and_then(|b| b.bool_arg(call)) => {
+            guaranteed_assignments(arg, branch)
         }
         ast::Expr::Named(value) => {
             let mut names = guaranteed_assignments(&value.value, None);
             // A short circuit returns the operand that stopped it. Retesting an
             // immutable scalar cannot reverse its truth, so the suffix must have run.
-            if let Some((truth, stable)) = branch
+            if let Some(branch) = branch
                 && let ast::Expr::BoolOp(boolean) = value.value.as_ref()
-                && truth == (boolean.op == ast::BoolOp::And)
-                && stable.contains(&value.range())
+                && branch.truth == (boolean.op == ast::BoolOp::And)
+                && branch.stable_selections.contains(&value.range())
             {
                 for operand in &boolean.values[1..] {
                     names.extend(guaranteed_assignments(operand, None));
@@ -150,10 +166,9 @@ pub(crate) fn guaranteed_assignments(
             }
             names
         }
-        ast::Expr::UnaryOp(value) if value.op == ast::UnaryOp::Not => guaranteed_assignments(
-            &value.operand,
-            branch.map(|(truth, stable)| (!truth, stable)),
-        ),
+        ast::Expr::UnaryOp(value) if value.op == ast::UnaryOp::Not => {
+            guaranteed_assignments(&value.operand, branch.map(Branch::negated))
+        }
         ast::Expr::BoolOp(value) => {
             if truth == Some(value.op == ast::BoolOp::And) {
                 value

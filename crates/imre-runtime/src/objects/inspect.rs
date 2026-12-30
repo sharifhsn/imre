@@ -1,6 +1,6 @@
 use super::{Object, Storage, StorageCell};
 
-fn plain() -> crate::ObjectOwner {
+pub(super) fn plain() -> crate::ObjectOwner {
     crate::ObjectOwner::new(Object(StorageCell::new(Storage::Plain)))
 }
 

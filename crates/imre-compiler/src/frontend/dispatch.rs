@@ -3,19 +3,59 @@
 use super::*;
 
 impl Classes<'_> {
+    /// A fresh display may store each record through the same base. Pick
+    /// the most specific shared view only if it is unique. Existing lists
+    /// remain invariant and every element keeps its concrete descriptor.
+    pub(super) fn shared_record_view(&self, values: &[Expr]) -> Option<Type> {
+        let Type::Class(first) = values.first()?.ty else {
+            return None;
+        };
+        let lineage = self.definitions.get(first)?;
+        if values.iter().all(|item| item.ty == Type::Class(first)) {
+            return None;
+        }
+        let candidates = || {
+            std::iter::once(first).chain(lineage.bases.iter().copied())
+            .filter(|&base| values.iter().all(|value| {
+                matches!(value.ty, Type::Class(id) if id < self.definitions.len() && self.subclass(id, base))
+            }))
+        };
+        candidates()
+            .find(|&view| candidates().all(|parent| self.subclass(view, parent)))
+            .map(Type::Class)
+    }
+
     /// Concrete layouts in declaration order, including the base when it is concrete.
     pub(super) fn concrete_layouts(&self, base: usize) -> impl Iterator<Item = usize> {
         self.definitions
             .iter()
             .enumerate()
             .filter(move |(id, class)| {
-                (*id == base || class.bases.contains(&base)) && class.abstract_methods.is_empty()
+                (*id == base || class.bases.contains(&base)) && class.can_instantiate()
             })
             .map(|(id, _)| id)
     }
 }
 
 impl ClassInfo<'_> {
+    /// A list search can use "is" only when neither operand can supply a
+    /// different equality implementation, including reflected subclass checks.
+    pub(super) fn uses_object_equality(&self, base: usize) -> bool {
+        self.declarations.concrete_layouts(base).all(|layout| {
+            std::iter::once(&layout)
+                .chain(&self.declarations.definitions[layout].bases)
+                .all(|&id| {
+                    let class = &self.declarations.definitions[id];
+                    !self.graph.modules[class.definition.module].bundled
+                        && !class.mapping
+                        && class.enum_members.is_none()
+                        && !class.concrete_methods.contains("__eq__")
+                        && class.custom_eq.is_none()
+                        && !class.dataclass.is_some_and(|d| d.eq)
+                })
+        })
+    }
+
     /// A generated dataclass repr shadows an inherited override even though the
     /// generated method has no source signature in the method table.
     pub(super) fn has_repr_override(&self, id: usize) -> bool {
@@ -23,28 +63,32 @@ impl ClassInfo<'_> {
     }
 
     pub(super) fn repr_override(&self, id: usize) -> Option<(DefinitionId, &ast::StmtFunctionDef)> {
+        self.source_method(id, "__repr__")
+    }
+
+    pub(super) fn source_method(
+        &self,
+        id: usize,
+        name: &str,
+    ) -> Option<(DefinitionId, &ast::StmtFunctionDef)> {
         for &owner in std::iter::once(&id).chain(&self.declarations.definitions[id].bases) {
             let class = &self.declarations.definitions[owner];
-            if let Some(method) = class.node.body.iter().find_map(|stmt| match stmt {
-                ast::Stmt::FunctionDef(f) if f.name.as_str() == "__repr__" => Some(f),
-                _ => None,
+            if let Some(method) = class.node.body.iter().rev().find_map(|stmt| {
+                self.graph
+                    .runtime_class_item(class.definition.module, stmt)
+                    .as_function_def_stmt()
+                    .filter(|f| f.name.as_str() == name)
             }) {
                 return Some((class.definition, method));
             }
-            if class.dataclass.is_some_and(|options| options.repr) {
+            if name == "__repr__" && class.dataclass.is_some_and(|options| options.repr) {
                 return None;
             }
         }
         None
     }
 
-    pub(super) fn missing_key_reprs(
-        &self,
-        keys: HashSet<Type>,
-        graph: &SourceGraph,
-        types: &Types,
-        owners: &mut HashSet<DefinitionId>,
-    ) {
+    pub(super) fn missing_key_reprs(&self, keys: HashSet<Type>, methods: &mut HashSet<MethodId>) {
         let mut pending: Vec<_> = keys.into_iter().collect();
         let mut seen = HashSet::new();
         while let Some(ty) = pending.pop() {
@@ -55,8 +99,8 @@ impl ClassInfo<'_> {
                 for layout in self.declarations.concrete_layouts(id) {
                     let class = &self.declarations.definitions[layout];
                     if let Some((owner, method)) = self.repr_override(layout) {
-                        if !method.is_async && !graph.includes_method(owner.module, method) {
-                            owners.insert(owner);
+                        if !method.is_async && !self.graph.includes_method(owner.module, method) {
+                            methods.insert((owner.module, method.start()));
                         }
                     } else if class.dataclass.is_some_and(|d| d.repr) {
                         pending.extend(
@@ -69,13 +113,46 @@ impl ClassInfo<'_> {
                     }
                 }
             } else {
-                pending.extend(types.children(ty));
+                pending.extend(self.types.children(ty));
             }
         }
     }
 
     pub(super) fn has_concrete_subclasses(&self, class: usize) -> bool {
         !self.types.concrete_subclasses(class).is_empty()
+    }
+
+    /// Only annotated instance slots accepted by the class collector.
+    /// Absence of an in-place slot falls back to binary dispatch.
+    pub(super) fn binary_slot(
+        &self,
+        ty: Type,
+        op: ast::Operator,
+        inplace: bool,
+    ) -> Option<(usize, &'static str)> {
+        let Type::Class(class) = ty else {
+            return None;
+        };
+        let name = match (op, inplace) {
+            (ast::Operator::Add, false) => "__add__",
+            (ast::Operator::Add, true) => "__iadd__",
+            (ast::Operator::BitAnd, false) => "__and__",
+            (ast::Operator::BitAnd, true) => "__iand__",
+            _ => return None,
+        };
+        self.declarations.definitions[class]
+            .concrete_methods
+            .contains(name)
+            .then_some((class, name))
+    }
+
+    /// Callability is a property of the class even when no checked
+    /// operation currently needs the implementation.
+    pub(super) fn declares_call(&self, class: usize) -> bool {
+        self.declarations.definitions[class]
+            .concrete_methods
+            .contains("__call__")
+            || self.methods[class].contains_key("__call__")
     }
 
     /// A concrete Mapping subclass supplies an iterator omitted by its abstract base.
@@ -89,6 +166,52 @@ impl ClassInfo<'_> {
 }
 
 impl Checker<'_> {
+    /// A pruned source override must take precedence over an inherited method
+    /// or the builtin fallback, even if no call spelled out the method's name.
+    pub(super) fn require_protocol(
+        &self,
+        class: usize,
+        name: &str,
+        at: &impl Ranged,
+    ) -> Result<(), String> {
+        let receiver = self.classes.declarations.definitions[class].definition;
+        if self.graph.reachable_only()
+            && let Some((owner, method)) = self.classes.source_method(class, name)
+            && !(name == "__repr__" && method.is_async)
+            && (!self.graph.includes_method(owner.module, method)
+                // A reachable classmethod may still lack a binding on a subclass.
+                || (owner != receiver
+                    && !self.classes.methods[class].contains_key(name)
+                    && !self.graph.inherits_class_method(receiver, name)))
+        {
+            return Err(error(
+                self.source,
+                at,
+                &format!("missing reachable {name} implementation"),
+            )
+            .classify(Kind::MissingMethod((owner.module, method.start()))));
+        }
+        Ok(())
+    }
+
+    /// An override must not disappear behind an inherited implementation
+    /// when the only call site uses a widened receiver or a weak proxy.
+    pub(super) fn require_call_slots(&self, class: usize, at: &impl Ranged) -> Result<(), String> {
+        for layout in self.classes.declarations.concrete_layouts(class) {
+            if self.classes.declares_call(layout) {
+                self.require_protocol(layout, "__call__", at)?;
+                if !self.classes.methods[layout].contains_key("__call__") {
+                    return Err(error(
+                        self.source,
+                        at,
+                        "callable record requires a concrete __call__ implementation",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Expose positional inputs accepted by every target and a common result.
     /// Each adapter calls its selected method with that method's native layout.
     fn adapt_bound_methods(
@@ -183,9 +306,7 @@ impl Checker<'_> {
         mut invoke: impl FnMut(&mut Self, usize, Expr) -> Result<Expr, String>,
     ) -> Result<Expr, String> {
         let slot = self.hidden(Type::Class(base));
-        let includes_base = self.classes.declarations.definitions[base]
-            .abstract_methods
-            .is_empty();
+        let includes_base = self.classes.declarations.definitions[base].can_instantiate();
         let count = self.types.concrete_subclasses(base).len() + usize::from(includes_base);
         let mut alternatives = Vec::with_capacity(count);
         for class in self.classes.declarations.concrete_layouts(base) {
@@ -195,6 +316,38 @@ impl Checker<'_> {
             };
             alternatives.push((class, invoke(self, class, view)?));
         }
+        self.finish_record_dispatch(Some(base), slot, receiver, alternatives, at)
+    }
+
+    /// A non-null union of exact records keeps one tagged owner. Match
+    /// its descriptor before any branch reads a field or calls an accessor.
+    pub(super) fn dispatch_record_union(
+        &mut self,
+        layouts: Vec<usize>,
+        receiver: Expr,
+        at: &impl Ranged,
+        mut invoke: impl FnMut(&mut Self, usize, Expr) -> Result<Expr, String>,
+    ) -> Result<Expr, String> {
+        let slot = self.hidden(receiver.ty);
+        let mut alternatives = Vec::with_capacity(layouts.len());
+        for class in layouts {
+            let view = Expr {
+                ty: Type::Class(class),
+                kind: ExprKind::Builtin(Builtin::UnionProject, vec![self.local(slot)]),
+            };
+            alternatives.push((class, invoke(self, class, view)?));
+        }
+        self.finish_record_dispatch(None, slot, receiver, alternatives, at)
+    }
+
+    fn finish_record_dispatch(
+        &mut self,
+        base: Option<usize>,
+        slot: usize,
+        receiver: Expr,
+        mut alternatives: Vec<(usize, Expr)>,
+        at: &impl Ranged,
+    ) -> Result<Expr, String> {
         self.adapt_bound_methods(&mut alternatives, at)?;
         // Start with a result layout supplied by a concrete override. A sibling can
         // also return None without changing any member of that union.
@@ -221,7 +374,8 @@ impl Checker<'_> {
                     ty
                 } else if let Some(abi) = self.types.common_method_signature(next.ty, value.ty) {
                     abi
-                } else if matches!((next.ty, value.ty), (Type::Class(a), Type::Class(b)) if
+                } else if let Some(base) = base
+                    && matches!((next.ty, value.ty), (Type::Class(a), Type::Class(b)) if
                     (a == base || self.classes.declarations.definitions[a].bases.contains(&base)) &&
                     (b == base || self.classes.declarations.definitions[b].bases.contains(&base)))
                 {
@@ -236,9 +390,14 @@ impl Checker<'_> {
                 next = self.coerce(next, ty, at)?;
                 value = self.coerce(value, ty, at)?;
             }
+            let check = if base.is_some() {
+                Builtin::ExactRecord(class)
+            } else {
+                Builtin::IsInstance(vec![ir::InstanceType::Exact(Type::Class(class))])
+            };
             let test = Expr {
                 ty: Type::Bool,
-                kind: ExprKind::Builtin(Builtin::ExactRecord(class), vec![self.local(slot)]),
+                kind: ExprKind::Builtin(check, vec![self.local(slot)]),
             };
             // A store has no result to merge. Its remaining layouts can all raise.
             value = if value.ty == Type::None {
@@ -263,6 +422,150 @@ impl Checker<'_> {
             value,
             vec![slot],
         ))
+    }
+
+    /// Containers compare their elements with equality even for !=.
+    /// Only unwrap tags that can denote a record operand itself.
+    pub(super) fn needs_record_inequality(&self, ty: Type) -> bool {
+        if self.classes.inequality_dispatch.is_empty() {
+            return false;
+        }
+        match ty {
+            Type::Class(id) => self.classes.inequality_dispatch.contains(&id),
+            Type::Optional(_) | Type::Union(_) => self
+                .types
+                .children(ty)
+                .into_iter()
+                .any(|child| self.needs_record_inequality(child)),
+            _ => false,
+        }
+    }
+
+    /// Never apply pointer or structural equality to a nested value whose
+    /// comparison requires executing a user method.
+    pub(super) fn needs_record_equality(&self, ty: Type) -> bool {
+        if self.classes.equality_dispatch.is_empty() {
+            return false;
+        }
+        let mut pending = vec![ty];
+        let mut seen = HashSet::new();
+        while let Some(ty) = pending.pop() {
+            if let Type::Class(id) = ty {
+                if self.classes.equality_dispatch.contains(&id) {
+                    return true;
+                }
+            } else if seen.insert(ty)
+                && matches!(
+                    ty,
+                    Type::List(_)
+                        | Type::Dict(_)
+                        | Type::Tuple(_)
+                        | Type::VarTuple(_)
+                        | Type::Optional(_)
+                        | Type::Union(_)
+                        | Type::Set(_)
+                        | Type::Deque(_)
+                )
+            {
+                pending.extend(self.types.children(ty));
+            }
+        }
+        false
+    }
+
+    /// Hold both operands before testing their concrete headers. With a
+    /// verified class guard on every possible slot, unequal headers decline
+    /// both calls (including the reflected call) and cannot denote one object.
+    pub(super) fn guarded_record_equality(
+        &mut self,
+        left: Expr,
+        right: Expr,
+        at: &impl Ranged,
+    ) -> Result<Expr, String> {
+        let (Type::Class(a), Type::Class(b)) = (left.ty, right.ty) else {
+            return Err(error(
+                self.source,
+                at,
+                "custom equality requires two exact records",
+            ));
+        };
+        for class in [a, b]
+            .into_iter()
+            .flat_map(|base| self.classes.declarations.concrete_layouts(base))
+        {
+            let checked =
+                self.classes
+                    .source_method(class, "__eq__")
+                    .is_some_and(|(owner, method)| {
+                        crate::classes::equality_class_guard(self.graph, owner.module, method)
+                            .is_some()
+                    });
+            if !checked
+                || self.classes.declarations.definitions[class]
+                    .dataclass
+                    .is_some()
+            {
+                return Err(error(
+                    self.source,
+                    at,
+                    "custom equality requires identical exact record types or guarded slots",
+                ));
+            }
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let left = scope.hold(self, left);
+        let right = scope.hold(self, right);
+        let answer = self.dispatch_record(a, left, at, |checker, class, receiver| {
+            if !checker.classes.declarations.subclass(class, b) {
+                return Ok(Expr::boolean(false));
+            }
+            checker.require_protocol(class, "__eq__", at)?;
+            let same = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::ExactRecord(class), vec![right.clone()]),
+            };
+            let other = Expr {
+                ty: Type::Class(class),
+                kind: ExprKind::Builtin(Builtin::RecordView, vec![right.clone()]),
+            };
+            let equal = checker.record_slot(class, receiver, "__eq__", &[other], at)?;
+            checker.expect(Type::Bool, equal.ty, at)?;
+            Ok(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Conditional(
+                    Box::new(same),
+                    Box::new(equal),
+                    Box::new(Expr::boolean(false)),
+                ),
+            })
+        })?;
+        scope.clear.reverse();
+        Ok(scope.finish(answer))
+    }
+
+    /// There is no reflected dispatch in this subset. Keep the exact
+    /// receiver alive while checking and evaluating the right operand.
+    pub(super) fn record_binary(
+        &mut self,
+        class: usize,
+        left: Expr,
+        right: Expr,
+        slot: &str,
+        at: &impl Ranged,
+    ) -> Result<Expr, String> {
+        if self.classes.has_concrete_subclasses(class) {
+            return Err(error(
+                self.source,
+                at,
+                if matches!(slot, "__add__" | "__iadd__") {
+                    "addition requires an exact receiver type"
+                } else {
+                    "bitwise intersection requires an exact receiver type"
+                },
+            ));
+        }
+        self.require_protocol(class, slot, at)?;
+        self.record_primitive(left, slot, &[right], at)
     }
 
     /// Invoke the concrete slot, including overrides on a fixed-layout subclass.
@@ -348,9 +651,7 @@ impl Checker<'_> {
         let ast::Expr::Call(ty) = &*call.func else {
             return Ok(None);
         };
-        if !matches!(&*ty.func, ast::Expr::Name(n) if n.id == "type" && !self.names.contains_key("type") && self.resolve(&ty.func).is_none())
-            || !ty.arguments.keywords.is_empty()
-        {
+        if !self.unshadowed_builtin(&ty.func, "type") || !ty.arguments.keywords.is_empty() {
             return Ok(None);
         }
         let [arg] = ty.arguments.args.as_ref() else {

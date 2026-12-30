@@ -240,9 +240,9 @@ impl Emitter<'_, '_> {
                 "call ptr @imre_unicode_normalize(ptr {source}, ptr {})",
                 args[1].value.operand,
             )),
-            TextOperation::CaseMap { title } => self.checked_instruction(format!(
+            TextOperation::CaseMap(mapping) => self.checked_instruction(format!(
                 "call ptr @imre_str_case_map(ptr {source}, i32 {})",
-                u32::from(title),
+                mapping as u32,
             )),
             TextOperation::Lower => {
                 self.checked_instruction(format!("call ptr @imre_str_lower(ptr {source})"))
@@ -316,12 +316,17 @@ impl Emitter<'_, '_> {
                     result
                 }
             }
-            TextOperation::Partition => {
+            TextOperation::Partition { reverse } => {
+                let symbol = if reverse {
+                    "imre_str_rpartition"
+                } else {
+                    "imre_str_partition"
+                };
                 // A failed partition leaves zeroed fields, so ordinary pending
                 // error cleanup can safely release the already rooted record.
                 let result = self.record(returns);
                 self.checked_line(format!(
-                    "call void @imre_str_partition(ptr {source}, ptr {}, ptr {})",
+                    "call void @{symbol}(ptr {source}, ptr {}, ptr {})",
                     args[1].value.operand, result.operand,
                 ));
                 return result;

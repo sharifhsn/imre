@@ -48,6 +48,11 @@ pub(super) fn semantics(
             .class_metadata
             .get(class)
             .map_or((None, None), |meta| (meta.repr_method, meta.str_method)),
+        Type::Tuple(_) if module.types.namedtuple_definition(ty).is_some() => module
+            .class_metadata
+            .iter()
+            .find(|meta| meta.tuple_type == Some(ty))
+            .map_or((None, None), |meta| (meta.repr_method, meta.str_method)),
         _ => (None, None),
     };
     // A checked call transfers resource-bearing parameters, including an inherited
@@ -77,6 +82,11 @@ pub(super) fn semantics(
                 | WordKind::Enum
         )
     });
+    let display = (u32::from(repr_takes_self) << 7)
+        | (u32::from(repr.is_some()) << 8)
+        | (u32::from(str_method.is_some()) << 9)
+        | (u32::from(str_takes_self) << 10)
+        | (u32::from(str_needs_depth) << 12);
     let (kind, flags, class_name, qualified_name, fields) = match ty {
         Type::Class(class) => {
             let Some(metadata) = module.class_metadata.get(class) else {
@@ -87,19 +97,18 @@ pub(super) fn semantics(
                 | (u32::from(metadata.toml_hash) << 2)
                 | (u32::from(metadata.value_struct) << 3)
                 | (u32::from(scalar_fields) << 6)
-                | (u32::from(repr_takes_self) << 7)
-                | (u32::from(repr.is_some()) << 8)
-                | (u32::from(str_method.is_some()) << 9)
-                | (u32::from(str_takes_self) << 10)
+                | display
                 | (u32::from(metadata.async_str) << 11)
-                | (u32::from(str_needs_depth) << 12);
+                | (u32::from(metadata.fields.iter().any(|field| field.traced)) << 13);
             // The runtime walks the physical layout. Hidden cache and shadow fields
             // own their payloads, but have no public name, equality, or repr role.
             let layout = (0..module.class_fields[class].len()).map(|index| {
                 metadata.fields.get(index).map_or(("", 0), |field| {
                     (
                         field.name.as_str(),
-                        u32::from(field.compare) | (u32::from(field.repr) << 1),
+                        u32::from(field.compare)
+                            | (u32::from(field.repr) << 1)
+                            | (u32::from(field.traced) << 3),
                     )
                 })
             });
@@ -166,6 +175,7 @@ pub(super) fn semantics(
             // stat_result appends raw numeric attributes after the visible tuple.
             let leaf = scalar_fields && module.types.is_plain_or_declared_tuple(ty);
             let flags = 3
+                | display
                 | (u32::from(leaf) << 6)
                 | (u32::from(module.types.is_stat_result(ty)) << 3)
                 | (u32::from(module.types.time_attributes(ty).is_some()) << 4);
@@ -248,14 +258,12 @@ fn field_metadata<'a>(
 
 impl Emitter<'_, '_> {
     /// Formatting borrows the exact typed root and returns a single owned string.
-    pub(super) fn value_repr(&mut self, value: &Value) -> Value {
+    pub(super) fn value_text(&mut self, function: &str, value: &Value) -> Value {
         let word = self.word(value);
-        let operand = self.instruction(format!(
-            "call ptr @imre_value_repr(i64 {word}, i32 {})",
+        let operand = self.checked_pointer(format!(
+            "call ptr @{function}(i64 {word}, i32 {})",
             representation_kind(value.ty, &self.module.types)
         ));
-        let failed = self.instruction(format!("icmp eq ptr {operand}, null"));
-        self.check_failed(&failed);
         self.owned(Value {
             ty: Type::Str,
             operand,

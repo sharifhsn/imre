@@ -26,6 +26,7 @@ accepted = []
 "mesonbuild/meson/tools/copy_files.py" = "meson-copy"
 "numpy/numpy/tools/write_release.py" = "numpy-release"
 "openssl/openssl/fuzz/helper.py" = "openssl-helper"
+"scipy/scipy/scipy/special/utils/convert.py" = "scipy-boost"
 "scipy/scipy/tools/linting/get_submodule_paths.py" = "scipy-submodules"
 "u-boot/u-boot/lib/lwip/lwip/.github/workflows/fail_on_error.py" = "lwip-sarif"
 "u-boot/u-boot/tools/patman/__main__.py" = "uboot-patman-stub"

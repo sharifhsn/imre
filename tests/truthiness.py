@@ -10,6 +10,12 @@ from assignments import main
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "truthiness"
 
 REJECTED = {
+    "shadowed_bool_skips_assignment": (
+        "from typing import Callable\n"
+        "def read(gate: int, bool: Callable[[int], bool]) -> None:\n"
+        "    if bool(gate and (saved := 1)):\n"
+        "        print(saved)\n"
+    ),
     "unrelated_and_result": 'value = 1 and "text"\n',
     "unrelated_or_result": 'value = 1 or "text"\n',
     "different_container_results": 'value = [1] or ["text"]\n',

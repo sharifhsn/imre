@@ -35,6 +35,32 @@ fn llvm(result: UnitCompilation) -> Vec<(String, String)> {
 }
 
 #[test]
+fn a_global_statement_changes_ownership_of_an_unmoved_target() {
+    let project = tempdir().unwrap();
+    let entry = project.path().join("main.py");
+    let mut compiler = IncrementalCompiler::default();
+    for global in [false, true, false] {
+        let marker = if global { ' ' } else { '#' };
+        let source = format!(
+            "page = 1
+def reset():
+    global page
+    page = 0
+def report():
+   {marker}global page
+    for page in range(3):
+        print(page)
+reset()
+report()"
+        );
+        fs::write(&entry, source).unwrap();
+        let result = compiler.check_file(&entry, None);
+        assert_eq!(result, check_file(&entry, None));
+        assert_eq!(result.is_err(), global, "{result:?}");
+    }
+}
+
+#[test]
 fn body_and_unrelated_export_reuse_importer_diagnostics() {
     let project = tempdir().unwrap();
     let dep = project.path().join("dep.py");

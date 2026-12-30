@@ -39,7 +39,10 @@ impl Checker<'_> {
                 "category" => value.ty == Type::BuiltinClass,
                 "filename" => value.ty == Type::Str,
                 "line" => matches!(underlying, Type::None | Type::Str),
-                "file" => matches!(underlying, Type::None | Type::TextIO | Type::StringIO),
+                "file" => matches!(
+                    underlying,
+                    Type::None | Type::TextIO | Type::TextWrapper | Type::StringIO
+                ),
                 "lineno" => matches!(
                     value.ty,
                     Type::Int | Type::Bool | Type::Float | Type::Str | Type::None
@@ -90,7 +93,7 @@ impl Checker<'_> {
             } else {
                 Expr {
                     ty: Type::Str,
-                    kind: ExprKind::Builtin(Builtin::Str, vec![value]),
+                    kind: ExprKind::Builtin(Builtin::Str(None), vec![value]),
                 }
             }
         };

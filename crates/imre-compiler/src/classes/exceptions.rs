@@ -47,11 +47,101 @@ pub(super) fn constructor_annotation(graph: &SourceGraph, module: usize, ann: &a
         && graph.resolve_type(module, &inner.slice).is_none()
 }
 
+/// Direct subclasses of these builtins inherit BaseException.__new__'s
+/// positional tuple and have no extra payload or constructor conversion.
+/// Prove that the only initializer effect is a store of the bound integer
+/// parameter into the sole declared slot, independent of all three names.
+fn positional_payload(
+    graph: &SourceGraph,
+    definition: DefinitionId,
+    node: &ast::StmtClassDef,
+) -> bool {
+    let module = definition.module;
+    let Some(bases) = &node.arguments else {
+        return false;
+    };
+    if !matches!(bases.args.as_ref(), [base]
+        if ["RuntimeError", "ValueError", "Exception"].iter()
+            .any(|name| graph.reads_builtin(module, base, name)))
+        || !bases.keywords.is_empty()
+        || node.type_params.is_some()
+        || !node.decorator_list.is_empty()
+    {
+        return false;
+    }
+    let body = match node.body.as_slice() {
+        [ast::Stmt::Expr(doc), rest @ ..] if doc.value.is_string_literal_expr() => rest,
+        body => body,
+    };
+    let [
+        ast::Stmt::Assign(slots),
+        ast::Stmt::AnnAssign(field),
+        ast::Stmt::FunctionDef(init),
+    ] = body
+    else {
+        return false;
+    };
+    let ast::Expr::Tuple(items) = slots.value.as_ref() else {
+        return false;
+    };
+    let ast::Expr::Subscript(annotation) = field.annotation.as_ref() else {
+        return false;
+    };
+    let int = |expr: &ast::Expr| {
+        expr.as_name_expr().is_some_and(|n| n.id == "int")
+            && graph.resolve_type(module, expr).is_none()
+    };
+    let p = &init.parameters;
+    let mut positional = p.posonlyargs.iter().chain(&p.args);
+    let (Some(receiver), Some(value), None) =
+        (positional.next(), positional.next(), positional.next())
+    else {
+        return false;
+    };
+    let [ast::Stmt::Assign(store)] = init.body.as_slice() else {
+        return false;
+    };
+    let Some(name) = field.target.as_name_expr().map(|n| n.id.as_str()) else {
+        return false;
+    };
+    !name.starts_with("__")
+        && matches!(slots.targets.as_slice(), [ast::Expr::Name(n)] if n.id == "__slots__")
+        && matches!(items.elts.as_slice(), [ast::Expr::StringLiteral(s)] if s.value.to_str() == name)
+        && field.simple
+        && field.value.is_none()
+        && graph.resolve_type(module, &annotation.value)
+            == Some(Binding::Intrinsic(Intrinsic::Final))
+        && int(&annotation.slice)
+        && init.name.as_str() == "__init__"
+        && init.decorator_list.is_empty()
+        && init.type_params.is_none()
+        && !init.is_async
+        && matches!(init.returns.as_deref(), Some(ast::Expr::NoneLiteral(_)))
+        && p.kwonlyargs.is_empty()
+        && p.vararg.is_none()
+        && p.kwarg.is_none()
+        && receiver.annotation().is_none()
+        && receiver.default.is_none()
+        && value.annotation().is_some_and(int)
+        && value.default.as_deref().is_none_or(|d| {
+            matches!(d, ast::Expr::NumberLiteral(n)
+            if matches!(&n.value, ast::Number::Int(v) if v.as_i64().is_some()))
+        })
+        && matches!(store.targets.as_slice(), [target]
+            if receiver_field(target, receiver.name().as_str()) == Some(name))
+        && store
+            .value
+            .as_name_expr()
+            .is_some_and(|n| n.id == value.name().as_str())
+}
+
 fn marker(node: &ast::StmtClassDef) -> bool {
-    node.decorator_list.is_empty() && node.body.iter().all(|line| {
-        matches!(line, ast::Stmt::Pass(_))
-            || matches!(line,ast::Stmt::Expr(e) if matches!(&*e.value,ast::Expr::StringLiteral(_)))
-    })
+    node.decorator_list.is_empty()
+        && node.body.iter().all(|line| {
+            matches!(line, ast::Stmt::Pass(_))
+                || matches!(line, ast::Stmt::Expr(e)
+                if matches!(&*e.value, ast::Expr::StringLiteral(_) | ast::Expr::EllipsisLiteral(_)))
+        })
 }
 
 /// The native record store cannot call a descriptor inherited from a builtin base.
@@ -107,7 +197,7 @@ fn builtin_mro(kind: u32) -> Vec<u32> {
 pub(crate) fn explicit_message_initializer<'a>(
     module: &SourceModule,
     call: &'a ast::ExprCall,
-) -> Option<(&'a str, &'a [ast::Expr])> {
+) -> Option<(&'a str, &'a str, &'a [ast::Expr])> {
     let ast::Expr::Attribute(method) = call.func.as_ref() else {
         return None;
     };
@@ -116,11 +206,103 @@ pub(crate) fn explicit_message_initializer<'a>(
     (method.attr.as_str() == "__init__"
         && matches!(base, "Exception" | "BaseException")
         && !module.bindings.contains_key(base)
-        && receiver
-            .as_name_expr()
-            .is_some_and(|receiver| receiver.id == "self")
         && call.arguments.keywords.is_empty())
-    .then_some((base, values))
+    .then_some((base, receiver.as_name_expr()?.id.as_str(), values))
+}
+
+/// A branch may compute a local without making the record layout conditional.
+/// This is only a shape check. Lowering still checks and executes the test,
+/// import, and expressions in their original positions when the body is live.
+pub(super) fn local_choice(init: &ast::StmtFunctionDef, branch: &ast::StmtIf) -> bool {
+    let mut params = init.parameters.iter_non_variadic_params();
+    let Some(receiver) = params.next() else {
+        return false;
+    };
+    let local =
+        |s: &str| s != receiver.name().as_str() && !matches!(s, "super" | "__class__" | "__init__");
+    let parameter = |s: &str| {
+        local(s)
+            && init
+                .parameters
+                .iter_non_variadic_params()
+                .skip(1)
+                .any(|p| p.name().as_str() == s)
+    };
+    let assignment = |stmt: &ast::Stmt| {
+        let ast::Stmt::Assign(a) = stmt else {
+            return None;
+        };
+        let [ast::Expr::Name(name)] = a.targets.as_slice() else {
+            return None;
+        };
+        // No receiver references, nested stores, explicit initialization or
+        // escapes through a closure. Only simple values and calls are needed.
+        if !local(name.id.as_str())
+            || ast::helpers::any_over_expr(&a.value, |e| match e {
+                ast::Expr::Name(n) => {
+                    !local(n.id.as_str())
+                        || matches!(n.id.as_str(), "locals" | "vars" | "eval" | "exec")
+                }
+                ast::Expr::Attribute(attr) => attr.attr.as_str() != "format",
+                ast::Expr::StringLiteral(_) | ast::Expr::NoneLiteral(_) | ast::Expr::Call(_) => {
+                    false
+                }
+                _ => true,
+            })
+        {
+            return None;
+        }
+        Some(name.id.clone())
+    };
+
+    match (branch.test.as_ref(), branch.elif_else_clauses.as_slice()) {
+        // A missing optional argument gets a value on the None path.
+        (ast::Expr::Compare(test), []) => {
+            let [ast::Expr::Name(arg), ast::Expr::NoneLiteral(_)] = test.operands.as_ref() else {
+                return false;
+            };
+            matches!(test.ops.as_ref(), [ast::CmpOp::Is])
+                && parameter(arg.id.as_str())
+                && matches!(branch.body.as_slice(), [stmt] if assignment(stmt).as_ref() == Some(&arg.id))
+        }
+        // Both arms write the same local. A branch-local import may supply
+        // the function used to compute it, never an alias of the receiver.
+        (ast::Expr::Name(arg), [other]) if other.test.is_none() && parameter(arg.id.as_str()) => {
+            let [no] = other.body.as_slice() else {
+                return false;
+            };
+            let Some(dest) = assignment(no) else {
+                return false;
+            };
+            if parameter(dest.as_str()) {
+                return false;
+            }
+            let yes = match branch.body.as_slice() {
+                [stmt] => stmt,
+                [ast::Stmt::ImportFrom(i), stmt] if i.level == 0 && !i.is_lazy => {
+                    let [binding] = i.names.as_slice() else {
+                        return false;
+                    };
+                    let name = binding.name.as_str();
+                    if i.module.is_none()
+                        || binding.asname.is_some()
+                        || !local(name)
+                        || parameter(name)
+                        || name == dest.as_str()
+                        || !matches!(stmt, ast::Stmt::Assign(a)
+                            if matches!(a.value.as_ref(), ast::Expr::Call(c)
+                                if c.func.as_name_expr().is_some_and(|n| n.id == name)))
+                    {
+                        return false;
+                    }
+                    stmt
+                }
+                _ => return false,
+            };
+            assignment(yes) == Some(dest)
+        }
+        _ => false,
+    }
 }
 
 /// A fixed exception record stores the arguments supplied by one unconditional base initializer.
@@ -128,15 +310,21 @@ fn fixed_layout(module: &SourceModule, init: &ast::StmtFunctionDef) -> bool {
     if !init.body.iter().all(|stmt| match stmt {
         ast::Stmt::Expr(_) | ast::Stmt::Assign(_) | ast::Stmt::Pass(_) => true,
         ast::Stmt::AnnAssign(field) => field.value.is_some(),
+        ast::Stmt::If(branch) => init.name.as_str() == "__init__" && local_choice(init, branch),
         _ => false,
     }) {
         return false;
     }
+    let Some(first) = init.parameters.iter_non_variadic_params().next() else {
+        return false;
+    };
     init.body
         .iter()
         .filter(|stmt| {
             matches!(stmt, ast::Stmt::Expr(expr) if matches!(&*expr.value, ast::Expr::Call(call)
-                if super_init(call) || init.name.as_str() == "__init__" && explicit_message_initializer(module, call).is_some()))
+                if super_init(call) || init.name.as_str() == "__init__"
+                    && explicit_message_initializer(module, call)
+                        .is_some_and(|(_, receiver, _)| receiver == first.name().as_str())))
         })
         .count()
         == 1
@@ -170,6 +358,8 @@ pub(super) struct Declarations {
     pub ids: HashMap<DefinitionId, u32>,
     pub named: Vec<NamedException>,
     pub layouts: HashSet<DefinitionId>,
+    /// Proved on the original AST before stripping the builtin base from the record.
+    pub positional_payloads: HashSet<DefinitionId>,
     /// A concrete descendant shares one compatible record prefix with its parent.
     pub storage_parent: HashMap<DefinitionId, DefinitionId>,
 }
@@ -177,6 +367,7 @@ pub(super) fn collect(graph: &SourceGraph) -> Result<Declarations, String> {
     let mut ids: HashMap<DefinitionId, u32> = HashMap::new();
     let mut named: Vec<NamedException> = Vec::new();
     let mut layouts = HashSet::new();
+    let mut positional_payloads = HashSet::new();
     let mut storage_parent = HashMap::new();
     let mut implementation = HashMap::<DefinitionId, DefinitionId>::new();
     loop {
@@ -277,7 +468,9 @@ pub(super) fn collect(graph: &SourceGraph) -> Result<Declarations, String> {
                             .find(|f| f.name.as_str() == name)
                     };
                     let initializer = method("__init__").or_else(|| method("__post_init__"));
-                    if (storage.is_none() || initializer.is_some())
+                    if positional_payload(graph, def, node) {
+                        positional_payloads.insert(def);
+                    } else if (storage.is_none() || initializer.is_some())
                         && !initializer.is_some_and(|init| fixed_layout(module, init))
                     {
                         return Err(module.error(
@@ -322,6 +515,7 @@ pub(super) fn collect(graph: &SourceGraph) -> Result<Declarations, String> {
         ids,
         named,
         layouts,
+        positional_payloads,
         storage_parent,
     })
 }
@@ -331,7 +525,7 @@ pub(super) fn install_argument_slot(c: &mut Class, module: &SourceModule) {
     // This ABI slot is not a Python identifier, constructor parameter,
     // dataclass comparison field, or repr field. The frontend gives
     // the tuple slot its native exception field type during layout.
-    let tuple_args = c.forwarder.is_some() || c.methods.iter().filter(|m| matches!(m.name.as_str(), "__init__" | "__post_init__"))
+    let tuple_args = c.positional_payload || c.forwarder.is_some() || c.methods.iter().filter(|m| matches!(m.name.as_str(), "__init__" | "__post_init__"))
                 .flat_map(|m| &m.body).any(|stmt| matches!(stmt, ast::Stmt::Expr(e)
                     if matches!(&*e.value, ast::Expr::Call(call) if explicit_message_initializer(module, call).is_some()
                         || super_init(call) && call.arguments.args.len() != 1)));

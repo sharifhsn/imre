@@ -39,6 +39,7 @@ def main() -> None:
             **os.environ,
             "IMRE_CACHE_DIR": str(root / "cache"),
             "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "PYTHON_COLORS": "0",
         }
         if args.sanitize:
             env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1"
@@ -189,18 +190,21 @@ def main() -> None:
         (installed / "retainer.imre.a").rename(installed / ("retainer" + suffix))
         assert run(launcher, "-B", caller, extra_env=startup) == b"b'wheel'\n"
 
-        cp_runner = "import runpy, sys; sys.path.insert(0, sys.argv[1]); runpy.run_path(sys.argv[2], run_name='__main__')"
         programs = {}
-        for name in ("retained", "typed_write"):
+        for name in ("retained", "typed_write", "buffers", "uncaught"):
             path = app / f"{name}.py"
             shutil.copyfile(FIXTURES / path.name, path)
-            cp_output = run(sys.executable, "-I", "-B", "-c", cp_runner, cpython, path)
+            success = name != "uncaught"
+            cp_output = run(
+                sys.executable, "-P", "-S", "-B", path, success=success,
+                extra_env={"PYTHONPATH": str(cpython)},
+            )
+            expected = cp_output
             if name == "retained":
                 assert cp_output == b"7 8\ncallback failed\nno retained list\n19\n"
-                expected = cp_output
-            else:
+            elif name == "typed_write":
                 assert cp_output == b"stored b'foreign write'\n"
-                expected = b"rejected 42\nrejected result\n"
+                expected = b"rejected 42\nrejected result\nrejected byte view\n"
             assert b"retainer" in run(compiler, "check", path, success=False)
             for level in ("0", "3"):
                 binary = root / f"{name}-O{level}"
@@ -222,7 +226,7 @@ def main() -> None:
                     "-o",
                     binary,
                 )
-                programs[binary] = expected
+                programs[binary] = success, expected
 
         if not args.sanitize:
             cached = root / "cached"
@@ -232,7 +236,7 @@ def main() -> None:
             )
             run(*build)
             run(*build)
-            assert run(cached) == programs[root / "retained-O3"]
+            assert run(cached) == programs[root / "retained-O3"][1]
 
             # Changing a wheel at the same path must affect the next link.
             manifest = site / "retainer.imre.libs"
@@ -245,8 +249,8 @@ def main() -> None:
 
         # Neither the wheel's source files nor the archive are needed at execution time.
         site.rename(root / "unavailable")
-        for binary, expected in programs.items():
-            assert run(binary) == expected
+        for binary, (success, expected) in programs.items():
+            assert run(binary, success=success) == expected
         print(
             "Verified a rebuilt wheel, retained identities, reentrant callbacks, and checked native types at O0 and O3."
         )

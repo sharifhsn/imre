@@ -2,8 +2,8 @@
 //! input shares owners, including objects reached later through a deferred span.
 use crate::StrOwner;
 use crate::shared::Shared;
-use allocator_api2::alloc::AllocError;
 use smallvec::SmallVec;
+use std::alloc::AllocError;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;

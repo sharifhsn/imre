@@ -910,16 +910,14 @@ pub unsafe extern "C" fn imre_json_readline(
             literal,
             crate::usize_of(literal_len),
         ));
-        object(file).0.with_mut(|s| {
-            s.file_mut().map_line(|line| {
-                if let Some(matched) = super::try_match(&line, key, literal) {
-                    tag.write(1 + matched as Word);
-                    std::ptr::null()
-                } else {
-                    tag.write(Word::from(!line.is_empty()));
-                    StrOwner::into_raw(StrOwner::new(Str::from(line)))
-                }
-            })
+        super::super::files::map_text_line(object(file), |line| {
+            if let Some(matched) = super::try_match(&line, key, literal) {
+                tag.write(1 + matched as Word);
+                std::ptr::null()
+            } else {
+                tag.write(Word::from(!line.is_empty()));
+                StrOwner::into_raw(StrOwner::new(Str::from(line)))
+            }
         })
     };
     finish(result, std::ptr::null())
@@ -1388,14 +1386,11 @@ pub unsafe extern "C" fn imre_json_len(value: *const Object) -> Word {
         with_view(value, |view| {
             let len = match &view.nodes[view.index] {
                 Node::Deferred(array) => array.len(),
-                Node::Array(children) => view.nodes.root_items().map_or_else(
-                    || children.len(),
-                    |items| {
-                        items
-                            .0
-                            .with(|storage| storage.sequence_storage().values.len())
-                    },
-                ),
+                Node::Array(children) => view.nodes.root_items().map_or(children.len(), |items| {
+                    items
+                        .0
+                        .with(|storage| storage.sequence_storage().values.len())
+                }),
                 Node::Object(fields) => keys(fields).count(),
                 Node::String(text) => crate::string_cursor::length(text),
                 node => {

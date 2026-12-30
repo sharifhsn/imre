@@ -1,0 +1,12 @@
+{
+  "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
+  "density": 100,
+  "diagnostic": [
+    "==PID==LeakSanitizer has encountered a fatal error.",
+    "==PID==HINT: LeakSanitizer does not work under ptrace (strace, gdb, etc)"
+  ],
+  "engine": "tracked-asan",
+  "report_matches": true,
+  "returncode": 1,
+  "stdout_matches": true
+}

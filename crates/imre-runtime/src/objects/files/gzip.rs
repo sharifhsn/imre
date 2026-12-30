@@ -309,8 +309,8 @@ impl MemberDecoder {
     }
 }
 
-fn decompress(mut input: &[u8]) -> Result<Bytes, Error> {
-    let mut output = Bytes::new();
+fn decompress(mut input: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut output = Vec::new();
     if input.is_empty() {
         return Ok(output);
     }
@@ -339,7 +339,7 @@ pub unsafe extern "C" fn imre_gzip_bytes(input: *const Bytes, compress: u32) -> 
     // SAFETY: input is rooted and immutable.
     let data = unsafe { &*input }.as_slice();
     let result = if compress != 0 {
-        let mut output = Bytes::new();
+        let mut output = Vec::new();
         flate2::GzBuilder::new()
             .mtime(0)
             .operating_system(255)

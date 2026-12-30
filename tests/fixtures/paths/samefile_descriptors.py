@@ -47,6 +47,10 @@ class ClassBound:
         return Path('input.txt').stat()
 
 
+class Inherited(ClassBound):
+    pass
+
+
 class BoundGetter:
     def read(self) -> stat_result:
         print('called bound method')
@@ -90,5 +94,6 @@ except TypeError as exc:
 print(p.samefile(MissingGetter()))
 print(p.samefile(Static()))
 print(p.samefile(ClassBound()))
+print(p.samefile(Inherited()))
 print(p.samefile(BoundGetter()))
 print(p.samefile(Other()))

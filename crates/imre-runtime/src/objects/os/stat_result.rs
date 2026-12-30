@@ -37,12 +37,29 @@ pub unsafe extern "C" fn imre_path_stat(
     lstat: u32,
     layout: *const RecordDescriptor,
 ) -> *mut Word {
+    // SAFETY: tag 2 describes this exact rooted Path.
+    unsafe { imre_os_stat(path.cast(), 2, follow, lstat, layout) }
+}
+
+/// Preserve raw str and bytes spellings for os.stat, including trailing
+/// separators and the path carried by a failed lookup.
+///
+/// # Safety
+/// The caller roots a str, bytes or Path of the indicated tag and supplies
+/// the permanent stat tuple descriptor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_os_stat(
+    path: *const (),
+    tag: u32,
+    follow: u32,
+    lstat: u32,
+    layout: *const RecordDescriptor,
+) -> *mut Word {
     let function = if lstat == 0 { "stat" } else { "lstat" };
     super::finish(
         (|| {
-            // SAFETY: tag 2 describes the caller's rooted native Path.
-            let (path, filename) =
-                unsafe { super::syscall_path(path.cast(), 2, function, "path") }?;
+            // SAFETY: the caller roots the concrete file name until return.
+            let (path, filename) = unsafe { super::syscall_path(path, tag, function, "path") }?;
             let path = std::ffi::OsStr::from_bytes(path.as_bytes());
             let meta = super::metadata(path, follow != 0)
                 .map_err(|error| super::errno_with_filenames(error, Some(filename), None))?;

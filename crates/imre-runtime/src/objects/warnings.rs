@@ -129,7 +129,12 @@ impl Rule {
         // emission, even when that rule's category or regex would not match.
         let line = self.lineno.to_isize()?;
         Some(
-            (self.category == 0 || self.category == category)
+            (self.category == 0
+                || self.category == category
+                || imre_ast::exceptions::WARNING_CATEGORIES
+                    .get(category as usize)
+                    .zip(imre_ast::exceptions::WARNING_CATEGORIES.get(self.category as usize))
+                    .is_some_and(|(actual, expected)| actual.matches(*expected)))
                 && (line == 0 || line == lineno)
                 && matches(&self.message, text, true)
                 && matches(&self.module, module, false),
@@ -266,8 +271,12 @@ pub(crate) fn startup_filter(option: &str) -> Result<(), String> {
     let category = if category.is_empty() {
         0
     } else {
-        category_number(category.strip_prefix("builtins.").unwrap_or(category))
-            .ok_or_else(|| format!("unknown warning category: {}", repr(category)))?
+        let id = match category {
+            "getpass.GetPassWarning" => category_number("GetPassWarning"),
+            "GetPassWarning" | "builtins.GetPassWarning" => None,
+            _ => category_number(category.strip_prefix("builtins.").unwrap_or(category)),
+        };
+        id.ok_or_else(|| format!("unknown warning category: {}", repr(category)))?
     };
     let lineno = if line.is_empty() {
         BigInt::ZERO
@@ -397,6 +406,101 @@ pub(crate) fn runtime_warning(
     message: &str,
 ) -> crate::Result<()> {
     internal_warning(Kind::RuntimeWarning, module, filename, line, message)
+}
+
+/// Decide whether to display a warning at a native caller. The caller
+/// lazily looks up the source line only when this returns true.
+///
+/// # Safety
+/// Both strings must be rooted until the call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_check_deprecation(
+    module: *const Str,
+    message: *const Str,
+    line: u32,
+) -> u32 {
+    // SAFETY: the native call owns both values for the duration of the filter.
+    let [module, message] = [module, message].map(|s| unsafe { &*s }.as_str());
+    finish(
+        should_display(Kind::DeprecationWarning, module, line, message).map(u32::from),
+        0,
+    )
+}
+
+fn should_display(kind: Kind, module: &str, line: u32, message: &str) -> crate::Result<bool> {
+    let category = category_number(kind.name()).expect("builtin warning category");
+    match filtered(category, module, line as isize, || message.to_owned()) {
+        Ok(None) => Ok(false),
+        Ok(Some((Action::Error, text))) => Err(Error::new(kind, text)),
+        Ok(Some(_)) => Ok(true),
+        Err(()) => Err(Error::new(Kind::OverflowError, LINE_OVERFLOW)),
+    }
+}
+
+/// Resolve the selected frame before filtering. Ignored warnings do not
+/// read source lines, and the error action raises the requested category.
+///
+/// # Safety
+/// The call roots all strings, the tagged level and the linecache layout.
+/// The category is a checked index into the shared warning hierarchy.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_warning_emit(
+    message: *const Str,
+    level: usize,
+    module: *const Str,
+    filename: *const Str,
+    root: *const Str,
+    newline: *const Str,
+    category: u32,
+    line: u32,
+    environment: u32,
+    layout: *const super::records::RecordDescriptor,
+) {
+    use crate::StrOwner;
+    let emit = || -> crate::Result<()> {
+        // SAFETY: the arguments are live until this synchronous call returns.
+        let level = unsafe { Int::borrow(level) }
+            .as_i128()
+            .and_then(|v| isize::try_from(v).ok())
+            .ok_or_else(|| Error::new(Kind::OverflowError, LINE_OVERFLOW))?;
+        let caller = if level > 1 {
+            Some(crate::sys::warning_caller(level as usize - 1)?)
+        } else {
+            None
+        };
+        let (owner, file, at) = match &caller {
+            Some((name, path, line)) => (name.as_str(), StrOwner::as_ptr(path), *line),
+            // SAFETY: the caller owns both names through the filter and formatting.
+            None => (unsafe { &*module }.as_str(), filename, line),
+        };
+        let kind = imre_ast::exceptions::WARNING_CATEGORIES[category as usize];
+        // SAFETY: the message is rooted by the source call.
+        if should_display(kind, owner, at, unsafe { &*message }.as_str())? {
+            let category = StrOwner::new(Str::new(kind.name()));
+            let number = StrOwner::new(Str::new(at.to_string()));
+            let index = Int::from_usize(at as usize);
+            // SAFETY: the chosen filename has an owner in the caller or in
+            // the local frame copy. Format returns one owned string, held
+            // across the synchronous default write and released on return.
+            unsafe {
+                let text = StrOwner::from_raw(display::imre_warning_format(
+                    message,
+                    StrOwner::as_ptr(&category),
+                    file,
+                    StrOwner::as_ptr(&number),
+                    index.0,
+                    std::ptr::null(),
+                    root,
+                    newline,
+                    environment,
+                    layout,
+                ));
+                display::imre_warning_write(std::ptr::null(), StrOwner::as_ptr(&text), 0);
+            }
+        }
+        Ok(())
+    };
+    finish(emit(), ())
 }
 
 /// A checked non-finalizer warning issued from an internal standard-library frame.

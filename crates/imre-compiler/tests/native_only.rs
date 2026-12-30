@@ -97,6 +97,40 @@ fn changing_only_a_dependency_invalidates_admission_in_every_layout() {
 }
 
 #[test]
+fn third_party_names_require_real_source() {
+    let project = tempfile::tempdir().unwrap();
+    let site = tempfile::tempdir().unwrap();
+    let entry = project.path().join("main.py");
+    let options = CompileOptions {
+        extension_paths: vec![site.path().to_owned()],
+        reachable_only: true,
+        ..CompileOptions::default()
+    };
+    for (module, name) in [
+        ("tomli", "loads"),
+        ("tomli_w", "dumps"),
+        ("unidiff", "PatchSet"),
+    ] {
+        std::fs::write(&entry, format!("from {module} import {name}\n")).unwrap();
+        let error = imre_compiler::check_file_with_options(&entry, None, &options).unwrap_err();
+        assert!(error.contains(module), "{error}");
+
+        std::fs::write(
+            site.path().join(format!("{module}.py")),
+            format!("def {name}(x: int) -> int: return x + 1\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            &entry,
+            format!("from {module} import {name}\nprint({name}(41))\n"),
+        )
+        .unwrap();
+        let program = imre_compiler::compile_file(&entry, None, &options).unwrap();
+        assert_fixed([program.llvm_ir.as_str()]);
+    }
+}
+
+#[test]
 fn syntax_errors_keep_their_original_diagnostic() {
     let source = "def broken(:\n    pass\n";
     let error = imre_compiler::check(source).unwrap_err();
@@ -190,4 +224,40 @@ fn optional_backends_refuse_the_same_untaken_eval_as_check() {
         expected
     );
     assert!(imre_compiler::compile_file(&path, None, &options).is_err());
+}
+
+#[test]
+fn explicit_stdlib_sources_are_checked_inputs_and_local_shadows_stay_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let entry = temp.path().join("entry.py");
+    let library = temp.path().join("Lib");
+    std::fs::create_dir(&library).unwrap();
+    let provider = library.join("token.py");
+    std::fs::write(&entry, "from token import ENDMARKER\nprint(ENDMARKER)\n").unwrap();
+    std::fs::write(&provider, "ENDMARKER = 0\n").unwrap();
+    let options = CompileOptions {
+        stdlib_dir: Some(library.clone()),
+        ..Default::default()
+    };
+    let error = imre_compiler::check_file(&entry, None).unwrap_err();
+    assert!(
+        error.contains("unsupported standard-library import"),
+        "{error}"
+    );
+    imre_compiler::check_file_with_options(&entry, None, &options).unwrap();
+    let compiled = imre_compiler::compile_file(&entry, None, &options).unwrap();
+    assert_fixed([compiled.llvm_ir.as_str()]);
+    assert!(compiled.source_inputs.fresh());
+    std::fs::write(&provider, "ENDMARKER = eval(input())\n").unwrap();
+    assert!(!compiled.source_inputs.fresh());
+    let error = imre_compiler::check_file_with_options(&entry, None, &options).unwrap_err();
+    assert!(
+        error.contains("token.py") && error.contains("eval"),
+        "{error}"
+    );
+
+    std::fs::write(&provider, "ENDMARKER = 0\n").unwrap();
+    std::fs::write(temp.path().join("token.py"), "ENDMARKER = 1\n").unwrap();
+    let error = imre_compiler::check_file_with_options(&entry, None, &options).unwrap_err();
+    assert!(error.contains("shadowing"), "{error}");
 }

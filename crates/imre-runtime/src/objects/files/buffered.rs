@@ -8,8 +8,9 @@ use std::mem::MaybeUninit;
 use smallvec::SmallVec;
 
 use super::super::codecs::{Codec, StrEncoder, decode_utf8_chunk, incomplete_utf8};
+use super::device::Device;
 use super::gzip::GzipDecoder;
-use super::{Bytes, Error, Kind, Result, Str, decode_text, errno_error};
+use super::{Error, Kind, Result, Str, decode_text, errno_error};
 use crate::{BinaryOutput, StrOwner};
 
 struct TextEncoder {
@@ -20,16 +21,26 @@ struct TextEncoder {
 
 pub(super) struct Output {
     encoder: Option<TextEncoder>,
-    raw: BinaryOutput<File>,
+    raw: BinaryOutput<Device>,
     text: Option<crate::text_output::PendingText>,
     line_buffering: bool,
 }
 
 impl Output {
     pub(super) fn new(file: File, capacity: usize, binary: bool) -> Result<Self> {
+        let line_buffering = !binary && file.is_terminal();
+        Self::device(file.into(), capacity, binary, line_buffering)
+    }
+
+    pub(super) fn device(
+        file: Device,
+        capacity: usize,
+        binary: bool,
+        line_buffering: bool,
+    ) -> Result<Self> {
         Ok(Self {
             encoder: None,
-            line_buffering: !binary && file.is_terminal(),
+            line_buffering,
             raw: BinaryOutput::with_buffer(reserve(capacity)?, file),
             text: (!binary).then(crate::text_output::PendingText::default),
         })
@@ -38,7 +49,7 @@ impl Output {
     pub(super) fn pipe(file: File, capacity: usize, line_buffering: bool) -> Result<Self> {
         // Popen creates TextIOWrapper(write_through=True) around the binary pipe.
         Ok(Self {
-            raw: BinaryOutput::with_buffer(reserve(capacity)?, file),
+            raw: BinaryOutput::with_buffer(reserve(capacity)?, file.into()),
             text: None,
             encoder: None,
             line_buffering,
@@ -156,14 +167,26 @@ impl Output {
         self.raw.inner.seek(offset)
     }
 
-    pub(super) fn finish(mut self) -> (File, io::Result<()>) {
-        let flushed = self.flush();
+    pub(super) fn write_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.raw.write_all(bytes)
+    }
+
+    pub(super) fn flush_raw(&mut self) -> io::Result<()> {
+        self.raw.flush()
+    }
+
+    pub(super) fn finish(mut self, flush_text: bool) -> (Device, io::Result<()>) {
+        let flushed = if flush_text {
+            self.flush()
+        } else {
+            self.flush_raw()
+        };
         (self.raw.inner, flushed)
     }
 }
 
 enum Source {
-    Plain(File),
+    Plain(Device),
     Gzip(Box<GzipFile>),
 }
 
@@ -176,10 +199,7 @@ impl Source {
     /// Read one raw chunk into the already reserved result, initializing its prefix.
     fn read_uninit(&mut self, buf: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
         match self {
-            Self::Plain(file) => rustix::io::retry_on_intr(|| {
-                rustix::io::read(&*file, &mut *buf).map(|(initialized, _)| initialized.len())
-            })
-            .map_err(Into::into),
+            Self::Plain(file) => file.read_uninit(buf),
             Self::Gzip(gzip) => gzip.decoder.read_file(&mut gzip.file, buf),
         }
     }
@@ -229,7 +249,7 @@ impl ReadBuffer {
             return None;
         }
         let source = reader.get_mut();
-        let Source::Plain(file) = source.get_mut() else {
+        let Source::Plain(Device::File(file)) = source.get_mut() else {
             return None;
         };
         let start = bytes.len();
@@ -339,13 +359,21 @@ impl Input {
                 decoder: GzipDecoder::new(),
             }))
         } else {
-            Source::Plain(file)
+            Source::Plain(file.into())
         };
-        // TextIOWrapper reads 8192 bytes per decode. CPython 3.14's binary
-        // BufferedReader reads 128 KiB ahead, exposing errors in that chunk.
+        Self::buffered(source, binary, capacity)
+    }
+
+    pub(super) fn device(file: Device, capacity: usize) -> Self {
+        Self::buffered(Source::Plain(file), true, capacity)
+    }
+
+    fn buffered(source: Source, binary: bool, capacity: usize) -> Self {
+        // TextIOWrapper reads 8192 bytes per decode. Binary read-ahead
+        // uses the buffered capacity computed from the device block size.
         Self {
             raw: ReadBuffer::File(BufReader::with_capacity(
-                if binary { 128 * 1024 } else { TEXT_CHUNK_SIZE },
+                if binary { capacity } else { TEXT_CHUNK_SIZE },
                 source.take(u64::MAX),
             )),
             text: TextBuffer::default(),
@@ -365,7 +393,7 @@ impl Input {
         let bytes = crate::zeroed_io_buffer(capacity).map_err(|_| Error::memory_error())?;
         Ok(Self {
             raw: ReadBuffer::Pipe {
-                source: Source::Plain(file).take(u64::MAX),
+                source: Source::Plain(file.into()).take(u64::MAX),
                 start: bytes.len(),
                 bytes,
                 window,
@@ -376,10 +404,14 @@ impl Input {
         })
     }
 
-    pub(super) fn into_file(self) -> File {
+    pub(super) fn gzip(&mut self) -> bool {
+        matches!(self.raw.get_mut().get_mut(), Source::Gzip(_))
+    }
+
+    pub(super) fn into_device(self) -> Device {
         match self.raw.into_inner().into_inner() {
             Source::Plain(file) => file,
-            Source::Gzip(gzip) => gzip.file.into_inner(),
+            Source::Gzip(gzip) => gzip.file.into_inner().into(),
         }
     }
 
@@ -425,11 +457,26 @@ impl Input {
         Ok(pos)
     }
 
+    /// read1 first consumes pending bytes. If there are none, bypass
+    /// read-ahead so a short read does not pull another block from a pipe.
+    pub(super) fn read_once(&mut self, limit: Option<usize>) -> Result<Vec<u8>> {
+        let count = limit.unwrap_or_else(|| self.raw.capacity());
+        let buffered = self.raw.buffer();
+        if !buffered.is_empty() || count == 0 {
+            let n = count.min(buffered.len());
+            let mut bytes = reserve(n)?;
+            bytes.extend_from_slice(&buffered[..n]);
+            self.raw.consume(n);
+            return Ok(bytes);
+        }
+        super::read_one_chunk(self.raw.get_mut(), count)
+    }
+
     pub(super) fn read_into(&mut self, bytes: &mut [u8]) -> Result<usize> {
         self.raw.read(bytes).map_err(errno_error)
     }
 
-    pub(super) fn read_bytes(&mut self, size: Option<usize>) -> Result<Bytes> {
+    pub(super) fn read_bytes(&mut self, size: Option<usize>) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         if let Some(limit) = size {
             // A positive buffered read reserves its requested bytes object.
@@ -468,7 +515,7 @@ impl Input {
 
     /// Match BufferedReader's raw request sizes after short reads, including
     /// gzip member boundaries where looking one byte further can raise an error.
-    fn read_sized(&mut self, bytes: &mut Bytes, limit: usize) -> io::Result<()> {
+    fn read_sized(&mut self, bytes: &mut Vec<u8>, limit: usize) -> io::Result<()> {
         let buffered = limit.min(self.raw.buffer().len());
         bytes.extend_from_slice(&self.raw.buffer()[..buffered]);
         self.raw.consume(buffered);
@@ -509,17 +556,43 @@ impl Input {
         Ok(())
     }
 
-    pub(super) fn binary_line(&mut self) -> Result<Bytes> {
+    pub(super) fn binary_line(&mut self) -> Result<Vec<u8>> {
         self.binary_line_limited(None)
     }
 
-    pub(super) fn binary_line_limited(&mut self, size: Option<usize>) -> Result<Bytes> {
+    pub(super) fn binary_line_limited(&mut self, size: Option<usize>) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         (&mut self.raw)
             .take(size.map_or(u64::MAX, |n| n as u64))
             .read_until(b'\n', &mut bytes)
             .map_err(errno_error)?;
         Ok(bytes)
+    }
+
+    /// A bounded read shares read-ahead and decoder carry with readline and read.
+    /// Reading zero checks stream state in the caller but never refills the buffer.
+    pub(super) fn read_text_size(&mut self, mut remaining: usize) -> Result<Str> {
+        let mut text = String::new();
+        while remaining > 0 {
+            let chunk = super::text_prefix(&self.text.decoded[self.text.pos..], &mut remaining);
+            text.try_reserve(chunk.len())
+                .map_err(|_| Error::allocation())?;
+            text.push_str(chunk);
+            self.text.pos += chunk.len();
+            if remaining == 0 || !self.refill_text()? {
+                break;
+            }
+        }
+        Ok(Str::from(text))
+    }
+
+    fn refill_text(&mut self) -> Result<bool> {
+        let chunk = self.raw.fill_buf().map_err(errno_error)?;
+        let length = chunk.len();
+        let result = self.text.decode(chunk);
+        self.raw.consume(length);
+        result?;
+        Ok(length != 0 || !self.text.decoded.is_empty())
     }
 
     pub(super) fn read_text(&mut self) -> Result<Str> {
@@ -624,12 +697,7 @@ impl Input {
             }
             line.push_str(available);
             self.text.pos = self.text.decoded.len();
-            let chunk = self.raw.fill_buf().map_err(errno_error)?;
-            let length = chunk.len();
-            let result = self.text.decode(chunk);
-            self.raw.consume(length);
-            result?;
-            if length == 0 && self.text.decoded.is_empty() {
+            if !self.refill_text()? {
                 break;
             }
         }

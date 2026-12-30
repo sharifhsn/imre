@@ -18,13 +18,19 @@ impl Emitter<'_, '_> {
                 ));
                 none()
             }
-            PathOperation::GlobNames { recursive, hidden } => {
+            PathOperation::GlobNames => {
+                let bytes = u32::from(args[0].value.ty == Type::Bytes);
+                let root = if args[1].value.ty == Type::None {
+                    "null"
+                } else {
+                    &args[1].value.operand
+                };
+                let recursive =
+                    self.instruction(format!("zext i1 {} to i32", args[2].value.operand));
+                let hidden = self.instruction(format!("zext i1 {} to i32", args[3].value.operand));
                 let operand = self.checked_pointer(format!(
-                    "call ptr @imre_glob_names(ptr {}, ptr {}, i32 {}, i32 {})",
+                    "call ptr @imre_glob_pattern(ptr {}, ptr {root}, i32 {bytes}, i32 {recursive}, i32 {hidden})",
                     args[0].value.operand,
-                    args[1].value.operand,
-                    u32::from(recursive),
-                    u32::from(hidden)
                 ));
                 self.owned(Value {
                     ty: returns,
@@ -341,6 +347,23 @@ impl Emitter<'_, '_> {
                     operand: self.instruction(format!("icmp ne i32 {byte}, 0")),
                     small_integer: false,
                 }
+            }
+            PathOperation::ListDir => {
+                let value = &args[0].value;
+                let path = if value.ty == Type::None {
+                    "null"
+                } else {
+                    &value.operand
+                };
+                let bytes = u32::from(value.ty == Type::Bytes);
+                let operand = self.checked_pointer(format!(
+                    "call ptr @imre_os_listdir(ptr {path}, i32 {bytes})"
+                ));
+                self.owned(Value {
+                    ty: returns,
+                    operand,
+                    small_integer: false,
+                })
             }
             PathOperation::Walk => {
                 let row = self.module.types.cursor_element(returns).unwrap();

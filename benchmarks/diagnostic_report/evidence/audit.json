@@ -1,0 +1,20 @@
+{
+  "input_bytes": 10352070,
+  "report_bytes": 11354053,
+  "report_lines": 108807,
+  "rows_checked": 102400,
+  "masked_rows": 25600,
+  "ansi_rows": 9310,
+  "non_ascii_rows": 63999,
+  "teams": {
+    "tools": 14630,
+    "front-end": 14634,
+    "compiler": 14623,
+    "editor": 14624,
+    "quality": 14626,
+    "runtime": 14632,
+    "tests": 14631
+  },
+  "total_score": 3891459,
+  "retained_sum": 17007309
+}

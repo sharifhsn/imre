@@ -19,7 +19,6 @@ pub(super) fn toml_fields(
         || receiver.name().as_str() != "self"
         || !matches!(method.returns.as_deref(), Some(ast::Expr::Name(name)) if name.id == "int")
         || graph.modules[module].bindings.contains_key("int")
-        || graph.modules[module].bindings.contains_key("hash")
     {
         return false;
     }
@@ -39,9 +38,7 @@ pub(super) fn toml_fields(
     let [operand] = hash.arguments.args.as_slice() else {
         return false;
     };
-    if !matches!(&*hash.func, ast::Expr::Name(name) if name.id == "hash")
-        || !hash.arguments.keywords.is_empty()
-    {
+    if !graph.reads_builtin(module, &hash.func, "hash") || !hash.arguments.keywords.is_empty() {
         return false;
     }
     let value = match body {
@@ -49,7 +46,6 @@ pub(super) fn toml_fields(
         [ast::Stmt::FunctionDef(helper), _]
             if !helper.is_async
                 && helper.parameters.is_empty()
-                && helper.name.as_str() != "hash"
                 && helper.name.as_str() != receiver.name().as_str()
                 && helper.type_params.is_none()
                 && helper.returns.is_none()

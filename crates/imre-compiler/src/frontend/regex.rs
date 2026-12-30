@@ -2,10 +2,115 @@
 
 use super::*;
 use imre_regex::flags::{
-    ASCII as ASCII_FLAG, MULTILINE as MULTILINE_FLAG, UNICODE as UNICODE_FLAG,
-    VERBOSE as VERBOSE_FLAG,
+    ASCII as ASCII_FLAG, IGNORECASE as IGNORECASE_FLAG, MULTILINE as MULTILINE_FLAG,
+    UNICODE as UNICODE_FLAG, VERBOSE as VERBOSE_FLAG,
 };
 use ruff_python_ast::UnaryOp;
+
+/// A fixed spelling and an escaped runtime needle have the same semantics
+/// when their only operators are the two outer character assertions.
+/// Leave every other regex construct to the ordinary parser.
+fn asserted_literal(pattern: &str) -> Option<(imre_regex::LiteralEdges, Expr)> {
+    let (left, rest) = if pattern.starts_with("(?<") {
+        pattern.split_at(pattern.find(')')? + 1)
+    } else {
+        ("", pattern)
+    };
+    let (body, right) = rest.rfind("(?").map_or((rest, ""), |at| rest.split_at(at));
+    if left.is_empty() && right.is_empty() {
+        return None;
+    }
+    let edges = imre_regex::LiteralEdges::parse(left, right)?;
+    let mut needle = String::new();
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            // Backreferences, character classes, escapes and anchors
+            // require full parsing. Escaped punctuation is literal.
+            let escaped = chars.next()?;
+            if !escaped.is_ascii_punctuation() && escaped != ' ' {
+                return None;
+            }
+            needle.push(escaped);
+        } else if ".^$[]()|*+?{}".contains(c) {
+            return None;
+        } else {
+            needle.push(c);
+        }
+    }
+    Some((edges, unpacking::string(needle)))
+}
+
+/// Accept only a resolved re.escape field and fixed, recognized edge
+/// assertions. An unrelated function named escape or an arbitrary pattern
+/// expression never becomes a literal search.
+fn escaped_literal(pattern: &Expr) -> Option<(imre_regex::LiteralEdges, Expr)> {
+    fn split<'a>(part: &'a Expr, pieces: &mut Vec<&'a Expr>) -> Option<()> {
+        if part.ty != Type::Str {
+            return None;
+        }
+        match &part.kind {
+            ExprKind::Binary(Binary::Add, left, right) => {
+                split(left, pieces)?;
+                split(right, pieces)?;
+            }
+            ExprKind::Builtin(Builtin::FormatJoin, values) => {
+                for value in values {
+                    split(value, pieces)?;
+                }
+            }
+            ExprKind::Builtin(Builtin::FormatField(spec), args)
+                if args.len() == 1 && spec.repr_methods.is_empty() && spec.origin.is_none() =>
+            {
+                split(&args[0], pieces)?;
+            }
+            _ => pieces.push(part),
+        }
+        Some(())
+    }
+    let mut pieces = Vec::new();
+    split(pattern, &mut pieces)?;
+    let mut parts = pieces.as_slice();
+    let left = if let [
+        Expr {
+            kind: ExprKind::Str(s),
+            ..
+        },
+        rest @ ..,
+    ] = parts
+    {
+        parts = rest;
+        s.as_str()
+    } else {
+        ""
+    };
+    let right = if let [
+        rest @ ..,
+        Expr {
+            kind: ExprKind::Str(s),
+            ..
+        },
+    ] = parts
+    {
+        parts = rest;
+        s.as_str()
+    } else {
+        ""
+    };
+    let [
+        Expr {
+            kind: ExprKind::Builtin(Builtin::RegexEscape, arguments),
+            ..
+        },
+    ] = parts
+    else {
+        return None;
+    };
+    Some((
+        imre_regex::LiteralEdges::parse(left, right)?,
+        arguments[0].clone(),
+    ))
+}
 
 #[derive(Clone)]
 pub(super) struct CaptureLayout(pub(super) std::sync::Arc<crate::fixed_regex::FixedPattern>);
@@ -360,7 +465,7 @@ impl Checker<'_> {
             return Err(self.unsupported_builtin("re.DEBUG", flags));
         }
         let bits = self.fixed_flags(flags).ok_or_else(|| {
-            error(self.source, flags, "fixed regex flags must be literal integers or re.ASCII, re.MULTILINE, re.VERBOSE or re.UNICODE, optionally combined with |")
+            error(self.source, flags, "fixed regex flags must be literal integers or re.ASCII, re.IGNORECASE, re.MULTILINE, re.VERBOSE or re.UNICODE, optionally combined with |")
         })?;
         if bits & ASCII_FLAG != 0 && bits & UNICODE_FLAG != 0 {
             return Err(error(
@@ -389,6 +494,7 @@ impl Checker<'_> {
     fn fixed_flags(&self, expression: &ast::Expr) -> Option<i64> {
         match self.resolve(expression) {
             Some(Binding::Intrinsic(Intrinsic::RegexVerbose)) => return Some(VERBOSE_FLAG),
+            Some(Binding::Intrinsic(Intrinsic::RegexIgnoreCase)) => return Some(IGNORECASE_FLAG),
             Some(Binding::Intrinsic(Intrinsic::RegexUnicode)) => return Some(UNICODE_FLAG),
             Some(Binding::Intrinsic(Intrinsic::RegexMultiline)) => return Some(MULTILINE_FLAG),
             Some(Binding::Intrinsic(Intrinsic::RegexAscii)) => return Some(ASCII_FLAG),
@@ -410,7 +516,13 @@ impl Checker<'_> {
                     return None;
                 };
                 let bits = value.as_i64()?;
-                (bits & !(ASCII_FLAG | MULTILINE_FLAG | UNICODE_FLAG | VERBOSE_FLAG) == 0)
+                (bits
+                    & !(ASCII_FLAG
+                        | IGNORECASE_FLAG
+                        | MULTILINE_FLAG
+                        | UNICODE_FLAG
+                        | VERBOSE_FLAG)
+                    == 0)
                     .then_some(bits)
             }
             _ => None,
@@ -418,24 +530,15 @@ impl Checker<'_> {
     }
 
     pub(super) fn fixed_regex(&self, pattern: &ast::Expr, flags: i64) -> Result<Expr, String> {
-        let (spelling, pattern, ty) = self.parse_regex_literal(pattern, flags)?;
-        Ok(Expr {
-            ty,
-            kind: ExprKind::Builtin(
-                Builtin::RegexCompile {
-                    supplied_flags: u16::try_from(flags).expect("fixed regex flag bits"),
-                    pattern,
-                },
-                vec![spelling],
-            ),
-        })
+        self.parse_regex_literal(pattern, flags, false)
     }
 
     fn parse_regex_literal(
         &self,
         pattern: &ast::Expr,
         flags: i64,
-    ) -> Result<(Expr, std::sync::Arc<imre_regex::FixedPattern>, Type), String> {
+        substitution: bool,
+    ) -> Result<Expr, String> {
         let ascii = flags & ASCII_FLAG != 0;
         let verbose = flags & VERBOSE_FLAG != 0;
         let multiline = flags & MULTILINE_FLAG != 0;
@@ -445,15 +548,19 @@ impl Checker<'_> {
                 (
                     std::borrow::Cow::Borrowed(literal.value.to_str()),
                     unpacking::string(literal.value.to_str()),
-                    if ascii {
-                        imre_regex::Alphabet::Ascii
-                    } else {
-                        imre_regex::Alphabet::Unicode
+                    match (ascii, flags & IGNORECASE_FLAG != 0) {
+                        (false, false) => imre_regex::Alphabet::Unicode,
+                        (false, true) => imre_regex::Alphabet::UnicodeIgnoreCase,
+                        (true, false) => imre_regex::Alphabet::Ascii,
+                        (true, true) => imre_regex::Alphabet::AsciiIgnoreCase,
                     },
                     Type::RegexPattern,
                 )
             }
             ast::Expr::BytesLiteral(literal) => {
+                if flags & IGNORECASE_FLAG != 0 {
+                    return Err(self.unsupported_builtin("bytes regex with re.IGNORECASE", pattern));
+                }
                 if flags & UNICODE_FLAG != 0 {
                     return Err(error(
                         self.source,
@@ -481,14 +588,18 @@ impl Checker<'_> {
             }
         };
         let bytes_pattern = ty == Type::RegexBytesPattern;
-        let parsed = imre_regex::translate_pattern_with_line_mode(
-            &spelling,
-            verbose,
-            alphabet,
-            false,
-            !bytes_pattern,
-            multiline,
-        )
+        let parsed = if substitution {
+            imre_regex::translate_substitution(&spelling, verbose, alphabet, multiline)
+        } else {
+            imre_regex::translate_pattern_with_line_mode(
+                &spelling,
+                verbose,
+                alphabet,
+                false,
+                !bytes_pattern,
+                multiline,
+            )
+        }
         .map_err(|message| {
             if message == crate::fixed_regex::NEEDS_CLASS_WARNING {
                 return self.unsupported_builtin("regex class warning", pattern);
@@ -498,7 +609,16 @@ impl Checker<'_> {
         if ascii && !bytes_pattern && spelling.contains("(?u:") {
             return Err(self.unsupported_builtin("re.compile", pattern));
         }
-        Ok((literal, std::sync::Arc::new(parsed), ty))
+        Ok(Expr {
+            ty,
+            kind: ExprKind::Builtin(
+                Builtin::RegexCompile {
+                    supplied_flags: u16::try_from(flags).expect("fixed regex flag bits"),
+                    pattern: std::sync::Arc::new(parsed),
+                },
+                vec![literal],
+            ),
+        })
     }
 
     pub(super) fn compile_regex(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
@@ -672,7 +792,12 @@ impl Checker<'_> {
                 "re.escape expects one str or bytes argument",
             ));
         };
-        let value = Self::string_value(self.expr(arg)?);
+        let value = self.expr(arg)?;
+        self.escape_regex_value(value, arg)
+    }
+
+    pub(super) fn escape_regex_value(&self, value: Expr, arg: &ast::Expr) -> Result<Expr, String> {
+        let value = Self::string_value(value);
         if !matches!(value.ty, Type::Str | Type::Bytes) {
             return Err(error(self.source, arg, "re.escape expects str or bytes"));
         }
@@ -682,11 +807,70 @@ impl Checker<'_> {
         })
     }
 
+    fn literal_substitution(
+        &mut self,
+        pattern: &ast::Expr,
+        call: &ast::ExprCall,
+    ) -> Result<Option<(imre_regex::LiteralEdges, Expr)>, String> {
+        if let ast::Expr::StringLiteral(s) = pattern {
+            check_string(s, self.source)?;
+            return Ok(asserted_literal(s.value.to_str()));
+        }
+        let pattern = self.expr(pattern)?;
+        escaped_literal(&pattern).map(Some).ok_or_else(|| {
+            error(self.source, call, "a dynamic substitution pattern requires an escaped string with supported word assertions")
+        })
+    }
+
     pub(super) fn sub_regex(
         &mut self,
         call: &ast::ExprCall,
         counted: bool,
     ) -> Result<Expr, String> {
+        if let [pattern, replacement, text] = call.arguments.args.as_ref()
+            && call.arguments.keywords.is_empty()
+            && let Some((edges, needle)) = self.literal_substitution(pattern, call)?
+        {
+            let replacement_value = self.expr_expected(replacement, Type::Str)?;
+            let spelling = self
+                .globals
+                .string_constant(&replacement_value)
+                .ok_or_else(|| {
+                    error(
+                        self.source,
+                        replacement,
+                        "an escaped pattern requires a fixed replacement template",
+                    )
+                })?;
+            let groups = [imre_regex::Capture {
+                name: None,
+                required: true,
+            }];
+            let template = crate::fixed_regex::replacement(&spelling, &groups)
+                .map_err(|msg| error(self.source, replacement, msg))?;
+            let mut scope = calls::ArgumentScope::default();
+            // Keep the module read, including a possible initialization error,
+            // after the escaped argument and before the subject.
+            let needle = if replacement.is_string_literal_expr() {
+                needle
+            } else {
+                let needle = scope.hold(self, needle);
+                scope.hold(self, replacement_value);
+                needle
+            };
+            let subject = self.expr_expected(text, Type::Str)?;
+            return Ok(scope.finish(Expr {
+                ty: if counted {
+                    self.types.tuple(vec![Type::Str, Type::Int])
+                } else {
+                    Type::Str
+                },
+                kind: ExprKind::Builtin(
+                    Builtin::RegexLiteralSub(edges, template),
+                    vec![needle, subject],
+                ),
+            }));
+        }
         // The fourth positional operand in Python is count. Accept flags
         // only by keyword so an unsupported limit cannot become a flag.
         let [
@@ -705,7 +889,7 @@ impl Checker<'_> {
                 },
             ));
         };
-        let pattern = self.fixed_regex(pattern, self.regex_flags(call, 3)?)?;
+        let pattern = self.parse_regex_literal(pattern, self.regex_flags(call, 3)?, true)?;
         self.pattern_sub(call, pattern, replacement, text, counted)
     }
 
@@ -789,7 +973,7 @@ impl Checker<'_> {
                         "a runtime MULTILINE search requires a compiled pattern",
                     ));
                 }
-                if flags & ASCII_FLAG != 0 {
+                if flags & (ASCII_FLAG | IGNORECASE_FLAG) != 0 {
                     return Err(self.unsupported_builtin(
                         if anchored { "re.match" } else { "re.search" },
                         call,
@@ -887,6 +1071,45 @@ impl Checker<'_> {
         })
     }
 
+    /// A region bounds the engine, not the subject. Preserve its original
+    /// type, ownership and positions even for a nonzero start offset.
+    fn pattern_region(
+        &mut self,
+        call: &ast::ExprCall,
+        receiver: Expr,
+        operation: Builtin,
+    ) -> Result<Expr, String> {
+        let (subject, result) = if receiver.ty == Type::RegexBytesPattern {
+            (Type::Bytes, Type::RegexBytesMatch)
+        } else {
+            (Type::Str, Type::RegexMatch)
+        };
+        let params = [
+            calls::parameter("string", subject, None),
+            calls::parameter("pos", Type::Int, Some(Expr::integer(0))),
+            calls::parameter("endpos", Type::Int, Some(Expr::integer(i64::MAX))),
+        ];
+        let arguments =
+            self.arguments_with(call, &params, Some(receiver), |checker, index, node| {
+                let value = checker.expr(node)?;
+                if index != 0 {
+                    return checker.coerce(powers::integer(value), Type::Int, node);
+                }
+                let value = Self::string_value(value);
+                if matches!(value.ty, Type::Str | Type::Bytes) {
+                    Ok(value)
+                } else {
+                    checker.coerce(value, subject, node)
+                }
+            })?;
+        if arguments.values[1].ty != subject {
+            // The runtime checks both indices before the wrong-subject
+            // exception. Keep diagnostics from any nested calls.
+            self.graph.checked_overload(self.module, call.range());
+        }
+        Ok(self.ordered_builtin(operation, self.types.optional(result), arguments))
+    }
+
     pub(super) fn regex_method(
         &mut self,
         receiver: Expr,
@@ -896,10 +1119,22 @@ impl Checker<'_> {
         if receiver.ty == Type::RegexPattern && attribute.attr.as_str() == "findall" {
             return Err(self.unsupported_builtin("re.Pattern.findall", call));
         }
-        self.reject_builtin_keywords(call)?;
         let method = attribute.attr.as_str();
         let args = call.arguments.args.as_ref();
-        if matches!(receiver.ty, Type::RegexPattern | Type::RegexBytesPattern) {
+        let pattern = matches!(receiver.ty, Type::RegexPattern | Type::RegexBytesPattern);
+        if pattern && (args.len() > 1 || !call.arguments.keywords.is_empty()) {
+            let operation = match method {
+                "search" => Some(Builtin::RegexSearch(None)),
+                "match" => Some(Builtin::RegexMatchStart(None)),
+                "fullmatch" => Some(Builtin::RegexFullMatch),
+                _ => None,
+            };
+            if let Some(operation) = operation {
+                return self.pattern_region(call, receiver, operation);
+            }
+        }
+        self.reject_builtin_keywords(call)?;
+        if pattern {
             return match (method, args) {
                 ("finditer", [text]) => self.pattern_finditer(call, receiver, text),
                 ("fullmatch", [text]) => {

@@ -96,7 +96,7 @@ REJECTED.update(
 UNUSED_CODE_REJECTIONS = {
     "operator_in_dead_code": (
         "def unused(value: float | None) -> float:\n    return 0.0\n    return value + 1.0\n",
-        "Imre: arithmetic requires int or float operands",
+        "Imre: cannot add `float | None` and `float`",
     ),
     "assignment_in_unused_function": (
         "def unused() -> None:\n    value: float = None\n",

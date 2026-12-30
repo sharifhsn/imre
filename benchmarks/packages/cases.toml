@@ -1,0 +1,334 @@
+[base58.b58encode]
+required = "wheel"
+input_bytes = 262144
+rust = "base58.rs"
+output = """b''
+b'111'
+b'115Q'
+b'StV1DL6CwTryKyV'
+b'JEKNVnkbo3jma5nREBBJCDoXFVeKkD56V3xKrvRmWxFG'
+1795141
+"""
+source = '''
+from base58 import b58encode
+
+for value in [b"", b"\0\0\0", b"\0\0\xff", b"hello world", b"\xff" * 32]:
+    print(b58encode(value))
+
+with open("input.bin", "rb") as stream:
+    data = stream.read()
+total = 0
+for offset in range(0, len(data), 16):
+    encoded = b58encode(data[offset:offset + 16])
+    total += len(encoded) + encoded[-1]
+print(total)
+'''
+
+[base58.b58encode_int]
+required = "wheel"
+output = "b'1'\nb'2'\nb'z'\nb'21'\nb'22'\nb'LUv'\nb'7YXq9H'\n601466\n"
+source = '''
+from base58 import b58encode_int
+
+for number in [0, 1, 57, 58, 59, 65535, 4294967296]:
+    print(b58encode_int(number))
+total = 0
+for number in range(200_000):
+    total += len(b58encode_int(number))
+print(total)
+'''
+
+[boltons.camel2under]
+output = "test_http_status\n"
+source = '''
+from boltons.strutils import camel2under
+print(camel2under("TestHTTPStatus"))
+'''
+
+[fnvhash.fnv1a_32]
+required = "wheel"
+input_bytes = 262144
+rust = "fnv1a.rs"
+output = "3582672807\n0\n3212063842\n3585832056\n"
+source = '''
+from fnvhash import fnv1a_32
+
+print(fnv1a_32(b"hello world"))
+print(fnv1a_32(b"", 0))
+print(fnv1a_32(b"\x00\xff\x80", 0xffffffff))
+
+with open("input.bin", "rb") as stream:
+    data = stream.read()
+seed = 0x12345678
+for _ in range(32):
+    seed = fnv1a_32(data, seed)
+print(seed)
+'''
+
+[humanize.intcomma]
+output = "1,234,567\n"
+source = '''
+from humanize import intcomma
+print(intcomma(1234567))
+'''
+
+[inflection.dasherize]
+required = "wheel"
+output = "user-id\nuser-name\ntime-to-first-byte\nurl\nstatus-code\nlast-name\n5700000\n"
+source = '''
+from inflection import dasherize
+
+fields = ["user_id", "user_name", "time_to_first_byte", "url", "status_code", "last_name"]
+for field in fields:
+    print(dasherize(field))
+total = 0
+for _ in range(100_000):
+    for field in fields:
+        total += len(dasherize(field))
+print(total)
+'''
+
+[inflection.ordinalize]
+required = "wheel"
+output = "-1021st\n-11th\n-2nd\n0th\n1st\n2nd\n3rd\n11th\n12th\n13th\n23rd\n1002nd\n1477785\n"
+source = '''
+from inflection import ordinalize
+
+for n in [-1021, -11, -2, 0, 1, 2, 3, 11, 12, 13, 23, 1002]:
+    print(ordinalize(n))
+total = 0
+for n in range(-100_000, 100_000):
+    total += len(ordinalize(n))
+print(total)
+'''
+
+[inflection.underscore]
+required = "wheel"
+output = """http_request
+user_id
+xml_parser_api
+http2_server
+o_auth2_token
+x509_certificate
+already_snake
+user_name
+480000
+"""
+source = '''
+from inflection import underscore
+
+names = [
+    "HTTPRequest", "userID", "XMLParserAPI", "HTTP2Server",
+    "OAuth2Token", "X509Certificate", "already_snake", "User-Name",
+]
+for name in names:
+    print(underscore(name))
+total = 0
+for _ in range(5_000):
+    for name in names:
+        total += len(underscore(name))
+print(total)
+'''
+
+[iniconfig.IniConfig]
+output = "bar\n"
+source = '''
+from iniconfig import IniConfig
+config = IniConfig("sample.ini", data="[a]\nfoo=bar")
+print(config["a"]["foo"])
+'''
+
+[iniconfig.iscommentline]
+required = "wheel"
+output = "300000\n"
+source = '''
+from iniconfig import iscommentline
+
+lines = [" ; a comment", "timeout=15", "# comment", "[settings]", " port=80", " #note"]
+comments = 0
+for _ in range(100_000):
+    for line in lines:
+        if iscommentline(line):
+            comments += 1
+print(comments)
+'''
+
+[mdurl.encode]
+required = "wheel"
+output = """hello%20world
+/docs/api-v1
+https://example.com/a%20b?q=two%20words#top
+/caf%C3%A9/%E6%9D%B1%E4%BA%AC
+cats/%F0%9F%90%88
+/items?tag=a+b&n=1
+/bad%252G/end%25
+a%2fb%3F
+a%2520b
+780000
+"""
+source = '''
+from mdurl import encode
+
+urls = [
+    "hello world", "/docs/api-v1", "https://example.com/a%20b?q=two words#top",
+    "/café/東京", "cats/🐈", "/items?tag=a+b&n=1", "/bad%2G/end%", "a%2fb%3F",
+]
+for url in urls:
+    print(encode(url))
+print(encode("a%20b", keep_escaped=False))
+total = 0
+for _ in range(5_000):
+    for url in urls:
+        total += len(encode(url))
+print(total)
+'''
+
+[more-itertools.chunked]
+output = "[[1, 2], [3, 4], [5]]\n"
+source = '''
+from more_itertools import chunked
+print(list(chunked([1, 2, 3, 4, 5], 2)))
+'''
+
+[packaging.SpecifierSet]
+output = "True\n"
+source = '''
+from packaging.specifiers import SpecifierSet
+print("3.14" in SpecifierSet(">=3.10,<4"))
+'''
+
+[packaging.Version]
+output = "True\n"
+source = '''
+from packaging.version import Version
+print(Version("1.0rc1") < Version("1.0"))
+'''
+
+[packaging.canonicalize_name]
+required = "wheel"
+output = "my-big-project\npip\npillow\nzope-interface\nruamel-yaml\na-b\ninvalid\n1020000\n"
+source = '''
+from packaging.utils import InvalidName, canonicalize_name
+
+names = ["My...Big_Project", "pip", "Pillow", "zope.interface", "ruamel.yaml", "a-_.b"]
+for name in names:
+    print(canonicalize_name(name, validate=True))
+try:
+    canonicalize_name("-invalid", validate=True)
+except InvalidName:
+    print("invalid")
+total = 0
+for _ in range(20_000):
+    for name in names:
+        total += len(canonicalize_name(name))
+print(total)
+'''
+
+[pathspec.GitIgnoreSpec]
+output = "True\n"
+source = '''
+from pathspec import GitIgnoreSpec
+spec = GitIgnoreSpec.from_lines(["*.pyc"])
+print(spec.match_file("demo.pyc"))
+'''
+
+[pluggy.PluginManager]
+output = "[]\n"
+source = '''
+import pluggy
+print(pluggy.PluginManager("demo").list_name_plugin())
+'''
+
+[pygments.get_filetype_from_buffer]
+required = "wheel"
+output = "rust\npython\nNone\ncpp\n30000\n"
+source = '''
+from pygments.modeline import get_filetype_from_buffer
+
+sources = [
+    "# vim: set filetype=rust:\n// main",
+    "# vi: ft=python\n",
+    "# no modeline\n",
+    "some lines\n# ex: syn=cpp:",
+]
+for source in sources:
+    print(get_filetype_from_buffer(source))
+total = 0
+for _ in range(10_000):
+    for source in sources:
+        if get_filetype_from_buffer(source):
+            total += 1
+print(total)
+'''
+
+[pygments.get_lexer_by_name]
+output = "Python\n"
+source = '''
+from pygments.lexers import get_lexer_by_name
+print(get_lexer_by_name("python").name)
+'''
+
+[pyproject-hooks.BuildBackendHookCaller]
+output = "setuptools.build_meta\n"
+source = '''
+from pyproject_hooks import BuildBackendHookCaller
+print(BuildBackendHookCaller(".", "setuptools.build_meta").build_backend)
+'''
+
+[pytimeparse.timeparse]
+output = "5400\n"
+source = '''
+from pytimeparse.timeparse import timeparse
+print(timeparse("1h 30m"))
+'''
+
+[roman.toRoman]
+required = "wheel"
+output = "N\nIV\nIX\nXL\nXC\nCD\nCM\nMCMXCIV\nMMMMCMXCIX\n800020\n"
+source = '''
+from roman import toRoman
+
+for n in [0, 4, 9, 40, 90, 400, 900, 1994, 4999]:
+    print(toRoman(n))
+total = 0
+for n in range(100_000):
+    total += len(toRoman(n % 5000))
+print(total)
+'''
+
+[text-unidecode.unidecode]
+output = "Creme Brulee\n"
+source = '''
+from text_unidecode import unidecode
+print(unidecode("Crème Brûlée"))
+'''
+
+[tomli-w.dumps]
+required = "intrinsic"
+output = "name = \"imre\"\n"
+source = '''
+from tomli_w import dumps
+print(dumps({"name": "imre"}), end="")
+'''
+
+[tomli.loads]
+output = "12\n"
+source = '''
+import tomli
+print(tomli.loads("first = 12")["first"])
+'''
+
+[unidiff.PatchSet]
+output = "1 1\n"
+source = '''
+from unidiff import PatchSet
+p = PatchSet("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+print(p.added, p.removed)
+'''
+
+[wcwidth.wcswidth]
+output = "3\n"
+source = '''
+from wcwidth import wcswidth
+print(wcswidth("A界"))
+'''

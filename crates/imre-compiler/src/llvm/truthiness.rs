@@ -12,7 +12,9 @@ impl Emitter<'_, '_> {
             match payload {
                 // Zero is absent, one is tagged integer zero, and every other
                 // canonical integer word is nonzero (including negative values).
-                Type::Int => self.instruction(format!("icmp ugt i64 {}, 1", value.operand)),
+                Type::Int | Type::IntLiteral(_) => {
+                    self.instruction(format!("icmp ugt i64 {}, 1", value.operand))
+                }
                 Type::Bool => self.instruction(format!("icmp eq i64 {}, 2", value.operand)),
                 _ => {
                     let present = self.instruction(format!("icmp ne i64 {}, 0", value.operand));
@@ -46,12 +48,19 @@ impl Emitter<'_, '_> {
                         .instruction(format!("call i32 @imre_json_truth(ptr {})", value.operand));
                     self.instruction(format!("icmp ne i32 {byte}, 0"))
                 }
-                Type::Enum(_) | Type::IntEnum(_) => "true".into(),
-                Type::StrEnum(class) => {
+                Type::Enum(_) => "true".into(),
+                Type::IntEnum(class) | Type::StrEnum(class) => {
+                    // Zero, unlike the null optional word, has an ordinary
+                    // member tag. Each integer has one canonical decimal row.
+                    let falsy = if matches!(value.ty, Type::IntEnum(_)) {
+                        "0"
+                    } else {
+                        ""
+                    };
                     match self.module.class_metadata[class]
                         .enum_members
                         .iter()
-                        .position(|(_, value)| value.is_empty())
+                        .position(|(_, value)| value == falsy)
                     {
                         Some(member) => self.instruction(format!(
                             "icmp ne i64 {}, {}",
@@ -75,7 +84,9 @@ impl Emitter<'_, '_> {
                         ascending.operand, forward.operand, backward.operand
                     ))
                 }
-                Type::Int => self.instruction(format!("icmp ne i64 {}, 1", value.operand)),
+                Type::Int | Type::IntLiteral(_) => {
+                    self.instruction(format!("icmp ne i64 {}, 1", value.operand))
+                }
                 // Unordered-or-not-equal keeps NaN true and both signed zeros false.
                 Type::Float => self.instruction(format!("fcmp une double {}, 0.0", value.operand)),
                 Type::Str | Type::StrLiteral(_) | Type::Bytes => {
@@ -161,8 +172,10 @@ impl Emitter<'_, '_> {
                 | Type::Deque(_)
                 | Type::Dict(_)
                 | Type::ReadOnlyObjectMapping
+                | Type::ReadOnlyMapping(_)
                 | Type::Set(_)
                 | Type::FrozenStrings
+                | Type::FrozenInts
                 | Type::StringKeys => {
                     let length = self.container_length(value);
                     self.instruction(format!("icmp ne i64 {}, 1", length.operand))

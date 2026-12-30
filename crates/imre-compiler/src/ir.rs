@@ -1,11 +1,16 @@
 //! Closed, representation-checked IR. Lowering preserves owned results and may
 //! borrow rooted locals for the duration of operator and call evaluation.
 
+pub(crate) mod callable_origins;
 pub(crate) mod control;
 
 use ruff_python_ast::CmpOp;
 use ruff_python_ast::UnaryOp;
 use std::collections::BTreeSet;
+use std::sync::Arc;
+
+/// Bound the width of sequence displays staged on the native stack.
+pub(crate) const STACK_USE_GUIDELINE: usize = 30;
 
 /// Return the exact value when it fits in the tagged integer representation.
 pub(crate) fn tagged_integer(value: i64) -> Option<i64> {
@@ -34,6 +39,22 @@ impl SysEncoding {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FloatWidth {
+    Single,
+    Double,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum NumericOp {
+    Array,
+    View,
+    Cast,
+    Len,
+    Get,
+    ToBytes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Type {
     Document(DocumentShape),
     /// Read-only nodes from the sealed unified-diff parser.
@@ -48,6 +69,8 @@ pub(crate) enum Type {
     /// One of the exact values returned by a heterogeneous annotation dictionary.
     AnnotationValue(usize),
     Str,
+    /// Canonical decimal constants with ordinary arbitrary-precision int storage.
+    IntLiteral(usize),
     /// A closed domain of strings with ordinary string storage and ownership.
     StrLiteral(usize),
     /// A nominal enum with an unboxed, nonzero canonical member tag.
@@ -59,10 +82,19 @@ pub(crate) enum Type {
     ListInt,
     /// Native storage for a private append-only integer list consumed by bytes().
     ByteArray,
+    /// Constructors record the backing format. At a typed call boundary,
+    /// None admits either width and forbids casts that require knowing it.
+    FloatArray(Option<FloatWidth>),
+    FloatView(Option<FloatWidth>),
+    ByteView(Option<FloatWidth>),
     ByteOutput,
     /// Private, owning accumulator for a tuple display with runtime arity.
     TupleBuffer,
     Class(usize),
+    /// Compiler-private cursor into the table at this construction site.
+    WeakProbe(usize),
+    /// A weak table with one checked key class and one value representation.
+    WeakKeyDict(usize),
     /// A weak proxy owns its handle independently of the target record.
     WeakProxy(usize),
     List(usize),
@@ -75,6 +107,8 @@ pub(crate) enum Type {
     StringKeys,
     /// A concrete immutable set of strings.
     FrozenStrings,
+    /// An immutable set of exact integers, distinct from writable sets.
+    FrozenInts,
     Tuple(usize),
     VarTuple(usize),
     /// A functools key retains its comparator and, for a bound key, its object.
@@ -96,6 +130,10 @@ pub(crate) enum Type {
     Cursor(usize),
     /// A sealed builtin exception with an immutable category and owned payload.
     Exception,
+    /// Opaque projections of the raised exception. They retain its owner,
+    /// but neither projection exposes the exception's address as its identity.
+    ExceptionClass,
+    ExceptionTraceback,
     /// An exception object known to own the given fixed payload layout.
     NamedException(usize),
     /// An owned view of a concrete Python scalar, tuple, or native module attribute.
@@ -105,14 +143,23 @@ pub(crate) enum Type {
     /// A lexical name bound to two private float locals. The checker
     /// removes this marker before publishing an executable module.
     PrivateComplex,
+    /// Borrow the dictionary owner and box supported values as they are read.
     ReadOnlyObjectMapping,
+    /// A dictionary with statically known key and value layouts.
+    /// Keeping this distinct from Dict prevents mutation through a Mapping.
+    ReadOnlyMapping(usize),
     /// A builtin ImportError (including its ModuleNotFoundError and marker subclasses).
     ImportException,
     /// A proved catch-only timeout with readonly float and nullable bytes fields.
     TimeoutExpired,
     /// A sealed UTF-8 text stream; aliases share its open/closed state.
     TextIO,
+    RedirectStdout {
+        string_io: bool,
+    },
     StringIO,
+    /// A native text view that can release its binary buffer.
+    TextWrapper,
     HandlerLock,
     /// A sealed byte stream; aliases share its open/closed state.
     BinaryIO,
@@ -138,7 +185,16 @@ pub(crate) enum Type {
     EventLoop,
     Task(usize),
     TaskGroup,
+    /// Nominal synchronous manager backed by a one-field record.
+    NullContext(usize),
     GeneratorContext,
+    /// A suspended native context with a checked enter result. The index
+    /// references the single field of a tuple shape, not the frame's storage.
+    YieldingContext {
+        item: usize,
+        may_suppress: bool,
+    },
+    ExitStack,
     Context,
     ContextMissing,
     ContextVar(usize),
@@ -163,6 +219,9 @@ pub(crate) enum Type {
     PlainObject,
     /// The functools singleton and its publicly observable constructor are distinct objects.
     Placeholder(PlaceholderKind),
+    /// An unbound native function held without a positional signature.
+    /// Invoking it requires a separately checked, exact signature view.
+    FunctionValue,
     /// A source function from a heterogeneous overload list.
     FunctionRef,
     /// The shared failing function returned by typing.overload.
@@ -298,6 +357,11 @@ pub(crate) enum TypingOperation {
     GetBuiltin,
     Clear,
     CallStub,
+    Doc,
+    GetList,
+    SetList,
+    HasList,
+    DeleteList,
     Attr(u32),
     SetAttr(u32),
     RegistryLen,
@@ -400,6 +464,7 @@ impl std::fmt::Display for Type {
             return write!(f, "class#{id}");
         }
         match self {
+            Self::IntLiteral(id) => return write!(f, "integer-literal#{id}"),
             Self::StrLiteral(id) => return write!(f, "string-literal#{id}"),
             Self::IntEnum(id) => return write!(f, "integer-enum#{id}"),
             Self::StrEnum(id) => return write!(f, "string-enum#{id}"),
@@ -429,24 +494,41 @@ impl std::fmt::Display for Type {
             Self::Bytes => "bytes",
             Self::StringKeys => "collections.abc.Set[str]",
             Self::FrozenStrings => "frozenset[str]",
+            Self::FrozenInts => "frozenset[int]",
             Self::ListInt => "list[int]",
             Self::ByteArray => "bytearray",
+            Self::FloatArray(None) => "array[float]",
+            Self::FloatView(None) => "memoryview[float]",
+            Self::ByteView(None) => "memoryview[int]",
+            Self::FloatArray(Some(FloatWidth::Double)) => "array('d')",
+            Self::FloatArray(Some(FloatWidth::Single)) => "array('f')",
+            Self::FloatView(Some(FloatWidth::Double)) => "numeric view of array('d')",
+            Self::FloatView(Some(FloatWidth::Single)) => "numeric view of array('f')",
+            Self::ByteView(Some(FloatWidth::Double)) => "byte view of array('d')",
+            Self::ByteView(Some(FloatWidth::Single)) => "byte view of array('f')",
             Self::ByteOutput => "private byte output",
             Self::TupleBuffer => "private tuple buffer",
             Self::CacheState(_) => "private function cache",
             Self::None => "None",
             Self::Iterator => "iterator",
             Self::Exception | Self::NamedException(_) => "Exception",
+            Self::ExceptionClass => "type[BaseException]",
+            Self::ExceptionTraceback => "TracebackType",
             Self::ObjectValue => "object value",
             Self::Unrepresented => "unrepresented value",
             Self::PrivateComplex => "complex",
+            Self::WeakProbe(_) => "weak key probe",
+            Self::WeakKeyDict(_) => "weakref.WeakKeyDictionary",
             Self::WeakProxy(_) => "weakref.proxy",
             Self::ReadOnlyObjectMapping => "Mapping[str, object]",
+            Self::ReadOnlyMapping(_) => "Mapping",
             Self::ImportException => "ImportError",
             Self::TimeoutExpired => "subprocess.TimeoutExpired",
             Self::StringIterable => "Iterable[str]",
             Self::TextIO => "typing.TextIO",
+            Self::RedirectStdout { .. } => "contextlib.redirect_stdout",
             Self::StringIO => "io.StringIO",
+            Self::TextWrapper => "io.TextIOWrapper",
             Self::HandlerLock => "_thread.RLock",
             Self::BinaryIO => "typing.BinaryIO",
             Self::BytesIO => "io.BytesIO",
@@ -467,7 +549,9 @@ impl std::fmt::Display for Type {
             Self::EventLoop => "asyncio.AbstractEventLoop",
             Self::Task(_) => "asyncio.Task",
             Self::TaskGroup => "asyncio.TaskGroup",
-            Self::GeneratorContext => "@contextmanager",
+            Self::NullContext(_) => "contextlib.nullcontext",
+            Self::GeneratorContext | Self::YieldingContext { .. } => "@contextmanager",
+            Self::ExitStack => "contextlib.ExitStack",
             Self::Context => "contextvars.Context",
             Self::ContextMissing => "Token.MISSING",
             Self::ContextVar(_) => "contextvars.ContextVar",
@@ -494,6 +578,7 @@ impl std::fmt::Display for Type {
             Self::Calendar(CalendarType::Zone) => "datetime.timezone",
             Self::PlainObject => "object",
             Self::FunctionRef | Self::OverloadStub => "function",
+            Self::FunctionValue => "Callable[..., Any]",
             Self::StrDescriptor(_) => "method_descriptor",
             Self::Placeholder(PlaceholderKind::Value) => "functools._PlaceholderType",
             Self::Placeholder(PlaceholderKind::Class) => "type",
@@ -531,6 +616,7 @@ impl std::fmt::Display for Type {
             Self::Document(DocumentShape::Map) => "mutable dict[str, Any]",
             Self::Document(DocumentShape::List) => "mutable list[Any]",
             Self::StrLiteral(_)
+            | Self::IntLiteral(_)
             | Self::IntEnum(_)
             | Self::StrEnum(_)
             | Self::Enum(_)
@@ -553,6 +639,7 @@ impl std::fmt::Display for Type {
 }
 
 /// Metadata retained across a native call for recursion limits and error reporting.
+#[derive(Clone)]
 pub(crate) enum SourceFrame {
     Depth,
     Module(String),
@@ -647,11 +734,15 @@ pub(crate) struct HttpMember {
 
 pub(crate) struct ClassMetadata {
     pub name: String,
+    /// Immutable tuple storage can still carry checked display methods.
+    pub tuple_type: Option<Type>,
     pub qualified_name: String,
     /// Canonical members of a string enum, in declaration order.
     pub enum_members: Vec<(String, String)>,
     /// Plain Enum names its class and member; StrEnum displays the value.
     pub plain_enum: bool,
+    pub enum_object_values: bool,
+    pub enum_qualified_repr: bool,
     pub http_members: Vec<HttpMember>,
     /// A closed frozen layout whose generated constructor only stores its fields.
     pub frozen_initializer: Option<usize>,
@@ -671,6 +762,8 @@ pub(crate) struct ClassMetadata {
 
 pub(crate) struct ClassFieldMetadata {
     pub name: String,
+    /// Strong record, list or mapping link participating in a checked cycle.
+    pub traced: bool,
     pub compare: bool,
     pub repr: bool,
 }
@@ -776,6 +869,16 @@ pub(crate) struct Expr {
 }
 
 impl Expr {
+    pub(crate) fn subscripted_dict_locals(&self) -> Option<(usize, usize)> {
+        if let ExprKind::Builtin(Builtin::DictGet, args) = &self.kind
+            && let [dict, key] = args.as_slice()
+            && let (ExprKind::Local(d), ExprKind::Local(k)) = (&dict.kind, &key.kind)
+        {
+            return Some((*d, *k));
+        }
+        None
+    }
+
     pub(crate) fn spread_operand(&self) -> Option<&Self> {
         match &self.kind {
             ExprKind::Builtin(Builtin::ListSpread, operands) => Some(&operands[0]),
@@ -956,21 +1059,54 @@ impl Expr {
         Some((*reverse, args.as_slice().try_into().ok()?))
     }
 
-    /// The immutable input and the exact byte consumed by the field cursor.
+    /// A text split usable by optimizations that require UTF-8 fields.
     pub(crate) fn byte_split(&self) -> Option<(&Expr, u8)> {
-        let (false, [text, separator, limit]) = self.split_operands()? else {
+        self.split_cursor_source()
+            .filter(|(input, _)| input.ty == Type::Str)
+    }
+
+    /// Only a literal separator and an unlimited split can discard both operands.
+    pub(crate) fn split_cursor_source(&self) -> Option<(&Expr, u8)> {
+        let ExprKind::Builtin(
+            Builtin::Text(TextOperation::Split { reverse: false, .. }) | Builtin::BytesSplit,
+            args,
+        ) = &self.kind
+        else {
+            return None;
+        };
+        let [input, separator, limit] = args.as_slice() else {
             return None;
         };
         let ExprKind::Present(separator) = &separator.kind else {
             return None;
         };
-        let ExprKind::Str(separator) = &separator.kind else {
-            return None;
+        let bytes = match &separator.kind {
+            ExprKind::Str(s) => s.as_bytes(),
+            ExprKind::Bytes(b) => b.as_slice(),
+            _ => return None,
         };
-        let [byte] = *separator.as_bytes() else {
-            return None;
-        };
-        matches!(&limit.kind, ExprKind::Int(n) if n == "-1").then_some((text, byte))
+        let [byte] = *bytes else { return None };
+        matches!(&limit.kind, ExprKind::Int(n) if n == "-1").then_some((input, byte))
+    }
+
+    /// Let a split scan the original string when trimming has no other operands to evaluate.
+    pub(crate) fn take_ascii_strip(&mut self) -> Option<AsciiStrip> {
+        if let ExprKind::Builtin(Builtin::Text(TextOperation::Strip(mode @ 0..=2)), args) =
+            &mut self.kind
+            && let [_, chars] = args.as_slice()
+            && let ExprKind::Present(chars) = &chars.kind
+            && let ExprKind::Str(chars) = &chars.kind
+            && let [byte] = *chars.as_bytes()
+        {
+            let strip = AsciiStrip {
+                byte,
+                mode: *mode as u8,
+            };
+            *self = args.swap_remove(0);
+            Some(strip)
+        } else {
+            None
+        }
     }
 
     /// A single explicit split whose immediately selected field is its prefix
@@ -987,6 +1123,19 @@ impl Expr {
         };
         (selected && matches!(&limit.kind, ExprKind::Int(n) if n == "1"))
             .then_some((reverse, [source, separator.as_ref()]))
+    }
+}
+
+/// The split ABI packs the strip mode above the ASCII byte and uses -1 for no trim.
+#[derive(Clone, Copy)]
+pub(crate) struct AsciiStrip {
+    byte: u8,
+    mode: u8,
+}
+
+impl From<AsciiStrip> for i32 {
+    fn from(strip: AsciiStrip) -> Self {
+        i32::from(strip.byte) | (i32::from(strip.mode) << 8)
     }
 }
 
@@ -1034,6 +1183,8 @@ fn negative_component(value: &Expr) -> Option<i64> {
 pub(crate) struct FixedFrame {
     pub filename: String,
     pub function: ruff_python_ast::name::Name,
+    /// A statically inlined frame unwinds through this site in its caller.
+    pub caller: Option<FixedOrigin>,
 }
 
 #[derive(Clone)]
@@ -1055,6 +1206,20 @@ pub(crate) struct FieldFormat {
 pub(crate) struct SplitFieldOrigins {
     pub index: Option<Box<FixedOrigin>>,
     pub conversion: Option<Box<FixedOrigin>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct JoinOrigins {
+    pub join: FixedOrigin,
+    /// Generator frames include the join as their caller. Comprehensions
+    /// convert in the enclosing frame and builtin map has no conversion site.
+    pub conversion: Option<FixedOrigin>,
+}
+
+impl JoinOrigins {
+    pub(crate) fn item(&self) -> &FixedOrigin {
+        self.conversion.as_ref().unwrap_or(&self.join)
+    }
 }
 
 /// Traceback position of a checked call.
@@ -1562,16 +1727,26 @@ pub(crate) enum Builtin {
     /// A starred source list in a native list display.
     ListSpread,
     ByteArrayNew,
+    Numeric(NumericOp),
     ByteArrayAppend,
-    ByteArrayExtend,
+    ByteArrayExtend {
+        augmented: bool,
+    },
     ByteArrayReverse,
     PairTable(PairTableOp),
     Combinatorial(Combinatorial),
+    ListChain,
+    ProductPools,
     Heap(Heap, bool),
     Batched,
+    IterableCursor,
+    SharedZip,
     DecimalIntegerText,
     Random(RandomOperation),
     Linecache(LinecacheOperation, Type, bool),
+    GeneratorCursor,
+    Tokenizer,
+    BytesUntil,
     Repeat,
     WrapperAttributes(WrapperAttributes),
     CursorLengthHint,
@@ -1586,6 +1761,9 @@ pub(crate) enum Builtin {
     TupleBufferNew,
     TupleBufferPush,
     TupleBufferFinish,
+    /// Native tuple operations retain each original field, including references.
+    TupleRepeat,
+    TupleConcat,
     Cycle,
     /// A first-class cursor that owns its current numeric prefix.
     AccumulateCursor,
@@ -1621,8 +1799,9 @@ pub(crate) enum Builtin {
     ExtensionCall {
         module: String,
         method: String,
-        kinds: Vec<u8>,
-        result_kind: u8,
+        kinds: Vec<crate::extension_calls::Kind>,
+        result_kind: crate::extension_calls::Kind,
+        origin: Option<Box<FixedOrigin>>,
     },
     StrEnumMember {
         class: usize,
@@ -1642,6 +1821,12 @@ pub(crate) enum Builtin {
     AnnotationRef,
     AnnotationIs,
     StaticFunction(usize),
+    /// View a plain source singleton at a shorter positional signature.
+    /// The helper supplies the checked defaults at invocation.
+    DefaultCallable(usize),
+    /// A view retaining the same unbound function with a helper that
+    /// boxes its concrete result after a no-argument invocation.
+    BoxedResultCallable(usize),
     IsCoroutineFunction,
     MarkCoroutine(usize),
     FunctionWrappedSet,
@@ -1652,17 +1837,23 @@ pub(crate) enum Builtin {
     HttpEnumDescription,
     EnumLookup(usize),
     EnumString,
+    EnumObject,
     NominalIdentity,
-    /// Intern a source module by its import name, retaining its source filename.
+    /// Compare the original owners through optional and tagged class selectors.
+    ClassSelectorIdentity,
+    /// Intern a source module by its import name, retaining its filename and package.
     SourceModule,
+    /// Read the optional package name through an evaluated module handle.
+    SourceModulePackage,
     /// Read __name__ or __file__ from the evaluated module.
     SourceModuleAttribute {
         filename: bool,
     },
     /// Match an exception against the category list retained by an assertion context.
     ExceptionMatchesAny,
+    ExceptionExact(u32),
     ExceptionSubclass(u32, u32),
-    LiteralStringView,
+    LiteralView,
     IntListContains,
     BisectIntSequence {
         left: bool,
@@ -1680,10 +1871,14 @@ pub(crate) enum Builtin {
     BytesContains,
     /// Integer byte membership validates 0..=255 before searching.
     BytesContainsInt,
-    /// Reads an initialized module binding with an independent owned reference.
+    /// Reads a module binding that remains rooted across calls.
     GlobalGet(usize),
-    /// Publishes one fixed module binding after its initializer succeeds.
+    /// Publishes a module binding after its initializer succeeds.
     GlobalSet(usize),
+    /// Reads an initialized module binding that a callee may replace.
+    MutableGlobalGet(usize),
+    /// Replaces the current value of an initialized module binding.
+    MutableGlobalSet(usize),
     Print,
     PrintEnd,
     StrListRemove,
@@ -1695,6 +1890,7 @@ pub(crate) enum Builtin {
         stderr: bool,
     },
     SysPlatform,
+    PlatformText(&'static str),
     SysMaxSize,
     SysThreadInfo,
     SysThreadText {
@@ -1732,6 +1928,11 @@ pub(crate) enum Builtin {
     SystemExitCodeEqual {
         reversed: bool,
     },
+    /// One erased value and one exact numeric operand in source order.
+    ObjectNumberOrder {
+        op: Compare,
+        reversed: bool,
+    },
     ExceptionFieldIdentity {
         reversed: bool,
     },
@@ -1754,6 +1955,16 @@ pub(crate) enum Builtin {
         category: u32,
         invalid: u32,
     },
+    CheckDeprecation {
+        line: u32,
+    },
+    WarningEmit {
+        category: u32,
+        entry: Type,
+        environment: bool,
+        caller: bool,
+        line: u32,
+    },
     WarningReset,
     WarningScopeEnter,
     WarningScopeExit,
@@ -1771,6 +1982,7 @@ pub(crate) enum Builtin {
     LogRecord(LogRecordOperation),
     Formatter(FormatterOperation),
     Input,
+    GetPass,
     InputSelectStdout,
     InputFinish,
     Chr,
@@ -1816,7 +2028,7 @@ pub(crate) enum Builtin {
     Statistic(imre_ast::statistics::Statistic),
     IntSignAsFloat,
     Bool,
-    Str,
+    Str(Option<Box<FixedOrigin>>),
     /// Wrap a fixed record after constructor/post-init, preserving exception identity.
     NamedException {
         kind: u32,
@@ -1829,6 +2041,7 @@ pub(crate) enum Builtin {
     /// Borrowing a payload from its exception returns one owned record reference.
     ExceptionRecord,
     /// A single non-string Python argument, retained for str/repr.
+    ExceptionPositional(u32),
     ExceptionArgument(u32),
     ImportErrorNew {
         kind: u32,
@@ -1840,7 +2053,11 @@ pub(crate) enum Builtin {
     BoxValue,
     ObjectRecordProject(usize),
     ObjectStreamProject,
+    ObjectProviderProject,
     ObjectTextProject,
+    /// Acquire the canonical member name from a guarded, erased enum.
+    ObjectEnumName,
+    ObjectBufferProject,
     IsExactTuple,
     ObjectRecordIdentity {
         class: usize,
@@ -1849,6 +2066,7 @@ pub(crate) enum Builtin {
     MappingObjectGet,
     ExceptionKeywordSuggestion,
     BindSourceKeywords,
+    BindConstructorKeywords,
     /// A new nominal record whose arguments initialize its complete checked layout.
     RecordFromFields,
     /// Check the return type of __str__ or __repr__ before crossing the formatter ABI.
@@ -1858,6 +2076,7 @@ pub(crate) enum Builtin {
     SystemExitFromTuple,
     ExceptionFieldRepr,
     ExceptionFieldLen,
+    ExceptionUnpackSource(Option<i64>),
     ExceptionFieldIndex,
     ExceptionRepr,
     /// Python representation of a value with a fully known storage shape.
@@ -1879,6 +2098,8 @@ pub(crate) enum Builtin {
     SortDetach,
     SortRestore,
     StringJoin,
+    /// A list of erased elements requires dynamic str checks at the join.
+    ObjectListJoin,
     JoinBufferNew,
     JoinBufferAppend,
     JoinBufferFinish,
@@ -2007,8 +2228,14 @@ pub(crate) enum Builtin {
     },
     BytesHex,
     BytesSplit,
+    BytesStrip(u32),
     /// Separator, bytes or bytearray, and optional start and stop bounds.
     JoinDecimalBytes,
+    JoinInts(Arc<JoinOrigins>),
+    /// Separator, start, stop, step for an exact integer range.
+    JoinIntRange(Arc<JoinOrigins>),
+    /// Separator followed by eagerly evaluated display fields with deferred conversions.
+    JoinFixedRow(Arc<JoinOrigins>),
     BytesInterpolate,
     FloatDivmod,
     UrlsafeB64encode,
@@ -2054,6 +2281,7 @@ pub(crate) enum Builtin {
     HashUpdateFile,
     HashName,
     HashType,
+    ObjectClass,
     PointerIdentity,
     HashDigestSize,
     HashBlockSize,
@@ -2064,6 +2292,22 @@ pub(crate) enum Builtin {
     BytesIo,
     BytesIoValue,
     StringIo(StringIoOperation),
+    TextWrapper,
+    TextWrapperPrepare,
+    TextWrapperAttach {
+        field: usize,
+    },
+    TextWrapperProxy(ProxyAccess),
+    TextWrapperBuffer {
+        detach: bool,
+    },
+    TextWrapperRead {
+        line: bool,
+    },
+    FileQuery(FileQuery),
+    FileClassText {
+        module: bool,
+    },
     ContextVar(ContextOperation),
     BinarySeek,
     BinaryTell,
@@ -2095,9 +2339,18 @@ pub(crate) enum Builtin {
     StringSliceEqual,
     Append,
     Pop,
+    /// Transfer the removed owner. A del statement discards the result
+    /// and requires subscription errors instead of pop's method errors.
+    ListRemoveIndex {
+        delete: bool,
+    },
+    /// Receiver followed by optional start, stop and step.
+    ListDeleteSlice,
     ListInsert,
     ListClear,
     ListReverse,
+    /// Source, optional captured reverse length, target, start, stop, step.
+    ListAssignSlice,
     IsNone,
     /// Promotes an exact str/bytes owner without allocating or changing identity.
     UnionInject,
@@ -2113,7 +2366,7 @@ pub(crate) enum Builtin {
     /// Eager base-ten conversion after an optional strip and an ASCII split.
     SplitIntList {
         sep: u8,
-        strip: Option<u8>,
+        strip: Option<AsciiStrip>,
         origin: Option<Box<FixedOrigin>>,
     },
     /// Prepare small decimal fields from one private immutable split source.
@@ -2122,6 +2375,7 @@ pub(crate) enum Builtin {
     SplitTextSource {
         fields: u8,
         byte: Option<u8>,
+        strip: Option<AsciiStrip>,
         count_all: bool,
     },
     /// Private source of dynamically indexed fragments of a buffered write.
@@ -2138,6 +2392,7 @@ pub(crate) enum Builtin {
     /// Only the first line and a joined remainder can be observed.
     JoinedSplitLines,
     DecodeSplitLines,
+    GetCloseMatches,
     Ndiff,
     /// Copy an exact list of immutable strings into a distinct mutable list.
     StringListCopy,
@@ -2159,6 +2414,12 @@ pub(crate) enum Builtin {
     SysGetFrameModuleName,
     SysGetRecursionLimit,
     SysContextAwareWarnings,
+    /// An immediately consumed generator. Resolve to the enclosed join once
+    /// call-graph analysis determines whether Python frames are observable.
+    GeneratorJoin {
+        module: String,
+        render: Box<Builtin>,
+    },
     GeneratorFrameEnter(String),
     GeneratorFrameLeave,
     SysSetRecursionLimit,
@@ -2176,6 +2437,17 @@ pub(crate) enum Builtin {
     },
     /// Retags a namespace after its immutable command field selects a child layout.
     RecordView,
+    SlotHash,
+    WeakProbeNew,
+    WeakProbeMatch,
+    WeakProbeNext,
+    WeakProbeGet,
+    WeakProbeSet,
+    WeakDictNew,
+    WeakDictLen,
+    WeakDictContains,
+    WeakDictGet,
+    WeakDictSet,
     WeakProxyNew,
     WeakProxyTarget,
     WeakProxyCallable,
@@ -2277,6 +2549,7 @@ pub(crate) enum Builtin {
     /// Zero reads, one truncates/writes; the frontend accepts literal modes only.
     TextOpen(u32),
     BinaryOpen(u32),
+    DynamicOpen,
     GzipOpen,
     GzipBytes {
         compress: bool,
@@ -2303,6 +2576,7 @@ pub(crate) enum Builtin {
     RegexEscape,
     RegexPurge,
     RegexSub(Vec<u8>),
+    RegexLiteralSub(imre_regex::LiteralEdges, Vec<u8>),
     RegexCollect {
         program: imre_regex::Collection,
         split: bool,
@@ -2317,8 +2591,13 @@ pub(crate) enum Builtin {
     },
     BinaryRead,
     BinaryReadSize,
+    /// Return buffered bytes or perform at most one lower-level read.
+    BinaryReadOnce,
+    TextReadSize,
+    BinaryReaderName,
     FileReadline,
     BinaryWrite,
+    FileWriteMismatch,
     TextEnter,
     TextRead,
     TextReadlines,
@@ -2448,9 +2727,13 @@ pub(crate) enum Builtin {
     SetUpdate,
     SetIter,
     FreezeStrings,
+    FreezeInts,
     ExceptionMessage,
+    /// Module-qualified diagnostic name used by doctest.
     ExceptionName,
-    JsonErrorField(u32),
+    /// The unqualified __name__ of the actual exception class.
+    ExceptionClassName,
+    DiagnosticField(u32),
     /// Record the source location of a raised Python exception.
     ExceptionOrigin(FixedOrigin),
     ExceptionCause,
@@ -2491,10 +2774,10 @@ impl Builtin {
         )
     }
 
-    /// Position of a read-only key that can borrow a stack tuple for the call.
+    /// Position of a tuple that a builtin can read from caller-owned scratch.
     pub(crate) fn tuple_probe_index(&self) -> Option<usize> {
         match self {
-            Self::DictGetDefault | Self::DictTryGet(_) => Some(1),
+            Self::DictGetDefault | Self::DictTryGet(_) | Self::StringJoin => Some(1),
             Self::DictContains | Self::SetContains => Some(0),
             _ => None,
         }
@@ -2525,6 +2808,27 @@ pub(crate) enum ContextOperation {
     Enter,
     Leave,
     Len,
+}
+
+/// Fallible stream queries. The discriminants are part of the native file ABI.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub(crate) enum ProxyAccess {
+    Optional = 0,
+    Required = 1,
+    Detach = 2,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub(crate) enum FileQuery {
+    Closed = 0,
+    LineBuffering = 1,
+    WriteThrough = 2,
+    Readable = 3,
+    Writable = 4,
+    Isatty = 5,
+    Seekable = 6,
 }
 
 /// Operations specific to Unicode text held in native memory.
@@ -2681,6 +2985,15 @@ impl UnicodeProperty {
     }
 }
 
+/// Runtime selectors for imre_str_case_map.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum CaseMapping {
+    Swap = 0,
+    Title = 1,
+    Fold = 2,
+}
+
 /// Closed string operations preserve exact argument and storage types.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextOperation {
@@ -2695,9 +3008,7 @@ pub(crate) enum TextOperation {
     Lower,
     Upper,
     Capitalize,
-    CaseMap {
-        title: bool,
-    },
+    CaseMap(CaseMapping),
     Split {
         reverse: bool,
         private: bool,
@@ -2709,7 +3020,9 @@ pub(crate) enum TextOperation {
     Find,
     Index,
     Search(imre_ast::strings::Search),
-    Partition,
+    Partition {
+        reverse: bool,
+    },
     Translate,
     Unquote,
     UrlQuote,
@@ -2809,10 +3122,7 @@ pub(crate) enum PathOperation {
     MakeDirectory {
         parents: bool,
     },
-    GlobNames {
-        recursive: bool,
-        hidden: bool,
-    },
+    GlobNames,
     DiskUsage,
     Stat {
         lstat: bool,
@@ -2844,6 +3154,7 @@ pub(crate) enum PathOperation {
     ContextExit,
     UnionText,
     Iterdir,
+    ListDir,
     Walk,
     Glob {
         recursive: bool,
@@ -2866,6 +3177,8 @@ pub(crate) enum PosixPathOperation {
     MixedJoin { path_in_tail: bool },
     Commonpath,
     Basename,
+    ExpandUser,
+    ExpandVars,
     Dirname,
     IsFile,
     IsDir,
@@ -3078,6 +3391,15 @@ pub(crate) enum FdOperation {
     Write,
     Open,
     Chdir,
+    PathExists,
+    PathIsFile,
+    PathIsDir,
+    Access,
+    Stat,
+    Lstat,
+    Chmod,
+    Rename,
+    Replace,
     Unlink,
     Remove,
     Seek,
@@ -3196,6 +3518,9 @@ pub(crate) enum ProcessOperation {
     GeneratorYield,
     ContextExit,
     ContextThrow,
+    ExitStackNew,
+    ExitStackPush,
+    ExitStackClose,
     IndirectCoroutine {
         signature: Type,
         result: Type,
@@ -3275,6 +3600,7 @@ pub(crate) enum ProcessOperation {
     EnvironUpdate {
         bytes: bool,
     },
+    Gettext(&'static str),
     EnvironGet,
     EnvironKeys,
     EnvironIndex {
@@ -3287,6 +3613,7 @@ pub(crate) enum ProcessOperation {
         bytes: bool,
     },
     GetPid,
+    TerminalSize,
     System,
     GetCwd {
         bytes: bool,
@@ -3333,8 +3660,11 @@ impl IoBase {
         match (self, ty) {
             (Self::Raw | Self::Buffered, Type::BinaryIO) => None,
             (Self::Buffered, Type::BytesIO)
-            | (Self::Any, Type::TextIO | Type::StringIO | Type::BinaryIO | Type::BytesIO)
-            | (Self::Text, Type::TextIO | Type::StringIO) => Some(true),
+            | (
+                Self::Any,
+                Type::TextIO | Type::TextWrapper | Type::StringIO | Type::BinaryIO | Type::BytesIO,
+            )
+            | (Self::Text, Type::TextIO | Type::TextWrapper | Type::StringIO) => Some(true),
             _ => Some(false),
         }
     }
@@ -3353,6 +3683,7 @@ pub(crate) enum InstanceType {
     ForwardRef,
     SimpleNamespace,
     ModuleSpec,
+    Enum,
     StrEnum,
     IntEnum,
     List,
@@ -3364,6 +3695,18 @@ pub(crate) enum InstanceType {
 }
 
 impl InstanceType {
+    /// A widened stream retains its actual I/O class even after close.
+    pub(crate) fn inspect_stream(self, ty: Type) -> bool {
+        matches!(
+            (ty, self),
+            (Type::BinaryIO, Self::Exact(Type::BytesIO))
+                | (
+                    Type::TextIO,
+                    Self::Exact(Type::StringIO | Type::TextWrapper)
+                )
+        )
+    }
+
     pub(crate) fn accepts(self, ty: Type, types: &crate::types::Types) -> bool {
         match self {
             Self::IoBase(base) => base.matches(ty) != Some(false),
@@ -3387,6 +3730,7 @@ impl InstanceType {
                         && types.time_attributes(ty).is_some())
             }
             Self::ForwardRef => matches!(ty, Type::ForwardRef(_)),
+            Self::Enum => matches!(ty, Type::Enum(_) | Type::IntEnum(_) | Type::StrEnum(_)),
             Self::StrEnum => matches!(ty, Type::StrEnum(_)),
             Self::IntEnum => matches!(ty, Type::IntEnum(_)),
             Self::List => matches!(ty, Type::ListInt | Type::List(_)),
@@ -3669,7 +4013,6 @@ impl Statement {
         }))
     }
 
-    #[cfg(feature = "managed-dotnet")]
     pub(crate) fn operands<'a>(&'a self, mut visit: impl FnMut(&'a Expr)) {
         statement_children!(self, visit, |_| {});
     }
@@ -3955,67 +4298,6 @@ pub(crate) fn propagate_copy_facts(proven: &mut [bool], copies: &[(usize, usize)
             return;
         }
     }
-}
-
-/// A callable operand keeps its origin through scopes, wrapper assignments, and local copies.
-pub(crate) fn retain_unproven_operands<'a>(
-    function: &'a Function,
-    owners: &mut Vec<&'a Expr>,
-    inputs: &[&CallArgs],
-    operand: impl Fn(&'a Expr) -> Option<&'a Expr>,
-    proven: impl Fn(&Expr) -> bool,
-) {
-    fn origin(value: &Expr) -> &Expr {
-        match &value.kind {
-            ExprKind::Builtin(Builtin::FunctionWrappedSet, args) => origin(&args[0]),
-            ExprKind::Scope { value, .. } => origin(value),
-            _ => value,
-        }
-    }
-
-    let mut plain = vec![true; function.locals.len()];
-    for (index, &parameter) in function.params.iter().enumerate() {
-        plain[parameter] = !inputs.is_empty()
-            && inputs.iter().all(|args| {
-                args.order
-                    .get(index)
-                    .and_then(|&source| args.values.get(source))
-                    .is_some_and(|value| proven(origin(value)))
-            });
-    }
-    let mut copies = Vec::new();
-    walk_nodes(&function.body, &mut |node, _| {
-        if let Node::Expression(value) = &node
-            && let Some(owner) = operand(value)
-        {
-            owners.push(owner);
-        }
-        match node {
-            // Clearing a slot does not give it a new callable.
-            Node::Statement(Statement::Clear(_) | Statement::Scope { .. })
-            | Node::Expression(Expr {
-                kind: ExprKind::Scope { .. },
-                ..
-            }) => {}
-            Node::Statement(Statement::Move(target, source)) => copies.push((*source, *target)),
-            _ => node_writes(node, &mut |slot, value| match value.map(origin) {
-                Some(Expr {
-                    kind: ExprKind::Local(source),
-                    ..
-                }) => copies.push((*source, slot)),
-                Some(value) if proven(value) => {}
-                _ => plain[slot] = false,
-            }),
-        }
-    });
-    propagate_copy_facts(&mut plain, &copies);
-    owners.retain(|owner| match origin(owner) {
-        Expr {
-            kind: ExprKind::Local(slot),
-            ..
-        } => !plain[*slot],
-        value => !proven(value),
-    });
 }
 
 /// Visits every local write in a suite. Only ordinary assignments carry a right-hand side.

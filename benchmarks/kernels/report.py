@@ -11,7 +11,7 @@ def comparison_key(record, case):
     inputs = (
         (case["sources"], case["input_sha256"])
         if "sources" in case
-        else (hashes["python_source"], hashes["rust_source"])
+        else (hashes["python_source"], hashes["rust_source"], case.get("input_sha256"))
     )
     return json.dumps(
         [
@@ -51,11 +51,15 @@ def baselines(paths):
     return matches
 
 
-def missed(case, speedup, rust_time):
-    if "sources" in case:
+def missed(case, speedup, rust_time, label):
+    if case["kernel"] == "markdown_all" and label == "execution":
+        minimum, maximum = 2, 2
+    elif "sources" in case:
         minimum, maximum = 1, 1.5
-    elif case["kernel"].startswith(("masked", "indexed", "iterated", "count_")):
+    elif case["kernel"].startswith(("masked", "indexed", "iterated", "count_", "global_counter")):
         minimum, maximum = 10, 2
+    elif case.get("equivalent") == "prefix_direct":
+        minimum, maximum = 5, 2
     elif case.get("equivalent") == "populate" and case["size"] >= 1_000_000:
         minimum, maximum = 2, float("inf")
     elif case["kernel"] in ("window", "churn", "mixed_mutation"):
@@ -88,7 +92,7 @@ def table(current, previous, label):
         print(
             f"| `{case['kernel']}` ({case['size']}, {case['rounds']}) "
             f"| {ns['imre'] / 1e6:.2f} [{min(samples) / 1e6:.2f}, {max(samples) / 1e6:.2f}] "
-            f"| {speedup:.2f}× | {rust_time:.3g}× | {missed(case, speedup, rust_time)} | {change} |"
+            f"| {speedup:.2f}× | {rust_time:.3g}× | {missed(case, speedup, rust_time, label)} | {change} |"
         )
 
 
@@ -153,15 +157,23 @@ def main():
         )
         return
     print(
-        "Every workload should be at least as fast as CPython. For arithmetic and Unicode scans, "
-        "the targets are ≥10× CPython speed and ≤2× Rust time. Applications target ≤1.5× Rust time. "
-        "Million-entry dictionary fills target ≥2× CPython speed. "
-        "Churn, window and mixed mutation target ≥3× CPython speed and ≤1.3× Rust time. "
-        "Sparse edits primarily measure construction. "
+        "Every workload should be at least as fast as CPython. "
         "Positive changes mean Imre took longer than on main. A dash means no comparable main run. "
         "Differences may reflect host noise.\n"
     )
-    print("### Kernel execution including input construction\n")
+    if revision := current.get("markdown_revision"):
+        print(f"### Escaping and joining Markdown tokens from `{revision[:9]}`\n")
+        print("The full replay targets ≥2× CPython speed and ≤2× Rust time.\n")
+    else:
+        print("### Kernel execution including input construction\n")
+        print(
+            "Arithmetic and single-string scans target ≥10× CPython speed. "
+            "Long prefix comparisons target ≥5×. "
+            "Both target ≤2× Rust time. Applications target ≤1.5× Rust time. "
+            "Million-entry dictionary fills target ≥2× CPython speed. "
+            "Churn, window and mixed mutation target ≥3× CPython speed and ≤1.3× Rust time. "
+            "Sparse edits primarily measure construction.\n"
+        )
     table(current, previous, "execution")
     variation(current["cases"])
     print("\n### Whole process including startup, input and output\n")

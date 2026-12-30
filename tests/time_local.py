@@ -42,7 +42,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "time_local"
         for level in args.opt_levels:
-            for reachable in (False, True):
+            for all_definitions in (False, True):
                 cmd = [
                     args.compiler.resolve(),
                     "build",
@@ -57,8 +57,8 @@ def main():
                     "--clang",
                     args.clang,
                 ]
-                if reachable:
-                    cmd.append("--reachable-only")
+                if all_definitions:
+                    cmd.append("--all-definitions")
                 if args.sanitize:
                     cmd.append("--sanitize")
                 subprocess.run(cmd, check=True, timeout=180)
@@ -76,7 +76,7 @@ def main():
                             )
                         )
                 print(
-                    f"O{level} reachable={reachable} matched CPython in both timezones",
+                    f"O{level} all_definitions={all_definitions} matched CPython in both timezones",
                     flush=True,
                 )
 

@@ -1,0 +1,208 @@
+[
+  {
+    "exit": 101,
+    "sha256": "69f18ea51b8711e89345e2371fb627328a58425d089527c506e7c678cac2fb23",
+    "sites": [
+      [
+        "this `if` guard returns a bool literal and is followed by another",
+        "crates/imre-compiler/src/classes.rs:2950:17"
+      ],
+      [
+        "this `if` guard returns a bool literal and is followed by another",
+        "crates/imre-compiler/src/classes.rs:2957:17"
+      ],
+      [
+        "this function has too many arguments (8/7)",
+        "crates/imre-compiler/src/classes.rs:3481:1"
+      ],
+      [
+        "this function has too many arguments (8/7)",
+        "crates/imre-compiler/src/frontend/calls.rs:1453:5"
+      ],
+      [
+        "this `if` has identical blocks",
+        "crates/imre-compiler/src/frontend/records.rs:2563:13"
+      ]
+    ],
+    "step": "pin-clippy"
+  },
+  {
+    "exit": 101,
+    "sha256": "be05ac0c2cd3b84920d6d39a0bc3390f1d370bd17333f696ef51fba49b0eba43",
+    "sites": [
+      [
+        "using `chunks_exact` with a constant chunk size",
+        "crates/imre-runtime/src/objects/source_calls.rs:119:18"
+      ],
+      [
+        "unsafe block missing a safety comment",
+        "crates/imre-runtime/src/objects/files/wrapper.rs:615:17"
+      ],
+      [
+        "unsafe block missing a safety comment",
+        "crates/imre-runtime/src/objects/itertools.rs:333:12"
+      ],
+      [
+        "unnecessary closure used to substitute value for `Option::None`",
+        "crates/imre-runtime/src/objects/json/readonly.rs:1369:42"
+      ],
+      [
+        "this call to `hash` on the unit type will do nothing",
+        "crates/imre-runtime/src/objects/mappings.rs:67:18"
+      ],
+      [
+        "unsafe block missing a safety comment",
+        "crates/imre-runtime/src/objects/os/entries.rs:152:29"
+      ],
+      [
+        "unsafe block missing a safety comment",
+        "crates/imre-runtime/src/objects/os/entries.rs:153:34"
+      ],
+      [
+        "unsafe block missing a safety comment",
+        "crates/imre-runtime/src/objects/records/cycles.rs:219:32"
+      ],
+      [
+        "unnecessary use of `to_owned`",
+        "crates/imre-runtime/src/objects/warnings.rs:478:51"
+      ],
+      [
+        "unnecessary use of `to_owned`",
+        "crates/imre-runtime/src/sys/recursion.rs:107:40"
+      ],
+      [
+        "unnecessary use of `to_owned`",
+        "crates/imre-runtime/src/sys/recursion.rs:108:40"
+      ],
+      [
+        "items after a test module",
+        "crates/imre-runtime/src/objects/boxed_values.rs:261:1"
+      ],
+      [
+        "unsafe block missing a safety comment",
+        "crates/imre-runtime/src/objects/boxed_values.rs:274:21"
+      ]
+    ],
+    "step": "pin-runtime-clippy"
+  },
+  {
+    "files": [
+      "crates/imre-ast/src/lib.rs",
+      "crates/imre-compiler/src/analysis/stores.rs",
+      "crates/imre-compiler/src/classes/constants.rs",
+      "crates/imre-compiler/src/classes/exceptions.rs",
+      "crates/imre-compiler/src/classes/inheritance.rs",
+      "crates/imre-compiler/src/classes/init_hooks.rs",
+      "crates/imre-compiler/src/contracts.rs",
+      "crates/imre-compiler/src/frontend.rs",
+      "crates/imre-compiler/src/frontend/callables.rs",
+      "crates/imre-compiler/src/frontend/calls.rs",
+      "crates/imre-compiler/src/frontend/inference.rs",
+      "crates/imre-compiler/src/frontend/inference/stream_inputs.rs",
+      "crates/imre-compiler/src/frontend/itertools.rs",
+      "crates/imre-compiler/src/frontend/module_values.rs",
+      "crates/imre-compiler/src/frontend/namedtuples.rs",
+      "crates/imre-compiler/src/frontend/native_generators.rs",
+      "crates/imre-compiler/src/frontend/pipelines.rs",
+      "crates/imre-compiler/src/frontend/records.rs",
+      "crates/imre-compiler/src/frontend/regex.rs",
+      "crates/imre-compiler/src/frontend/sequences.rs",
+      "crates/imre-compiler/src/frontend/text_wrapper.rs",
+      "crates/imre-compiler/src/frontend/unbound_locals.rs",
+      "crates/imre-compiler/src/frontend/unpacking.rs",
+      "crates/imre-compiler/src/ir.rs",
+      "crates/imre-compiler/src/modules.rs",
+      "crates/imre-compiler/src/modules/type_aliases.rs",
+      "crates/imre-regex/src/lib.rs",
+      "crates/imre-runtime/src/objects.rs",
+      "crates/imre-runtime/src/objects/exceptions.rs",
+      "crates/imre-runtime/src/objects/files.rs",
+      "crates/imre-runtime/src/objects/itertools.rs",
+      "crates/imre-runtime/src/objects/json/readonly.rs",
+      "crates/imre-runtime/src/objects/logging/record.rs"
+    ],
+    "hunks": 123,
+    "sha256": "b17d38c1af6f07e4bad2088798e5c7888e26169923068a3c90314217cc6d8b9f",
+    "step": "exmod1-fmt-1.100.1"
+  },
+  {
+    "files": [
+      "crates/imre-ast/src/lib.rs",
+      "crates/imre-compiler/src/analysis/stores.rs",
+      "crates/imre-compiler/src/classes/constants.rs",
+      "crates/imre-compiler/src/classes/exceptions.rs",
+      "crates/imre-compiler/src/classes/inheritance.rs",
+      "crates/imre-compiler/src/classes/init_hooks.rs",
+      "crates/imre-compiler/src/contracts.rs",
+      "crates/imre-compiler/src/frontend.rs",
+      "crates/imre-compiler/src/frontend/callables.rs",
+      "crates/imre-compiler/src/frontend/calls.rs",
+      "crates/imre-compiler/src/frontend/inference.rs",
+      "crates/imre-compiler/src/frontend/inference/stream_inputs.rs",
+      "crates/imre-compiler/src/frontend/itertools.rs",
+      "crates/imre-compiler/src/frontend/module_values.rs",
+      "crates/imre-compiler/src/frontend/namedtuples.rs",
+      "crates/imre-compiler/src/frontend/native_generators.rs",
+      "crates/imre-compiler/src/frontend/pipelines.rs",
+      "crates/imre-compiler/src/frontend/records.rs",
+      "crates/imre-compiler/src/frontend/regex.rs",
+      "crates/imre-compiler/src/frontend/sequences.rs",
+      "crates/imre-compiler/src/frontend/text_wrapper.rs",
+      "crates/imre-compiler/src/frontend/unbound_locals.rs",
+      "crates/imre-compiler/src/frontend/unpacking.rs",
+      "crates/imre-compiler/src/ir.rs",
+      "crates/imre-compiler/src/modules.rs",
+      "crates/imre-compiler/src/modules/type_aliases.rs",
+      "crates/imre-regex/src/lib.rs",
+      "crates/imre-runtime/src/objects.rs",
+      "crates/imre-runtime/src/objects/exceptions.rs",
+      "crates/imre-runtime/src/objects/files.rs",
+      "crates/imre-runtime/src/objects/itertools.rs",
+      "crates/imre-runtime/src/objects/json/readonly.rs",
+      "crates/imre-runtime/src/objects/logging/record.rs"
+    ],
+    "hunks": 123,
+    "sha256": "b17d38c1af6f07e4bad2088798e5c7888e26169923068a3c90314217cc6d8b9f",
+    "step": "exmod1-fmt-1.101.0"
+  },
+  {
+    "files": [
+      "crates/imre-ast/src/lib.rs",
+      "crates/imre-compiler/src/analysis/stores.rs",
+      "crates/imre-compiler/src/classes/constants.rs",
+      "crates/imre-compiler/src/classes/exceptions.rs",
+      "crates/imre-compiler/src/classes/inheritance.rs",
+      "crates/imre-compiler/src/classes/init_hooks.rs",
+      "crates/imre-compiler/src/contracts.rs",
+      "crates/imre-compiler/src/frontend.rs",
+      "crates/imre-compiler/src/frontend/callables.rs",
+      "crates/imre-compiler/src/frontend/calls.rs",
+      "crates/imre-compiler/src/frontend/inference.rs",
+      "crates/imre-compiler/src/frontend/inference/stream_inputs.rs",
+      "crates/imre-compiler/src/frontend/itertools.rs",
+      "crates/imre-compiler/src/frontend/module_values.rs",
+      "crates/imre-compiler/src/frontend/namedtuples.rs",
+      "crates/imre-compiler/src/frontend/native_generators.rs",
+      "crates/imre-compiler/src/frontend/pipelines.rs",
+      "crates/imre-compiler/src/frontend/records.rs",
+      "crates/imre-compiler/src/frontend/regex.rs",
+      "crates/imre-compiler/src/frontend/sequences.rs",
+      "crates/imre-compiler/src/frontend/text_wrapper.rs",
+      "crates/imre-compiler/src/frontend/unbound_locals.rs",
+      "crates/imre-compiler/src/frontend/unpacking.rs",
+      "crates/imre-compiler/src/ir.rs",
+      "crates/imre-compiler/src/modules.rs",
+      "crates/imre-compiler/src/modules/type_aliases.rs",
+      "crates/imre-regex/src/lib.rs",
+      "crates/imre-runtime/src/objects.rs",
+      "crates/imre-runtime/src/objects/exceptions.rs",
+      "crates/imre-runtime/src/objects/files.rs",
+      "crates/imre-runtime/src/objects/itertools.rs",
+      "crates/imre-runtime/src/objects/json/readonly.rs",
+      "crates/imre-runtime/src/objects/logging/record.rs"
+    ],
+    "hunks": 123,
+    "sha256": "4181ac721c835953909f90d401c5d2b114e7231c400249c202b171670b8c1009",
+    "step": "pinfix-fmt"
+  }
+]

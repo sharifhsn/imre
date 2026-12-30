@@ -19,6 +19,7 @@ use super::text::try_owned_string;
 use super::{Bytes, Int, Object, Storage, StorageCell, Str, fail, files, object};
 
 mod components;
+mod glob_names;
 mod matching;
 mod metadata;
 mod pure;

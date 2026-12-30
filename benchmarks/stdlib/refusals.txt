@@ -33,7 +33,6 @@ imports/getopt
 imports/getpass
 imports/gettext
 imports/graphlib
-imports/html
 imports/idlelib
 imports/imaplib
 imports/ipaddress
@@ -68,7 +67,6 @@ imports/rlcompleter
 imports/runpy
 imports/sched
 imports/shelve
-imports/site
 imports/smtplib
 imports/sre_compile
 imports/sre_constants

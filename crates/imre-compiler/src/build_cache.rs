@@ -537,19 +537,28 @@ impl Cache {
         }
         let root = root.canonicalize().ok()?;
         // Executable lookup runs before IR generation, so it also needs the
-        // source query, startup configuration, and final link inputs.
+        // checking policy, source query, startup configuration, and final link inputs.
         let relro = match link.relro {
             crate::cli::Relro::Full => 0,
             crate::cli::Relro::Partial => 1,
             crate::cli::Relro::Off => 2,
         };
         let link_inputs = serde_json::to_vec(&(
-            8,
+            9,
             module_objects,
+            options.reachable_only,
             (
                 file,
                 command_hash,
                 options.python_startup(),
+                options.python_layout.as_ref().map(|layout| {
+                    (
+                        &layout.prefix,
+                        &layout.base_prefix,
+                        &layout.base_executable,
+                        layout.venv_system_site,
+                    )
+                }),
                 &options.extension_paths,
                 (&options.stdlib_dir, &options.site_dirs),
             ),

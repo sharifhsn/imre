@@ -98,6 +98,45 @@ fn index_vec(size: usize, values: impl Iterator<Item = usize>) -> Result<Vec<usi
     Ok(indices)
 }
 
+/// Snapshot the expanded arguments before returning the ordinary lazy product
+/// cursor. An empty list yields one empty row. Any empty pool yields no rows.
+///
+/// # Safety
+/// The caller roots a general list whose elements are plain tuple records.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_product_pools(source: *const Object) -> *const Object {
+    let result = (|| {
+        // SAFETY: iterable mode 4 reads the rooted list, acquiring each record.
+        let rows = unsafe { sources::collect(4, source as usize) }?;
+        let width = rows.len();
+        let mut pools = Vec::new();
+        pools
+            .try_reserve_exact(width)
+            .map_err(|_| Error::memory_error())?;
+        for row in rows {
+            if row.kind.raw() != 6 {
+                return Err(Error::new(Kind::TypeError, "expected a tuple product pool"));
+            }
+            // SAFETY: mode 5 reads the owned tuple and acquires each field
+            // before the record is released at the end of this iteration.
+            pools.push(unsafe { sources::collect(5, row.word) }?);
+        }
+        Ok::<_, Error>(Cursor {
+            done: pools.iter().any(Vec::is_empty),
+            pools,
+            indices: index_vec(width, std::iter::repeat(0))?,
+            width,
+            order: Order::Product,
+        })
+    })();
+    match result {
+        Ok(cursor) => {
+            crate::ObjectOwner::into_raw(adapter(Adapter::Combinatorial(RefCell::new(cursor))))
+        }
+        Err(error) => error.returning(std::ptr::null()),
+    }
+}
+
 /// # Safety
 /// The compiler passes one rooted source word per byte of iterable mode.
 /// The parameter is a rooted canonical integer or zero for the default length.

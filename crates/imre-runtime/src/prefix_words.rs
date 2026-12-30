@@ -1,24 +1,106 @@
-//! Each wide integer owns a slot in an immutable block of signed prefix rows.
+//! Each wide integer owns one immutable signed row of a shared block.
 
 use super::{BigInt, Error, Int, Result, Shared, Word};
 use num_bigint::Sign;
+use std::{cell::Cell, mem::MaybeUninit};
 
 // The three low union and extension tags stay available on every integer word.
 pub(super) const TAG: Word = 8;
 const SLOTS: usize = 32;
 const MAX_WORDS: usize = 64;
+// The magnitude bound for any accepted block fits beside its row width.
+const _: () = assert!(MAX_WORDS * 64 <= u16::MAX as usize);
 
 #[repr(align(16))]
 struct Slot {
     index: u8,
+    // A 64-bit payload and its sign fit beside the index without enlarging
+    // the aligned slot. Cells are written once, before publication.
+    high: Cell<Option<Sign>>,
+    low: Cell<u64>,
 }
+const _: () = assert!(size_of::<Slot>() == 16);
 
 // A slot's index recovers this block without a pointer per result.
 #[repr(C)]
 struct Block {
     slots: [Slot; SLOTS],
-    width: usize,
+    bit_bound: u16,
+    width: u16,
     words: Vec<u64>,
+}
+
+impl Block {
+    fn new(bit_bound: u16, width: usize, words: Vec<u64>) -> Self {
+        Self {
+            slots: std::array::from_fn(|i| Slot {
+                index: i as u8,
+                low: Cell::new(0),
+                high: Cell::new(None),
+            }),
+            bit_bound,
+            width: width as u16,
+            words,
+        }
+    }
+
+    fn row(&self, index: usize) -> &[u64] {
+        let width = usize::from(self.width);
+        let offset = (index + 1) * width;
+        &self.words[offset..offset + width]
+    }
+}
+
+// Derive the pointer from the whole allocation. locate() recovers the
+// start of that allocation to operate on its reference counts.
+#[inline]
+fn publish(block: Shared<Block>, index: usize) -> Int {
+    assert!(index < SLOTS);
+    let base = Shared::into_raw(block).cast::<Slot>();
+    Int(base.wrapping_add(index).expose_provenance() | TAG)
+}
+
+/// A thread fills a partial block across calls. Each published integer
+/// independently owns its immutable slot, including after thread cleanup.
+#[inline]
+pub(super) fn scalar(value: impl Into<i128>) -> Int {
+    // Preserve the source width for specialization. An unsigned C result
+    // never needs the negative or arbitrary-precision paths.
+    let value = value.into();
+    if let Some(small) = i64::try_from(value).ok().and_then(Int::small) {
+        return small;
+    }
+    let high = match value >> 64 {
+        0 => Sign::Plus,
+        -1 => Sign::Minus,
+        _ => return Int::new(BigInt::from(value)),
+    };
+    #[cold]
+    fn fresh() -> (Shared<Block>, usize) {
+        // The largest scalar magnitude is that of -2**64.
+        (Shared::new(Block::new(65, 0, Vec::new())), 0)
+    }
+    thread_local! {
+        static PARTIAL: Cell<Option<(Shared<Block>, usize)>> = const { Cell::new(None) };
+    }
+    PARTIAL.with(|partial| {
+        let (block, index) = partial.take().unwrap_or_else(fresh);
+        let slot = &block.slots[index];
+        slot.low.set(value as u64);
+        slot.high.set(Some(high));
+        if index + 1 < SLOTS {
+            partial.set(Some((Shared::clone(&block), index + 1)));
+        }
+        publish(block, index)
+    })
+}
+
+pub(super) fn short(n: &Int) -> Option<i128> {
+    match *row(n, &mut MaybeUninit::uninit()) {
+        [low] => Some(i128::from(low as i64)),
+        [low, high] => Some((i128::from(high) << 64) | i128::from(low)),
+        _ => None,
+    }
 }
 
 /// The caller borrows or consumes a live reference to this packed integer.
@@ -41,19 +123,33 @@ pub(super) unsafe fn release(word: Word) {
     unsafe { Shared::decrement_strong_count(locate(word).0) };
 }
 
-fn row(n: &Int) -> &[u64] {
-    assert_eq!(n.0 & (TAG | 1), TAG);
-    // SAFETY: the integer owns its immutable block for this entire borrow.
-    let (block, index) = unsafe {
-        let (block, index) = locate(n.0);
-        (&*block, index)
-    };
-    let offset = (index + 1) * block.width;
-    &block.words[offset..offset + block.width]
+#[inline]
+fn slot(n: &Int) -> &Slot {
+    assert!(n.is_prefix());
+    // SAFETY: n roots this packed slot throughout the borrow.
+    unsafe { &*((n.0 & !TAG) as *const Slot) }
+}
+
+#[inline]
+fn row<'a>(n: &'a Int, scratch: &'a mut MaybeUninit<[u64; 2]>) -> &'a [u64] {
+    let slot = slot(n);
+    if let Some(sign) = slot.high.get() {
+        scratch.write([
+            slot.low.get(),
+            if sign == Sign::Minus { u64::MAX } else { 0 },
+        ])
+    } else {
+        // SAFETY: n owns this immutable prefix row.
+        let (block, index) = unsafe {
+            let (block, index) = locate(n.0);
+            (&*block, index)
+        };
+        block.row(index)
+    }
 }
 
 pub(super) fn number(n: &Int) -> BigInt {
-    from_words(row(n))
+    from_words(row(n, &mut MaybeUninit::uninit()))
 }
 
 /// Borrow the low two's-complement word without copying the remaining digits.
@@ -68,7 +164,7 @@ pub unsafe extern "C" fn imre_int_low_word(value: Word) -> u64 {
         return small as u64;
     }
     if n.is_prefix() {
-        return row(&n)[0];
+        return row(&n, &mut MaybeUninit::uninit())[0];
     }
     let big = n.big();
     let low = big.iter_u64_digits().next().unwrap_or(0);
@@ -98,8 +194,10 @@ fn from_words(words: &[u64]) -> BigInt {
     }
 }
 
+#[inline]
 pub(super) fn bits(n: &Int) -> u64 {
-    let words = row(n);
+    let mut scratch = MaybeUninit::uninit();
+    let words = row(n, &mut scratch);
     let mask = sign_extension(*words.last().unwrap());
     let mut carry = u64::from(mask != 0);
     let mut bits = 0;
@@ -119,22 +217,28 @@ fn sign_extension(low: u64) -> u64 {
 
 /// Extend the operand to the row width. Negative magnitudes use complement plus one.
 #[inline]
-fn add_words(result: &mut [u64], mut digits: impl Iterator<Item = u64>, fill: u64, flip: u64) {
+fn add_words<'a>(
+    result: impl Iterator<Item = (u64, &'a mut u64)>,
+    mut digits: impl Iterator<Item = u64>,
+    fill: u64,
+    flip: u64,
+) {
     let mut carry = u64::from(flip != 0);
-    for out in result {
+    for (left, out) in result {
         let right = digits.next().unwrap_or(fill) ^ flip;
-        let sum = u128::from(*out) + u128::from(right) + u128::from(carry);
+        let sum = u128::from(left) + u128::from(right) + u128::from(carry);
         *out = sum as u64;
         carry = (sum >> 64) as u64;
     }
 }
 
-fn add(result: &mut [u64], item: &Int) {
+fn add<'a>(result: impl Iterator<Item = (u64, &'a mut u64)>, item: &Int) {
     if let Some(n) = item.as_small() {
         let word = n as u64;
         add_words(result, std::iter::once(word), sign_extension(word), 0);
     } else if item.0 & TAG != 0 {
-        let words = row(item);
+        let mut scratch = MaybeUninit::uninit();
+        let words = row(item, &mut scratch);
         add_words(
             result,
             words.iter().copied(),
@@ -148,12 +252,18 @@ fn add(result: &mut [u64], item: &Int) {
     }
 }
 
+fn add_in_place(words: &mut [u64], item: &Int) {
+    add(words.iter_mut().map(|w| (*w, w)), item);
+}
+
 pub(super) fn extend(output: &mut Vec<Int>, items: &[Int]) -> Result<()> {
     for group in items.chunks(SLOTS) {
         let previous = output.last().unwrap();
         let largest = group.iter().map(Int::bits).fold(previous.bits(), u64::max);
-        // The starting value and at most 32 addends need six carry bits and a sign.
-        let width = largest.saturating_add(7).div_ceil(64) as usize;
+        // Allow for the starting value plus up to SLOTS addends and a sign.
+        const CARRY_BITS: u64 = (usize::BITS - SLOTS.leading_zeros()) as u64;
+        let bit_bound = largest.saturating_add(CARRY_BITS);
+        let width = signed_width(bit_bound);
         if width > MAX_WORDS {
             for item in group {
                 output.push(output.last().unwrap().add(item));
@@ -166,52 +276,59 @@ pub(super) fn extend(output: &mut Vec<Int>, items: &[Int]) -> Result<()> {
             .try_reserve_exact(count)
             .map_err(|_| Error::allocation())?;
         words.resize(count, 0);
-        add(&mut words[..width], previous);
-        for (index, item) in group.iter().enumerate() {
-            let (before, after) = words.split_at_mut((index + 1) * width);
-            let result = &mut after[..width];
-            result.copy_from_slice(&before[index * width..]);
-            add(result, item);
+        let mut rows = words.chunks_exact_mut(width);
+        let mut left = rows.next().unwrap();
+        add_in_place(left, previous);
+        for (out, item) in rows.zip(group) {
+            add(left.iter().copied().zip(out.iter_mut()), item);
+            left = out;
         }
-        let block = Shared::try_new(Block {
-            slots: std::array::from_fn(|i| Slot { index: i as u8 }),
-            width,
-            words,
-        })
-        .map_err(|_| Error::allocation())?;
-        for (slot, digits) in block
-            .slots
-            .iter()
-            .zip(block.words[width..].chunks_exact(width))
-        {
+        let block = Shared::try_new(Block::new(bit_bound as u16, width, words))
+            .map_err(|_| Error::allocation())?;
+        for (index, digits) in (0..SLOTS).zip(block.words[width..].chunks_exact(width)) {
             let low = digits[0];
-            if let Some(small) = Int::small(low as i64)
-                && digits[1..].iter().all(|&word| word == sign_extension(low))
+            if digits[1..].iter().all(|&word| word == sign_extension(low))
+                && let Some(small) = Int::small(low as i64)
             {
                 output.push(small);
             } else {
-                std::mem::forget(Shared::clone(&block));
-                output.push(Int(std::ptr::from_ref(slot) as Word | TAG));
+                output.push(publish(Shared::clone(&block), index));
             }
         }
     }
     Ok(())
 }
 
+/// Number of words needed for the magnitude bits and one sign bit.
+fn signed_width(magnitude_bits: u64) -> usize {
+    (magnitude_bits / 64 + 1) as usize
+}
+
 /// Reduce materialized prefixes directly from their signed rows.
 pub(super) fn sum<'a>(items: impl Iterator<Item = &'a Int> + Clone) -> Option<Int> {
     let upper = items.size_hint().1?;
-    let largest = items.clone().map(Int::bits).max()?;
-    let carry_bits = usize::BITS - upper.saturating_sub(1).leading_zeros();
-    let width = largest
-        .saturating_add(u64::from(carry_bits) + 1)
-        .div_ceil(64) as usize;
+    let carry = u64::from(usize::BITS - upper.saturating_sub(1).leading_zeros());
+    let words = |bits: u64| signed_width(bits.saturating_add(carry));
+    // Usually the bound already computed by the builder suffices to
+    // size the sum. That lets us read each row's digits only once.
+    let bound = |n: &Int| {
+        if n.is_prefix() {
+            // SAFETY: this packed integer roots its block.
+            u64::from(unsafe { (*locate(n.0).0).bit_bound })
+        } else {
+            n.bits()
+        }
+    };
+    let mut width = words(items.clone().map(bound).max()?);
     if width > MAX_WORDS {
-        return None;
+        width = words(items.clone().map(Int::bits).max()?);
+        if width > MAX_WORDS {
+            return None;
+        }
     }
     let mut result = vec![0; width];
     for item in items {
-        add(&mut result, item);
+        add_in_place(&mut result, item);
     }
     Some(Int::new(from_words(&result)))
 }
@@ -223,7 +340,8 @@ pub(super) fn write_short_decimal(
     output: &mut impl std::fmt::Write,
     check_digits: bool,
 ) -> Option<std::fmt::Result> {
-    let words = row(n);
+    let mut scratch = MaybeUninit::uninit();
+    let words = row(n, &mut scratch);
     if words.len() > 4 {
         return None;
     }
@@ -315,5 +433,41 @@ mod tests {
             let low = unsafe { imre_int_low_word(n.0) };
             assert_eq!(BigInt::from(low), &expected[i] & BigInt::from(u64::MAX));
         }
+    }
+
+    #[test]
+    fn scalar_rows_survive_partial_and_complete_blocks() {
+        let cases = [i128::MIN, i128::MAX, i128::from(u64::MAX), 1 << 63, -42];
+        let numbers = cases.repeat(SLOTS + 1);
+        let rows: Vec<_> = numbers.iter().copied().map(scalar).collect();
+        let survivors: Vec<_> = rows.iter().step_by(3).cloned().collect();
+        drop(rows);
+        for (n, &expected) in survivors.iter().zip(numbers.iter().step_by(3)) {
+            assert_eq!(n.as_i128(), Some(expected));
+            assert_eq!(*n.big(), BigInt::from(expected));
+        }
+    }
+
+    #[test]
+    fn sum_retains_the_fast_path_at_the_digit_limit() {
+        let start: BigInt = BigInt::one() << (MAX_WORDS * 64 - 8);
+        let mut rows = vec![Int::new(start.clone())];
+        extend(&mut rows, &vec![scalar(0); SLOTS]).ok().unwrap();
+        // The block fits. Its conservative bound for the sum is one
+        // word too large, but the exact lengths still fit MAX_WORDS.
+        assert!(rows[1..].iter().all(Int::is_prefix));
+        assert_eq!(*sum(rows[1..].iter()).unwrap().big(), start * SLOTS);
+    }
+
+    #[test]
+    fn mixed_sum_preserves_large_negative_carries() {
+        let low = -(1i128 << 64);
+        let scalars = vec![scalar(low); SLOTS];
+        let mut rows = vec![Int::new(BigInt::from(u64::MAX))];
+        extend(&mut rows, &scalars).ok().unwrap();
+        rows.extend(scalars);
+        rows.push(scalar(-42));
+        let want: BigInt = rows.iter().map(|n| n.big().into_owned()).sum();
+        assert_eq!(*sum(rows.iter()).unwrap().big(), want);
     }
 }

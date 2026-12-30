@@ -55,6 +55,33 @@ impl Hash for IntKey {
     }
 }
 
+/// Hash the immutable scalar keys admitted by the compiler's Mapping
+/// display and lookup checks. Equal booleans and integers, as well as
+/// string enums and their text values, must enter the same bucket.
+///
+/// # Safety
+/// The owning box roots an exact scalar without any user callbacks.
+unsafe fn hash_boxed_scalar<H: Hasher>(field: &OwnedWord, state: &mut H) {
+    let word = field.word;
+    // SAFETY: the compiler admits only the following rooted scalar kinds.
+    unsafe {
+        match field.kind.raw() {
+            // None contributes no payload bytes, as in Hash for ().
+            0 => {}
+            1 => IntKey::borrow((word << 1) | 1).hash(state),
+            2 => IntKey::borrow(word).hash(state),
+            3 => (&*(word as *const Str)).as_bytes().hash(state),
+            8 => (&*(word as *const Bytes)).hash(state),
+            10 => match super::string_enums::string_value(word) {
+                Some(value) => value.as_bytes().hash(state),
+                None => word.hash(state),
+            },
+            14 => word.hash(state),
+            _ => unreachable!("checked scalar mapping key"),
+        }
+    }
+}
+
 /// Path keys compare by spelling; logger keys compare by object identity.
 /// Rooting the first inserted object keeps both its spelling and address valid.
 #[derive(Clone)]
@@ -69,6 +96,10 @@ impl PartialEq for ObjectKey {
         unsafe {
             self.0.0.with(|left| {
                 other.0.0.with(|right| match (left, right) {
+                    (Storage::ObjectValue(a), Storage::ObjectValue(b)) => {
+                        super::boxed_values::equal((a.kind, a.word), (b.kind, b.word))
+                    }
+                    (Storage::ObjectValue(_), _) | (_, Storage::ObjectValue(_)) => false,
                     (Storage::Logger(_) | Storage::LogManager(_) | Storage::Socket(_), _)
                     | (_, Storage::Logger(_) | Storage::LogManager(_) | Storage::Socket(_)) => {
                         false
@@ -88,6 +119,7 @@ impl Hash for ObjectKey {
                 Storage::Logger(_) | Storage::LogManager(_) | Storage::Socket(_) => {
                     crate::ObjectOwner::as_ptr(&self.0).hash(state)
                 }
+                Storage::ObjectValue(field) => hash_boxed_scalar(field, state),
                 path => path.hash_path(state),
             })
         };
@@ -530,7 +562,7 @@ enum Locator {
     Stride(i64, i64),
     // Insertion positions for immediate integer residues. u32::MAX is vacant.
     Direct(Vec<u32>),
-    Ordered(allocator_api2::boxed::Box<DeferredIndex>),
+    Ordered(Box<DeferredIndex>),
     Numbered(labels::Numbered),
 }
 
@@ -999,10 +1031,21 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
                 false,
             ));
         }
-        self.store_hashed::<REPLACE>(&key, value)
+        self.store_hashed(&key, value, |slot, value| {
+            if REPLACE {
+                *slot = value;
+            }
+        })
     }
 
-    fn store_hashed<const REPLACE: bool>(&mut self, key: &K, value: V) -> Result<(V, bool), Error> {
+    /// On a hit, modify the value in its original insertion position and
+    /// return the old value. On a miss, insert and return `value`.
+    fn store_hashed(
+        &mut self,
+        key: &K,
+        value: V,
+        modify: impl FnOnce(&mut V, V),
+    ) -> Result<(V, bool), Error> {
         self.materialize_index();
         let hash = key.try_hash().map_err(TableKeyError::into_error)?;
         // Probe once when neither array needs to grow. HashTable::entry can
@@ -1042,9 +1085,7 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
         };
         let slot = &mut self.entries[position].as_mut().unwrap().value;
         let old = *slot;
-        if REPLACE {
-            *slot = value;
-        }
+        modify(slot, value);
         Ok((old, false))
     }
 
@@ -1684,10 +1725,8 @@ impl<T: ReleaseEntries + 'static> TableOwner<T> {
     }
 
     pub(super) fn try_new(table: T) -> Result<Self, Error> {
-        let table = allocator_api2::boxed::Box::try_new(table).map_err(|_| Error::allocation())?;
-        let table = allocator_api2::boxed::Box::into_raw(table);
-        // SAFETY: both box types use the global allocator and the same layout for T.
-        Ok(Self(Some(unsafe { Box::from_raw(table) })))
+        let table = crate::fallible_box::try_box(table).map_err(|_| Error::allocation())?;
+        Ok(Self(Some(table)))
     }
 }
 
@@ -1727,14 +1766,20 @@ pub(super) struct Mapping {
 pub(super) struct Set {
     tables: Tables<()>,
     frozen: bool,
-    ascii_characters: Option<allocator_api2::boxed::Box<[bool; 128]>>,
-    word_hits: Option<allocator_api2::boxed::Box<[u64; 1024]>>,
+    ascii_characters: Option<Box<[bool; 128]>>,
+    word_hits: Option<Box<[u64; 1024]>>,
     /// A string key sets the bit for its UTF-8 byte length modulo 64.
     /// Removal may leave a bit set, so hits still use the ordinary table.
     string_lengths: u64,
 }
 
 impl Mapping {
+    /// The cycle pass visits only values of compiler-approved dictionaries.
+    /// This traversal borrows immutable words and never calls Python.
+    pub(super) fn trace_values(&self, mut visit: impl FnMut(WordKind, usize) -> bool) -> bool {
+        self.tables.all(|_, word| visit(self.value_kind, word))
+    }
+
     pub(super) fn recursive_repr(&self) -> &'static str {
         if self.order_version.is_some() {
             return "...";
@@ -2373,7 +2418,7 @@ impl Set {
                 }
             }
             // An allocation failure can use the ordinary string table for every key.
-            self.ascii_characters = allocator_api2::boxed::Box::try_new(members).ok();
+            self.ascii_characters = crate::fallible_box::try_box(members).ok();
         }
         (keys, self.ascii_characters.as_deref())
     }
@@ -2398,7 +2443,7 @@ impl Set {
             unreachable!("word membership requires string keys")
         };
         if self.word_hits.is_none() && table.len() >= 1024 {
-            self.word_hits = allocator_api2::boxed::Box::try_new([u64::MAX; 1024]).ok();
+            self.word_hits = crate::fallible_box::try_box([u64::MAX; 1024]).ok();
         }
         let mut cache = self.word_hits.as_deref_mut();
         move |word| {
@@ -2424,7 +2469,15 @@ impl Set {
         keys: impl Iterator<Item = Result<OwnedWord, Error>>,
         frozen: bool,
     ) -> Result<crate::ObjectOwner, Error> {
-        let mut tables = Tables::new(3);
+        Self::collect_keys(3, keys, frozen)
+    }
+
+    fn collect_keys(
+        kind: u32,
+        keys: impl Iterator<Item = Result<OwnedWord, Error>>,
+        frozen: bool,
+    ) -> Result<crate::ObjectOwner, Error> {
+        let mut tables = Tables::new(kind);
         for key in keys {
             tables.insert(key?, ())?;
         }
@@ -2725,6 +2778,26 @@ impl Storage {
             _ => fail("SystemError", "expected a dictionary object"),
         }
     }
+    /// The missing-value policy and order tracking are part of the
+    /// concrete mapping's class even through an erased view.
+    pub(super) fn mapping_or_set_class(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Dictionary(mapping) if mapping.order_version.is_some() => {
+                "collections.OrderedDict"
+            }
+            Self::Dictionary(mapping) => match mapping.missing {
+                Missing::Raise => "dict",
+                Missing::List(_) | Missing::NoFactory => "collections.defaultdict",
+                Missing::Zero => "collections.Counter",
+            },
+            // Inline integer sets are always mutable. A frozen set owns
+            // its complete table even when it is empty.
+            Self::Set(set) if set.table.get().is_some_and(|s| s.frozen) => "frozenset",
+            Self::Set(_) => "set",
+            _ => return None,
+        })
+    }
+
     /// Length of a mapping or set retained through a boxed Python value.
     pub(super) fn mapping_or_set_len(&self) -> Option<usize> {
         match self {
@@ -3841,7 +3914,7 @@ unsafe fn insert_default<const PREVIOUS: bool>(
 }
 
 /// # Safety
-/// Inputs match this dictionary's concrete types and preserve heap acyclicity.
+/// Inputs match this dictionary's concrete types and can only close a traced record cycle.
 /// Acquisition precedes mutation, including replacement of the sole stored owner.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_dict_set(value: *const Object, key: Word, word: Word) -> u32 {
@@ -4101,6 +4174,28 @@ pub extern "C" fn imre_set_new(kind: u32) -> *const Object {
             TableOwner::new(Set::new(Tables::new(kind), false)).into()
         }),
     ))))
+}
+
+/// Copy the values before publishing the immutable integer table.
+///
+/// # Safety
+/// The caller roots a native integer list and checks pending state.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_frozenset_ints(source: *const List) -> *const Object {
+    // SAFETY: the input is rooted throughout insertion. Exact integer
+    // hashing and equality never call back into the borrowed list.
+    let result = unsafe {
+        (&*source).0.with(|values| {
+            Set::collect_keys(
+                2,
+                values
+                    .iter()
+                    .map(|number| Ok(WordKind::new(2).acquire(number.0))),
+                true,
+            )
+        })
+    };
+    crate::finish(result.map(crate::ObjectOwner::into_raw), std::ptr::null())
 }
 
 /// Materialize an immutable string set from an exact list of strings.
@@ -4790,6 +4885,8 @@ pub(super) fn pull(cursor: &Object) -> Result<Option<(OwnedWord, Option<OwnedWor
                     adapter = Some(Rc::clone(state));
                     Ok(None)
                 }
+                Storage::File(file) => super::itertools::erased::next_line(file)
+                    .map(|item| item.map(|line| (line, None))),
                 Storage::IntegerAccumulate(scan) => Ok(scan.next().map(|item| (item, None))),
                 Storage::Accumulate(scan) => scan.next().map(|item| item.map(|item| (item, None))),
                 Storage::Repeat(iterator) => Ok(iterator.next().map(|value| (value, None))),
@@ -4803,6 +4900,7 @@ pub(super) fn pull(cursor: &Object) -> Result<Option<(OwnedWord, Option<OwnedWor
                 Storage::RegexPositionIterator(iterator, chars) => iterator.next::<true>(chars),
                 Storage::LineIterator(iterator) => iterator.next(),
                 Storage::SplitFields(iterator) => iterator.next(),
+                Storage::BinaryFields(iterator) => iterator.next(),
                 Storage::SortedSplitFields(iterator) => iterator.next(),
                 Storage::MatchingFields(iterator) => iterator.next(),
                 Storage::BytesIterator(iterator) => Ok(iterator.next()),
@@ -4820,7 +4918,7 @@ pub(super) fn pull(cursor: &Object) -> Result<Option<(OwnedWord, Option<OwnedWor
     }
 }
 
-/// Transfers the next owned string field. Zero indicates exhaustion or a pending error.
+/// Transfers the next owned field. Zero indicates exhaustion or a pending error.
 ///
 /// # Safety
 /// The caller roots a single-byte split cursor and releases each returned field.
@@ -4830,6 +4928,7 @@ pub unsafe extern "C" fn imre_split_field_next(value: *const Object) -> Word {
     let next = unsafe {
         object(value).0.with_mut(|storage| match storage {
             Storage::SplitFields(fields) => fields.next(),
+            Storage::BinaryFields(fields) => fields.next(),
             Storage::SortedSplitFields(fields) => fields.next(),
             _ => unreachable!("expected a split field iterator"),
         })
@@ -6098,6 +6197,37 @@ mod tests {
             assert!(matches!(step(changed), Err(IterationError::DictionaryKeys)));
             imre_object_release(changed);
             imre_object_release(dictionary);
+        }
+    }
+
+    #[test]
+    fn frozen_integer_tables_retain_the_first_wide_key_and_reject_writes() {
+        let key = crate::wide_owner(BigInt::from(1_u128 << 120));
+        let equal = crate::wide_owner(BigInt::from(1_u128 << 120));
+        let first = Shared::downgrade(&key);
+        let second = Shared::downgrade(&equal);
+        // SAFETY: root each handle until its last access. The frozen
+        // table acquires independent key ownership before list release.
+        unsafe {
+            let items = crate::imre_list_new();
+            for number in [&key, &equal] {
+                assert_eq!(
+                    crate::imre_list_append(items, Shared::as_ptr(number) as usize),
+                    1
+                );
+            }
+            let set = imre_frozenset_ints(items);
+            assert!(!set.is_null());
+            crate::imre_list_release(items);
+            drop(key);
+            drop(equal);
+            assert!(first.upgrade().is_some());
+            assert!(second.upgrade().is_none());
+            assert!(set_add(set, integer(11)).is_err());
+            assert_eq!(imre_set_contains(set, integer(11)), 0);
+            assert_eq!(Int(imre_set_len(set)).as_small(), Some(1));
+            imre_object_release(set);
+            assert!(first.upgrade().is_none());
         }
     }
 

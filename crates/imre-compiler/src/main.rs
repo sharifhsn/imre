@@ -33,7 +33,7 @@ enum Allocator {
 const JEMALLOC_RUNTIME: &str = "libimre_runtime_jemalloc.a";
 const PYTHON_HEADER: &str = include_str!("../../imre-runtime/include/Python.h");
 
-const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--extension-path DIRECTORY] [--site-packages DIRECTORY] [--reachable-only] [--entry-profile FILE] [--watch | -w]
+const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--stdlib-dir DIRECTORY] [--extension-path DIRECTORY] [--site-packages DIRECTORY] [--reachable-only | --all-definitions] [--entry-profile FILE] [--watch | -w]
        imre [-I] [-E] [-P] [-s] [-S] [-B] [-O] [-u] [-W OPTION] [-X frozen_modules[=on|off]] [-X utf8[=0|1]] [-X warn_default_encoding] [-X context_aware_warnings=0|1] (-c CODE | SCRIPT) [PROGRAM_ARGUMENTS...]
        imre explain SOURCE.py [--target cranelift]
        imre build SOURCE.py --target cranelift [-o OUTPUT] [--emit-clif FILE.clif]
@@ -46,7 +46,9 @@ const USAGE: &str = "Usage: imre check SOURCE.py [--module-root DIRECTORY] [--ex
 
 Build options:
   --module-root DIRECTORY  --runtime LIBRARY.a  --emit-llvm FILE.ll
-  --reachable-only         Compile definitions reachable from program entry and module initialization
+  --stdlib-dir DIRECTORY   Compile missing standard library modules from installed sources
+  --reachable-only         Compile definitions reachable from entry and imports (default for build and run)
+  --all-definitions        Also check and compile unused definitions (default for check)
   --extension-path DIRECTORY  Search for Python modules or native extensions (repeatable)
   --site-packages DIRECTORY   Search an installed site and its declarative .pth paths (repeatable)
   --clang CLANG  --opt-level 0|1|2|3  --sanitize  --no-cache  --whole-program
@@ -435,7 +437,9 @@ fn run() -> Result<ExitCode, String> {
     };
     let cache = native
         .as_ref()
-        .filter(|_| !no_cache && !options.reachable_only)
+        .filter(|_| {
+            !no_cache && !options.reachable_only && (split || options.entry_profile.is_none())
+        })
         .filter(|_| std::env::var_os("IMRE_STAGES").is_none())
         .and_then(|native| {
             build_cache::Cache::open(
@@ -448,9 +452,10 @@ fn run() -> Result<ExitCode, String> {
                 &link,
             )
         });
+    // Profiles are outside the source manifest. Reread them before object lookup.
     let executable_cache = cache
         .as_ref()
-        .filter(|_| options.extension_paths.is_empty());
+        .filter(|_| options.entry_profile.is_none() && options.extension_paths.is_empty());
     if let Some(cache) = &cache {
         if identity(&output)?.starts_with(&cache.root) {
             return Err("output cannot overwrite the executable cache".into());
@@ -624,15 +629,13 @@ fn run() -> Result<ExitCode, String> {
                 || {
                     native
                         .as_ref()
-                        .map_or_else(&clang_driver, |tools| tools.driver())
+                        .map_or_else(clang_driver, |tools| tools.driver())
                 },
                 &optimization,
                 options.address_sanitizer,
                 dir.path(),
                 cache.as_ref().filter(|_| {
-                    stage.is_some()
-                        || sources.relink_site_wheel
-                        || !options.extension_paths.is_empty()
+                    stage.is_some() || sources.relink_site_wheel || executable_cache.is_none()
                 }),
                 |name, hit| progress.unit(name, hit),
             )?;

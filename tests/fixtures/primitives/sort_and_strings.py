@@ -88,7 +88,13 @@ for count in [-2, 0, 1, 2, 3]:
     print("aaa".replace("aa", "b", count))
     print("é🙂".replace("", "|", count=count))
     assert "aa".replace("a", "b", count) == "aa".replace("a", "b", count=count)
-assert "aa".replace("z", "b") == "aa".replace("z", "b")
+text = "🦊--é-🦊界-🦊"
+for old, new in [("-", ""), ("-", "/"), ("-", "→"), ("🦊", "wolf"), ("?", "!")]:
+    print(text.replace(old, new, 2), text.replace(old, new))
+# End a four-byte character just before, at, and after the inline capacity.
+for byte_length in [23, 24, 25]:
+    text = "-" * (byte_length - 4) + "🦊"
+    print(text.replace("-", "/", 2), text.replace("-", "/"))
 print("abc".replace("", "-", count=True))
 try:
     print("".replace("", "", count=2**100))

@@ -18,7 +18,9 @@ python3.14 benchmarks/oss/run.py --output benchmarks/local/oss.json
 python3.14 benchmarks/oss/run.py --offline --survey-only --output benchmarks/local/checks.json
 python3.14 benchmarks/oss/run.py --latency-only --output benchmarks/local/latency.json
 python3.14 benchmarks/oss/run.py --workload sra-tools --output benchmarks/local/sra.json
+python3.14 benchmarks/oss/run.py --workload scipy-boost --output benchmarks/local/scipy.json
 python3.14 benchmarks/oss/run.py --workload graphaligner --output benchmarks/local/graph.json
+python3.14 benchmarks/oss/run.py --workload vcflib-bed --output benchmarks/local/vcflib.json
 python3.14 benchmarks/oss/run.py --workload odgi --output benchmarks/local/odgi.json
 python3.14 benchmarks/oss/run.py --workload verkko --output benchmarks/local/verkko.json
 python3.14 benchmarks/oss/run.py --workload verkko-coverage --output benchmarks/local/coverage.json
@@ -26,9 +28,10 @@ python3.14 benchmarks/oss/run.py --workload verkko-coverage --output benchmarks/
 
 The ESP-IDF job requires GNU `as` and `objdump`. Use a new output path each time.
 The first full run needs curl and access to GitHub and Maven Central
-(about 130 MiB). The runner caches and verifies the downloads, including both
-GPU source archives, in `benchmarks/local/oss`. Use `--cache DIR` to share
-the files between revisions. A changed checksum stops the run, even offline.
+(about 125 MiB transferred and 161 MiB cached). The runner verifies the
+downloads, including both GPU source archives, in `benchmarks/local/oss`.
+Use `--cache DIR` to share the files between revisions. A changed checksum
+stops the run, even offline.
 If Maven Central still returns an HTTP error after retries, the runner
 requests the same JAR from Google's Maven Central mirror. Both sources must
 match the SHA-256 pin. Offline runs never contact either service.
@@ -52,6 +55,11 @@ revision and toolchain, and check the input pins and CPU.
 | uv trampoline versions | Run the [version check](https://github.com/astral-sh/uv/blob/0c1b869685cb586f0eca1fcaeb91721732fe9c4f/.github/workflows/test-windows-trampolines.yml#L37) on both workspaces’ lockfiles. Both pin `windows` 0.61.3. Substituting the trampoline lockfile from uv 0.6.0 (0.59.0) must report the mismatch on stderr and exit 1. |
 | uv lockfile changes | Run the [fork PR check](https://github.com/astral-sh/uv/blob/0c1b869685cb586f0eca1fcaeb91721732fe9c4f/.github/workflows/ci.yml#L170) on a local Git history of three upstream `Cargo.lock` snapshots. Accept [#23527](https://github.com/astral-sh/uv/pull/23527), which reuses `indexmap`, and an empty diff. Reject the `reflink-copy` upgrade in [#23754](https://github.com/astral-sh/uv/pull/23754) with the package diagnostic on stdout and exit 1. |
 | BEDTools genome coverage test | The upstream generator writes a million SAM records to a file. |
+| Weblate translation hashes | Compute signed translation IDs with the unchanged [Weblate hash module](https://github.com/WeblateOrg/weblate/blob/4e13717397dfb3ce3de0e4b2d2591e2cf2da9224/weblate/utils/hash.py) and its native dependency, [siphashc 2.9.1](https://github.com/WeblateOrg/siphashc/tree/059f5cedf3d6c7d9376c969fac7e2fa66a8e4f63). See [inputs and timing](#weblate-and-siphashc). |
+| [libvirt translation checker](https://github.com/libvirt/libvirt/blob/1ee0aa4abda91f1d0f28be72c6a005552ffb031a/scripts/check-pot.py) | Check libvirt's release template. Verify the exact diagnostics for three broken format placeholders and the handling of a truncated message. |
+| SciPy special functions | Run [`convert.py`](https://github.com/scipy/scipy/blob/7eb5bd728c158c40aaec4dbece59ba65fc7545d2/scipy/special/utils/convert.py) on two pairs of [Boost.Math 1.65.1 tables](https://github.com/boostorg/math/tree/5d12dab37383cf1e52539bb1d15180d462a681f5/test). Verify all 1,570 Bessel and incomplete beta rows in `scipy-boost` and all 6,200 noncentral beta and chi-squared rows in `scipy-boost-6200`. The [Rust reference](scipy-boost.rs) processes one table per file and preserves the original decimal spellings. An incorrect second row count must leave the first file intact, produce no second file and report the mismatch. |
+| vcflib VCF to BED | Run [`vcf2bed.py`](https://github.com/vcflib/vcflib/blob/b6f022c3980b754bb901d1a70766dd3d6e3cf990/scripts/vcf2bed.py) unchanged on two upstream samples. Verify all 21,058 BED records for scaffold612 and all 6,109 for the chromosome 22 sample. |
+| UCSC Virtual Geneticist | Run [`vgVariantToBed.py`](https://github.com/ucscGenomeBrowser/kent/blob/2b109d3fbe51afb2c24790f77e2e21986d360151/src/hg/makeDb/scripts/vgVariant/vgVariantToBed.py) on 8,192 synthetic variants. Check the escaped HTML in every BED row. A malformed variant must report its line number and preserve the preceding rows. |
 | ESPnet transcript cleanup | Prepare a proxy for TED-LIUM from 2,542 public TED transcripts. Split suffixes and sentence boundaries into 265,628 lines without timing metadata. |
 | vg FASTQ generation | Extract the 20,000 sequence lines from vg's simulated FASTQ fixture and format them with names and quality scores. |
 | systemd ACPI registry update | Process the two vendor CSV files from the systemd tree. |
@@ -79,6 +87,8 @@ revision and toolchain, and check the input pins and CPU.
 | CPython MD5 table | Hash the 1,812,777-byte pip wheel distributed with CPython as a proxy for a Windows installer artifact. Check the filename, digest, size and column spacing. |
 | simdutf Base64 tables | Generate the six 16-entry NEON lookup tables for regular, URL and hybrid decoding. The script takes no input. |
 | systemd gperf generator | For `systemd-arphrd`, run the [ARPHRD build step](https://github.com/systemd/systemd/blob/781d9d0789379d1ea1f2ecefb804d41e9c8b6c38/src/basic/meson.build#L126). Extract 68 hardware type names from Linux's pinned `if_arp.h` in Clang's macro order. The `systemd-gperf` job converts 1,000 generated names using two include arguments. |
+| systemd DNS lookup | Extract all 90 type names from systemd's enum and check the complete table passed to gperf. |
+| Wireshark PostScript | Generate `ps.c` from Wireshark's `print.ps` and check every byte of the C source. |
 | GraphAligner graph renumbering | Verify the renumbered segments and links and the separate name map on four graph inputs. |
 | ODGI adjacency list conversion | Extract each graph's directed links and verify the sorted graph on stdout. |
 | Keon Fenwick tree (imported module) | A [local driver](keon-crossings.py) counts edge crossings between two layers ordered by node ID. It uses the same directed links as ODGI on Poales and MHC. Expected counts are 10,672,446 and 25,870 respectively. |
@@ -108,15 +118,127 @@ The compiler checks each unchanged script and produces a standalone native
 executable at O3. Only the CLI edit measurement below changes a temporary copy.
 
 For entries with a `driver`, the runner copies that file next to the pinned
-upstream module. It compiles the driver with `--reachable-only` and runs CPython
+upstream module. It compiles the driver with the default build and runs CPython
 with `-Es` so the driver can import its sibling. Timings include the driver.
 The JSON records both file hashes. These jobs do not count toward standalone
 script coverage.
 
+### Weblate and siphashc
+
+```sh
+python benchmarks/oss/run.py --workload weblate-hash --samples 12 --output hashes.json
+```
+
+The driver makes the [two calls used on a Weblate translation unit](https://github.com/WeblateOrg/weblate/blob/4e13717397dfb3ce3de0e4b2d2591e2cf2da9224/weblate/trans/models/unit.py#L3750-L3757), importing `calculate_hash` from the
+original module in isolation. A Weblate server and database aren't needed.
+The runner builds the C wrapper for each Python runtime and links the same
+optimized SipHash object into CPython's extension, the standalone Imre program,
+and a [Rust loop](weblate-hash.rs). Imre uses an external [type stub](siphashc/siphashc.pyi).
+You'll need the reference CPython's development headers and `ar`.
+
+| Weblate job | Arguments to `calculate_hash` |
+|---|---|
+| French targets | Each of the 6,338 translations, including empty ones |
+| French targets, fresh | The same translations, decoded and split anew on each pass |
+| French content | Each source and its context as two separate arguments |
+| French content with context | The 322 French entries whose context is nonempty |
+| libvirt message IDs | Each of 11,275 source messages from libvirt’s release template |
+| libvirt content | The same messages with an empty context as the second argument |
+
+Preparation excludes the metadata header and obsolete entries and joins
+plural forms with [Weblate's separator](https://github.com/WeblateOrg/weblate/blob/4e13717397dfb3ce3de0e4b2d2591e2cf2da9224/weblate/trans/util.py#L124-L138).
+Each target or content run must reproduce the full ordered vector of signed IDs. Separate
+checks cover the unsigned hashes of the singular message IDs, zero and three
+parts, mixed text and bytes, embedded NULs, and invalid key lengths.
+
+Two jobs call `siphashc.siphash` directly and verify the unsigned hashes.
+**Fresh bytes** splits the same French targets on a NUL byte each pass
+and hashes all 6,338 fields in order, without decoding text. Rust splits
+and hashes borrowed byte slices. **Bulk** hashes the entire French PO
+file as one bytes argument.
+
+Each program reads its input bytes once. Each catalog sample covers at least
+half a million hashes after subtracting the one-pass control.
+The bulk job hashes its input 256 times. To estimate time per call, each sample
+also runs one pass with the same startup, input, and output. The runner
+alternates which process runs first, subtracts the paired times, and divides
+by the number of additional calls.
+
+The **fresh Weblate** job starts with the extracted French targets in memory as
+UTF-8 bytes. Each pass decodes and splits those bytes, hashes each target
+once and stores the IDs. The timing includes Imre creating and releasing
+the C string views on each pass and excludes PO parsing and database writes.
+Rust validates UTF-8 each time and hashes borrowed slices. Both the warm
+and fresh runs must produce the same 6,338 IDs.
+
+The **warm** jobs reuse their inputs. For single-part hashes and bulk bytes,
+the subtraction removes any first-pass cost of making a NUL-terminated copy.
+For two-part hashes it includes joining the strings and preparing the result
+for C on every call.
+
+Throughput counts the prepared input once per pass.
+Compile time and payback assume the extension is already installed.
+The loop goals are 2× CPython's speed for Weblate IDs and at least CPython’s
+throughput for direct extension calls. Rust ratios are reported alongside both.
+
+**Middle half** shows how speedup varied across rounds. Within each
+round we subtract each engine's one-pass time and divide CPython's
+result by Imre's. We report the 25th–75th percentiles of those ratios.
+A range of 1.7–2.2× straddles the 2× goal. A range that crosses 1×
+means that each engine was faster in some rounds.
+
+The goal uses the ratio of each engine's median time per hash. Those
+medians can come from different rounds, so their ratio can fall outside
+the paired range.
+
+If subtraction gives zero or less for either engine, that round can't
+give a meaningful ratio. The table then shows how many rounds were usable
+for the range. Fewer than two usable rounds leave it unresolved. All rounds
+still count toward the medians and the goal.
+
+### Biopython DNA motif scoring
+
+```sh
+python benchmarks/oss/run.py --workload biopython-pwm --output motifs.json
+```
+
+How much time does Python add when C scores a DNA sequence and Python selects the hits?
+The [driver](biopython-pwm.py) calls Biopython’s unchanged
+[`_pwm` scorer](https://github.com/biopython/biopython/blob/7a9c76cce8c6a58db791be2b12a135af210cedf2/Bio/motifs/_pwm.c)
+with a 12-by-4 matrix of doubles. The scorer writes a float32 score in place for every
+12-base window. The **scan** jobs measure that call. The **filter** jobs also build a list
+of the zero-based positions with scores ≥ 0. Each job reuses its matrix and score buffer.
+
+| Input from Biopython’s [NC_005816.1 plasmid fixture](https://github.com/biopython/biopython/blob/7a9c76cce8c6a58db791be2b12a135af210cedf2/Tests/GenBank/NC_005816.fna) | Scores per call | Positions selected |
+|---|---:|---:|
+| 32 bases around the first hit (`[208:240]`) | 21 | 1 |
+| Complete 9,609-base sequence | 9,598 | 18 |
+
+We use the same SRF motif, pseudocount and background as Biopython’s
+[six-score test](https://github.com/biopython/biopython/blob/7a9c76cce8c6a58db791be2b12a135af210cedf2/Tests/test_motifs.py#L5104-L5122).
+The plasmid scan is our workload. A hit means the window met the log-odds threshold
+on the forward strand. It makes no claim about binding in this organism.
+An independent [scalar calculation](biopython.py) checks the full ordered score bytes
+and positions. Untimed cases cover the published scores, mixed and ambiguous bases,
+a sequence one base shorter than the motif, and a successful keyword call after
+a converter rejects a buffer.
+
+This tests the C scoring module. Biopython’s public Python wrapper requires NumPy.
+Our driver uses standard-library arrays and runs CPython with site packages disabled.
+Imre and the [Rust loop](biopython-pwm.rs) link the same object. A
+[C adapter](pwm/scorer.c) exposes the private scorer to Rust. The CPython build
+compiles the same source with CPython’s headers. Rust calls the scorer directly
+and reuses a vector for the hits.
+
+The loop table reports ns per scan, including hit selection for **filter**.
+It subtracts a matched one-pass control in each round, as for Weblate above.
+Our target is at least CPython’s speed in all four jobs. Throughput counts
+DNA bases scanned, one byte each. Compile time assumes the extension is already built.
+
 ## Reading the timings
 
 Jobs use one warmup and six samples per implementation on a pinned CPU.
-Verkko node coverage uses 12 samples. The short uv and Ruff release
+Verkko node coverage, Weblate and Biopython use 12 samples. The short uv and Ruff release
 checksum jobs use 30 samples. Use `--samples`
 to override these defaults. Wall time includes process
 startup, file I/O and shutdown. The GPU jobs launch a **fresh process for each header**
@@ -144,7 +266,7 @@ to faster processing. The JSON includes raw times, output hashes, toolchain
 and harness hashes, and both diagnostic results per survey entry.
 
 Use `--workload glib-data` to run all three GLib inputs and
-`--workload systemd-gperf` for both gperf inputs. Use `glib-gconstructor`
+`--workload systemd-gperf` for hardware and error names. Use `glib-gconstructor`
 to estimate savings in a normal build and `glib-gunibreak` to measure
 per-character formatting at scale. Meson does not embed the larger header.
 
@@ -214,6 +336,14 @@ launching through Imre saves time. The standalone payback calculation uses
 the separate `--no-cache` build and direct executable timings.
 
 ### Genome graphs and alignments
+
+The [vcflib reference](vcflib-bed.rs) uses checked 64-bit coordinates.
+On each uncompressed file we target at least 3× CPython’s speed and at
+most 2× Rust’s wall time.
+
+Untimed checks compare Imre’s tracebacks and partial output with CPython’s.
+A coordinate can exceed the digit limit on input or cross it when vcflib
+computes an interval end or UCSC computes a block offset.
 
 ODGI's [LPA fixture](https://github.com/pangenome/odgi/blob/fb43f0817d8f3b81ce854f111d6daed8c4c8cbf4/test/LPA.gfa)
 has 3,751 nodes and 5,195 links. The `-64x` jobs keep the topology of 64
@@ -292,6 +422,7 @@ Its projects, paths, revisions and checksums are unchanged.
 | Milestone 17 | 19/100 | 19/100 | 14/100 |
 | Milestone 18 | 23/100 | 23/100 | 20/100 |
 | Milestone 20 | 25/100 | 25/100 | 25/100 |
+| Empty-list inference (SciPy converter) | 26/100 | 26/100 | 26/100 |
 
 Milestone 18 adds six runtime checks from the frozen sample. The original
 projects, revisions, paths and script checksums are unchanged.
@@ -347,7 +478,8 @@ wrapper or a stub. The pass rate cannot estimate coverage of all Python
 programs or of individual stdlib APIs.
 
 CI downloads just the 100 pinned files (764,278 bytes total) for this
-sample and runs `imre check` with and without `--reachable-only`.
+sample and runs `imre check` with and without `--reachable-only`. If a
+script passes strict checking, CI also requires it to pass reachable checking.
 The `sample` array records the first diagnostic in each mode. A
 `stdlib/` prefix identifies a location in Imre's embedded modules. Fixing
 a first error may uncover further blockers. Add new passes in both modes to
@@ -389,10 +521,10 @@ set its `workload` name in `survey.toml` and add the corresponding job
 in `workloads.toml` with reviewed inputs and output checks. The runner
 reuses the original source pin for the timed job.
 
-Both modes accept 18/30 survey scripts. The catalog runs 111 timed jobs
-covering 84 standalone scripts and two modules imported by local drivers.
-Of the standalone scripts, 18 come from the survey, 25 from the independent
-sample, 27 from the challenge and 14 appear only in the catalog.
+Both modes accept 21/30 survey scripts. The catalog runs 125 timed jobs
+covering 90 standalone scripts and three modules imported by local drivers.
+Of the standalone scripts, 21 come from the survey, 26 from the independent
+sample, 27 from the challenge and 16 appear only in the catalog.
 
 ## Milestone 17 challenge
 

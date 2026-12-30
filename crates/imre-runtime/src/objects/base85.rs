@@ -10,7 +10,7 @@ pub(crate) fn encode(
     pad: bool,
     foldnuls: bool,
     foldspaces: bool,
-) -> Result<Bytes> {
+) -> Result<Vec<u8>> {
     let (words, tail) = input.as_chunks::<4>();
     let tail_width = if tail.is_empty() {
         0

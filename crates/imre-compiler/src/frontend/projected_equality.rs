@@ -179,7 +179,7 @@ struct Input {
 impl Checker<'_> {
     /// Validates the complete ordinary implementation even when a fast exit
     /// applies. Earlier statements (including any length checks) still run first.
-    pub(super) fn function_body(
+    pub(super) fn lower_function_suite(
         &mut self,
         definition: &ast::StmtFunctionDef,
         stmts: &[ast::Stmt],
@@ -187,10 +187,10 @@ impl Checker<'_> {
     ) -> Result<bool, String> {
         self.collect_local_definitions(stmts)?;
         if self.graph.plain_native || self.returns != Type::Bool {
-            return self.lower_function_block(stmts, output, Some(definition));
+            return self.lower_suite(stmts, output, Suite::Function(definition));
         }
         let Some((at, a, b, answers)) = tail(self, stmts) else {
-            return self.lower_function_block(stmts, output, Some(definition));
+            return self.lower_suite(stmts, output, Suite::Function(definition));
         };
         let prefix_falls = self.lower_block(&stmts[..at], output.as_deref_mut())?;
         let reachable = self.reachable;

@@ -155,6 +155,13 @@ fn project(exception: &Exception, owner: &crate::ObjectOwner) -> Result<crate::O
             return view(args.0.clone());
         }
         Payload::Tree(errors) => return view(errors.args(layout::<1>())?),
+        Payload::Syntax(error) => {
+            let mut args = smallvec![string(error.msg.clone())];
+            if let Some(location) = &error.location {
+                args.push(location.clone());
+            }
+            args
+        }
         Payload::Json(error) => {
             // JSONDecodeError calls ValueError.__init__ with this fully rendered string.
             smallvec![text_argument(format_args!(

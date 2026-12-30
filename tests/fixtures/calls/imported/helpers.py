@@ -1,3 +1,11 @@
+ALPHABET = b"0123456789abcdef"
+PREFIX = "default prefix"
+
+
+def describe(alphabet=ALPHABET, *, prefix: str = PREFIX) -> None:
+    print(prefix, alphabet, prefix is PREFIX, alphabet is ALPHABET)
+
+
 def label(number: int = 7, *, text: str = "imported") -> str:
     return f"{text}:{number}"
 

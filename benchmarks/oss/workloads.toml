@@ -1,4 +1,28 @@
 [[script]]
+name = "scipy-boost"
+cargo_bin = "scipy-boost"
+stdout = "9e2b1435ff0abc42aba793c01a04b0daeaf6001b5369642f77f7de0c120ceef3"
+bad_count_stdout = "201f77fd6e035c6abaf7bbf28aaf1ec3b3be2b352095563ba11314960c99c01d"
+[[script.input]]
+source = "boostorg/math/5d12dab37383cf1e52539bb1d15180d462a681f5/test/bessel_j_data.ipp"
+sha256 = "a328f012b9a6c0c6e4f391e770074a143af2449ff58723f47bb2d45dfc8e4c31"
+output_sha256 = "d2634c51f2a6445746a885529a6678ef56e3218af285794674fc0ae3b28ee138"
+[[script.input]]
+source = "boostorg/math/5d12dab37383cf1e52539bb1d15180d462a681f5/test/ibeta_large_data.ipp"
+sha256 = "2bd7593facddccb3ed7f1887997e855c399b633c52fea1341a22bd182ea5e3fa"
+output_sha256 = "3dba4e6775fae1e3e7cdd05555dcc5361b8456a824b3fea578717cde5850eb66"
+[script.larger]
+stdout = "031ce3cbd37fdf00a37d4c8886bc8bbd47577daba7fc31a503af6a9d9f64e609"
+[[script.larger.input]]
+source = "boostorg/math/5d12dab37383cf1e52539bb1d15180d462a681f5/test/ncbeta.ipp"
+sha256 = "c7053764bd06d8c0071e3864bc505aa3308c418a6372c77c1fa509ef20c53c74"
+output_sha256 = "bc77a0eccbf98cba12e5e0ff34fb808d3f2d13f1476ef78b49c181aceb38b7ba"
+[[script.larger.input]]
+source = "boostorg/math/5d12dab37383cf1e52539bb1d15180d462a681f5/test/nccs.ipp"
+sha256 = "6ce4496cc34484d73761197bb9c99b8cc52a64cd7e769048698b61646e47b9e1"
+output_sha256 = "0d162cf888edf88bea2f433e42d2707d5100262ad5f22de3f8b4c9915d66fd11"
+
+[[script]]
 name = "uv-checksums"
 samples = 30
 source = "astral-sh/uv/0c1b869685cb586f0eca1fcaeb91721732fe9c4f/scripts/patch-dist-manifest-checksums.py"
@@ -279,6 +303,14 @@ name = "simdutf"
 stdout = "cbdf7ee4006b73c06bde6e2d7e953feb6b6e526e4fb06484a50cff7e31b31a66"
 
 [[script]]
+name = "systemd-dns-gperf"
+args = ["dns_type", "DNS_TYPE_", "dns_type-list.txt"]
+stdout = "89970174c22bd884bcfa40592429922cf11f1583ee4d861f9cc3efa92293f58b"
+[[script.input]]
+source = "systemd/systemd/781d9d0789379d1ea1f2ecefb804d41e9c8b6c38/src/resolve/dns-type.h"
+sha256 = "07e2cca65d97cf7fbf707a179d5d0b14bedf6de2c97f256fbc7995b3cc99a24a"
+
+[[script]]
 name = "systemd-gperf"
 stdout = "d3b4b54b4dcfd4fc99b0eabd0c2d1ca8fdd665b59d1fb455408d9dd1e3b215c1"
 arphrd_stdout = "34761bd643b4b0fde8970dd4e2e92ef5f0c3839ced8ae6bb222adc5d8d75fd9f"
@@ -527,6 +559,71 @@ source = "GNOME/libadwaita/50e4639160e8fa82d10c9dfd9219171f8c90318d/src/styleshe
 sha256 = "6111c85f92220d87d0e8ca9d105a11d6fcffca4cbb000b49bc5e9ebf36dc9da9"
 
 [[script]]
+name = "biopython-pwm"
+source = "biopython/biopython/7a9c76cce8c6a58db791be2b12a135af210cedf2/Bio/motifs/_pwm.c"
+sha256 = "d6f3b352ed2d87e3597475dce746f822167244cd21407e22b6332f2014e7c788"
+driver = "biopython-pwm.py"
+samples = 12
+# All six published SRF scores, then all 9,598 scores in plasmid order.
+published_scores = "5298b1ac9480833863eff99a4efe00fd481dbdd58f86277683759e58ff716521"
+plasmid_scores = "3711c6943bf1c19e0e4d38c41611dcec9d90d8514e4bb4231cebd4100c8107ae"
+
+[script.motif]
+source = "biopython/biopython/7a9c76cce8c6a58db791be2b12a135af210cedf2/Tests/motifs/SRF.pfm"
+sha256 = "af2a4faa28b20e3412841f39192a7ef3b3c5c7fa812c58491cffc9be5c6d3484"
+
+[script.plasmid]
+source = "biopython/biopython/7a9c76cce8c6a58db791be2b12a135af210cedf2/Tests/GenBank/NC_005816.fna"
+sha256 = "ecf45b132b98f149284dd214eea45801d6bab2de084f8843f366351d80fd4a3f"
+
+[[script]]
+name = "weblate-hash"
+source = "WeblateOrg/weblate/4e13717397dfb3ce3de0e4b2d2591e2cf2da9224/weblate/utils/hash.py"
+sha256 = "6a559a56f6c9b593f24a08c5981a584ee18986acf25f4dd5c06dc544ce1eb6a5"
+driver = "weblate-hash.py"
+samples = 12
+edges = "61777829686c907c8c8782696f4b15440a71e8d0f09a2067b2a6477fb8d9670f"
+[script.extension]
+source = "WeblateOrg/siphashc/059f5cedf3d6c7d9376c969fac7e2fa66a8e4f63"
+[script.extension.files]
+"siphashc.c" = "1545469ff4b7bd965b992c014699d2ecf8714f4228853acade01b40fd208234a"
+"siphash/siphash.c" = "dd9a32e8d9ce47459f992f981c220289d4513ecd5ad8877a30112aaa7103ef0f"
+"siphash/siphash.h" = "a4030e5edcd6e0dc7b2b2e1edbbd8356eafbfff20a0712c5648dc836d0b592f8"
+"siphash/siphash_impl.h" = "85a341825c8d72f677ad5d00cdf49a389edb28afe2a40dfb33e568f8e0cd42b3"
+[[script.catalog]]
+name = "fr"
+source = "WeblateOrg/weblate/4e13717397dfb3ce3de0e4b2d2591e2cf2da9224/weblate/locale/fr/LC_MESSAGES/django.po"
+sha256 = "1f7e26bb819b0cd0c37ca922dc10aca31438d0dd5fb382fbc3d6c7b858a03f65"
+messages = 6338
+single = "target"
+target = "97bf32e3741c3ec9cc3c28a7e73412735c1255be20b5f0ac7634122d4771de9e"
+target-bytes = "01260bf6248fc7f8a40294873b6c2a349a825a9e9a8e62f2ad75fbdbf42ee5b0"
+content = "1462aedd6e0701dd9fb2d8c66310eda1a5cc26003a99ac5b6cf981907cbee805"
+with-context = "8e2a5368cdc83659ba5b2a36327638084e11dee1b03898362f6b14bf46a90f2e"
+raw = "1bbddd70ae62aa6baaf2cb9d520fb677801acdc8de427cf39cc0df44e6b7a327"
+bulk = "7a65fb53ea9a68c284dbd37282cd73d69827580791809129cfa4215e10d8f329"
+[[script.catalog]]
+name = "libvirt"
+source = "libvirt/libvirt/1ee0aa4abda91f1d0f28be72c6a005552ffb031a/po/libvirt.pot"
+sha256 = "42d3bc0955366344002b33c3ebed60508922695f70364a90470eb2ba780fa813"
+messages = 11275
+single = "msgid"
+msgid = "fed63179bf4f0c95d8a61e95ef1206ef0fd6f1242d0cb71bf261b4f2e5af452c"
+content = "fed63179bf4f0c95d8a61e95ef1206ef0fd6f1242d0cb71bf261b4f2e5af452c"
+raw = "adae520a7eac553ca5fbc783d29b8cafef7e27aad0a4cd978f21f4e4e91012f0"
+
+[[script]]
+name = "libvirt-pot"
+source = "libvirt/libvirt/1ee0aa4abda91f1d0f28be72c6a005552ffb031a/scripts/check-pot.py"
+sha256 = "b5470dd2d8ab5bbb51443284236198b33b54857621c2ba81b8bb356bd758172d"
+cargo_bin = "libvirt-pot"
+args = ["libvirt.pot"]
+samples = 12
+[[script.input]]
+source = "libvirt/libvirt/1ee0aa4abda91f1d0f28be72c6a005552ffb031a/po/libvirt.pot"
+sha256 = "42d3bc0955366344002b33c3ebed60508922695f70364a90470eb2ba780fa813"
+
+[[script]]
 name = "libvirt-merge"
 args = ["base", "extra"]
 stdout = "22567f32d3f66133a9a2d62493d7b1cb5e7f0e189699a848236232e1b051b211"
@@ -580,12 +677,41 @@ stdout = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 stdout = "4f714cf3bd4dc1217362f64753957fe871a5ccda1532936f203cddab10732281"
 
 [[script]]
+name = "ucsc-variants"
+source = "ucscGenomeBrowser/kent/2b109d3fbe51afb2c24790f77e2e21986d360151/src/hg/makeDb/scripts/vgVariant/vgVariantToBed.py"
+sha256 = "1932fa6d332eb5ea55759dcf662b5dc6f6a3c035898566f6331e508dceef37b7"
+stdout = "f00088d1d9fbc6905b11d3661a0d13b23205d66cb3e033ea6d84562af5d36552"
+stderr = "vgVariantToBed: 8192 rows, 4096 with pubLossOfFunction -1 set to empty\n"
+
+[[script]]
+name = "vcflib-bed"
+[[script.input]]
+name = "scaffold612"
+source = "vcflib/vcflib/b6f022c3980b754bb901d1a70766dd3d6e3cf990/samples/scaffold612.vcf"
+sha256 = "2793505b81cdc292eab3dc9059f428c419c04d19f749d3418dd7d9d63d4e3c55"
+stdout = "d3a77ba6503dc2ff5f34109a6a4c31545084b52723f017e88b6bcedc4713d9c2"
+[[script.input]]
+name = "chr22"
+source = "vcflib/vcflib/b6f022c3980b754bb901d1a70766dd3d6e3cf990/samples/1kg-phaseIII-v5a.20130502.genotypes.chr22-16-16.5mb.vcf.gz"
+sha256 = "dc51bb225c075f451f9387a98f12b358b46276a8089181dcc2def43fcbe6b5e8"
+stdout = "8f137eeda1cd3f71dc365be876ea6260d5a273325a9db6239b714b38b69c9bc4"
+
+[[script]]
 name = "wireshark-ignore"
 args = ["pre-commit-ignore.conf"]
 stdout = "6ebce85ee20fc8ed3781fa0b68d39267363a8d6e884cac1c6fe5391c3fab7b37"
 [[script.input]]
 source = "wireshark/wireshark/009a163470b581c7d3ee66d89c819cef1f9e50fe/tools/pre-commit-ignore.conf"
 sha256 = "64b22af22fb4d966572c73e12e2ee169dcf9f408573c76d7769caab6cd01f835"
+
+[[script]]
+name = "wireshark-rdps"
+args = ["print.ps", "ps.c"]
+[script.files]
+"ps.c" = "8cb7fa9396dabfa1032c94cba40c2c14cd11ef89786d10f15448a7cbebd85b5b"
+[[script.input]]
+source = "wireshark/wireshark/009a163470b581c7d3ee66d89c819cef1f9e50fe/epan/print.ps"
+sha256 = "fb8284b97cbbf7270af6ee41820e79bdd09b1037bf2a6d0724f377bc8dabe7a9"
 
 [[script]]
 name = "zephyr-strerror"

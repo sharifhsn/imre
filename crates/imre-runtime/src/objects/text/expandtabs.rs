@@ -47,7 +47,7 @@ pub(crate) fn expand_tabs(text: &str, tabsize: i32) -> Result<Option<Str>> {
     }
     let width = tabsize.max(0) as usize;
     let bytes = output_size(text, width, isize::MAX as usize)?;
-    let mut result = Str::try_with_capacity(bytes).map_err(|_| Error::memory_error())?;
+    let mut result = crate::try_str_buffer(bytes).ok_or_else(Error::memory_error)?;
     const SPACES: &str = "                                                                ";
     for (part, mut spaces) in spans(text, width) {
         result.push_str(part);

@@ -1,0 +1,12 @@
+import sys
+import time
+
+tokens = sys.stdin.read().split("\0")
+rounds = int(sys.argv[1])
+result = ""
+start = time.time()
+for _ in range(rounds):
+    result = "\0".join(escapeHtml(token) for token in tokens)
+elapsed = time.time() - start
+print(result)
+print(int(elapsed * 1_000_000_000))

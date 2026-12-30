@@ -77,13 +77,6 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn unshadowed_builtin(&self, func: &ast::Expr, name: &str) -> bool {
-        func.as_name_expr().is_some_and(|n| n.id.as_str() == name)
-            && !self.names.contains_key(name)
-            && self.resolve(func).is_none()
-            && self.local_function_binding(func).is_none()
-    }
-
     pub(super) fn guarded_tuple(&self, statement: &ast::Stmt, guard: Guard) -> Option<Call> {
         let value = match statement {
             ast::Stmt::Assign(a) => &*a.value,

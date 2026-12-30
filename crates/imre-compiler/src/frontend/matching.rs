@@ -17,7 +17,7 @@ struct Pattern {
     body: Vec<Statement>,
     captures: Vec<Capture>,
     clear: Vec<usize>,
-    /// A successful pattern can expose an optional payload or the None singleton.
+    /// Projection available only after this pattern succeeds.
     value: Expr,
     /// A failed None pattern proves that the captured subject is present.
     failure: Option<Type>,
@@ -286,8 +286,14 @@ impl Checker<'_> {
 
     fn match_fact(&mut self, subject: usize, original: Option<usize>, ty: Type) {
         for slot in std::iter::once(subject).chain(original) {
-            if let Some(payload) = self.types.payload(self.locals[slot])
-                && (ty == Type::None || ty == payload)
+            let storage = self.locals[slot];
+            let payload = self.types.payload(storage);
+            let narrowed_buffer = self.types.text_or_buffer(ty)
+                && (storage == Type::ObjectValue
+                    || self.types.text_or_buffer(payload.unwrap_or(storage)));
+            if narrowed_buffer
+                || (storage == Type::ObjectValue && ty == Type::None)
+                || payload.is_some_and(|p| ty == Type::None || ty == p)
             {
                 self.narrowed.insert_mut(slot, ty);
             }
@@ -327,7 +333,13 @@ impl Checker<'_> {
             }
             return Ok(pattern);
         }
-        if let ast::Pattern::MatchOr(or) = node {
+        if let Some(classes) = self.builtin_pattern_classes(node) {
+            // A builtin-only disjunction cannot match None. Unwrap once
+            // below, so every alternative sees the same present subject.
+            if self.types.payload(value.ty).is_none() {
+                return Ok(self.builtin_class_pattern(classes, value, success));
+            }
+        } else if let ast::Pattern::MatchOr(or) = node {
             return self.or_pattern(or, value, success);
         }
         if let ast::Pattern::MatchSingleton(singleton) = node
@@ -486,9 +498,17 @@ impl Checker<'_> {
         for alternative in &or.patterns {
             let ready = self.hidden(Type::Bool);
             let alternative = self.pattern(alternative, value.clone(), ready)?;
+            // A projected record is local to one alternative. An outer
+            // "as" binds the saved subject after any successful branch,
+            // so keep its storage even when two branches test siblings.
+            let matched = if matches!(alternative.value.ty, Type::Class(_)) {
+                self.types.payload(value.ty).unwrap_or(value.ty)
+            } else {
+                alternative.value.ty
+            };
             matched_type = Some(match matched_type {
-                Some(ty) => self.pattern_join(ty, alternative.value.ty, or)?,
-                None => alternative.value.ty,
+                Some(ty) => self.pattern_join(ty, matched, or)?,
+                None => matched,
             });
             pattern.failure = pattern.failure.or(alternative.failure);
             for capture in &alternative.captures {
@@ -808,19 +828,187 @@ impl Checker<'_> {
         pattern
     }
 
+    /// Only direct unshadowed builtin lookups without arguments are pure
+    /// instance tests. A capture, attribute lookup or field pattern must take
+    /// the ordinary ordered path, including the guard and capture lifetimes.
+    fn builtin_pattern_classes(&self, node: &ast::Pattern) -> Option<Vec<ir::InstanceType>> {
+        match node {
+            ast::Pattern::MatchClass(class)
+                if class.arguments.patterns.is_empty()
+                    && class.arguments.keywords.is_empty()
+                    && self.builtin_name(&class.cls).is_some() =>
+            {
+                self.instance_types(&class.cls).ok()
+            }
+            ast::Pattern::MatchOr(or) => {
+                let mut classes = Vec::new();
+                for alternative in &or.patterns {
+                    classes.extend(self.builtin_pattern_classes(alternative)?);
+                }
+                Some(classes)
+            }
+            _ => None,
+        }
+    }
+
+    fn builtin_class_pattern(
+        &self,
+        classes: Vec<ir::InstanceType>,
+        value: Expr,
+        success: usize,
+    ) -> Pattern {
+        let mut pattern = Pattern::new(value.clone());
+        // Keep bytearray's mutable allocation. Do not acquire a projected
+        // payload until the matching arm or its capture is actually entered.
+        if value.ty == Type::ObjectValue {
+            let accepted = classes
+                .iter()
+                .map(|class| match *class {
+                    ir::InstanceType::Exact(ty) if self.types.text_or_buffer(ty) => Some(ty),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(members) = accepted
+                && let Some(ty) = self.types.declared_union(&members)
+            {
+                pattern.value = Self::object_buffer_projection(value.clone(), ty);
+            }
+        } else if self.types.text_or_buffer(value.ty)
+            && let Some(mut members) = self.types.members(value.ty)
+        {
+            members.retain(|ty| classes.iter().any(|class| class.accepts(*ty, self.types)));
+            if let Some(ty) = self.types.declared_union(&members)
+                && ty != value.ty
+            {
+                pattern.value = builtin(ty, Builtin::UnionProject, vec![value.clone()]);
+            }
+        }
+        pattern.body.push(Statement::Assign(
+            success,
+            builtin(Type::Bool, Builtin::IsInstance(classes), vec![value]),
+        ));
+        pattern
+    }
+
+    /// Test the concrete layout before exposing the declared field prefix.
+    /// The subject is a saved local. A failed test must not unbox a payload,
+    /// read a field or commit an "as" capture.
+    fn record_pattern_subject(
+        &mut self,
+        class: &ast::PatternMatchClass,
+        id: usize,
+        subject: Expr,
+        success: usize,
+    ) -> Result<(Pattern, Expr), String> {
+        let records = &self.classes.declarations;
+        let target = Type::Class(id);
+        if records.instance(id) != target
+            || records
+                .exceptions
+                .contains_key(&records.definitions[id].definition)
+        {
+            return Err(error(
+                self.source,
+                class,
+                "class pattern requires an ordinary record layout",
+            ));
+        }
+        let mut plan = Pattern::new(subject.clone());
+        if subject.ty == target {
+            return Ok((plan, subject));
+        }
+        let classes = self.instance_types(&class.cls)?;
+        let test = builtin(
+            Type::Bool,
+            Builtin::IsInstance(classes),
+            vec![subject.clone()],
+        );
+        if class.arguments.keywords.is_empty()
+            && class.arguments.patterns.is_empty()
+            && !matches!(subject.ty, Type::Class(_) | Type::ObjectValue)
+            && self
+                .types
+                .members(subject.ty)
+                .is_none_or(|members| !members.iter().any(|ty| matches!(ty, Type::Class(_))))
+        {
+            plan.body.push(Statement::Assign(success, test));
+            return Ok((plan, subject));
+        }
+        let view = match subject.ty {
+            Type::Class(_) => {
+                plan.body.push(Statement::Assign(success, test));
+                builtin(target, Builtin::RecordView, vec![subject.clone()])
+            }
+            Type::Union(_) => {
+                if self
+                    .types
+                    .members(subject.ty)
+                    .unwrap()
+                    .contains(&Type::ObjectValue)
+                {
+                    return Err(error(
+                        self.source,
+                        class,
+                        "a class pattern cannot project an erased union member",
+                    ));
+                }
+                plan.body.push(Statement::Assign(success, test));
+                builtin(target, Builtin::UnionProject, vec![subject.clone()])
+            }
+            Type::ObjectValue => {
+                // The erased box checks its exact descriptor, not the
+                // declared base. Only the matching branch acquires a root.
+                let layouts = records.concrete_layouts(id).collect::<Vec<_>>();
+                let slot = self.hidden(target);
+                plan.clear.push(slot);
+                plan.body
+                    .push(Statement::Assign(success, Expr::boolean(false)));
+                for layout in layouts {
+                    let exact = ir::InstanceType::Exact(Type::Class(layout));
+                    let check = builtin(
+                        Type::Bool,
+                        Builtin::IsInstance(vec![exact]),
+                        vec![subject.clone()],
+                    );
+                    let record = builtin(
+                        target,
+                        Builtin::ObjectRecordProject(layout),
+                        vec![subject.clone()],
+                    );
+                    plan.body.push(Statement::If(
+                        check,
+                        vec![
+                            Statement::Assign(slot, record),
+                            Statement::Assign(success, Expr::boolean(true)),
+                        ],
+                        Vec::new(),
+                    ));
+                }
+                self.local(slot)
+            }
+            _ => {
+                // Unrelated scalars cannot match. Still type-check their
+                // unreachable subpatterns using a never-read, safe root.
+                let slot = self.hidden(target);
+                plan.clear.push(slot);
+                plan.body
+                    .push(Statement::Assign(success, Expr::boolean(false)));
+                self.local(slot)
+            }
+        };
+        if !matches!(subject.ty, Type::Class(known) if self.classes.declarations.subclass(known, id))
+        {
+            plan.value = view.clone();
+        }
+        Ok((plan, view))
+    }
+
     fn class_pattern(
         &mut self,
         class: &ast::PatternMatchClass,
         value: Expr,
         success: usize,
     ) -> Result<Pattern, String> {
-        if !class.arguments.patterns.is_empty() {
-            return Err(error(
-                self.source,
-                class,
-                "positional class patterns and __match_args__ are unsupported; use declared field keywords",
-            ));
-        }
         let id = match self.resolve(&class.cls) {
             Some(Binding::Definition(definition)) => {
                 self.classes.declarations.ids.get(&definition).copied()
@@ -844,35 +1032,71 @@ impl Checker<'_> {
                 "StrEnum patterns require qualified member names",
             ));
         }
-        let mut pattern = Pattern::new(value.clone());
-        let value = if value.ty == Type::Class(id) {
-            value
+        // Python looks up the tuple on the pattern class. A subclass of
+        // the subject may have a different tuple for its own patterns.
+        let positional = &class.arguments.patterns;
+        let names = if positional.is_empty() {
+            None
         } else {
-            // The nominal identities cannot match. A cleanup-safe, never-read
-            // root still lets the unreachable fields and captures keep their
-            // declared types; all accesses are gated by this false result.
-            let unreachable = self.hidden(Type::Class(id));
-            pattern.clear.push(unreachable);
-            pattern
-                .body
-                .push(Statement::Assign(success, Expr::boolean(false)));
-            self.local(unreachable)
+            let binding = self.classes.declarations.definitions[id]
+                .static_bindings
+                .get("__match_args__");
+            let Some(crate::classes::ClassValue::Strings { values, .. }) = binding else {
+                return Err(error(
+                    self.source,
+                    class,
+                    "positional class patterns require an explicit fixed __match_args__ tuple",
+                ));
+            };
+            if positional.len() > values.len() {
+                return Err(error(
+                    self.source,
+                    class,
+                    "too many positional class patterns",
+                ));
+            }
+            Some(values.clone())
         };
+        let mut attributes: Vec<(&str, &ast::Pattern)> = Vec::new();
+        if let Some(names) = &names {
+            for (name, child) in names.iter().zip(positional.iter()) {
+                attributes.push((name.as_str(), child));
+            }
+        }
         for keyword in &class.arguments.keywords {
+            attributes.push((keyword.attr.as_str(), &keyword.pattern));
+        }
+        let mut seen = HashSet::new();
+        let (mut pattern, value) = self.record_pattern_subject(class, id, value, success)?;
+        for (name, subpattern) in attributes {
+            if !seen.insert(name) {
+                return Err(error(
+                    self.source,
+                    subpattern,
+                    "class pattern repeats an attribute",
+                ));
+            }
             let field = self.classes.declarations.definitions[id]
                 .fields
                 .iter()
-                .position(|field| field.name == keyword.attr.as_str())
+                .position(|field| field.name == name)
                 .ok_or_else(|| {
                     error(
                         self.source,
-                        keyword,
+                        subpattern,
                         "class patterns require a declared field",
                     )
                 })?;
+            if self.classes.children_slot(id, field) {
+                return Err(error(
+                    self.source,
+                    subpattern,
+                    "a recursive child sequence cannot escape its owner",
+                ));
+            }
             let ty = self.read_field_type(id, field)?;
             let slot = self.hidden(ty);
-            let mut child = self.pattern(&keyword.pattern, self.local(slot), success)?;
+            let mut child = self.pattern(subpattern, self.local(slot), success)?;
             child.body.insert(
                 0,
                 Statement::Assign(
@@ -883,6 +1107,17 @@ impl Checker<'_> {
                     },
                 ),
             );
+            if let Some(guard) = self.setup_field(Type::Class(id), name) {
+                // A missing slot fails the pattern without reading its word.
+                child.body = vec![Statement::If(
+                    Expr {
+                        ty: Type::Bool,
+                        kind: ExprKind::Field(Box::new(value.clone()), guard.ready),
+                    },
+                    child.body,
+                    vec![Statement::Assign(success, Expr::boolean(false))],
+                )];
+            }
             child.clear.push(slot);
             pattern.child(self.local(success), child);
         }

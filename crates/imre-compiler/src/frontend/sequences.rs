@@ -5,26 +5,278 @@ use ruff_python_ast::visitor::{Visitor, walk_comprehension, walk_expr, walk_stmt
 use super::*;
 use std::result::Result;
 
+/// A source-level Iterable has no guarantee that the callee won't
+/// retain or mutate the actual list. Only a parameter observed solely
+/// as the input of a synchronous iteration can share the read-only
+/// list/tuple ABI. A generator or a closure can extend the borrow.
+pub(super) fn iteration_only(function: &ast::StmtFunctionDef, name: &str) -> bool {
+    if function.is_async || !function.decorator_list.is_empty() || function.type_params.is_some() {
+        return false;
+    }
+    struct Iteration<'a> {
+        name: &'a str,
+        inputs: HashSet<TextRange>,
+        valid: bool,
+        seen: bool,
+    }
+    impl Iteration<'_> {
+        fn input(&mut self, iter: &ast::Expr) {
+            if matches!(iter,ast::Expr::Name(n) if n.id==self.name) {
+                self.inputs.insert(iter.range());
+            }
+        }
+    }
+    impl<'ast> Visitor<'ast> for Iteration<'_> {
+        fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
+            match stmt {
+                ast::Stmt::For(loop_) if !loop_.is_async => self.input(&loop_.iter),
+                ast::Stmt::ClassDef(_)
+                | ast::Stmt::FunctionDef(_)
+                | ast::Stmt::Nonlocal(_)
+                | ast::Stmt::Global(_) => {
+                    self.valid = false;
+                    return;
+                }
+                _ => {}
+            }
+            walk_stmt(self, stmt);
+        }
+        fn visit_comprehension(&mut self, clause: &'ast ast::Comprehension) {
+            if !clause.is_async {
+                self.input(&clause.iter);
+            }
+            walk_comprehension(self, clause);
+        }
+        fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+            match expr {
+                ast::Expr::Name(n) if n.id == self.name => {
+                    self.seen = true;
+                    self.valid &=
+                        n.ctx == ast::ExprContext::Load && self.inputs.remove(&expr.range());
+                }
+                ast::Expr::Lambda(_) | ast::Expr::Generator(_) => {
+                    self.valid &= !ast::helpers::any_over_expr(
+                        expr,
+                        |sub| matches!(sub,ast::Expr::Name(n) if n.id==self.name),
+                    );
+                    return;
+                }
+                ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) | ast::Expr::Await(_) => {
+                    self.valid = false;
+                    return;
+                }
+                _ => {}
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut read = Iteration {
+        name,
+        inputs: HashSet::new(),
+        valid: true,
+        seen: false,
+    };
+    read.visit_body(&function.body);
+    read.valid && read.seen && read.inputs.is_empty()
+}
+
+/// An initializer may forward a sequence to an explicitly read-only
+/// parameter of its lexical base. Keep the ordinary argument checker
+/// responsible for matching element types and enforcing arity.
+fn forwarded_reads(
+    graph: &SourceGraph,
+    module: ModuleId,
+    function: &ast::StmtFunctionDef,
+    context: records::MethodContext,
+    classes: &Classes,
+    parameter: &str,
+) -> Option<HashSet<TextRange>> {
+    let class = &classes.definitions[context.class];
+    if class.initializer != Some(context.index) || function.name.as_str() != "__init__" {
+        return None;
+    }
+    let origin = &classes.definitions[classes.ids[&class.method_origins[context.index]]];
+    let parent = &classes.definitions[origin.storage_base?];
+    let index = parent.initializer?;
+    if parent.generated_initializer || parent.forwarder.is_some() {
+        return None;
+    }
+    let base_module = parent.method_origins[index].module;
+    let inputs = &parent.methods[index].parameters;
+    let mut sites = HashSet::new();
+    let sequence = |param: &ast::ParameterWithDefault| {
+        let Some(mut value) = param.annotation() else {
+            return false;
+        };
+        if let ast::Expr::BinOp(binary) = value
+            && binary.op == ast::Operator::BitOr
+            && binary.right.is_none_literal_expr()
+        {
+            value = &binary.left;
+        }
+        matches!(value, ast::Expr::Subscript(subscript)
+            if annotations::sequence_annotation(graph.resolve_type(base_module, &subscript.value)))
+    };
+    for stmt in &function.body {
+        let ast::Stmt::Expr(expr) = stmt else {
+            continue;
+        };
+        let Some(call) = expr.value.as_call_expr() else {
+            continue;
+        };
+        if !crate::classes::resolved_super_init(graph, module, call) {
+            continue;
+        }
+        for (arg, target) in call
+            .arguments
+            .args
+            .iter()
+            .zip(inputs.posonlyargs.iter().chain(inputs.args.iter()).skip(1))
+        {
+            if arg.is_starred_expr() {
+                break;
+            }
+            if arg.as_name_expr().is_some_and(|n| n.id == parameter) && sequence(target) {
+                sites.insert(arg.range());
+            }
+        }
+        for kw in &call.arguments.keywords {
+            if let Some(name) = &kw.arg
+                && kw.value.as_name_expr().is_some_and(|n| n.id == parameter)
+                && inputs
+                    .args
+                    .iter()
+                    .chain(inputs.kwonlyargs.iter())
+                    .any(|p| p.name().as_str() == name.as_str() && sequence(p))
+            {
+                sites.insert(kw.value.range());
+            }
+        }
+    }
+    Some(sites)
+}
+
+/// Locate the first dominating rebind of a sequence parameter to a
+/// freshly materialized list. The input is evaluated before assignment.
+/// A captured name could otherwise keep referring to the old slot.
+fn list_copy(function: &ast::StmtFunctionDef, parameter: &str) -> Option<TextRange> {
+    for statement in &function.body {
+        if !matches!(
+            statement,
+            ast::Stmt::Expr(_) | ast::Stmt::Assert(_) | ast::Stmt::Assign(_)
+        ) || ast::helpers::any_over_body(std::slice::from_ref(statement), |expr| {
+            matches!(
+                expr,
+                ast::Expr::Lambda(_) | ast::Expr::Generator(_) | ast::Expr::Named(_)
+            )
+        }) {
+            return None;
+        }
+        if let ast::Stmt::Assign(assign) = statement
+            && let [ast::Expr::Name(target)] = assign.targets.as_slice()
+            && target.id == parameter
+        {
+            let ast::Expr::ListComp(comp) = &*assign.value else {
+                return None;
+            };
+            let [clause] = comp.generators.as_slice() else {
+                return None;
+            };
+            if clause.is_async
+                || !matches!(&clause.iter, ast::Expr::Name(input) if input.id == parameter)
+                || !matches!(&clause.target, ast::Expr::Name(item) if item.id != parameter)
+            {
+                return None;
+            }
+            return Some(target.range());
+        }
+    }
+    None
+}
+
+/// Keep a source proof for lowering. A tuple-only call site may have
+/// specialized the incoming parameter to a different physical layout.
+pub(super) fn list_copies(
+    function: &ast::StmtFunctionDef,
+    graph: &SourceGraph,
+    module: ModuleId,
+) -> HashSet<TextRange> {
+    function
+        .parameters
+        .iter_non_variadic_params()
+        .filter_map(|param| {
+            let sub = param.annotation()?.as_subscript_expr()?;
+            if param.default.is_some()
+                || !annotations::sequence_annotation(graph.resolve(module, &sub.value))
+            {
+                return None;
+            }
+            list_copy(function, param.name().as_str())
+        })
+        .collect()
+}
+
 /// Returns whether these reads can use an exact tuple through the same item contract.
 pub(super) fn check_reads(
     function: &ast::StmtFunctionDef,
     parameter: &str,
     empty_tuple_default: bool,
+    initializer: Option<(records::MethodContext, &Classes)>,
     graph: &SourceGraph,
     module: ModuleId,
     source: &str,
 ) -> Result<bool, String> {
     let mut reads = Reads {
         parameter,
-        empty_tuple_default,
-        pack: false,
+        access: if empty_tuple_default {
+            Access::DefaultSequence
+        } else {
+            Access::Sequence
+        },
         tuple_reads: !empty_tuple_default,
         graph,
         module,
-        allowed: HashSet::new(),
+        allowed: initializer
+            .and_then(|(context, classes)| {
+                forwarded_reads(graph, module, function, context, classes, parameter)
+            })
+            .unwrap_or_default(),
         invalid: None,
     };
-    reads.visit_body(&function.body);
+    let copied = (!empty_tuple_default)
+        .then(|| list_copy(function, parameter))
+        .flatten();
+    for statement in &function.body {
+        if let ast::Stmt::Assign(assign) = statement
+            && let [target] = assign.targets.as_slice()
+            && copied == Some(target.range())
+        {
+            // The result is fresh, but every use in the body or filter
+            // of the comprehension must still be a read-only use.
+            reads.visit_expr(&assign.value);
+            break;
+        }
+        // A direct conversion reads the incoming sequence once, then
+        // publishes an independent deque. Later reads use the new binding.
+        if !empty_tuple_default
+            && let ast::Stmt::Assign(assign) = statement
+            && let [target] = assign.targets.as_slice()
+            && deque_copy(parameter, target, &assign.value, |callee| {
+                let mut root = callee;
+                while let ast::Expr::Attribute(attr) = root {
+                    root = &attr.value;
+                }
+                let name = root.as_name_expr()?.id.as_str();
+                if !comprehensions::function_reads(function).contains(name) {
+                    return None;
+                }
+                graph.resolve(module, callee)
+            })
+        {
+            break;
+        }
+        reads.visit_stmt(statement);
+    }
     if let Some(expr) = reads.invalid {
         Err(diagnostic_message(
             source,
@@ -32,7 +284,7 @@ pub(super) fn check_reads(
             if empty_tuple_default {
                 "a Sequence parameter with an empty tuple default supports iteration, map(str, ...), and len"
             } else {
-                "a Sequence parameter supports iteration, map(str, ...), len, and read-only indexing"
+                "a Sequence parameter supports iteration, truth tests, map(str, ...), len, read-only indexing, and forwarding to checked initializers or iteration-only parameters"
             },
         ))
     } else {
@@ -40,21 +292,209 @@ pub(super) fn check_reads(
     }
 }
 
-/// A variadic tuple can use homogeneous backend storage when the body only
-/// observes its elements. Tuple identity, slicing, mutation, and escape remain
-/// unsupported rather than exposing the private list that carries the values.
-pub(super) fn check_pack_reads(
+/// Recognize the same direct parameter replacement during the read
+/// check and lowering. An aliased import must still resolve to deque.
+pub(super) fn deque_copy(
+    parameter: &str,
+    target: &ast::Expr,
+    value: &ast::Expr,
+    resolve: impl FnOnce(&ast::Expr) -> Option<Binding>,
+) -> bool {
+    let Some(call) = value.as_call_expr() else {
+        return false;
+    };
+    matches!(target, ast::Expr::Name(dest) if dest.id == parameter)
+        && matches!(call.arguments.args.as_ref(), [ast::Expr::Name(source)] if source.id == parameter)
+        && call.arguments.keywords.is_empty()
+        && resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::Deque))
+}
+
+impl Checker<'_> {
+    /// A branch may discard its input by assigning [] before a final
+    /// list(source). Use a fresh empty owner of the incoming layout when
+    /// the only remaining reads materialize a list. The old owner may
+    /// still be visible through another binding, so never clear it in place.
+    pub(super) fn empty_sequence_copy(&self, target: &ast::Expr, rhs: &ast::Expr) -> bool {
+        let Some(target) = target.as_name_expr() else {
+            return false;
+        };
+        let name = target.id.as_str();
+        let Some(slot) = self.stored_name(name) else {
+            return false;
+        };
+        if self.module_scope
+            || self.in_try_body
+            || !self.named_generators.is_empty()
+            || self
+                .local_functions
+                .values()
+                .any(|f| f.may_capture(slot, name))
+            || self.declared_slots.contains_key(&slot)
+        {
+            return false;
+        }
+        struct Uses<'a, 'db> {
+            checker: &'a Checker<'db>,
+            name: &'a str,
+            copied: bool,
+            observed: bool,
+        }
+        impl<'a> Visitor<'a> for Uses<'_, '_> {
+            fn visit_expr(&mut self, expr: &'a ast::Expr) {
+                if let ast::Expr::Call(call) = expr
+                    && matches!(call.arguments.args.as_ref(), [ast::Expr::Name(arg)] if arg.id == self.name)
+                    && call.arguments.keywords.is_empty()
+                    && self.checker.unshadowed_builtin(&call.func, "list")
+                {
+                    self.copied = true;
+                    return;
+                }
+                if matches!(expr, ast::Expr::Name(value) if value.id == self.name)
+                    || expr.is_lambda_expr()
+                    || imre_ast::comprehension::Plan::from_expr(expr).is_some()
+                {
+                    self.observed = true;
+                    return;
+                }
+                walk_expr(self, expr);
+            }
+            fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+                if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+                    self.observed = true;
+                    return;
+                }
+                walk_stmt(self, stmt);
+            }
+        }
+        for stmt in self.graph.modules[self.module].parsed.suite() {
+            let ast::Stmt::FunctionDef(function) = stmt else {
+                continue;
+            };
+            // A single top-level branch proves there is no back edge,
+            // exception handler or finally suite with additional uses.
+            for (index, stmt) in function.body.iter().enumerate() {
+                let ast::Stmt::If(branch) = stmt else {
+                    continue;
+                };
+                let Some(position) = branch.body.iter().position(|inner| {
+                    matches!(inner, ast::Stmt::Assign(a)
+                        if matches!(a.targets.as_slice(), [stored] if stored.range() == target.range())
+                            && a.value.range() == rhs.range())
+                }) else { continue; };
+                let mut uses = Uses {
+                    checker: self,
+                    name,
+                    copied: false,
+                    observed: false,
+                };
+                uses.visit_body(&branch.body[position + 1..]);
+                uses.visit_body(&function.body[index + 1..]);
+                return uses.copied && !uses.observed;
+            }
+        }
+        false
+    }
+}
+
+/// A string literal's join fixes the element contract independently of
+/// the number of arguments. Limit the inference to a direct return, so
+/// no local shadow, rebinding, or deferred body can supply this evidence.
+pub(super) fn joined_pack(
+    function: &ast::StmtFunctionDef,
+    name: &str,
+    graph: &SourceGraph,
+    module: ModuleId,
+) -> bool {
+    fn joined(expr: &ast::Expr, name: &str) -> bool {
+        match expr {
+            ast::Expr::BinOp(b) if b.op == ast::Operator::Add => {
+                joined(&b.left, name) || joined(&b.right, name)
+            }
+            ast::Expr::Call(c) => {
+                matches!(&*c.func, ast::Expr::Attribute(a)
+                    if a.attr.as_str() == "join" && a.value.is_string_literal_expr())
+                    && c.arguments.keywords.is_empty()
+                    && matches!(c.arguments.args.as_ref(), [ast::Expr::Name(n)] if n.id == name)
+            }
+            _ => false,
+        }
+    }
+    fn returned(function: &ast::StmtFunctionDef) -> Option<&ast::Expr> {
+        let ret = match function.body.as_slice() {
+            [ast::Stmt::Return(r)] => r,
+            [ast::Stmt::Expr(doc), ast::Stmt::Return(r)] if doc.value.is_string_literal_expr() => r,
+            _ => return None,
+        };
+        ret.value.as_deref()
+    }
+    let Some(value) = returned(function) else {
+        return false;
+    };
+    if joined(value, name) {
+        return true;
+    }
+    // A one-step forward to an earlier plain function has the same
+    // contract if every argument passes through as the sole spread.
+    let mut pending = vec![value];
+    while let Some(expr) = pending.pop() {
+        if let ast::Expr::BinOp(binary) = expr
+            && binary.op == ast::Operator::Add
+        {
+            pending.push(&binary.left);
+            pending.push(&binary.right);
+            continue;
+        }
+        let ast::Expr::Call(call) = expr else {
+            continue;
+        };
+        if !call.arguments.keywords.is_empty()
+            || !matches!(call.arguments.args.as_ref(), [ast::Expr::Starred(s)]
+                if s.value.as_name_expr().is_some_and(|n| n.id == name))
+        {
+            return false;
+        }
+        let Some(Binding::Definition(def)) = graph.resolve(module, &call.func) else {
+            return false;
+        };
+        if def.module != module || !call.func.is_name_expr() {
+            return false;
+        }
+        let ast::Stmt::FunctionDef(callee) = &graph.modules[module].parsed.suite()[def.statement]
+        else {
+            return false;
+        };
+        return callee.start() < function.start()
+            && callee.decorator_list.is_empty()
+            && callee.parameters.len() == 1
+            && callee.parameters.vararg.as_deref().is_some_and(|arg| {
+                arg.annotation().is_none()
+                    && returned(callee).is_some_and(|v| joined(v, arg.name.as_str()))
+            });
+    }
+    false
+}
+
+/// Return the pack layout and whether it only needs a borrowed tuple.
+/// An object pack uses private list storage and cannot escape through a call.
+pub(super) fn pack_layout(
     function: &ast::StmtFunctionDef,
     parameter: &str,
+    element: Type,
+    types: &Types,
     graph: &SourceGraph,
     module: ModuleId,
     source: &str,
-) -> Result<(), String> {
+) -> Result<(Type, bool), String> {
+    let (access, ty) = if element == Type::ObjectValue {
+        // The native percent formatter consumes a list of tagged objects.
+        (Access::ObjectPack, types.list(element))
+    } else {
+        (Access::TuplePack, types.var_tuple(element))
+    };
     let mut reads = Reads {
         parameter,
-        empty_tuple_default: false,
-        pack: true,
-        tuple_reads: false,
+        access,
+        tuple_reads: matches!(ty, Type::VarTuple(_)),
         graph,
         module,
         allowed: HashSet::new(),
@@ -65,17 +505,30 @@ pub(super) fn check_pack_reads(
         Err(diagnostic_message(
             source,
             expr,
-            "a variadic positional parameter supports iteration, expansion, and len",
+            match reads.access {
+                Access::TuplePack => {
+                    "a variadic positional parameter supports truth tests, integer reads, iteration, expansion, and len"
+                }
+                _ => {
+                    "a variadic object parameter supports truth tests, iteration, expansion, and len"
+                }
+            },
         ))
     } else {
-        Ok(())
+        Ok((ty, reads.tuple_reads))
     }
+}
+
+enum Access {
+    Sequence,
+    DefaultSequence,
+    TuplePack,
+    ObjectPack,
 }
 
 struct Reads<'a, 'ast> {
     parameter: &'a str,
-    empty_tuple_default: bool,
-    pack: bool,
+    access: Access,
     tuple_reads: bool,
     graph: &'a SourceGraph,
     module: ModuleId,
@@ -84,6 +537,84 @@ struct Reads<'a, 'ast> {
 }
 
 impl Reads<'_, '_> {
+    fn pack(&self) -> bool {
+        matches!(self.access, Access::TuplePack | Access::ObjectPack)
+    }
+
+    /// Resolve each incoming operand against the actual source parameter.
+    /// The ordinary source-call binder still checks types, duplicate arguments,
+    /// required parameters and the concrete container representation.
+    fn allow_iteration_arguments(&mut self, call: &ast::ExprCall) {
+        let reads = |e: &ast::Expr| matches!(e,ast::Expr::Name(n) if n.id==self.parameter);
+        if call.arguments.args.iter().any(|arg| arg.is_starred_expr())
+            || call.arguments.keywords.iter().any(|kw| kw.arg.is_none())
+            || !call
+                .arguments
+                .args
+                .iter()
+                .chain(call.arguments.keywords.iter().map(|kw| &kw.value))
+                .any(reads)
+        {
+            return;
+        }
+        let Some(Binding::Definition(def)) = self.graph.resolve(self.module, &call.func) else {
+            return;
+        };
+        let Some(ast::Stmt::FunctionDef(callee)) = self.graph.modules[def.module]
+            .parsed
+            .suite()
+            .get(def.statement)
+        else {
+            return;
+        };
+        let observer = |param: &ast::ParameterWithDefault| {
+            let Some(ast::Expr::Subscript(annotation)) = param.annotation() else {
+                return false;
+            };
+            let kind = self.graph.resolve(def.module, &annotation.value);
+            param.default.is_none()
+                && (annotations::sequence_annotation(kind)
+                    || kind == Some(Binding::Intrinsic(Intrinsic::Iterable)))
+                && iteration_only(callee, param.name().as_str())
+        };
+        let params = &callee.parameters;
+        for (arg, param) in call
+            .arguments
+            .args
+            .iter()
+            .zip(params.posonlyargs.iter().chain(params.args.iter()))
+        {
+            if reads(arg) && observer(param) {
+                self.allowed.insert(arg.range());
+            }
+        }
+        for kw in &call.arguments.keywords {
+            if reads(&kw.value)
+                && let Some(key) = &kw.arg
+                && params
+                    .args
+                    .iter()
+                    .chain(params.kwonlyargs.iter())
+                    .any(|p| p.name().as_str() == key.as_str() && observer(p))
+            {
+                self.allowed.insert(kw.value.range());
+            }
+        }
+    }
+
+    fn condition(&mut self, test: &ast::Expr) {
+        if matches!(self.access, Access::DefaultSequence) {
+            return;
+        }
+        if let ast::Expr::BoolOp(op) = test {
+            for value in &op.values {
+                self.condition(value);
+            }
+        } else {
+            self.allow(test);
+        }
+    }
+
     fn allow(&mut self, expr: &ast::Expr) -> bool {
         if matches!(expr, ast::Expr::Name(name) if name.id == self.parameter) {
             self.allowed.insert(expr.range());
@@ -104,14 +635,48 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
             self.visit_parameters(&nested.parameters);
             return;
         }
-        if let ast::Stmt::For(loop_) = stmt {
-            self.allow(&loop_.iter);
+        match stmt {
+            ast::Stmt::For(loop_) => {
+                self.allow(&loop_.iter);
+            }
+            ast::Stmt::Assign(assign)
+                if matches!(self.access, Access::TuplePack)
+                    && let [target] = assign.targets.as_slice()
+                    && assign.value.is_tuple_expr()
+                    && self.allow(target) =>
+            {
+                // A new tuple replaces the local binding. Keep the original
+                // pack owned too, even when the caller spreads a tuple.
+                // Normal assignment checks the replacement's element layout.
+                self.tuple_reads = false;
+            }
+            ast::Stmt::While(s) => self.condition(&s.test),
+            ast::Stmt::Assert(s) => self.condition(&s.test),
+            ast::Stmt::If(s) => {
+                self.condition(&s.test);
+                for test in s
+                    .elif_else_clauses
+                    .iter()
+                    .filter_map(|clause| clause.test.as_ref())
+                {
+                    self.condition(test);
+                }
+            }
+            ast::Stmt::Match(s) => {
+                for guard in s.cases.iter().filter_map(|case| case.guard.as_ref()) {
+                    self.condition(guard);
+                }
+            }
+            _ => {}
         }
         walk_stmt(self, stmt);
     }
 
     fn visit_comprehension(&mut self, clause: &'ast ast::Comprehension) {
         self.allow(&clause.iter);
+        for test in &clause.ifs {
+            self.condition(test);
+        }
         walk_comprehension(self, clause);
     }
 
@@ -131,11 +696,34 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
             }
             return;
         }
+        if matches!(self.access, Access::Sequence)
+            && let ast::Expr::Call(call) = expr
+        {
+            self.allow_iteration_arguments(call);
+        }
         match expr {
-            ast::Expr::BinOp(binary) if self.pack && binary.op == ast::Operator::Mod => {
+            ast::Expr::If(s) => self.condition(&s.test),
+            ast::Expr::UnaryOp(s) if s.op == ast::UnaryOp::Not => self.condition(&s.operand),
+            ast::Expr::Call(call)
+                if !matches!(self.access, Access::DefaultSequence)
+                    && self.graph.reads_builtin(self.module, &call.func, "bool")
+                    && let [arg] = call.arguments.args.as_ref() =>
+            {
+                self.condition(arg);
+            }
+            ast::Expr::BinOp(binary) if self.pack() && binary.op == ast::Operator::Mod => {
                 self.allow(&binary.right);
             }
-            ast::Expr::Starred(star) if self.pack && star.ctx == ast::ExprContext::Load => {
+            ast::Expr::Call(call)
+                if matches!(self.access, Access::TuplePack)
+                    && matches!(&*call.func, ast::Expr::Attribute(a)
+                        if a.attr.as_str() == "join" && a.value.is_string_literal_expr())
+                    && call.arguments.keywords.is_empty()
+                    && let [arg] = call.arguments.args.as_ref() =>
+            {
+                self.allow(arg);
+            }
+            ast::Expr::Starred(star) if self.pack() && star.ctx == ast::ExprContext::Load => {
                 self.allow(&star.value);
             }
             ast::Expr::Name(name)
@@ -145,8 +733,14 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
             }
             ast::Expr::Subscript(subscript)
                 if subscript.ctx == ast::ExprContext::Load
-                    && !self.empty_tuple_default
-                    && !self.pack =>
+                    && matches!(self.access, Access::TuplePack)
+                    && !subscript.slice.is_slice_expr() =>
+            {
+                self.allow(&subscript.value);
+            }
+            ast::Expr::Subscript(subscript)
+                if subscript.ctx == ast::ExprContext::Load
+                    && matches!(self.access, Access::Sequence) =>
             {
                 if self.allow(&subscript.value) && self.tuple_reads {
                     // An integer read returns the declared item. A slice exposes the container.
@@ -159,6 +753,48 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
                 }
             }
             ast::Expr::Call(call)
+                if matches!(self.access, Access::Sequence)
+                    && let ast::Expr::Attribute(method) = &*call.func
+                    && method.attr.as_str() == "format"
+                    && (method.value.is_string_literal_expr()
+                        || self
+                            .graph
+                            .session
+                            .operand_types(self.module)
+                            .scalar_type(&method.value)
+                            == Some(Type::Str)
+                        || matches!(&*method.value, ast::Expr::Call(template)
+                            if matches!(self.graph.resolve(self.module, &template.func),
+                                Some(Binding::Intrinsic(Intrinsic::Named("gettext.gettext" | "gettext.ngettext")))))) =>
+            {
+                // A sealed string receiver cannot retain or mutate a named
+                // formatting argument. Its representation must still show
+                // the actual list or tuple supplied by the caller.
+                for keyword in &call.arguments.keywords {
+                    if keyword.arg.is_some() {
+                        self.allow(&keyword.value);
+                    }
+                }
+            }
+            ast::Expr::Call(call)
+                if matches!(self.access, Access::Sequence)
+                    && let ast::Expr::Attribute(method) = &*call.func
+                    && method.attr.as_str() == "index"
+                    && call.arguments.args.len() == 1
+                    && fixed_positional_arguments(call)
+                    && self.allow(&method.value) =>
+            {
+                // This lookup uses list.index's missing-item exception text.
+                self.tuple_reads = false;
+            }
+            ast::Expr::Call(call)
+                if matches!(self.access, Access::Sequence)
+                    && self.graph.reads_builtin(self.module, &call.func, "sorted")
+                    && let [input] = call.arguments.args.as_ref() =>
+            {
+                self.allow(input);
+            }
+            ast::Expr::Call(call)
                 if self.graph.resolve(self.module, &call.func)
                     == Some(Binding::Intrinsic(Intrinsic::Ndiff)) =>
             {
@@ -169,32 +805,43 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
                 }
             }
             ast::Expr::Call(call)
-                if matches!(&*call.func, ast::Expr::Name(name) if name.id == "len")
-                    && self.graph.resolve(self.module, &call.func).is_none()
-                    && let [arg] = call.arguments.args.as_ref() =>
+                if self.graph.reads_builtin(self.module, &call.func, "len")
+                    && let [arg] = call.arguments.args.as_ref()
+                    && self.allow(arg) =>
             {
-                if self.allow(arg) && self.tuple_reads {
-                    self.tuple_reads = !self.graph.mutable_builtin_len
-                        && self
-                            .graph
-                            .session
-                            .operand_types(self.module)
-                            .is_original_operand(&call.func)
-                        && self.graph.session.is_stdlib_function(
-                            self.module,
-                            &call.func,
-                            "builtins",
-                            "len",
-                        );
-                }
+                self.tuple_reads &= !self.graph.mutable_builtin_len;
             }
             ast::Expr::Call(call)
-                if matches!(&*call.func, ast::Expr::Name(name) if name.id == "map")
-                    && let [ast::Expr::Name(convert), arg] = call.arguments.args.as_ref()
-                    && convert.id == "str"
+                if self.graph.reads_builtin(self.module, &call.func, "map")
+                    && let [convert, arg] = call.arguments.args.as_ref()
+                    && self.graph.reads_builtin(self.module, convert, "str")
                     && self.allow(arg) =>
             {
                 self.tuple_reads = false;
+            }
+            ast::Expr::Compare(compare)
+                if matches!(self.access, Access::TuplePack)
+                    && matches!(compare.ops.as_ref(), [ast::CmpOp::Is | ast::CmpOp::IsNot]) =>
+            {
+                for operand in &compare.operands {
+                    if self.allow(operand) {
+                        self.tuple_reads = false;
+                    }
+                }
+            }
+            ast::Expr::Call(call) if matches!(self.access, Access::TuplePack) => {
+                // Passing the pack as one argument exposes its identity.
+                // Starred arguments still only observe its elements.
+                for arg in &call.arguments.args {
+                    if self.allow(arg) {
+                        self.tuple_reads = false;
+                    }
+                }
+                for keyword in &call.arguments.keywords {
+                    if keyword.arg.is_some() && self.allow(&keyword.value) {
+                        self.tuple_reads = false;
+                    }
+                }
             }
             _ => {}
         }

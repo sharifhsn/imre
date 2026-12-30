@@ -96,7 +96,7 @@ fn reader(stmt: &Statement, types: &Types) -> bool {
         ),
         Node::Expression(e) => match &e.kind {
             ExprKind::Builtin(Builtin::TextWrite, _) => parent.is_none(),
-            ExprKind::Builtin(Builtin::Str, args) => args[0].ty == Type::Int,
+            ExprKind::Builtin(Builtin::Str(_), args) => args[0].ty == Type::Int,
             ExprKind::Builtin(Builtin::DictGet, args) => {
                 args[0].ty == types.dict(Type::Str, Type::Int)
             }

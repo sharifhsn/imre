@@ -22,6 +22,43 @@ impl MethodContext {
     }
 }
 
+/// These descriptors may be looked up as values or called explicitly.
+/// A method still has to exist on the selected layout. There is no
+/// implicit object state, serialization or reconstruction fallback.
+fn exposed_method(name: &str) -> bool {
+    !name.starts_with("__")
+        || matches!(
+            name,
+            "__str__"
+                | "__call__"
+                | "__post_init__"
+                | "__copy__"
+                | "__fspath__"
+                | "__enter__"
+                | "__exit__"
+                | "__getstate__"
+                | "__setstate__"
+                | "__replace__"
+        )
+}
+
+/// Materialize the iterable without looking up `list` in the caller's scope.
+fn starred_list(value: Box<ast::Expr>) -> ast::Expr {
+    let range = value.range();
+    let items = ast::ExprStarred {
+        node_index: ast::AtomicNodeIndex::NONE,
+        range,
+        value,
+        ctx: ast::ExprContext::Load,
+    };
+    ast::Expr::List(ast::ExprList {
+        node_index: ast::AtomicNodeIndex::NONE,
+        range,
+        elts: vec![items.into()],
+        ctx: ast::ExprContext::Load,
+    })
+}
+
 /// Validate the original receiver before preparing the checked method body.
 pub(super) fn executable_method<'a>(
     binding: &'a crate::classes::ClassMethod,
@@ -46,9 +83,13 @@ pub(super) fn executable_method<'a>(
         ));
     }
     let origin = classes.definitions[context.class].method_origins[context.index].module;
-    let returns_iterator = matches!(method.returns.as_deref(), Some(ast::Expr::Subscript(annotation))
-        if graph.resolve(origin, &annotation.value) == Some(Binding::Intrinsic(Intrinsic::Iterator)));
-    if returns_iterator {
+    let returns_iterator = !contexts::decorated(&method, graph, origin)
+        && matches!(method.returns.as_deref(), Some(ast::Expr::Subscript(annotation))
+            if graph.resolve(origin, &annotation.value) == Some(Binding::Intrinsic(Intrinsic::Iterator)));
+    // Python calls an ordinary iterator method immediately. Only a
+    // generator function defers its body until the first pull.
+    let delegated = returns_iterator && imre_ast::code_flags::is_generator(&method.body);
+    if delegated {
         let Some(ast::Stmt::Expr(stmt)) = method.body.last() else {
             return Err(graph.modules[origin].error(
                 method.as_ref(),
@@ -80,33 +121,33 @@ pub(super) fn executable_method<'a>(
                     "yield from a mapping's items requires a fresh, unaliased local mapping",
                 ));
             }
-            value = Box::new(ast::Expr::Call(ast::ExprCall {
-                node_index: ast::AtomicNodeIndex::NONE,
-                range_start: range.start(),
-                func: Box::new(ast::Expr::Name(ast::ExprName {
-                    range,
-                    node_index: ast::AtomicNodeIndex::NONE,
-                    id: "list".into(),
-                    ctx: ast::ExprContext::Load,
-                })),
-                arguments: ast::Arguments {
-                    range,
-                    node_index: ast::AtomicNodeIndex::NONE,
-                    args: [*value].into_iter().collect(),
-                    keywords: Default::default(),
-                },
-            }));
+            value = Box::new(starred_list(value));
         }
         *method.to_mut().body.last_mut().unwrap() = ast::Stmt::Return(ast::StmtReturn {
             range,
             node_index: ast::AtomicNodeIndex::NONE,
             value: Some(value),
         });
-    } else if method.name.as_str() == "__iter__" {
-        return Err(graph.modules[origin].error(
-            method.as_ref(),
-            "__iter__ requires an Iterator[T] return annotation",
-        ));
+    } else if !returns_iterator && method.name.as_str() == "__iter__" {
+        // A record can return a fixed iterator, including itself. The body is still checked
+        // against its declaration and called on each acquisition.
+        let record = method.returns.as_deref().is_some_and(|annotation| {
+            matches!(
+                annotation_in_class(annotation, graph, origin, classes, types, Some(context.class)),
+                Ok(Type::Class(id)) if classes.definitions[id].methods.iter()
+                    .any(|m| m.name.as_str() == "__next__")
+            )
+        });
+        if !record
+            || method.is_async
+            || !method.decorator_list.is_empty()
+            || imre_ast::code_flags::is_generator(&method.body)
+        {
+            return Err(graph.modules[origin].error(
+                method.as_ref(),
+                "__iter__ requires an Iterator[T] annotation or a fixed iterator class",
+            ));
+        }
     }
     if context.kind(classes) == MethodKind::Class {
         let receiver = method.parameters.iter_non_variadic_params().next().unwrap();
@@ -131,7 +172,7 @@ pub(super) fn executable_method<'a>(
             )?;
         }
     }
-    Ok((method, returns_iterator))
+    Ok((method, delegated))
 }
 
 /// A generator's early return ends iteration and discards its value. Only a
@@ -276,7 +317,7 @@ pub(super) fn field_default(
             return calls::scalar_default(value, ty, types, source).map(Some);
         }
         // The factory's initializer must be known before its native call is bound.
-        FieldDefault::Record(_) => return Ok(None),
+        FieldDefault::Record { .. } => return Ok(None),
         FieldDefault::Factory(factory) => factory,
     };
     let concrete = types.payload(ty).unwrap_or(ty);
@@ -321,7 +362,97 @@ pub(super) fn field_default(
     }))
 }
 
-/// A zero-argument constructor has a single native thunk shared by all fields.
+#[derive(Eq, PartialEq, Hash)]
+pub(super) struct RecordFactory {
+    pub class: usize,
+    reads: Vec<DefinitionId>,
+}
+
+/// A plain, zero-argument constructor can share the existing nested
+/// record thunk when filling its fields is the only observable work.
+/// Keep the real call so every omission allocates fresh containers
+/// and reads the current class data. No instance is cached or copied.
+fn plain_factory(graph: &SourceGraph, class: &crate::classes::Class) -> bool {
+    use crate::classes::ClassValue;
+    let Some(index) = class.initializer else {
+        return false;
+    };
+    let init = &class.methods[index];
+    let Some(receiver) = init.parameters.iter_non_variadic_params().next() else {
+        return false;
+    };
+    if class.dataclass.is_some()
+        || !class.can_instantiate()
+        || class.node.arguments.as_ref().is_some_and(|a| !a.is_empty())
+        || !class.node.decorator_list.is_empty()
+        || class.node.type_params.is_some()
+        || class.attribute_delegate.is_some()
+        || class.init_exposes_self
+        || !class.pending_slots.is_empty()
+        || class.method_origins[index] != class.definition
+        || class.method_kinds[index] != MethodKind::Instance
+        || init.is_async
+        || !init.decorator_list.is_empty()
+        || init.parameters.len() != 1
+        || init.parameters.posonlyargs.len() + init.parameters.args.len() != 1
+        || receiver.default.is_some()
+        || class.concrete_methods.contains("__new__")
+        || class.concrete_methods.contains("__setattr__")
+        || class.concrete_methods.contains("__del__")
+    {
+        return false;
+    }
+    let receiver = receiver.name().as_str();
+    let scalar = |e: &ast::Expr| {
+        matches!(
+            e,
+            ast::Expr::BooleanLiteral(_)
+                | ast::Expr::NoneLiteral(_)
+                | ast::Expr::StringLiteral(_)
+                | ast::Expr::BytesLiteral(_)
+                | ast::Expr::NumberLiteral(_)
+        )
+    };
+    let simple = |value: &ast::Expr| match value {
+        ast::Expr::List(items) => items.elts.is_empty(),
+        ast::Expr::Dict(items) => items.items.is_empty(),
+        ast::Expr::Attribute(attr)
+            if matches!(&*attr.value, ast::Expr::Name(n)
+            if n.id != receiver && graph.resolve(class.definition.module, &attr.value)
+                == Some(Binding::Definition(class.definition))) =>
+        {
+            match class.static_bindings.get(attr.attr.as_str()) {
+                Some(ClassValue::Runtime { owner, ordinal }) if *owner == class.definition => {
+                    matches!(class.node.body.get(*ordinal), Some(ast::Stmt::Assign(a))
+                        if scalar(&a.value))
+                }
+                Some(ClassValue::String(_)) => true,
+                _ => false,
+            }
+        }
+        v => scalar(v),
+    };
+    let mut remaining: HashSet<_> = class.fields.iter().map(|f| f.name.as_str()).collect();
+    for stmt in &init.body {
+        if matches!(stmt, ast::Stmt::Pass(_))
+            || matches!(stmt, ast::Stmt::Expr(e) if e.value.is_string_literal_expr())
+        {
+            continue;
+        }
+        let Some(([target], value)) = crate::classes::initializer_assignment(init, stmt) else {
+            return false;
+        };
+        let Some(field) = crate::classes::receiver_field(target, receiver) else {
+            return false;
+        };
+        if !remaining.remove(field) || !simple(value) {
+            return false;
+        }
+    }
+    remaining.is_empty()
+}
+
+/// Share a factory across fields with the same constructor and lookup dependencies.
 /// Calling it for each missing argument preserves a fresh nested record and its
 /// fresh container defaults without expanding a tree of constructors in the IR.
 pub(super) fn record_factories(
@@ -331,12 +462,11 @@ pub(super) fn record_factories(
     inference: &inference::Inference,
     graph: &SourceGraph,
     types: &Types,
-) -> std::result::Result<Vec<usize>, String> {
-    let mut factories = Vec::new();
-    let mut thunks = HashMap::new();
+) -> std::result::Result<Vec<RecordFactory>, String> {
+    let mut thunks = indexmap::IndexMap::new();
     for (class, record) in classes.declarations.definitions.iter().enumerate() {
         for (index, field) in record.fields.iter().enumerate() {
-            let Some(FieldDefault::Record(target)) = field.default else {
+            let Some(FieldDefault::Record { target, ref lambda }) = field.default else {
                 continue;
             };
             let id = classes.declarations.ids[&target];
@@ -344,19 +474,31 @@ pub(super) fn record_factories(
             let concrete = Type::Class(id);
             let ty = classes.fields[class][index];
             if types.payload(ty).unwrap_or(ty) != concrete
-                || !declared.generated_initializer
+                || !(declared.generated_initializer || plain_factory(graph, declared))
                 || !declared.abstract_methods.is_empty()
                 || classes.methods[id].contains_key("__post_init__")
             {
                 return Err(graph.modules[field.module].error(&field.ty,
-                    "default_factory requires its field's exact concrete dataclass with a generated, side-effect-free initializer"));
+                    "default_factory requires the exact concrete field class with a supported side-effect-free initializer"));
             }
             if !record.generated_initializer {
                 continue;
             }
-            let function = *thunks.entry(id).or_insert_with(|| {
+            // Direct factories capture the constructor at class definition.
+            // Lambdas look up its name whenever a missing field is filled.
+            let mut reads = HashSet::new();
+            if let Some(lambda) = lambda {
+                graph
+                    .source_reads(field.module, &HashSet::new(), &mut reads)
+                    .visit_expr(&lambda.body);
+                // The helper already calls the target's initializer.
+                reads.remove(&target);
+            }
+            let mut reads: Vec<_> = reads.into_iter().collect();
+            reads.sort_unstable_by_key(|d| (d.module, d.statement));
+            let factory = RecordFactory { class: id, reads };
+            let function = *thunks.entry(factory).or_insert_with(|| {
                 let function = inference.register(Vec::new(), Some(concrete), Vec::new());
-                factories.push(id);
                 owners.push(target);
                 function
             });
@@ -382,7 +524,7 @@ pub(super) fn record_factories(
             definitions[signature.id].2.params[index].default = Some(value);
         }
     }
-    Ok(factories)
+    Ok(thunks.into_keys().collect())
 }
 
 pub(super) fn class_object(graph: &SourceGraph, definition: &crate::classes::Class) -> Expr {
@@ -395,11 +537,64 @@ pub(super) fn class_object(graph: &SourceGraph, definition: &crate::classes::Cla
 }
 
 impl Checker<'_> {
-    /// Lower the zero-argument call shared by fields that construct this dataclass.
+    /// For an ordinary source record the built-in __class__ descriptor
+    /// returns its concrete type, even through an inherited method.
+    /// Keep provider types on their own descriptor paths and never
+    /// bypass a user-defined lookup hook or class binding.
+    pub(super) fn instance_class(
+        &mut self,
+        base: usize,
+        receiver: Expr,
+        at: &ast::ExprAttribute,
+    ) -> Result<Expr, String> {
+        self.dispatch_record(base, receiver, at, |checker, class, _| {
+            let record = &checker.classes.declarations.definitions[class];
+            let module = &checker.graph.modules[record.definition.module];
+            if !module.is_python_source()
+                || checker.types.is_value_struct(Type::Class(class))
+                || ["__class__", "__getattribute__"].iter().any(|&name| {
+                    record.concrete_methods.contains(name)
+                        || record.abstract_methods.contains(name)
+                        || record.fields.iter().any(|f| f.name == name)
+                })
+                || [
+                    "__class__",
+                    "__name__",
+                    "__qualname__",
+                    "__module__",
+                    "__getattribute__",
+                ]
+                .iter()
+                .any(|&name| record.static_bindings.contains_key(name))
+            {
+                return Err(error(
+                    checker.source,
+                    at,
+                    "class lookup requires the original class descriptor",
+                ));
+            }
+            Ok(checker.record_class_object(class))
+        })
+    }
+
+    pub(super) fn class_name_part(receiver: Expr, attribute: &ast::ExprAttribute) -> Expr {
+        Expr {
+            ty: Type::Str,
+            kind: ExprKind::Builtin(
+                Builtin::ClassNamePart {
+                    module: attribute.attr.as_str() == "__module__",
+                },
+                vec![receiver],
+            ),
+        }
+    }
+
+    /// Lower the zero-argument call shared by fields that construct this record.
     pub(super) fn record_factory_body(
         mut self,
-        class: usize,
+        factory: RecordFactory,
     ) -> Result<comprehensions::Helper, String> {
+        let RecordFactory { class, reads } = factory;
         let name = &self.classes.declarations.definitions[class].node.name;
         let range = name.range();
         let returns = Type::Class(class);
@@ -428,9 +623,7 @@ impl Checker<'_> {
         self.frame = LexicalFrame::Named("__imre_record_factory".into());
         let result = self.block(&source);
         let (body, _) = self.finish_region(result)?;
-        let mut class_reads = self.class_reads.into_inner();
-        self.graph
-            .ordered_reads(self.module, &source, true, &mut class_reads);
+        self.binding_reads.get_mut().extend(reads);
         Ok(comprehensions::Helper {
             module: self.module,
             function: ir::Function {
@@ -440,41 +633,88 @@ impl Checker<'_> {
                 body,
             },
             calls: self.calls,
-            class_reads,
+            binding_reads: self.binding_reads.into_inner(),
             source_frame: true,
         })
     }
 }
 
-/// A successful None check can establish the current value of a stored field.
-/// A property or other callable access has no such fact.
-pub(super) fn present_field(test: &Expr, truth: bool) -> Option<(usize, usize)> {
-    if let ExprKind::Unary(UnaryOp::Not, inner) = &test.kind {
-        return present_field(inner, !truth);
-    }
-    if !truth
-        && let ExprKind::Builtin(Builtin::IsNone, args) = &test.kind
-        && let [value] = args.as_slice()
-        && let ExprKind::Field(receiver, field) = &value.kind
-        && let ExprKind::Local(slot) = receiver.kind
-    {
-        Some((slot, *field))
-    } else {
-        None
+/// Mutable slots are proved present only at one expression. Immutable
+/// namespace slots can stay known for the guard's entire lexical scope.
+#[derive(Clone, Copy)]
+pub(super) enum PresentField {
+    Read((usize, usize), TextRange),
+    EnumName(usize, TextRange),
+    Projection {
+        owner: (usize, usize),
+        receiver: Type,
+        storage: Type,
+        member: Type,
+        read: TextRange,
+    },
+    Namespace((usize, usize)),
+}
+
+impl PresentField {
+    pub(super) fn proves(self, slot: usize, field: usize, read: TextRange) -> bool {
+        match self {
+            Self::Read(owner, at) => owner == (slot, field) && at == read,
+            Self::Namespace(owner) => owner == (slot, field),
+            Self::Projection { .. } | Self::EnumName(..) => false,
+        }
     }
 }
 
+/// A truth test can execute user code. These scalar payloads have a
+/// built-in test and can only be true when the optional is populated.
+pub(super) fn true_scalar(types: &Types, storage: Type) -> Option<Type> {
+    types.payload(storage).filter(|ty| {
+        matches!(
+            ty,
+            Type::Str | Type::Bytes | Type::Bool | Type::Int | Type::Float
+        )
+    })
+}
+
+/// A successful None check or a true scalar can establish the current
+/// value of a stored field. A property has no such fact.
+pub(super) fn present_field(types: &Types, test: &Expr, truth: bool) -> Option<(usize, usize)> {
+    if let ExprKind::Unary(UnaryOp::Not, inner) = &test.kind {
+        return present_field(types, inner, !truth);
+    }
+    let ExprKind::Builtin(op, args) = &test.kind else {
+        return None;
+    };
+    let [value] = args.as_slice() else {
+        return None;
+    };
+    match op {
+        Builtin::IsNone if !truth => {}
+        Builtin::Bool if truth => {
+            true_scalar(types, value.ty)?;
+        }
+        _ => return None,
+    }
+    let ExprKind::Field(receiver, field) = &value.kind else {
+        return None;
+    };
+    let ExprKind::Local(slot) = receiver.kind else {
+        return None;
+    };
+    Some((slot, *field))
+}
+
 /// Only the empty arm can carry an unchanged field to the following statement.
-pub(super) fn fallthrough_field(body: &[Statement]) -> Option<(usize, usize)> {
+pub(super) fn fallthrough_field(types: &Types, body: &[Statement]) -> Option<(usize, usize)> {
     let [.., Statement::If(test, yes, no)] = body else {
         return None;
     };
     let exits =
         |arm: &[Statement]| matches!(arm.last(), Some(Statement::Raise(_) | Statement::Return(_)));
     if no.is_empty() && exits(yes) {
-        present_field(test, false)
+        present_field(types, test, false)
     } else if yes.is_empty() && exits(no) {
-        present_field(test, true)
+        present_field(types, test, true)
     } else {
         None
     }
@@ -501,20 +741,157 @@ pub(super) fn require_object_receiver(receiver: Expr, payload: Type, name: &str)
 }
 
 impl Checker<'_> {
-    /// No user code intervenes between a guard and a direct read of a stored field.
-    pub(super) fn guard_field_read(&mut self, value: &ast::Expr, field: Option<(usize, usize)>) {
-        if let ast::Expr::Attribute(read) = value
-            && read.value.is_name_expr()
-        {
-            self.present_fields.extend(field);
+    /// Binding an ordinary method on a local fixed-layout receiver has
+    /// no Python effects. Check every concrete target, including inherited
+    /// methods. A getter, a factory or a decorated descriptor could instead
+    /// mutate the guarded field before its first argument is evaluated.
+    fn inert_local_method(&self, callee: &ast::Expr) -> bool {
+        let Some(attr) = callee.as_attribute_expr() else {
+            return false;
+        };
+        let Some(name) = attr.value.as_name_expr() else {
+            return false;
+        };
+        let Some(&index) = self.names.get(name.id.as_str()) else {
+            return false;
+        };
+        let Type::Class(class) = self.locals[index] else {
+            return false;
+        };
+        let member = attr.attr.as_str();
+        let defs = self.classes.declarations;
+        let mut targets = defs.concrete_layouts(class).peekable();
+        targets.peek().is_some()
+            && targets.all(|layout| {
+                let record = &defs.definitions[layout];
+                record.concrete_methods.contains(member)
+                    && !record.static_bindings.contains_key(member)
+                    && !record.fields.iter().any(|field| field.name == member)
+                    && self.classes.methods[layout]
+                        .get(member)
+                        .and_then(|s| s.method)
+                        .is_some_and(|m| m.kind(defs) == MethodKind::Instance)
+                    && self
+                        .classes
+                        .source_method(layout, member)
+                        .is_some_and(|(owner, method)| {
+                            self.graph.modules[owner.module].is_python_source()
+                                && !method.is_async
+                                && method.decorator_list.is_empty()
+                        })
+            })
+    }
+
+    /// Follow only the first eagerly evaluated operand. A later
+    /// argument, property or index can run arbitrary code, including a
+    /// write through a different reference to the guarded receiver.
+    pub(super) fn first_field_read<'a>(
+        &self,
+        mut operand: &'a ast::Expr,
+    ) -> Option<&'a ast::ExprAttribute> {
+        loop {
+            operand = match operand {
+                ast::Expr::Attribute(read) if read.value.is_name_expr() => return Some(read),
+                ast::Expr::Attribute(read) => &read.value,
+                ast::Expr::Subscript(subscript) => &subscript.value,
+                ast::Expr::BinOp(binary) => &binary.left,
+                ast::Expr::List(display) => display.elts.first()?,
+                ast::Expr::Tuple(display) => display.elts.first()?,
+                ast::Expr::Call(call) => {
+                    if let Some((_, inner)) = self.quoted_cast(operand) {
+                        inner
+                    } else if call.func.is_name_expr()
+                        || self.inert_local_method(&call.func)
+                        || (self.has_static_namespace_root(&call.func)
+                            && matches!(&*call.func,ast::Expr::Attribute(attr)
+                                if matches!(self.resolve(&attr.value),Some(Binding::Module(_) | Binding::IntrinsicModule(_))))
+                            && matches!(
+                                self.resolve(&call.func),
+                                Some(Binding::Definition(_) | Binding::Intrinsic(_))
+                            ))
+                    {
+                        let first = call.arguments.args.first()?;
+                        if first.is_starred_expr()
+                            || call
+                                .arguments
+                                .keywords
+                                .first()
+                                .is_some_and(|kw| kw.start() < first.start())
+                        {
+                            return None;
+                        }
+                        first
+                    } else {
+                        &call.func
+                    }
+                }
+                _ => return None,
+            }
         }
     }
 
-    pub(super) fn guard_return_field(&mut self, body: &[ast::Stmt], field: Option<(usize, usize)>) {
-        if let [ast::Stmt::Return(ret)] = body
-            && let Some(value) = &ret.value
+    pub(super) fn guard_field_read(&mut self, value: &ast::Expr, field: Option<(usize, usize)>) {
+        if let Some(field) = field
+            && let Some(read) = self.first_field_read(value)
         {
+            self.present_fields
+                .push(PresentField::Read(field, read.range()));
+        }
+    }
+
+    /// Carry the proof into a single direct read. An assignment to one
+    /// name evaluates its RHS first. A second statement could instead
+    /// observe a write through an alias or a callback.
+    pub(super) fn guard_immediate_field(
+        &mut self,
+        body: &[ast::Stmt],
+        field: Option<(usize, usize)>,
+    ) {
+        if let Some(value) = self.immediate_field_operand(body) {
             self.guard_field_read(value, field);
+        }
+    }
+
+    pub(super) fn branch_field(
+        &self,
+        body: &[ast::Stmt],
+        test: &Expr,
+        truth: bool,
+    ) -> Option<PresentField> {
+        self.projected_field(test, truth, self.immediate_field_operand(body)?)
+    }
+
+    fn immediate_field_operand<'a>(&self, body: &'a [ast::Stmt]) -> Option<&'a ast::Expr> {
+        match body.first() {
+            Some(ast::Stmt::Return(ret)) => ret.value.as_deref(),
+            Some(ast::Stmt::Assign(store))
+                if matches!(store.targets.as_slice(), [ast::Expr::Name(_)]) =>
+            {
+                Some(store.value.as_ref())
+            }
+            Some(ast::Stmt::AnnAssign(store))
+                if !self.module_scope && store.target.is_name_expr() =>
+            {
+                store.value.as_deref()
+            }
+            // Only a statically resolved builtin sees this fact. No
+            // part of a nested branch inherits a reusable field fact.
+            Some(ast::Stmt::If(branch)) => {
+                let test = match &*branch.test {
+                    ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::Not => op.operand.as_ref(),
+                    other => other,
+                };
+                let call = test.as_call_expr()?;
+                if self.unshadowed_builtin(&call.func, "isinstance")
+                    && call.arguments.args.len() == 2
+                    && call.arguments.keywords.is_empty()
+                {
+                    Some(test)
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 
@@ -537,23 +914,12 @@ impl Checker<'_> {
             // None shares special methods with strings, but has none of
             // their public operations. Lookup precedes argument evaluation.
             Type::Str | Type::Bytes if !attr.attr.as_str().starts_with('_') => {}
-            // Access through one recursive child does not prove that a
-            // sibling exists. Preserve the missing-receiver check on every
-            // optional link, including an argument of a recursive call.
-            Type::Class(owner)
-                if self.classes.fields[owner]
-                    .iter()
-                    .any(|&ty| self.types.payload(ty) == Some(payload))
-                    && self.classes.declarations.definitions[owner]
-                        .fields
-                        .iter()
-                        .any(|f| f.name == attr.attr.as_str()) => {}
-            Type::Class(_)
-                if matches!(&*attr.value, ast::Expr::Attribute(_))
-                    && self
-                        .graph
-                        .session
-                        .narrowed_instance(self.module, &attr.value) => {}
+            // Ordinary instance attributes cannot be found on None.
+            // Preserve the lookup error even if a declaration or a
+            // preceding check suggests that the receiver is present.
+            // None has its own special attributes, which cannot share
+            // this fast path or a record descriptor.
+            Type::Class(_) if !attr.attr.as_str().starts_with("__") => {}
             _ => return receiver,
         }
         let slot = self.hidden(receiver.ty);
@@ -701,7 +1067,7 @@ impl Checker<'_> {
             root = &attribute.value;
         }
         let name = root.as_name_expr()?.id.as_str();
-        if self.unbound_assert_root(root).is_some() {
+        if self.unbound_assert_root(root).is_some() || self.comprehension_targets.contains(name) {
             return None;
         }
         if let ast::Expr::Attribute(attr) = expression
@@ -721,14 +1087,12 @@ impl Checker<'_> {
             let binding = self.graph.resolve(self.module, expression);
             if let Some(Binding::Definition(definition)) = binding {
                 let namedtuple = self.types.namedtuple(definition).is_some();
-                if namedtuple
-                    && (self.names.contains_key(name) || self.comprehension_targets.contains(name))
-                {
+                if namedtuple && self.names.contains_key(name) {
                     return None;
                 }
                 if namedtuple || self.classes.declarations.ids.contains_key(&definition) {
                     // Static dispatch and constant folding can erase the class name from the IR.
-                    self.class_reads.borrow_mut().insert(definition);
+                    self.binding_reads.borrow_mut().insert(definition);
                 }
             }
             binding
@@ -767,7 +1131,7 @@ impl Checker<'_> {
         else {
             return None;
         };
-        self.class_reads.borrow_mut().insert(owner.definition);
+        self.binding_reads.borrow_mut().insert(owner.definition);
         Some(*binding)
     }
 
@@ -876,6 +1240,62 @@ impl Checker<'_> {
         }
     }
 
+    /// Lower functools.total_ordering over an exact pair. Both operands
+    /// are already rooted. Call the selected source slot only once and
+    /// evaluate equality only on the edge used by Python's generated method.
+    fn total_order(
+        &mut self,
+        class: usize,
+        root: ast::CmpOp,
+        op: ast::CmpOp,
+        left: Expr,
+        right: Expr,
+        at: &impl Ranged,
+    ) -> Result<Expr, String> {
+        use ast::CmpOp::{Gt, GtE, Lt, LtE};
+        if self.classes.has_concrete_subclasses(class) {
+            return Err(self.unsupported_comparison(at, left.ty, right.ty));
+        }
+        let name = |op| match op {
+            Lt => "__lt__",
+            LtE => "__le__",
+            Gt => "__gt__",
+            GtE => "__ge__",
+            _ => unreachable!("ordering operation"),
+        };
+        let source = &self.classes.declarations.definitions[class].concrete_methods;
+        let direct = source.contains(name(op));
+        let slot = name(if direct { op } else { root });
+        self.require_protocol(class, slot, at)?;
+        let first =
+            self.record_slot(class, left.clone(), slot, std::slice::from_ref(&right), at)?;
+        self.expect(Type::Bool, first.ty, at)?;
+        if direct {
+            return Ok(first);
+        }
+        if matches!((root, op), (Lt, GtE) | (LtE, Gt) | (Gt, LtE) | (GtE, Lt)) {
+            return Ok(Expr::not(first));
+        }
+        let operand_type = left.ty;
+        let equal = if source.contains("__eq__") {
+            self.require_protocol(class, "__eq__", at)?;
+            self.slot_equal(left, right, at)?
+        } else {
+            Self::identity_result(vec![left, right], false)
+        };
+        let (yes, no) = match (root, op) {
+            (Lt, LtE) | (Gt, GtE) => (Expr::boolean(true), equal),
+            (LtE, GtE) | (GtE, LtE) => (equal, Expr::boolean(true)),
+            (Lt, Gt) | (Gt, Lt) => (Expr::boolean(false), Expr::not(equal)),
+            (LtE, Lt) | (GtE, Gt) => (Expr::not(equal), Expr::boolean(false)),
+            _ => return Err(self.unsupported_comparison(at, operand_type, operand_type)),
+        };
+        Ok(Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Conditional(Box::new(first), Box::new(yes), Box::new(no)),
+        })
+    }
+
     /// Compare rooted operands. Python tuple order uses the first *unequal*
     /// field, even if that field's ordering method returns False both ways.
     pub(super) fn record_order(
@@ -920,24 +1340,41 @@ impl Checker<'_> {
             }
             return Ok(result);
         }
-        let name = match op {
-            ast::CmpOp::Lt => "__lt__",
-            ast::CmpOp::Gt => "__gt__",
-            _ => unreachable!("strict ordering"),
-        };
-        if let Type::Class(c) = ty
-            && !self.classes.has_concrete_subclasses(c)
-            && let Some(method) = self.classes.methods[c].get(name)
-            && !method.asynchronous
-            && method.returns == Type::Bool
-            && method.params.len() == 2
-            && method.params[1].ty == ty
+        if let Type::Class(class) = ty
+            && let Some(root) = self.classes.declarations.definitions[class].ordering_root
         {
-            self.calls.insert(method.id);
-            return Ok(Expr {
-                ty: Type::Bool,
-                kind: ExprKind::Call(method.id, ir::CallArgs::positional(vec![left, right])),
-            });
+            return self.total_order(class, root, op, left, right, at);
+        }
+        if let Type::Class(class) = ty
+            && !self.classes.has_concrete_subclasses(class)
+        {
+            // Both operands have already been evaluated in source order.
+            // For exact layouts the left slot wins. An absent slot permits
+            // the reflected operation, never an inferred complement.
+            let (name, reflected) = match op {
+                ast::CmpOp::Lt => ("__lt__", "__gt__"),
+                ast::CmpOp::LtE => ("__le__", "__ge__"),
+                ast::CmpOp::Gt => ("__gt__", "__lt__"),
+                ast::CmpOp::GtE => ("__ge__", "__le__"),
+                _ => return Err(self.unsupported_comparison(at, ty, ty)),
+            };
+            let source = &self.classes.declarations.definitions[class].concrete_methods;
+            let (slot, receiver, other) = if source.contains(name) {
+                (name, left, right)
+            } else if source.contains(reflected) {
+                (reflected, right, left)
+            } else {
+                return Err(self.unsupported_comparison(at, ty, ty));
+            };
+            self.require_protocol(class, slot, at)?;
+            if let Some(method) = self.classes.methods[class].get(slot)
+                && !method.asynchronous
+                && method.returns == Type::Bool
+                && method.params.len() == 2
+                && method.params[1].ty == ty
+            {
+                return self.record_slot(class, receiver, slot, &[other], at);
+            }
         }
         Err(self.unsupported_comparison(at, ty, ty))
     }
@@ -966,23 +1403,6 @@ impl Checker<'_> {
         self.direct_record_display(value, at, method)
     }
 
-    /// A formatter can itself require the repr of another statically known class.
-    fn require_record_repr(&self, class: usize, at: &impl Ranged) -> Result<(), String> {
-        if self.graph.reachable_only()
-            && let Some((owner, method)) = self.classes.repr_override(class)
-            && !method.is_async
-            && !self.graph.includes_method(owner.module, method)
-        {
-            return Err(error(
-                self.source,
-                at,
-                "this representation requires a reachable __repr__ implementation",
-            )
-            .classify(Kind::MissingFormatter(owner)));
-        }
-        Ok(())
-    }
-
     fn direct_record_display(
         &mut self,
         value: Expr,
@@ -1000,7 +1420,7 @@ impl Checker<'_> {
             {
                 Some(method.id)
             } else if self.classes.has_repr_override(id) {
-                self.require_record_repr(id, at)?;
+                self.require_protocol(id, "__repr__", at)?;
                 let method = methods.get("__repr__").ok_or_else(|| {
                     error(
                         self.source,
@@ -1042,6 +1462,13 @@ impl Checker<'_> {
     }
 
     pub(super) fn declared_field(&self, class: usize, name: &str) -> Option<(usize, Type)> {
+        // Paths which bypass presence checks cannot use this physical slot.
+        if self.classes.declarations.definitions[class]
+            .pending_slots
+            .contains(name)
+        {
+            return None;
+        }
         let field = self.classes.declarations.definitions[class]
             .fields
             .iter()
@@ -1082,7 +1509,7 @@ impl Checker<'_> {
             ExprKind::Str(name) => vec![name.clone()],
             kind => {
                 let domain = match kind {
-                    ExprKind::Builtin(Builtin::LiteralStringView, args) => Some(args[0].ty),
+                    ExprKind::Builtin(Builtin::LiteralView, args) => Some(args[0].ty),
                     _ => field_names,
                 };
                 let Some(names) = domain.and_then(|ty| self.types.literal_strings(ty)) else {
@@ -1137,6 +1564,113 @@ impl Checker<'_> {
         Ok(selected.map(|value| scope.finish(value)))
     }
 
+    /// An ABC annotation is a contract, not storage. Use it only for a
+    /// closed scalar result. A class or instance value must be loaded using
+    /// its actual provider, and a missing attribute must still raise.
+    pub(super) fn interface_data_type(&self, class: usize, name: &str) -> Option<Type> {
+        let record = &self.classes.declarations.definitions[class];
+        if !record.abc
+            || name.starts_with("__")
+            || !self.classes.has_concrete_subclasses(class)
+            || record.fields.iter().any(|field| field.name == name)
+            || record.static_bindings.contains_key(name)
+            || record.concrete_methods.contains(name)
+            || record.attribute_delegate.is_some()
+            || !self.graph.modules[record.definition.module].is_python_source()
+        {
+            return None;
+        }
+        let hint = record.node.body.iter().find_map(|item| match item {
+            ast::Stmt::AnnAssign(decl)
+                if decl.simple
+                    && decl.value.is_none()
+                    && decl
+                        .target
+                        .as_name_expr()
+                        .is_some_and(|n| n.id.as_str() == name) =>
+            {
+                Some(decl.annotation.as_ref())
+            }
+            _ => None,
+        })?;
+        let ty = annotation_in_class(
+            hint,
+            self.graph,
+            record.definition.module,
+            self.classes.declarations,
+            self.types,
+            Some(class),
+        )
+        .ok()?;
+        matches!(
+            ty,
+            Type::Bool | Type::Str | Type::Bytes | Type::Int | Type::Float
+        )
+        .then_some(ty)
+    }
+
+    pub(super) fn interface_data_read(
+        &mut self,
+        attribute: &ast::ExprAttribute,
+        class: usize,
+        receiver: Expr,
+        ty: Type,
+    ) -> Result<Expr, String> {
+        let name = attribute.attr.as_str();
+        self.dispatch_record(class, receiver, attribute, |checker, layout, view| {
+            let decl = &checker.classes.declarations.definitions[layout];
+            if decl.attribute_delegate.is_some()
+                || decl.concrete_methods.contains("__getattr__")
+                || !checker.graph.modules[decl.definition.module].is_python_source()
+            {
+                return Err(error(
+                    checker.source,
+                    attribute,
+                    "the attribute requires a closed source layout",
+                ));
+            }
+            let value = if let Some(field) = checker.setup_field(view.ty, name) {
+                checker.read_setup_field(view, attribute, field)?
+            } else if decl.static_bindings.contains_key(name) {
+                checker.concrete_attribute(attribute, layout, Some(view), Some(ty))?
+            } else if decl.concrete_methods.contains(name) {
+                checker.require_protocol(layout, name, attribute)?;
+                if !checker.classes.methods[layout]
+                    .get(name)
+                    .and_then(|sig| sig.method)
+                    .is_some_and(|method| {
+                        method.kind(checker.classes.declarations) == MethodKind::Property
+                    })
+                {
+                    return Err(error(
+                        checker.source,
+                        attribute,
+                        "an instance data read requires a field or a property",
+                    ));
+                }
+                checker.direct_class_attribute(attribute, layout, Some(view), Some(ty))?
+            } else if decl.fields.iter().any(|field| field.name == name) {
+                let (object, index, layout) = checker.field_value(attribute, view)?;
+                Expr {
+                    ty: layout,
+                    kind: ExprKind::Field(Box::new(object), index),
+                }
+            } else {
+                calls::failed_call(
+                    ty,
+                    vec![view],
+                    "AttributeError",
+                    unpacking::string(format!(
+                        "'{}' object has no attribute '{}'",
+                        decl.name, name
+                    )),
+                )
+            };
+            checker.expect(ty, value.ty, attribute)?;
+            Ok(value)
+        })
+    }
+
     pub(super) fn class_attribute(
         &mut self,
         attribute: &ast::ExprAttribute,
@@ -1169,9 +1703,24 @@ impl Checker<'_> {
     ) -> Result<Expr, String> {
         use crate::classes::ClassValue;
         let decl = &self.classes.declarations.definitions[class];
+        if decl
+            .deprecated_forwards
+            .contains_key(attribute.attr.as_str())
+        {
+            return Err(error(
+                self.source,
+                attribute,
+                "a deprecated forwarding method requires a direct call",
+            ));
+        }
+        if self.implicit_documentation(class, attribute.attr.as_str()) {
+            self.binding_reads.borrow_mut().insert(decl.definition);
+            let value = self.initial_documentation(class, attribute)?;
+            return self.data_attribute(class, attribute, receiver, value);
+        }
         let value = match decl.static_bindings.get(attribute.attr.as_str()) {
             Some(ClassValue::Runtime { owner, ordinal }) => {
-                self.class_reads.borrow_mut().insert(decl.definition);
+                self.binding_reads.borrow_mut().insert(decl.definition);
                 let value = self.globals.class_value(*owner, *ordinal).ok_or_else(|| {
                     error(
                         self.source,
@@ -1182,6 +1731,8 @@ impl Checker<'_> {
                 return self.data_attribute(class, attribute, receiver, value);
             }
             Some(ClassValue::String(text)) => unpacking::string(text.clone()),
+            Some(ClassValue::DisabledHash) => Expr::none(),
+            Some(ClassValue::ExceptionInteger(n)) => Expr::integer(*n),
             Some(ClassValue::Strings { owner, ordinal, .. }) => {
                 self.globals.class_value(*owner, *ordinal).ok_or_else(|| {
                     error(
@@ -1193,7 +1744,7 @@ impl Checker<'_> {
             }
             _ => return self.direct_class_attribute(attribute, class, receiver, expected),
         };
-        self.class_reads.borrow_mut().insert(decl.definition);
+        self.binding_reads.borrow_mut().insert(decl.definition);
         Ok(self.evaluated_receiver(receiver, value))
     }
 
@@ -1243,8 +1794,12 @@ impl Checker<'_> {
         receiver: Option<Expr>,
         expected: Option<Type>,
     ) -> Result<Expr, String> {
-        if attribute.attr.as_str() == "__repr__" {
-            self.require_record_repr(class, attribute)?;
+        if matches!(
+            attribute.attr.as_str(),
+            "__call__" | "__repr__" | "__getstate__" | "__setstate__" | "__replace__"
+        ) || self.graph.receiver_method(attribute.attr.as_str())
+        {
+            self.require_protocol(class, attribute.attr.as_str(), attribute)?;
         }
         if self.mock_implementation_method(class, attribute.attr.as_str()) {
             return Err(error(
@@ -1259,12 +1814,7 @@ impl Checker<'_> {
         if attribute.attr.as_str() == "__float__" && self.decimal_class(class) {
             return Err(self.unsupported_builtin("Decimal.__float__", attribute));
         }
-        if attribute.attr.starts_with("__")
-            && !matches!(
-                attribute.attr.as_str(),
-                "__str__" | "__post_init__" | "__copy__" | "__fspath__" | "__enter__" | "__exit__"
-            )
-        {
+        if !exposed_method(attribute.attr.as_str()) {
             return Err(error(
                 self.source,
                 attribute,
@@ -1293,10 +1843,11 @@ impl Checker<'_> {
                 {
                     return Ok(self.cached_property(receiver, &signature, ready, value));
                 }
-                Ok(Expr {
-                    ty: signature.returns,
-                    kind: ExprKind::Call(signature.id, ir::CallArgs::positional(vec![receiver])),
-                })
+                Ok(self.accessor_call(
+                    &signature,
+                    attribute,
+                    ir::CallArgs::positional(vec![receiver]),
+                ))
             }
             MethodKind::Instance => self.callable_value(signature, receiver, expected, attribute),
             MethodKind::PropertySetter => unreachable!("setters are resolved only on assignment"),
@@ -1380,8 +1931,12 @@ impl Checker<'_> {
         class: usize,
         receiver: Option<Expr>,
     ) -> Result<Expr, String> {
-        if attribute.attr.as_str() == "__repr__" {
-            self.require_record_repr(class, attribute)?;
+        if matches!(
+            attribute.attr.as_str(),
+            "__call__" | "__repr__" | "__getstate__" | "__setstate__" | "__replace__"
+        ) || self.graph.receiver_method(attribute.attr.as_str())
+        {
+            self.require_protocol(class, attribute.attr.as_str(), attribute)?;
         }
         if self.mock_implementation_method(class, attribute.attr.as_str()) {
             return Err(error(
@@ -1400,7 +1955,22 @@ impl Checker<'_> {
         if calls::unpacked_keywords(call)
             && !self.classes.methods[class]
                 .get(attribute.attr.as_str())
-                .is_some_and(|method| calls::rest_keywords(call, &method.params).1.is_some())
+                .is_some_and(|method| {
+                    if calls::rest_keywords(call, &method.params).1.is_some() {
+                        return true;
+                    }
+                    // The receiver occupies one positional slot. The ordinary
+                    // binder also checks for its name in **rest unless it was
+                    // positional-only. A descriptor is not an instance method.
+                    receiver.is_some()
+                        && method.method.is_some_and(|source| {
+                            source.kind(self.classes.declarations) == MethodKind::Instance
+                        })
+                        && method
+                            .params
+                            .get(1..)
+                            .is_some_and(|params| calls::rest_keywords(call, params).1.is_some())
+                })
         {
             return Err(error(
                 self.source,
@@ -1411,16 +1981,15 @@ impl Checker<'_> {
         if attribute.attr.as_str() == "__float__" && self.decimal_class(class) {
             return Err(self.unsupported_builtin("Decimal.__float__", call));
         }
-        if attribute.attr.starts_with("__")
-            && !matches!(
-                attribute.attr.as_str(),
-                "__str__" | "__post_init__" | "__copy__" | "__fspath__" | "__enter__" | "__exit__"
-            )
+        if !exposed_method(attribute.attr.as_str())
+            && attribute.attr.as_str() != "__contains__"
+            && !(attribute.attr.as_str() == "__hash__"
+                && self.classes.declarations.definitions[class]
+                    .dataclass
+                    .is_some()
+                && self.classes.methods[class].contains_key("__hash__"))
             && !(self.classes.declarations.definitions[class].mapping
-                && matches!(
-                    attribute.attr.as_str(),
-                    "__getitem__" | "__len__" | "__contains__"
-                ))
+                && matches!(attribute.attr.as_str(), "__getitem__" | "__len__"))
         {
             return Err(error(
                 self.source,
@@ -1436,6 +2005,13 @@ impl Checker<'_> {
                 self.unittest_load_suite(call, attribute.attr.as_str(), class, object)?
         {
             return Ok(suite);
+        }
+        if attribute.attr.as_str() == "__enter__"
+            && call.arguments.is_empty()
+            && let Some(value) = &receiver
+            && self.inherits_context_enter(class)
+        {
+            return Ok(value.clone());
         }
         if attribute.attr.as_str() == "debug"
             && !self.classes.methods[class].contains_key("debug")
@@ -1547,6 +2123,18 @@ impl Checker<'_> {
             let child = self.mock_child(class, object.clone(), attribute)?;
             return self.record_mock_call(call, class, child);
         }
+        if let Some(crate::classes::ClassValue::Runtime { owner, ordinal }) =
+            self.classes.declarations.definitions[class]
+                .static_bindings
+                .get(attribute.attr.as_str())
+            && let Some(name) = self.globals.class_constructor(*owner, *ordinal)
+        {
+            // Resolve on the concrete class. Evaluate and release the receiver
+            // before arguments, and retain the read for initialization checks.
+            let callee = self.concrete_attribute(attribute, class, receiver, None)?;
+            let result = self.named_builtin_call(call, name)?;
+            return Ok(self.evaluated_receiver(Some(callee), result));
+        }
         let signature = self.classes.methods[class]
             .get(attribute.attr.as_str())
             .ok_or_else(|| {
@@ -1569,6 +2157,30 @@ impl Checker<'_> {
                     "asdict copy methods accept only keyword fields",
                 ));
             }
+            let method = signature.method.unwrap();
+            let owner = &self.classes.declarations.definitions[method.class];
+            let params = &owner.methods[method.index].parameters;
+            if params.posonlyargs.is_empty()
+                && let Some(first) = params.args.first()
+                && call
+                    .arguments
+                    .keywords
+                    .iter()
+                    .any(|kw| kw.arg.as_deref() == Some(first.name().as_str()))
+            {
+                return Err(error(
+                    self.source,
+                    call,
+                    "the bound receiver is already supplied",
+                ));
+            }
+            self.graph
+                .source_reads(
+                    owner.method_origins[method.index].module,
+                    &HashSet::new(),
+                    self.binding_reads.get_mut(),
+                )
+                .visit_body(&owner.methods[method.index].body);
             return self.copy_with_keywords(class, receiver, &call.arguments.keywords, call);
         }
         if self.classes.generators.contains(&signature.id)
@@ -1609,9 +2221,14 @@ impl Checker<'_> {
             return Err(self.unsupported_builtin("Fraction constructor callback", at));
         }
         let declared = &self.classes.declarations.definitions[class];
-        if (class != base && !declared.bases.contains(&base))
-            || !declared.abstract_methods.is_empty()
-        {
+        if declared.deprecated_forwards.contains_key("__init__") {
+            return Err(error(
+                self.source,
+                at,
+                "a deprecated forwarding constructor requires a direct call",
+            ));
+        }
+        if (class != base && !declared.bases.contains(&base)) || !declared.can_instantiate() {
             return Err(error(
                 self.source,
                 at,
@@ -1632,11 +2249,43 @@ impl Checker<'_> {
             .skip(1)
             .map(|p| p.ty)
             .eq(params.iter().copied())
-            || initializer.params.iter().skip(1).any(|p| {
-                !matches!(
-                    p.kind,
-                    ParameterKind::PositionalOnly | ParameterKind::PositionalOrKeyword
-                )
+            || initializer
+                .params
+                .iter()
+                .skip(1)
+                .any(|p| p.kind == ParameterKind::Variadic)
+            || (class != base && {
+                // The caller binds the base's parameter names and defaults.
+                // A new initializer must have exactly the same call contract.
+                let parent = &self.classes.declarations.definitions[base];
+                let inherited =
+                    declared
+                        .initializer
+                        .zip(parent.initializer)
+                        .is_some_and(|(child, root)| {
+                            declared.method_origins[child] == parent.method_origins[root]
+                        });
+                !inherited
+                    && self.classes.methods[base]
+                        .get("__init__")
+                        .is_none_or(|root| {
+                            let formal = &root.params[1..];
+                            root.params[0].kind != initializer.params[0].kind
+                                // A bound receiver cannot be supplied again.
+                                // Its name only affects accepted rest keywords.
+                                || (root.params[0].kind != ParameterKind::PositionalOnly
+                                    && root.params[0].name != initializer.params[0].name
+                                    && formal.iter().any(|p| p.kind == ParameterKind::KeywordRest))
+                                || formal.len() != params.len()
+                                || formal.iter().zip(&initializer.params[1..]).any(|(a, b)| {
+                                    a.kind != b.kind
+                                        || a.ty != b.ty
+                                        || (a.kind != ParameterKind::PositionalOnly
+                                            && a.name != b.name)
+                                        || a.default.is_some()
+                                        || b.default.is_some()
+                                })
+                        })
             })
         {
             return Err(error(
@@ -1758,8 +2407,115 @@ impl Checker<'_> {
         })
     }
 
+    /// A failed allocation still evaluates and retains the call operands in source order.
+    pub(super) fn failed_construction(
+        &mut self,
+        class: usize,
+        call: &ast::ExprCall,
+        exception: &str,
+        message: String,
+    ) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        let mut inputs = Vec::new();
+        for value in &call.arguments.args {
+            inputs.push(self.expr(value)?);
+        }
+        for keyword in &call.arguments.keywords {
+            inputs.push(self.expr(&keyword.value)?);
+        }
+        Ok(calls::failed_call(
+            Type::Class(class),
+            inputs,
+            exception,
+            unpacking::string(message),
+        ))
+    }
+
+    /// The ordinary source binder also serves a directly resolved constructor.
+    /// Keep exception, generated and provider initializers on their own paths.
+    pub(super) fn mapped_class(
+        &self,
+        call: &ast::ExprCall,
+        binding: Option<Binding>,
+    ) -> Option<usize> {
+        let Binding::Definition(id) = binding? else {
+            return None;
+        };
+        let classes = self.classes.declarations;
+        let &class = classes.ids.get(&id)?;
+        let declared = &classes.definitions[class];
+        if !self.graph.modules[id.module].is_python_source()
+            || !declared.can_instantiate()
+            || declared.dataclass.is_some()
+            || declared.enum_members.is_some()
+            || declared.generated_initializer
+            || classes.exceptions.contains_key(&id)
+            || declared.forwarder.is_some()
+            || declared.positional_payload
+        {
+            return None;
+        }
+        let signature = self.classes.methods[class].get("__init__")?;
+        calls::named_mapping(call, &signature.params)?;
+        Some(class)
+    }
+
+    fn initializer_arguments(
+        &mut self,
+        call: &ast::ExprCall,
+        signature: &Signature,
+        receiver: Option<Expr>,
+        scope: &mut calls::ArgumentScope,
+    ) -> Result<ir::CallArgs, String> {
+        // The implicit receiver already occupies a slot before allocation.
+        // Keep its declaration through emission when **rest could receive
+        // that same name. This applies to explicit base initializers too.
+        let rest = signature
+            .params
+            .iter()
+            .any(|p| p.kind == ParameterKind::KeywordRest);
+        let scoped = rest || calls::unpacked_keywords(call);
+        if scoped || self.inference.is_some() {
+            Ok(self
+                .bind_source(call, signature, receiver, 1, scoped.then_some(scope))?
+                .1)
+        } else {
+            self.arguments(call, &signature.params[1..], receiver)
+        }
+    }
+
     pub(super) fn construct(&mut self, call: &ast::ExprCall, class: usize) -> Result<Expr, String> {
         self.check_unittest_class_fixtures(call, class)?;
+        let definitions = &self.classes.declarations.definitions;
+        let declaration = &definitions[class];
+        if let Some((owner, guard)) = std::iter::once(declaration)
+            .chain(declaration.bases.iter().map(|&id| &definitions[id]))
+            .find_map(|owner| owner.allocation_guard.as_ref().map(|guard| (owner, guard)))
+        {
+            calls::reject_unpacking(call, self.source)?;
+            if let Some(kw) = call
+                .arguments
+                .keywords
+                .iter()
+                .find(|kw| kw.arg.as_deref() == Some(guard.receiver.as_str()))
+            {
+                let message = format!(
+                    "{}.__new__() got multiple values for argument '{}'",
+                    owner.name, guard.receiver
+                );
+                let result = self.failed_construction(class, call, "TypeError", message)?;
+                self.graph.checked_repeated_keyword(self.module, kw.range());
+                return Ok(result);
+            }
+            if owner.definition == declaration.definition {
+                return self.failed_construction(
+                    class,
+                    call,
+                    "AssertionError",
+                    guard.message.clone(),
+                );
+            }
+        }
         if self.fraction_class(class)
             && !self.graph.modules[self.module].is_bundled(crate::modules::FRACTION_CLASS)
         {
@@ -1777,7 +2533,7 @@ impl Checker<'_> {
         if self.classes.declarations.definitions[class]
             .enum_members
             .as_ref()
-            .is_some_and(|members| members.plain || members.http.is_some())
+            .is_some_and(|members| members.plain || members.int_enum || members.http.is_some())
         {
             self.reject_builtin_keywords(call)?;
             let [value] = call.arguments.args.as_ref() else {
@@ -1829,8 +2585,15 @@ impl Checker<'_> {
                     },
                 });
             }
-            let text = if matches!(ty, Type::IntEnum(_) | Type::StrEnum(_)) && value.ty == Type::Int
-            {
+            let members = self.classes.declarations.definitions[class]
+                .enum_members
+                .as_ref();
+            let pass_object =
+                value.ty == Type::PlainObject && members.is_some_and(|m| m.object_values);
+            let pass_int = value.ty == Type::Int
+                && (matches!(ty, Type::IntEnum(_) | Type::StrEnum(_))
+                    || members.is_some_and(|m| m.plain_integer()));
+            let text = if pass_object || pass_int {
                 value
             } else {
                 self.coerce(value, Type::Str, call)?
@@ -1859,6 +2622,12 @@ impl Checker<'_> {
                 "StrEnum lookup by value is unsupported; use a declared member",
             ));
         }
+        // Binding erases the distinction between omitted, positional and keyword arguments.
+        let positional_payload = self.classes.declarations.definitions[class].positional_payload;
+        let supplied_positionally = !call.arguments.args.is_empty();
+        if positional_payload {
+            calls::reject_unpacking(call, self.source)?;
+        }
         // A generator may enter a fixed initializer whose first operation is
         // list(parameter). Only move that consumption past literal arguments.
         let materialized = self.immediate_constructor_input(call, class);
@@ -1870,21 +2639,25 @@ impl Checker<'_> {
             return Ok(error);
         }
         let mut scope = calls::ArgumentScope::default();
-        let normalization = self.normalized_record_input(class);
-        let args = if let Some((field, wrapper, template)) = normalization {
+        let args = if let Some(normalizer) = self.normalized_record_input(class) {
             let params = &signature.params[1..];
             let mut normalized = None;
             let args = self.arguments_with(call, params, None, |checker, index, value| {
-                if params[index].name == field && matches!(value, ast::Expr::Dict(_)) {
-                    let mut conversion = template.clone();
+                if params[index].name == normalizer.field && matches!(value, ast::Expr::Dict(_)) {
+                    let mut conversion = normalizer.call.clone();
                     conversion.arguments.keywords[0].value = value.clone();
                     normalized = Some(value.range());
-                    checker.construct(&conversion, wrapper)
+                    checker.construct(&conversion, normalizer.wrapper)
                 } else {
                     checker.direct_argument(value, params[index].ty, params[index].sign_only)
                 }
             })?;
             if let Some(range) = normalized {
+                self.graph.resolve_read(
+                    normalizer.module,
+                    &normalizer.call.func,
+                    self.binding_reads.get_mut(),
+                );
                 // A keyword diagnostic covers its original spelling, including ** unpacking.
                 let module = &self.graph.modules[self.module];
                 let nodes = ast::find_node::covering_node(module.parsed.syntax().into(), range);
@@ -1899,12 +2672,44 @@ impl Checker<'_> {
                 self.graph.checked_argument_type(self.module, operand);
             }
             args
-        } else if self.inference.is_some() {
-            self.bind_source(call, signature, None, 1, None)?.1
         } else {
-            self.held_arguments(call, &signature.params[1..], None, &mut scope)?
+            self.initializer_arguments(call, signature, None, &mut scope)?
         };
         self.calls.insert(signature.id);
+        if positional_payload {
+            let declaration = &self.classes.declarations.definitions[class];
+            let mut bound = args.into_formal_order();
+            if bound.len() != 1
+                || bound[0].ty != Type::Int
+                || self.classes.fields[class].as_slice() != [Type::Int, Type::ObjectValue]
+                || declaration.exception_argument_slot() != 1
+            {
+                return Err(error(
+                    self.source,
+                    call,
+                    "unsupported positional exception layout",
+                ));
+            }
+            // The proof permits a single parameter-to-slot store. Evaluate
+            // the argument once and build the inherited positional tuple.
+            let code = scope.hold(self, bound.remove(0));
+            let values = if supplied_positionally {
+                vec![code.clone()]
+            } else {
+                Vec::new()
+            };
+            let tuple = Expr {
+                ty: self.types.tuple(values.iter().map(|v| v.ty).collect()),
+                kind: ExprKind::Tuple(values),
+            };
+            let args = scope.hold(self, tuple.into_object_value());
+            let record = scope.finish(Expr {
+                ty: Type::Class(class),
+                kind: ExprKind::Builtin(Builtin::RecordFromFields, vec![code, args]),
+            });
+            return Ok(self.wrap_exception_record(class, record));
+        }
+        let args = self.warn_forwarded_call(signature, call, args, &mut scope);
         let record = scope.finish(Expr {
             ty: Type::Class(class),
             kind: ExprKind::Construct {
@@ -1994,15 +2799,15 @@ impl Checker<'_> {
         call: &ast::ExprCall,
     ) -> Result<Option<Expr>, String> {
         if self.super_initializer.is_some()
-            && self.names.get("self") == Some(&0)
             && let Some(class) = self.class
             && self
                 .classes
                 .declarations
                 .exceptions
                 .contains_key(&self.classes.declarations.definitions[class].definition)
-            && let Some((base, args)) =
+            && let Some((base, receiver, args)) =
                 crate::classes::explicit_message_initializer(&self.graph.modules[self.module], call)
+            && self.names.get(receiver) == Some(&0)
             && !self.names.contains_key(base)
         {
             return self.set_exception_arguments(class, args).map(Some);
@@ -2017,6 +2822,25 @@ impl Checker<'_> {
         method: &ast::ExprAttribute,
         base: usize,
     ) -> Result<Expr, String> {
+        // Explicit super calls can expose NotImplemented. They do not
+        // go through the operator's exact-layout test and reflected fallback.
+        if method.attr.as_str() == "__eq__"
+            && self
+                .classes
+                .source_method(base, "__eq__")
+                .is_some_and(|(owner, body)| {
+                    crate::classes::equality_class_guard(self.graph, owner.module, body).is_some()
+                })
+        {
+            return Err(error(
+                self.source,
+                method,
+                "a guarded equality slot requires an operator comparison",
+            ));
+        }
+        if self.graph.receiver_method(method.attr.as_str()) {
+            self.require_protocol(base, method.attr.as_str(), method)?;
+        }
         let signature = self.classes.methods[base]
             .get(method.attr.as_str())
             .filter(|sig| {
@@ -2073,6 +2897,22 @@ impl Checker<'_> {
     }
 
     pub(super) fn call_super_initializer(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        if let Some(id) = self.class
+            && matches!(self.super_initializer, Some(BaseInitializer::Object))
+            && let class = &self.classes.declarations.definitions[id]
+            && class.text_wrapper()
+            && crate::classes::resolved_super_init(self.graph, self.module, call)
+        {
+            let stream = self.text_wrapper(call, class.concrete_methods.contains("__del__"))?;
+            return Ok(Expr {
+                ty: Type::None,
+                kind: ExprKind::Scope {
+                    body: vec![Statement::set_field(self.local(0), 0, stream)],
+                    value: Box::new(Expr::none()),
+                    clear: Vec::new(),
+                },
+            });
+        }
         if let Some(class) = self.class
             && !matches!(self.super_initializer, Some(BaseInitializer::Record(_)))
             && self
@@ -2134,7 +2974,16 @@ impl Checker<'_> {
                     "super().__init__ requires an explicit subclass initializer",
                 )
             })?;
-        self.call_record_base_initializer(base, call, self.names["self"])
+        let receiver = self
+            .class
+            .and_then(|id| {
+                let class = &self.classes.declarations.definitions[id];
+                let init = &class.methods[class.initializer?];
+                let first = init.parameters.iter_non_variadic_params().next()?;
+                self.names.get(first.name().as_str()).copied()
+            })
+            .ok_or_else(|| error(self.source, call, "cannot locate the initializer receiver"))?;
+        self.call_record_base_initializer(base, call, receiver)
     }
 
     fn call_record_base_initializer(
@@ -2143,7 +2992,45 @@ impl Checker<'_> {
         call: &ast::ExprCall,
         receiver: usize,
     ) -> Result<Expr, String> {
-        calls::reject_unpacking(call, self.source)?;
+        let record = &self.classes.declarations.definitions[base];
+        if calls::has_unpacking(call)
+            && !(calls::unpacked_keywords(call)
+                && !calls::starred(call)
+                && self.graph.modules[record.definition.module].is_python_source()
+                && !record.generated_initializer
+                && record.allocation_guard.is_none()
+                && record.forwarder.is_none()
+                && record.dataclass.is_none()
+                && record.enum_members.is_none()
+                && !self
+                    .classes
+                    .declarations
+                    .exceptions
+                    .contains_key(&record.definition)
+                && self.classes.methods[base]
+                    .get("__init__")
+                    .is_some_and(|signature| {
+                        calls::named_mapping(call, &signature.params).is_some()
+                            || calls::rest_keywords(call, &signature.params[1..])
+                                .1
+                                .is_some()
+                    }))
+        {
+            return Err(error(self.source, call, calls::UNSUPPORTED_UNPACKING));
+        }
+        if self.classes.declarations.definitions[base]
+            .allocation_guard
+            .is_some()
+        {
+            if call.arguments.is_empty() {
+                return Ok(Expr::none());
+            }
+            return Err(error(
+                self.source,
+                call,
+                "object.__init__ requires an empty argument list",
+            ));
+        }
         let signature = self.classes.methods[base]["__init__"].clone();
         if self.classes.declarations.definitions[base].generated_initializer
             && self.classes.methods[base].contains_key("__post_init__")
@@ -2159,13 +3046,9 @@ impl Checker<'_> {
             kind: ExprKind::Builtin(Builtin::RecordView, vec![self.local(receiver)]),
         };
         let mut scope = calls::ArgumentScope::default();
-        let args = if self.inference.is_some() {
-            self.bind_source(call, &signature, Some(receiver), 1, None)?
-                .1
-        } else {
-            self.held_arguments(call, &signature.params[1..], Some(receiver), &mut scope)?
-        };
+        let args = self.initializer_arguments(call, &signature, Some(receiver), &mut scope)?;
         self.calls.insert(signature.id);
+        let args = self.warn_forwarded_call(&signature, call, args, &mut scope);
         Ok(scope.finish(Expr {
             ty: Type::None,
             kind: ExprKind::Call(signature.id, args),
@@ -2184,9 +3067,11 @@ impl Checker<'_> {
             .body
             .iter()
             .find(|stmt| !matches!(stmt, ast::Stmt::Expr(e) if e.value.is_string_literal_expr()))?;
-        let (_, value) = crate::classes::initializer_assignment(init, first)?;
+        let (targets, value) = crate::classes::initializer_assignment(init, first)?;
         let list = value.as_call_expr()?;
-        if !matches!(&*list.func, ast::Expr::Name(n) if n.id == "list")
+        if !self
+            .graph
+            .reads_builtin(class.method_origins[index].module, &list.func, "list")
             || !list.arguments.keywords.is_empty()
         {
             return None;
@@ -2237,11 +3122,23 @@ impl Checker<'_> {
             }
             &mut cloned.arguments.keywords[i].value
         };
-        let mut list = list.clone();
-        list.range_start = argument.start();
-        list.arguments.range = argument.range();
-        list.arguments.args = vec![argument.clone()].into();
-        *argument = ast::Expr::Call(list);
+        // A materialized list can be traversed repeatedly. A generator
+        // or ndiff iterator cannot. In x = list(x), later reads already
+        // refer to the new list. Otherwise prove the read in list(x) is
+        // the only one, including in targets and nested scopes.
+        let replaces_input = matches!(targets, [ast::Expr::Name(n)] if n.id == parameter.id);
+        if call.arguments.args.iter().any(ast::Expr::is_starred_expr)
+            || call.arguments.keywords.iter().any(|kw| kw.arg.is_none())
+            || (!replaces_input
+                && ast::helpers::any_over_body(&init.body, |expr| {
+                    matches!(expr, ast::Expr::Name(n)
+                    if (n.id == parameter.id && !std::ptr::eq(n, parameter))
+                        || matches!(n.id.as_str(), "locals" | "vars" | "eval" | "exec"))
+                }))
+        {
+            return None;
+        }
+        *argument = starred_list(Box::new(argument.clone()));
         Some(cloned)
     }
 

@@ -2,6 +2,39 @@
 
 Imre compiles suitable C extensions against its own `Python.h`. Applications import the resulting modules with ordinary Python syntax. Each installed module supplies a typed stub and a trusted static archive. Imre links the archive into the application when it builds.
 
+The [Weblate workload](../benchmarks/oss/README.md#weblate-and-siphashc)
+builds Weblate’s hash function and the siphashc extension from unchanged
+upstream source using a [one-line stub](../benchmarks/oss/siphashc/siphashc.pyi).
+
+The [Biopython driver](../benchmarks/oss/biopython-pwm.py) passes a matrix
+to Biopython’s unchanged C scorer and reads back scores from the same
+output array. It exercises the scoring extension directly. Biopython’s
+higher-level Python wrapper still requires NumPy.
+
+## Try Biopython's motif scorer
+
+With this revision of `imre` on your path, run these commands from the
+repository root on Linux or macOS. They build Biopython’s C file directly
+and link it into the [example](../examples/biopython_motifs/score.py).
+
+```sh
+set -e
+work=$(mktemp -d)
+rev=7a9c76cce8c6a58db791be2b12a135af210cedf2
+curl -fsSL "https://raw.githubusercontent.com/biopython/biopython/$rev/Bio/motifs/_pwm.c" -o "$work/_pwm.c"
+test "$(git hash-object "$work/_pwm.c")" = 5ef5c0bdcb42bea0c960225d971eacfe3a5c7c73
+imre extension-header > "$work/Python.h"
+cc -O3 -fPIC -I "$work" -c "$work/_pwm.c" -o "$work/_pwm.o"
+ar rcs "$work/_pwm.imre.a" "$work/_pwm.o"
+cp benchmarks/oss/pwm/_pwm.pyi "$work/"
+imre build examples/biopython_motifs/score.py --extension-path "$work" -o "$work/score"
+"$work/score"
+```
+
+The result `[1, 4]` gives the zero-based positions of `AC` in `TACGACCA`.
+For a real motif and all 9,598 scores from a bacterial plasmid, run the
+[OSS comparison](../benchmarks/oss/README.md#biopython-dna-motif-scoring).
+
 ## Build with uv
 
 `imre build-target` prints the native target as JSON. Add `--output-dir`
@@ -109,6 +142,10 @@ A build using `sysconfig.get_config_var("EXT_SUFFIX")` names the same archive
 Imre searches this ABI-tagged name first. Both filenames use the same
 `_native.pyi` and wheel tag.
 
+Current Imre can link archives built with earlier `imre1` headers. If your
+linker reports a missing `imre_py_module_create_v2` or `imre_py_parse_items`,
+the archive was built with a newer SDK. Update the runtime to match it.
+
 ## Install and use it
 
 The wheel tag is `imre314-imre1-<platform>`. Its interpreter tag identifies Imre’s Python 3.14 language target, so pip can enforce the package's original `Requires-Python`. The ABI tag identifies Imre's first native extension interface. With the wheel above, these commands install it in an isolated directory and run an application that imports it.
@@ -123,12 +160,57 @@ For statically resolved imports in a script or `-c` command, the Python launcher
 
 ## The C boundary
 
-Module initialization uses `PyModule_Create` and a `METH_VARARGS` method table. In its `.pyi` file, each exported function declares positional-only arguments and a return type. Supported native values are `None`, `int`, `bytes`, `list[int]`, and an integer callback of type `Callable[[int], int]`. The header printed by `imre extension-header` is the authoritative list of available operations.
+Initialize a module with `PyModule_Create`. Each entry in its method table
+can use `METH_VARARGS`, `METH_VARARGS | METH_KEYWORDS` or `METH_FASTCALL`. A fastcall method receives a
+borrowed array of positional arguments, valid until the method returns.
+Keep the method table unchanged for the module's lifetime. Imre checks
+the method's C calling convention on the first call and reuses that
+binding on the calling thread. Unsupported flags raise `SystemError`
+before the C function runs.
 
-- `PyArg_ParseTuple` handles `O`, `k`, and `y#`, including a `:function` suffix. A read-only bytes view remains valid while the extension holds the object.
-- `PyBytes_FromStringAndSize` copies a C buffer into an owned `bytes` result. Its length is explicit, so embedded NULs are preserved and the source can be reused immediately. A null source allocates the requested length with unspecified contents.
+Declare required positional parameters and a return type for each function in
+the `.pyi`. Supported types are `None`, `int`, `str`, `bytes`, `str | bytes`,
+`list[int]`, `array[float]`, `memoryview[float]`, `memoryview[int]`, and `Callable[[int], int]`. Run `imre extension-header` for the
+full list of C operations.
+
+Use `/` in the stub for positional-only parameters. For functions that
+accept keywords, the stub’s parameter names and order must match the C
+declaration. Imre binds arguments at compile time and passes them in
+declaration order. A C method with `METH_KEYWORDS` receives a null keyword
+dictionary, as it would for an all-positional call from CPython.
+Only declare a parameter this way if the extension treats a keyword call
+and its positional equivalent identically.
+
+- `PyArg_ParseTuple` and `PyArg_ParseTupleAndKeywords` handle required `O`, `k`, `y#` and `O&` conversions, including a `:function` suffix. If a later conversion fails, the parser calls each converter that returned `Py_CLEANUP_SUPPORTED` again with a null object so it can release its resources.
+- `PyUnicode_AsUTF8AndSize` and `PyBytes_AsStringAndSize` return NUL-terminated data. The reported length counts bytes, including embedded NULs and excluding the terminator. Passing a null length pointer to the bytes accessor rejects embedded NULs.
+- `PyBytes_FromStringAndSize` copies the specified number of bytes from a C buffer. To fill a new result in place, pass a null source and get its writable buffer with `PyBytes_AsStringAndSize`. Finish writing before sharing the object.
+- `PyLong_FromUnsignedLongLong` preserves the full unsigned 64-bit range, including hash values with the top bit set.
+- `PyObject_GetBuffer` exports [contiguous numeric arrays and views](subset.md#passing-numeric-data-to-c) and read-only bytes. Call `PyBuffer_Release` when finished. Until then, `view.obj` keeps the exporter, data and shape alive. Unsupported flags or a request to write to bytes raises `BufferError`.
+- `PyErr_Format` accepts ASCII formats with `%d`, `%c` (non-NUL ASCII), `%zd`, `%%`, and UTF-8 strings for `%s`. Unsupported formats or encodings raise `SystemError`.
 - `Py_INCREF` and `Py_DECREF` let an extension retain arguments beyond the call. A retained list shares the original storage. Foreign writes preserve `list[int]` and a rejected write raises `TypeError`.
 - `PyObject_CallOneArg` invokes a retained integer callback, including a bound method. The callback can call the extension again. Its exceptions propagate to the Python caller.
 - A returned object transfers an owned reference. Imre validates it against the declared return type. A module can release retained references in its `m_free` hook.
 
-Extensions run on the calling thread with opaque handles. This ABI has no public object layout, thread attachment, custom Python type creation, or cyclic collector. Arbitrary CPython extensions can depend on those facilities.
+Pointers from the bytes and Unicode accessors remain valid for the lifetime of their objects.
+Use `Py_INCREF` if your extension needs to keep that object alive.
+For example, in `[f(x) for x in data.split(b"\n")]`, a field’s
+lifetime can end at its last use. A later field may occupy the same
+address. To compare buffer addresses across calls, keep both objects
+alive until the comparison.
+
+Passing a string to C or retaining it does not copy its contents. The first
+`PyUnicode_AsUTF8AndSize` call prepares a terminated copy. A single
+allocation holds the data and a 24-byte header on supported 64-bit targets.
+Later calls reuse it for the string’s lifetime. The calling thread can
+keep one empty view with a data capacity of up to 256 bytes.
+
+When a native bytes buffer has spare capacity, Imre writes a trailing NUL
+there. For a full, nonempty buffer, the first `PyBytes_AsStringAndSize` call
+allocates a terminated copy shared until the last Python or C reference is released.
+This leaves the native bytes header size unchanged.
+The `y#` parser and bytes created by C need no copy.
+
+Extensions run on the calling thread with opaque handles.
+`Py_BEGIN_ALLOW_THREADS` and `Py_END_ALLOW_THREADS` delimit a C scope.
+Imre has no GIL to release. This ABI has no public object layout, thread
+attachment, custom Python type creation, or cyclic collector.

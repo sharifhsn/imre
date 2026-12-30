@@ -51,6 +51,11 @@ def run(scripts, compiler, work: Path, raw):
             shutil.copyfile(file, path)
             row["default"] = _check(compiler, path)
             row["reachable"] = _check(compiler, path, "--reachable-only")
+            if row["reachable"] and not row["default"]:
+                raise RuntimeError(
+                    f"{source} passed strict checking but failed with "
+                    f"--reachable-only at {row['reachable']}"
+                )
             error = row["default"] or row["reachable"]
             if error and ("workload" in row or row.get("accepted")):
                 raise RuntimeError(f"Previously accepted {source} failed at {error}")

@@ -11,7 +11,60 @@ from itertools import pairwise, permutations, product
 from pathlib import Path
 from unittest.mock import patch
 
-from run import Cache, engine_order, run_timed
+from run import Cache, engine_order, format_speedup_spread, ns_per_call, run_timed
+from weblate import hash_inputs, messages
+
+
+class WeblateTests(unittest.TestCase):
+    def test_source_context_and_translations(self):
+        rows = list(
+            messages(r"""
+msgid ""
+msgstr "Language: fr\n"
+
+msgctxt "button"
+msgid "Next\n"
+"file"
+msgid_plural "Next files"
+msgstr[0] "Fichier suivant"
+msgstr[1] "Fichiers suivants"
+
+#~ msgid "Removed"
+#~ msgstr "Supprimé"
+
+msgid "New"
+msgstr ""
+""")
+        )
+        self.assertEqual(
+            list(hash_inputs(rows, "target")),
+            ["Fichier suivant\x1e\x1eFichiers suivants", ""],
+        )
+        self.assertEqual(
+            list(hash_inputs(rows, "content")),
+            ["Next\nfile\x1e\x1eNext files", "button", "New", ""],
+        )
+
+    def test_matched_controls(self):
+        # The median paired difference is 10. Subtracting medians would give 45.
+        self.assertEqual(ns_per_call([14, 100, 51], [4, 90, 6], 10), 1)
+
+    def test_speedup_spread_pairs_engines_within_round(self):
+        wall = {"cpython": [108, 15, 87, 22], "imre": [30, 8, 10, 14]}
+        control = {"cpython": [8, 10, 66, 10], "imre": [5, 3, 3, 8]}
+        # Corrected ratios in sample order are 4, 1, 3, 2.
+        self.assertEqual(format_speedup_spread(wall, control), "1.75–3.25×")
+
+    def test_speedup_spread_discloses_unusable_rounds(self):
+        wall = {"cpython": [1, 3, 4, 8], "imre": [1, 1, 1, 2]}
+        control = {"cpython": [2, 1, 2, 1], "imre": [2, 0, 0, 2]}
+        self.assertEqual(
+            format_speedup_spread(wall, control), "2.00–2.00× (2/4 usable)"
+        )
+        control["cpython"][2] = wall["cpython"][2]
+        self.assertEqual(
+            format_speedup_spread(wall, control), "unresolved (1/4 usable)"
+        )
 
 
 class CacheTests(unittest.TestCase):

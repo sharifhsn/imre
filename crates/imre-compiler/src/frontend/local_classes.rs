@@ -65,7 +65,7 @@ impl Checker<'_> {
     /// Record method bindings without calling them. Eager defaults, decorators,
     /// arbitrary bases and executable class statements must not be silently elided.
     pub(super) fn define_local_class(&mut self, node: &ast::StmtClassDef) -> Result<(), String> {
-        if crate::classes::defines_pickle_reducer(node) {
+        if crate::classes::defines_pickle_reducer(node, false) {
             return Err(self.unsupported_builtin("pickle reducers", node));
         }
         for base in node.arguments.iter().flat_map(|args| &args.args) {

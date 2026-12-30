@@ -244,10 +244,7 @@ impl TextLines {
             }
         };
         joined.map_or_else(
-            || {
-                exceptions::sequence_allocation_failed();
-                std::ptr::null()
-            },
+            || exceptions::Error::memory_error().returning(std::ptr::null()),
             StrOwner::into_raw,
         )
     }

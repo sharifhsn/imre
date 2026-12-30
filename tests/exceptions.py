@@ -9,7 +9,26 @@ from pathlib import Path
 from textwrap import dedent
 
 
+SHADOW_FIXTURES = Path(__file__).parent / "fixtures" / "exceptions"
+
+
 ACCEPTED = {
+    "shadow_value": (SHADOW_FIXTURES / "shadow_value.py").read_text(),
+    "shadow_builtin": (SHADOW_FIXTURES / "shadow_builtin.py").read_text(),
+    "shadow_indent": (SHADOW_FIXTURES / "shadow_indent.py").read_text(),
+    "shadow_parent": (SHADOW_FIXTURES / "shadow_parent.py").read_text(),
+    "shadow_generator": (SHADOW_FIXTURES / "shadow_generator.py").read_text(),
+    "shadow_bare": (SHADOW_FIXTURES / "shadow_bare.py").read_text(),
+    "shadow_key": (SHADOW_FIXTURES / "shadow_key.py").read_text(),
+    "shadow_tuple": (SHADOW_FIXTURES / "shadow_tuple.py").read_text(),
+    "shadow_alias": (SHADOW_FIXTURES / "shadow_alias.py").read_text(),
+    "assertion_integer": (Path(__file__).parent / "fixtures/exceptions/assertion_integer.py").read_text(),
+    "assertion_container": (Path(__file__).parent / "fixtures/exceptions/assertion_container.py").read_text(),
+    "assertion_list_identity": (Path(__file__).parent / "fixtures/exceptions/assertion_list_identity.py").read_text(),
+    "assertion_list_escape": (Path(__file__).parent / "fixtures/exceptions/assertion_list_escape.py").read_text(),
+    "assertion_walrus": (Path(__file__).parent / "fixtures/exceptions/assertion_walrus.py").read_text(),
+    "assertion_view": (Path(__file__).parent / "fixtures/exceptions/assertion_view.py").read_text(),
+    "assertion_tuple": (Path(__file__).parent / "fixtures/exceptions/assertion_tuple.py").read_text(),
     "builtin_scalar_class_in_handler": """
         def observed(n: int) -> int:
             print("receiver", n)
@@ -373,6 +392,7 @@ def run() -> None:
             print(str(rendering))
 run()
 """,
+    "protected_stores": (Path(__file__).parent / "fixtures/exceptions/protected_stores.py").read_text(),
     "checked_unbound_local": (Path(__file__).parent / "fixtures/exceptions/unbound_local.py").read_text(),
     "nominal_exception_hierarchy": """
 class ParseError(ValueError):
@@ -1111,6 +1131,89 @@ except KeyError:
 }
 
 REJECTED = {
+    "shadow_early_call": """
+        class Tagged(Exception):
+            pass
+
+
+        def make() -> None:
+            raise ValueError("early")
+
+
+        try:
+            make()
+        except Tagged:
+            print("incorrect")
+        except Exception as exc:
+            print("builtin", str(exc))
+
+
+        class ValueError(Tagged):
+            pass
+
+
+        try:
+            make()
+        except Tagged:
+            print("custom")
+    """,
+    "shadow_same_name": """
+        class ValueError(ValueError):
+            pass
+
+
+        try:
+            raise ValueError("new")
+        except ValueError as exc:
+            print(str(exc))
+    """,
+    "shadow_unrelated": """
+        class ValueError:
+            def __init__(self, note: str):
+                self.message = note
+
+
+        print(ValueError("ordinary").message)
+    """,
+    "shadow_function": """
+        def ValueError(message: str) -> int:
+            return len(message)
+
+
+        print(ValueError("ordinary"))
+    """,
+    "shadow_duplicate": """
+        class Tagged(Exception):
+            pass
+
+
+        class ValueError(Tagged):
+            pass
+
+
+        class Detail(ValueError):
+            pass
+
+
+        class ValueError(IndexError):
+            pass
+
+
+        try:
+            raise ValueError("last")
+        except Tagged:
+            print("wrong")
+        except IndexError:
+            print("new")
+    """,
+    "assertion_typed_record": (Path(__file__).parent / "fixtures/exceptions/assertion_typed_record.py").read_text(),
+    "assertion_unknown_local": (Path(__file__).parent / "fixtures/exceptions/assertion_unknown_local.py").read_text(),
+    "forward_to_super_without_class_cell": """
+class ParseError(ValueError):
+    def __init__(self, *__class__):
+        super().__init__(*__class__)
+ParseError("empty record")
+""",
     "exception_descriptor_annotated_field": """
 class Problem(StopIteration):
     value: str
@@ -1577,6 +1680,10 @@ def main() -> None:
             path.write_text(dedent(source), encoding="utf-8")
             result = run([compiler, "check", str(path)])
             assert result.returncode == 1 and result.stderr, (name, result)
+            if name.startswith("shadow_"):
+                reachable = run([compiler, "check", str(path), "--reachable-only"])
+                assert reachable.returncode == 1 and reachable.stderr, (name, reachable)
+                assert "panicked" not in result.stderr + reachable.stderr, name
             if name == "separate_payload_layouts":
                 assert "multiple independent exception payload layouts" in result.stderr, result
             if name == "exception_binder_adjacent_error":
@@ -1588,11 +1695,19 @@ def main() -> None:
         cases += [
             (name, source, category) for name, (source, category) in ERRORS.items()
         ]
+        for directory in sorted(SHADOW_FIXTURES.glob("shadow_import_*")):
+            cases.append((directory.name, (directory / "entry.py").read_text(), None))
         for name, source, category in cases:
             path = temporary / f"{name}.py"
-            path.write_text(dedent(source), encoding="utf-8")
+            isolation = "-I"
+            if name.startswith("shadow_import_"):
+                # Add only the case's directory to the reference import path.
+                path = SHADOW_FIXTURES / name / "entry.py"
+                isolation = "-EBS"
+            else:
+                path.write_text(dedent(source), encoding="utf-8")
             reference = run(
-                [args.python, "-I", "-W", "ignore::SyntaxWarning", str(path)]
+                [args.python, isolation, "-W", "ignore::SyntaxWarning", str(path)]
             )
             if category:
                 assert reference.returncode > 0 and category in reference.stderr, (

@@ -83,6 +83,7 @@ fn open_text_output(
     newline: Option<&str>,
 ) -> Result<*const Object> {
     check_open_strings(encoding, errors.as_deref().map(Str::as_str), newline)?;
+    let mode_spelling = mode;
     let mode = match mode {
         "w" | "wt" | "tw" => 1,
         "a" | "at" | "ta" => 2,
@@ -94,12 +95,13 @@ fn open_text_output(
     let mut state =
         super::open_state_with_encoding(path, mode, false, false, Some((&spelling, policy)))?;
     check_newline(newline)?;
+    state.mode = Some(super::super::text::try_owned_string(mode_spelling)?);
     let codec = StrEncoder::for_stream(&spelling)?;
     let Some(super::Stream::Write(writer)) = state.stream.as_mut() else {
         unreachable!()
     };
     writer.set_encoding(codec, errors, newline);
-    let state = super::BoxedFile::try_new(state).map_err(|_| Error::allocation())?;
+    let state = crate::fallible_box::try_box(state).map_err(|_| Error::allocation())?;
     ObjectOwner::try_new(Object(StorageCell::new(Storage::File(state))))
         .map(ObjectOwner::into_raw)
         .map_err(|_| Error::allocation())

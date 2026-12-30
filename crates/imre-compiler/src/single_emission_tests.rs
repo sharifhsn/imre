@@ -10,7 +10,9 @@ pub(crate) fn record_llvm_start() {
 }
 
 fn assert_source_diagnostic(actual: &str, file: &Path, expected: &str) {
-    let path = actual
+    let (headline, excerpt) = actual.split_once('\n').expect("diagnostic with source");
+    assert!(excerpt.contains('^'), "{actual}");
+    let path = headline
         .strip_suffix(expected)
         .unwrap_or_else(|| panic!("expected {}{expected}, got {actual}", file.display()));
     assert_eq!(

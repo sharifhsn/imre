@@ -109,11 +109,17 @@ for number in values:
         except (OverflowError, MemoryError):
             print("unrepresentable shift")
 
+# Keep both wide results alive while reassigning the unpacked operands.
+saved = divmod((1 << 210) + (1 << 90), -(1 << 100))
+quotient, remainder = saved
 try:
-    quotient, remainder = divmod(operand("numerator", 1 << 120), operand("zero", 0))
+    quotient, remainder = divmod(operand("numerator", quotient), operand("zero", 0))
 except ZeroDivisionError:
     # Builtin zero-division wording differs between CPython 3.12 and 3.14.
-    print("zero division")
+    print("zero division", quotient, remainder)
+quotient, remainder = divmod(quotient, remainder)
+print(quotient, remainder)
+print(saved[0], saved[1])
 
 print(divided(1 << 180, 17))
 try:

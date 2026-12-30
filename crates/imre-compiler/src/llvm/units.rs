@@ -350,8 +350,8 @@ impl<'units> Output<'units> {
     ) -> &mut String {
         let linkage = if let Some(users) = self.users.get(name) {
             for &unit in users {
-                let declaration = if kind == "global" {
-                    "global"
+                let declaration = if matches!(kind, "global" | "thread_local global") {
+                    kind
                 } else {
                     "constant"
                 };
@@ -362,7 +362,7 @@ impl<'units> Output<'units> {
                 .unwrap();
             }
             "hidden"
-        } else if kind == "global" {
+        } else if matches!(kind, "global" | "thread_local global") {
             "internal"
         } else {
             "private"

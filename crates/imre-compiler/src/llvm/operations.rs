@@ -68,9 +68,11 @@ impl Emitter<'_, '_> {
             exception = self.attach_exception(exception, call);
             self.release_operand(&cause);
         }
-        if let Some(origin) = &raised.origin {
+        let mut site = raised.origin.as_deref();
+        while let Some(origin) = site {
             let call = self.exception_frame(&exception.value.operand, origin);
             exception = self.attach_exception(exception, call);
+            site = origin.frame.caller.as_ref();
         }
         self.void_call("imre_exception_raise", &[&exception.value]);
         self.release_operand(&exception);
@@ -276,7 +278,9 @@ impl Emitter<'_, '_> {
                 small_integer: false,
             },
             ExprKind::None => none(),
-            ExprKind::Builtin(Builtin::GlobalGet(slot), args) if args.is_empty() => {
+            ExprKind::Builtin(Builtin::GlobalGet(slot) | Builtin::MutableGlobalGet(slot), args)
+                if args.is_empty() =>
+            {
                 let value = self.borrow_global(*slot, expr.ty);
                 self.retain(&value);
                 value
@@ -360,13 +364,18 @@ impl Emitter<'_, '_> {
             return result;
         }
         if self.unobserved_identity
-            && let (Builtin::Str, [arg]) = (op, args)
+            && let (Builtin::Str(origin), [arg]) = (op, args)
             && arg.ty == Type::Int
             && let ExprKind::Local(slot) = arg.kind
             && self.borrowed_params[slot]
         {
             let integer = self.operand(arg);
-            let text = self.call("imre_int_str_repeated", Type::Str, &[&integer.value]);
+            let text = self.call_at(
+                "imre_int_str_repeated",
+                Type::Str,
+                &[&integer.value],
+                origin.as_deref(),
+            );
             self.release_operand(&integer);
             return text;
         }
@@ -585,15 +594,10 @@ impl Emitter<'_, '_> {
         } else if matches!(
             self.module.types.payload(storage).unwrap_or(storage),
             Type::Union(_)
-        ) && matches!(
-            self.module.types.payload(value.ty).unwrap_or(value.ty),
-            Type::Str
-                | Type::Bytes
-                | Type::List(_)
-                | Type::Class(_)
-                | Type::Exception
-                | Type::NamedException(_)
-        ) {
+        ) && self.module.types.payload(storage) != Some(value.ty)
+        {
+            // Bind preserves the original RHS. Only the stored copy needs
+            // the member's tag, exactly as for an ordinary assignment.
             self.union_inject(value.clone(), storage)
         } else {
             self.present(value.clone(), storage)
@@ -603,6 +607,12 @@ impl Emitter<'_, '_> {
     }
 
     fn prepare_assignment(&mut self, slot: usize, expression: &Expr) -> Option<bool> {
+        if self.byte_prepend_slot == Some(slot)
+            && let Some(prefix) = super::byte_prepend::prefix(slot, expression)
+        {
+            self.prepend_bytes(slot, prefix);
+            return None;
+        }
         if let Some(cursor) = self.forward_cursors.get(&slot).cloned() {
             self.assign_forward_cursor(slot, expression, cursor);
             return None;
@@ -633,16 +643,25 @@ impl Emitter<'_, '_> {
             Builtin::SplitTextSource {
                 fields,
                 byte,
+                strip,
                 count_all,
             },
             args,
         ) = &expression.kind
         {
             let value = self.expr(&args[0]);
-            self.line(format!(
-                "call void @imre_str_field_spans(ptr {}, ptr %text_fields{slot}, i32 {fields}, i32 {}, i1 {count_all})",
-                value.operand, byte.map_or(-1, i32::from)
-            ));
+            let operands = format!(
+                "ptr {}, ptr %text_fields{slot}, i32 {fields}, i32 {}, i1 {count_all}",
+                value.operand,
+                byte.map_or(-1, i32::from)
+            );
+            self.line(match strip {
+                Some(trim) => format!(
+                    "call void @imre_str_split_spans({operands}, i32 {})",
+                    i32::from(*trim)
+                ),
+                None => format!("call void @imre_str_field_spans({operands})"),
+            });
             self.store(slot, &value);
             return None;
         }
@@ -693,8 +712,8 @@ impl Emitter<'_, '_> {
     }
 
     fn consume_expression(&mut self, expression: &Expr) -> bool {
-        // A discarded scalar literal has no effects. In particular, a function
-        // docstring must not allocate on every call.
+        // Global reads have passed the initialization check by this point.
+        // Like literals (including docstrings), they're safe to discard.
         if matches!(
             expression.kind,
             ExprKind::Int(_)
@@ -703,6 +722,7 @@ impl Emitter<'_, '_> {
                 | ExprKind::Str(_)
                 | ExprKind::Bytes(_)
                 | ExprKind::None
+                | ExprKind::Builtin(Builtin::GlobalGet(_) | Builtin::MutableGlobalGet(_), _)
         ) {
             true
         } else if let ExprKind::Builtin(Builtin::TextWrite, args) = &expression.kind {
@@ -747,7 +767,120 @@ impl Emitter<'_, '_> {
             self.line(format!("store i64 {updated}, ptr {slot}"));
             return Some(self.tag_small(&updated));
         }
+        if matches!(op, Binary::Add | Binary::Subtract)
+            && left.ty == Type::Int
+            && right.ty == Type::Int
+            && let ExprKind::Int(digits) = &right.kind
+            && right.tagged_integer_literal().is_none()
+        {
+            let n: i128 = digits.parse().ok()?;
+            let delta = if matches!(op, Binary::Subtract) {
+                n.checked_neg()?
+            } else {
+                n
+            };
+            let delta = i64::try_from(delta).ok()?;
+            let value = self.operand(left);
+            let word = self.instruction(format!(
+                "call i64 @imre_int_offset(i64 {}, i64 {delta})",
+                value.value.operand
+            ));
+            self.release_operand(&value);
+            return Some(self.unpack_word(word, Type::Int));
+        }
         None
+    }
+
+    /// The frontend stages divmod's arguments in locals. After scalarization
+    /// the two tuple fields may be adjacent assignments instead. Only combine
+    /// reads of the same unchanged integers, leaving bounded arithmetic inline.
+    fn integer_divmod(
+        &mut self,
+        quotient: &Expr,
+        remainder: &Expr,
+        overwritten: Option<usize>,
+    ) -> Option<[Value; 2]> {
+        let ExprKind::Binary(Binary::FloorDivide, a, b) = &quotient.kind else {
+            return None;
+        };
+        let ExprKind::Binary(Binary::Modulo, x, y) = &remainder.kind else {
+            return None;
+        };
+        let local = |expr: &Expr| match expr.kind {
+            ExprKind::Local(slot) if self.locals[slot] == Type::Int => Some(slot),
+            _ => None,
+        };
+        let inputs = [local(a)?, local(b)?];
+        if inputs != [local(x)?, local(y)?]
+            || overwritten.is_some_and(|slot| inputs.contains(&slot))
+            || [quotient, a, b]
+                .into_iter()
+                .all(|e| self.ranges.integer(e).is_some())
+        {
+            return None;
+        }
+        let [left, right] = inputs.map(|slot| self.borrow_slot(slot).operand);
+        Some(self.divmod_words(&left, &right))
+    }
+
+    fn divmod_words(&mut self, left: &str, right: &str) -> [Value; 2] {
+        let (small, wide, pack, done) = (self.label(), self.label(), self.label(), self.label());
+        let tags = self.instruction(format!("and i64 {left}, {right}"));
+        let tagged = self.instruction(format!("trunc i64 {tags} to i1"));
+        let nonzero = self.instruction(format!("icmp ne i64 {right}, 1"));
+        let fast = self.instruction(format!("and i1 {tagged}, {nonzero}"));
+        self.branch(&fast, &small, &wide);
+
+        self.start(&small);
+        let x = self.instruction(format!("ashr i64 {left}, 1"));
+        let y = self.instruction(format!("ashr i64 {right}, 1"));
+        let q = self
+            .body
+            .small_division(Binary::FloorDivide, &x, &y, true, None);
+        // MIN_SMALL // -1 fits i64 but needs a heap integer.
+        let overflow = self.instruction(format!("icmp sgt i64 {q}, 4611686018427387903"));
+        self.branch(&overflow, &wide, &pack);
+
+        self.start(&pack);
+        // Recover the signed remainder from the floor quotient. The product
+        // differs from x by less than |y|, so two 63-bit inputs fit in i64.
+        let product = self.instruction(format!("mul nsw i64 {q}, {y}"));
+        let r = self.instruction(format!("sub nsw i64 {x}, {product}"));
+        let immediate = [q, r].map(|raw| self.tag_small(&raw).operand);
+        self.jump(&done);
+
+        self.start(&wide);
+        let fields = self.entry_alloca("[2 x i64]");
+        self.checked_status(format!(
+            "call i32 @imre_int_divmod(i64 {left}, i64 {right}, ptr {fields})"
+        ));
+        let pair = self.instruction(format!("load [2 x i64], ptr {fields}"));
+        let words = [0, 1].map(|i| self.instruction(format!("extractvalue [2 x i64] {pair}, {i}")));
+        let exit = self.body.current.clone();
+        self.jump(&done);
+
+        self.start(&done);
+        [0, 1].map(|i| {
+            let operand = self.instruction(format!(
+                "phi i64 [{}, %{pack}], [{}, %{exit}]",
+                immediate[i], words[i]
+            ));
+            self.unpack_word(operand, Type::Int)
+        })
+    }
+
+    fn assign_divmod(&mut self, first: &Statement, second: &Statement) -> bool {
+        if let (Statement::Assign(q, quotient), Statement::Assign(r, remainder)) = (first, second)
+            && [*q, *r]
+                .into_iter()
+                .all(|slot| self.locals[slot] == Type::Int && self.owns_slot(slot))
+            && let Some([a, b]) = self.integer_divmod(quotient, remainder, Some(*q))
+        {
+            self.store(*q, &a);
+            self.store(*r, &b);
+            return true;
+        }
+        false
     }
 
     fn fused_statements(&mut self, remaining: &[Statement]) -> usize {
@@ -759,8 +892,10 @@ impl Emitter<'_, '_> {
             && let [statement, next, ..] = remaining
             && (self.filter_row_parts(statement, next)
                 || self.move_cleared_local(statement, next)
+                || self.assign_divmod(statement, next)
                 || self.append_pair(statement, next)
                 || self.accumulate_pair(statement, next)
+                || self.guarded_dict_update(statement, next)
                 || self.insert_set_member(statement, next))
         {
             2

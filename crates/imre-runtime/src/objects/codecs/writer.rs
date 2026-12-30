@@ -68,7 +68,7 @@ pub unsafe extern "C" fn imre_codec_writer_new(
             StrOwner::acquire_word(errors as Word),
         )
     };
-    let result = allocator_api2::boxed::Box::try_new(Writer {
+    let result = crate::fallible_box::try_box(Writer {
         class,
         stream,
         errors: RefCell::new(errors),

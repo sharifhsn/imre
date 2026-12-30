@@ -5,25 +5,7 @@ use super::*;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
 
 impl ClassInfo<'_> {
-    pub(super) fn unproven_cycle(&self, graph: &SourceGraph) -> Option<usize> {
-        let mut fields = self.fields.clone();
-        for (owner, row) in fields.iter_mut().enumerate() {
-            if row
-                .iter()
-                .any(|&ty| self.types.payload(ty) == Some(Type::Class(owner)))
-                && self.only_earlier_children(graph, owner)
-            {
-                for ty in row {
-                    if self.types.payload(*ty) == Some(Type::Class(owner)) {
-                        *ty = Type::None;
-                    }
-                }
-            }
-        }
-        Self::cyclic_field_root(&fields, self.types)
-    }
-
-    fn only_earlier_children(&self, graph: &SourceGraph, owner: usize) -> bool {
+    pub(super) fn only_earlier_children(&self, graph: &SourceGraph, owner: usize) -> bool {
         let class = &self.declarations.definitions[owner];
         // A mutable container or a second record type could hide a back
         // edge. Only child links and scalar or not-yet-inferred fields

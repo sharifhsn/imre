@@ -2,6 +2,8 @@
 use crate::Word;
 
 pub(super) mod comparator;
+mod join_ints;
+pub(super) use join_ints::join_decimal;
 
 use crate::StrOwner;
 use std::cmp::Ordering;
@@ -827,22 +829,95 @@ pub unsafe extern "C" fn imre_str_join(separator: *const Str, values: *const Obj
                 Err(error) => return error.returning(std::ptr::null()),
             };
             values.check_kind(3);
-            if let [word] = values.values.as_slice() {
-                let value = *word as *const Str;
-                StrOwner::increment_strong_count(value);
-                return value;
-            }
-            let parts = values
-                .values
-                .iter()
-                .map(|&word| (&*(word as *const Str)).as_str());
-            let Some(result) = join_native_parts(separator, parts.len(), parts) else {
-                super::exceptions::sequence_allocation_failed();
-                return std::ptr::null();
-            };
-            super::finish(own_joined(result).map(StrOwner::into_raw), std::ptr::null())
+            join_strings(separator, &values.values)
         })
     }
+}
+
+/// A list[object] retains a separate tagged owner per element. Read
+/// strings without invoking __str__ on any element. CPython returns the
+/// original object for a single exact string, but copies a str subclass.
+///
+/// # Safety
+/// The caller roots the separator, list and erased element owners.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_join_objects(
+    separator: *const Str,
+    values: *const Object,
+) -> *const Str {
+    // SAFETY: all operations under the list borrow are non-reentrant.
+    // Each projected word is used only while its element remains rooted.
+    let result = unsafe {
+        object(values).0.with(|storage| {
+            let items = storage.sequence()?;
+            items.check_kind(5);
+            let n = items.values.len();
+            let mut parts = SmallVec::<[StrOwner; 8]>::new();
+            parts.try_reserve(n).map_err(|_| Error::memory_error())?;
+            for (index, &boxed) in items.values.iter().enumerate() {
+                let (kind, word) = super::boxed_values::concrete(WordKind::OBJECT, boxed);
+                if kind == WordKind::STR {
+                    let text = StrOwner::acquire_word(word);
+                    if n == 1 {
+                        return Ok(text);
+                    }
+                    parts.push(text);
+                } else if kind.raw() == 10
+                    && let Some(text) = super::string_enums::string_value(word)
+                {
+                    parts.push(text);
+                } else {
+                    let name = super::exceptions::word_type_name(kind, word);
+                    // The diagnostic truncates the UTF-8 name at 80 bytes.
+                    let name = &name[..name.floor_char_boundary(80)];
+                    return Err(Error::new(
+                        Kind::TypeError,
+                        compact_str::format_compact!(
+                            "sequence item {index}: expected str instance, {name} found"
+                        ),
+                    ));
+                }
+            }
+            let text = join_native_parts(&*separator, n, parts.iter().map(|s| s.as_str()))
+                .ok_or_else(Error::memory_error)?;
+            own_joined(text)
+        })
+    };
+    super::finish(result.map(StrOwner::into_raw), std::ptr::null())
+}
+
+/// # Safety
+/// The separator and every field of the tuple are rooted exact strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_join_tuple(
+    separator: *const Str,
+    tuple: *const usize,
+) -> *const Str {
+    // SAFETY: the descriptor gives the extent of the immutable string fields.
+    unsafe {
+        let n = super::records::descriptor(tuple).length;
+        join_strings(&*separator, std::slice::from_raw_parts(tuple, n))
+    }
+}
+
+/// # Safety
+/// All words refer to strings that live for at least as long as the slice.
+#[inline]
+unsafe fn join_strings(separator: &Str, words: &[usize]) -> *const Str {
+    if let &[word] = words {
+        let value = word as *const Str;
+        // SAFETY: the sole input is rooted; the caller takes an independent owner.
+        unsafe { StrOwner::increment_strong_count(value) };
+        return value;
+    }
+    let parts = words.iter().map(|&word| {
+        // SAFETY: the container roots each of its string fields.
+        unsafe { (&*(word as *const Str)).as_str() }
+    });
+    let Some(result) = join_native_parts(separator, parts.len(), parts) else {
+        return Error::memory_error().returning(std::ptr::null());
+    };
+    super::finish(own_joined(result).map(StrOwner::into_raw), std::ptr::null())
 }
 
 /// Parse a decimal format width or field index using Python's Unicode decimal digits.
@@ -867,16 +942,177 @@ pub(super) fn check_keyword_field(name: &str) -> crate::Result<()> {
 }
 
 enum FormatValue<'a> {
+    Absent,
+    Boolean(bool),
+    Float(f64),
     Text(&'a str),
     Integer(std::mem::ManuallyDrop<crate::Int>),
+    StrEnum(usize),
+    Sequence(WordKind, usize),
+    Element(&'a super::OwnedWord),
 }
 
-/// Substitutes plain named fields in encounter order. A missing field can raise
+impl<'a> FormatValue<'a> {
+    /// Keep the selected value alive while expanding a nested specification.
+    /// The list can lose its last reference to the item during that expansion.
+    fn select(&self, field: &str, mut pos: usize) -> crate::Result<super::OwnedWord> {
+        use crate::format_grammar::{self, Key};
+        let unsupported = || {
+            Error::new(
+                Kind::ValueError,
+                "Imre dynamic str.format supports plain names and one sequence index",
+            )
+        };
+        let Some((false, key)) = format_grammar::field(field, &mut pos)
+            .map_err(|message| Error::new(Kind::ValueError, message))?
+        else {
+            return Err(unsupported());
+        };
+        let Self::Sequence(kind, word) = *self else {
+            return Err(unsupported());
+        };
+        let name = if kind.raw() == 6 { "tuple" } else { "list" };
+        let Key::Integer(index) = key else {
+            return Err(Error::new(
+                Kind::TypeError,
+                format!("{name} indices must be integers or slices, not str"),
+            ));
+        };
+        let len = super::boxed_values::length(kind, word)?.ok_or_else(unsupported)?;
+        if index >= len {
+            return Err(Error::new(
+                Kind::IndexError,
+                format!("{name} index out of range"),
+            ));
+        }
+        if pos != field.len() {
+            return Err(unsupported());
+        }
+        // SAFETY: a Sequence comes only from a compiler-checked list or
+        // plain tuple. Its owner is rooted by the call. No callback can
+        // occur between the length check, element read and acquisition.
+        unsafe {
+            let (kind, word) = super::boxed_values::sequence_item(kind, word, index)?;
+            Ok(kind.acquire(word))
+        }
+    }
+
+    fn selected(item: &'a super::OwnedWord) -> Self {
+        let word = item.word;
+        // SAFETY: the temporary owns a concrete slot for the entire
+        // lifetime of this value, including the integer or string borrow.
+        unsafe {
+            match item.kind.raw() {
+                0 => Self::Absent,
+                1 => Self::Boolean(word != 0),
+                2 => Self::Integer(crate::Int::borrow(word)),
+                3 => Self::Text((&*(word as *const Str)).as_str()),
+                7 => Self::Float(f64::from_bits(word as u64)),
+                10 => Self::StrEnum(word),
+                _ => Self::Element(item),
+            }
+        }
+    }
+
+    /// Convert before expanding a nested spec. Only !r and !a quote strings.
+    fn write(&self, repr: bool, out: &mut Str) -> crate::Result<()> {
+        match self {
+            Self::Absent => out.push_str("None"),
+            Self::Boolean(value) => out.push_str(if *value { "True" } else { "False" }),
+            Self::Float(value) => out.push_str(&crate::floats::render(*value)),
+            Self::Text(text) if repr => {
+                super::exceptions::write_string_repr(text, out).map_err(|_| Error::allocation())?;
+            }
+            Self::Text(text) => out.push_str(text),
+            Self::StrEnum(tag) => {
+                let mut text = String::new();
+                let mut writer = super::values::ReprWriter(&mut text);
+                if repr {
+                    super::string_enums::write_repr(&mut writer, *tag)
+                } else {
+                    super::string_enums::write_display(&mut writer, *tag)
+                }
+                .map_err(|_| Error::allocation())?;
+                out.push_str(&text);
+            }
+            Self::Integer(value) => out.push_str(&crate::integer_text::decimal_string(value)?),
+            Self::Element(item) => {
+                let text = super::boxed_values::word_text(item.kind, item.word, repr)
+                    .map_err(|_| Error::allocation())?;
+                out.push_str(text.as_str());
+            }
+            Self::Sequence(kind, word) => {
+                // The caller roots a checked list or tuple. Both
+                // conversion flags and the default use its structural repr.
+                let text = super::boxed_values::word_repr(*kind, *word)
+                    .map_err(|_| Error::allocation())?;
+                out.push_str(&text);
+            }
+        }
+        Ok(())
+    }
+
+    fn with_spec(&self, spec: &str, out: &mut Str) -> crate::Result<()> {
+        use super::scalar_format as scalar;
+        if spec.is_empty() {
+            return self.write(false, out);
+        }
+        match self {
+            Self::Element(item) => {
+                // SAFETY: the selected item owns the word through this diagnostic.
+                let name = unsafe { super::exceptions::word_type_name(item.kind, item.word) };
+                scalar::check_object_spec(spec, &name)?;
+            }
+            Self::Absent => scalar::check_object_spec(spec, "NoneType")?,
+            Self::Sequence(kind, _) => {
+                scalar::check_object_spec(spec, if kind.raw() == 6 { "tuple" } else { "list" })?
+            }
+            Self::Boolean(value) => out.push_str(&scalar::integer_field(
+                spec,
+                crate::Int::from(i64::from(*value)),
+                "bool",
+            )?),
+            Self::Integer(value) => {
+                out.push_str(&scalar::integer_field(spec, (**value).clone(), "int")?)
+            }
+            Self::Float(value) => out.push_str(&scalar::float_field(spec, *value, "float")?),
+            Self::Text(text) => {
+                let (field, precision) = scalar::string_field(spec, true, "str")?;
+                match scalar::utf8_field(text, &field, precision)? {
+                    Some(value) => out.push_str(&value),
+                    None => out.push_str(text),
+                }
+            }
+            Self::StrEnum(_) => {
+                let mut text = Str::default();
+                self.write(false, &mut text)?;
+                FormatValue::Text(&text).with_spec(spec, out)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Substitutes named fields in encounter order. A missing field can raise
 /// before a malformed brace later in the same template.
 fn format_named<'a>(
     template: &str,
     field: impl Fn(&str) -> Option<FormatValue<'a>>,
 ) -> crate::Result<Str> {
+    format_level(template, &field, 2)
+}
+
+fn format_level<'a>(
+    template: &str,
+    field: &impl Fn(&str) -> Option<FormatValue<'a>>,
+    remaining: u8,
+) -> crate::Result<Str> {
+    if remaining == 0 {
+        return Err(Error::new(
+            Kind::ValueError,
+            "Max string recursion exceeded",
+        ));
+    }
     // A long template can consist entirely of fields with empty replacements.
     let mut result = Str::default();
     let mut pos = 0;
@@ -890,21 +1126,46 @@ fn format_named<'a>(
         let field_name = &template[span];
         let name = field_name.split(['.', '[']).next().unwrap();
         check_keyword_field(name)?;
-        let text = field(name).ok_or_else(|| Error::string_key(Str::new(name)))?;
-        if name.len() != field_name.len()
-            || row.conversion.is_some_and(|span| &template[span] != "s")
-            || row.spec.is_some_and(|span| !span.is_empty())
-        {
-            return Err(Error::new(
-                Kind::ValueError,
-                "Imre str.format supports plain named fields and !s",
-            ));
-        }
-        match text {
-            FormatValue::Text(text) => result.push_str(text),
-            FormatValue::Integer(value) => {
-                result.push_str(&crate::integer_text::decimal_string(&value)?)
+        let source = field(name).ok_or_else(|| Error::string_key(Str::new(name)))?;
+        let owner;
+        let text = if name.len() == field_name.len() {
+            source
+        } else {
+            owner = source.select(field_name, name.len())?;
+            FormatValue::selected(&owner)
+        };
+        let conversion = row.conversion.map(|span| &template[span]);
+        let mut converted = Str::default();
+        if let Some(flag) = conversion {
+            if !matches!(flag, "s" | "r" | "a") {
+                let ch = flag.chars().next().unwrap();
+                let label = if ch.is_ascii_graphic() {
+                    ch.to_string()
+                } else {
+                    format!("\\x{:x}", u32::from(ch))
+                };
+                return Err(Error::new(
+                    Kind::ValueError,
+                    format!("Unknown conversion specifier {label}"),
+                ));
             }
+            text.write(flag != "s", &mut converted)?;
+            if flag == "a" {
+                converted = super::text::ascii_escape(&converted)?.into();
+            }
+        }
+        let raw = row.spec.map_or("", |span| &template[span]);
+        let expanded;
+        let spec = if raw.contains(['{', '}']) {
+            expanded = format_level(raw, field, remaining - 1)?;
+            expanded.as_str()
+        } else {
+            raw
+        };
+        if conversion.is_some() {
+            FormatValue::Text(&converted).with_spec(spec, &mut result)?;
+        } else {
+            text.with_spec(spec, &mut result)?;
         }
     }
     Ok(result)
@@ -950,16 +1211,32 @@ pub unsafe extern "C" fn imre_str_format_fields(
     let (template, fields) = unsafe { (&*template, std::slice::from_raw_parts(fields, count)) };
     let result = format_named(template, |name| {
         fields.iter().find_map(|&[key, value, kind]| {
-            // SAFETY: these immutable words use the signature-checked string and integer tags.
+            // SAFETY: the compiler checked every member and roots the operands
+            // for this call. Only a selected value is inspected or formatted.
             unsafe {
-                ((&*(key as *const Str)).as_str() == name).then(|| match kind {
-                    2 => FormatValue::Integer(crate::Int::borrow(value)),
-                    3 => FormatValue::Text((&*(value as *const Str)).as_str()),
-                    _ => unreachable!("invalid string-format field type"),
+                ((&*(key as *const Str)).as_str() == name).then(|| {
+                    // Project nullable owners before inspecting a tagged union.
+                    // In particular, an absent string must never be dereferenced.
+                    let (kind, value) =
+                        super::boxed_values::concrete(WordKind::new(kind as u32), value);
+                    match kind.raw() {
+                        0 => FormatValue::Absent,
+                        1 => FormatValue::Boolean(value != 0),
+                        2 => FormatValue::Integer(crate::Int::borrow(value)),
+                        3 => FormatValue::Text((&*(value as *const Str)).as_str()),
+                        4..=6 => FormatValue::Sequence(kind, value),
+                        7 => FormatValue::Float(f64::from_bits(value as u64)),
+                        10 => FormatValue::StrEnum(value),
+                        _ => unreachable!("invalid string-format field type"),
+                    }
                 })
             }
         })
     });
+    // Preserve a nested conversion failure, such as the decimal digit limit.
+    if super::exceptions::imre_error_pending() != 0 {
+        return std::ptr::null();
+    }
     super::finish(result.and_then(crate::checked_owned_str), std::ptr::null())
 }
 
@@ -1015,13 +1292,13 @@ unsafe fn replace_string(
 ) -> *const Str {
     // SAFETY: all input strings stay rooted until replacement completes.
     let (text, old, new) = unsafe { (&*value, &*old, &*new) };
-    match replace_text(text, old, new, limit, old == new) {
-        Ok(Some(result)) => StrOwner::into_raw(StrOwner::new(result)),
-        Ok(None) => {
-            // SAFETY: transfer one additional strong count from the original allocation.
-            unsafe { StrOwner::increment_strong_count(value) };
-            value
-        }
+    let Some(result) = replace_text(text, old, new, limit) else {
+        // SAFETY: transfer one additional strong count from the original allocation.
+        unsafe { StrOwner::increment_strong_count(value) };
+        return value;
+    };
+    match result.and_then(crate::checked_owned_str) {
+        Ok(result) => result,
         Err(_) => {
             super::exceptions::sequence_allocation_failed();
             std::ptr::null()
@@ -1029,38 +1306,80 @@ unsafe fn replace_string(
     }
 }
 
-/// Reserve the complete replacement once, counting empty matches at Unicode boundaries.
-/// An unchanged result lets the caller retain its original string.
-pub(crate) fn replace_text(
+/// Return None when the caller can keep the original string.
+fn replace_text(value: &str, old: &str, new: &str, limit: usize) -> Option<crate::Result<Str>> {
+    if limit == 0 || old == new {
+        return None;
+    }
+    // A one-byte UTF-8 pattern is ASCII, so every match is a character boundary.
+    if let [byte] = *old.as_bytes() {
+        let mut matches = memchr::memchr_iter(byte, value.as_bytes());
+        let first = matches.next()?;
+        Some(if limit < value.len() - first {
+            replace_matches(value, 1, new, first, matches.take(limit - 1))
+        } else if let [to] = *new.as_bytes() {
+            replace_byte(value, first, byte, to)
+        } else {
+            // Without take(), count() can use memchr's vectorized counter.
+            replace_matches(value, 1, new, first, matches)
+        })
+    } else {
+        let mut matches = value.match_indices(old).take(limit).map(|(i, _)| i);
+        let first = matches.next()?;
+        Some(replace_matches(value, old.len(), new, first, matches))
+    }
+}
+
+fn replace_byte(value: &str, first: usize, from: u8, to: u8) -> crate::Result<Str> {
+    assert!(from.is_ascii() && to.is_ascii());
+    let mut result = Str::try_new(value).map_err(|_| Error::memory_error())?;
+    // SAFETY: Replacing ASCII with ASCII preserves UTF-8.
+    let bytes = unsafe { result.as_mut_str().as_bytes_mut() };
+    // Unconditional stores let LLVM replace a vector of bytes at a time.
+    for byte in &mut bytes[first..] {
+        *byte = if *byte == from { to } else { *byte };
+    }
+    Ok(result)
+}
+
+// Keep construction off the no-match path.
+#[inline(never)]
+fn replace_matches(
     value: &str,
-    old: &str,
+    width: usize,
     new: &str,
-    limit: usize,
-    same_pattern: bool,
-) -> crate::Result<Option<Str>> {
-    let matches = || value.match_indices(old).take(limit);
-    if same_pattern || (old.is_empty() && new.is_empty()) {
-        return Ok(None);
-    }
-    let count = matches().count();
-    if count == 0 {
-        return Ok(None);
-    }
-    let retained = value.len() - count * old.len();
-    let len = new
-        .len()
-        .checked_mul(count)
-        .and_then(|extra| retained.checked_add(extra))
-        .ok_or_else(Error::memory_error)?;
-    let mut result = Str::try_with_capacity(len).map_err(|_| Error::memory_error())?;
+    first: usize,
+    matches: impl Iterator<Item = usize> + Clone,
+) -> crate::Result<Str> {
+    let len = if width == new.len() {
+        value.len()
+    } else {
+        let count = 1 + matches.clone().count();
+        let retained = value.len() - count * width;
+        new.len()
+            .checked_mul(count)
+            .and_then(|extra| retained.checked_add(extra))
+            .ok_or_else(Error::memory_error)?
+    };
+    let mut result = crate::try_str_buffer(len).ok_or_else(Error::memory_error)?;
+    // SAFETY: Fill the fresh allocation in order with complete UTF-8 fragments.
+    // A full inline string overwrites its length tag with its final UTF-8 byte.
+    let mut remaining = &mut (unsafe { result.spare_capacity_mut() })[..len];
     let mut copied = 0;
-    for (index, _) in matches() {
-        result.push_str(&value[copied..index]);
-        result.push_str(new);
-        copied = index + old.len();
+    for index in std::iter::once(first).chain(matches) {
+        for part in [&value[copied..index], new] {
+            let (out, rest) = remaining.split_at_mut(part.len());
+            out.write_copy_of_slice(part.as_bytes());
+            remaining = rest;
+        }
+        copied = index + width;
     }
-    result.push_str(&value[copied..]);
-    Ok(Some(result))
+    // Slice as str so the final fragment also starts at a UTF-8 boundary.
+    let suffix = &value[copied..];
+    remaining.write_copy_of_slice(suffix.as_bytes());
+    // SAFETY: All len bytes are initialized and each fragment is valid UTF-8.
+    unsafe { result.set_len(len) };
+    Ok(result)
 }
 
 /// Formats a binary64 value with correctly rounded fixed decimal precision.
@@ -1231,6 +1550,35 @@ mod tests {
                     .collect();
                 super::sort_distinct_words(&mut words, Word::cmp);
                 assert!(words.into_iter().eq(0..length));
+            }
+        }
+    }
+
+    #[test]
+    fn selected_text_survives_list_mutation_in_a_nested_spec() {
+        let value = StrOwner::new(Str::from("雪"));
+        // SAFETY: each sequence has a rooted owner until the formatter
+        // returns. A nested field clears the only reference in the list.
+        unsafe {
+            for (size, succeeds) in [("3", true), ("?", false)] {
+                let seq = super::super::imre_seq_new(3);
+                super::super::imre_seq_append(seq, StrOwner::as_ptr(&value) as usize, 3);
+                let result = format_named("{row[٠]:>{size}}", |name| match name {
+                    "row" => Some(FormatValue::Sequence(WordKind::new(5), seq as usize)),
+                    "size" => {
+                        super::super::imre_seq_clear(seq);
+                        assert_eq!(StrOwner::strong_count(&value), 2);
+                        Some(FormatValue::Text(size))
+                    }
+                    _ => None,
+                });
+                if succeeds {
+                    assert_eq!(result.ok().as_deref(), Some("  雪"));
+                } else {
+                    assert!(result.is_err());
+                }
+                assert_eq!(StrOwner::strong_count(&value), 1);
+                super::super::imre_object_release(seq);
             }
         }
     }
@@ -1437,7 +1785,7 @@ mod tests {
     #[test]
     fn unchanged_replacements_return_an_owner_of_the_source() {
         let value = StrOwner::new(Str::from("word".repeat(1024)));
-        for (old, new) in [("absent", "!"), ("word", "word"), ("", "")] {
+        for (old, new) in [("?", "!"), ("absent", "!"), ("word", "word"), ("", "")] {
             let old = StrOwner::new(Str::from(old));
             let new = StrOwner::new(Str::from(new));
             // SAFETY: the three inputs stay rooted, and the result transfers an owner.

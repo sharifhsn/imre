@@ -36,7 +36,7 @@ impl Sequence {
     }
 
     pub(super) fn item_at(owner: &OwnedWord, index: usize) -> Result<Option<OwnedWord>, Error> {
-        // SAFETY: the constructor roots a list or homogeneous tuple of this exact
+        // SAFETY: the constructor roots a list, bytearray or tuple of this
         // kind. Copy or acquire the element before releasing any storage borrow.
         Ok(unsafe {
             match owner.kind.raw() {
@@ -44,6 +44,12 @@ impl Sequence {
                     .0
                     .with(|values| values.get(index).map(|n| WordKind::new(2).acquire(n.0))),
                 5 => object(owner.word as *const Object).0.with(|storage| {
+                    if let Storage::ByteArray(bytes) = storage {
+                        return Ok(bytes.get(index).map(|&byte| {
+                            let n = Int::from_usize(usize::from(byte));
+                            OwnedWord::from_owned(n.into_raw(), WordKind::new(2))
+                        }));
+                    }
                     let values = storage.sequence_storage();
                     if let Some(rows) = values.rows() {
                         return (index < rows.len())
@@ -82,6 +88,7 @@ pub(super) unsafe fn acquire(mode: u32, source: Word) -> Result<crate::ObjectOwn
             }
             6 => mappings::imre_dict_iter(source as *const Object, 0),
             7 => mappings::set_iter(source as *const Object)?,
+            8 => return erased::acquire(source),
             _ => fail("SystemError", "invalid iterable representation"),
         };
         Ok(crate::ObjectOwner::from_raw(pointer))
@@ -113,6 +120,7 @@ pub unsafe extern "C" fn imre_iterable_tuple(mode: u32, word: Word) -> *const Wo
     }
 }
 
+#[derive(Clone)]
 pub(in crate::objects) struct Progression {
     current: RefCell<Int>,
     step: Int,
@@ -121,6 +129,22 @@ pub(in crate::objects) struct Progression {
 }
 
 impl Progression {
+    fn new(start: Int, stop: Int, step: Int) -> crate::Result<Self> {
+        let sign = step.cmp(&Int::from_usize(0));
+        if sign.is_eq() {
+            return Err(Error::new(
+                Kind::ValueError,
+                "range() arg 3 must not be zero",
+            ));
+        }
+        Ok(Self {
+            current: RefCell::new(start),
+            step,
+            stop,
+            ascending: sign.is_gt(),
+        })
+    }
+
     /// Collect a nonempty range of tagged integers in a single allocation.
     pub(super) fn collect_small(&self) -> Option<crate::Result<Vec<Int>>> {
         let mut current = self.current.borrow_mut();
@@ -148,19 +172,20 @@ impl Progression {
         range_length(&self.current.borrow(), &self.stop, &self.step)
     }
 
-    pub(super) fn next(&self) -> Option<OwnedWord> {
+    fn next_int(&self) -> Option<Int> {
         let mut current = self.current.borrow_mut();
-        // SAFETY: the current value, limit and step remain independently rooted;
-        // exact integer comparison and addition cannot reenter or raise.
-        unsafe {
-            let order = crate::imre_int_compare(current.0, self.stop.0);
-            if (self.ascending && order >= 0) || (!self.ascending && order <= 0) {
-                return None;
-            }
-            let next = Int(crate::imre_int_binary(current.0, self.step.0, 0));
-            let old = std::mem::replace(&mut *current, next);
-            Some(OwnedWord::from_owned(old.into_raw(), WordKind::new(2)))
+        let order = current.cmp(&self.stop);
+        if (self.ascending && order.is_ge()) || (!self.ascending && order.is_le()) {
+            return None;
         }
+        let next = current.add(&self.step);
+        Some(std::mem::replace(&mut *current, next))
+    }
+
+    pub(super) fn next(&self) -> Option<OwnedWord> {
+        let n = self.next_int()?;
+        // SAFETY: transfer the cursor's previous integer to the matching word kind.
+        Some(unsafe { OwnedWord::from_owned(n.into_raw(), WordKind::new(2)) })
     }
 }
 
@@ -239,15 +264,50 @@ pub unsafe extern "C" fn imre_progression(start: Word, stop: Word, step: Word) -
             step: CountValue::Int(step),
         }));
     };
-    let sign = step.big().sign();
-    if sign == num_bigint::Sign::NoSign {
-        return Error::new(Kind::ValueError, "range() arg 3 must not be zero")
-            .returning(std::ptr::null());
+    match Progression::new(start, stop, step) {
+        Ok(range) => crate::ObjectOwner::into_raw(adapter(Adapter::Progression(range))),
+        Err(error) => error.returning(std::ptr::null()),
     }
-    crate::ObjectOwner::into_raw(adapter(Adapter::Progression(Progression {
-        current: RefCell::new(start),
-        step,
-        stop,
-        ascending: sign == num_bigint::Sign::Plus,
-    })))
+}
+
+/// Uses the same failure markers as the integer-list join.
+///
+/// # Safety
+/// The caller roots an exact string and three canonical integer arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_join_int_range(
+    separator: *const Str,
+    start: usize,
+    stop: usize,
+    step: usize,
+) -> *const Str {
+    // SAFETY: the separator and the integer operands stay rooted for this call.
+    let (separator, range) = unsafe {
+        (
+            &*separator,
+            Progression::new(
+                (*Int::borrow(start)).clone(),
+                (*Int::borrow(stop)).clone(),
+                (*Int::borrow(step)).clone(),
+            ),
+        )
+    };
+    match range {
+        // Cloning the closure copies the cursor, so rendering can replay it.
+        Ok(range) => stdlib::join_decimal(separator, std::iter::from_fn(move || range.next_int())),
+        Err(error) => error.returning(std::ptr::null()),
+    }
+}
+
+#[test]
+fn decimal_join_replays_a_descending_range_across_the_tagged_boundary() {
+    let n = crate::MAX_SMALL;
+    let [start, stop, step] = [n + 1, n - 1, -1].map(|v| Int::new(v.into()));
+    let separator = Str::new("雪\0");
+    // SAFETY: all four owners remain live through the call.
+    let raw = unsafe { imre_str_join_int_range(&separator, start.0, stop.0, step.0) };
+    assert!(raw.addr() > 1);
+    // SAFETY: success transfers one string owner.
+    let result = unsafe { StrOwner::from_raw(raw) };
+    assert_eq!(result.as_str(), format!("{}雪\0{n}", n + 1));
 }

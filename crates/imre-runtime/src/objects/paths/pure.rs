@@ -521,7 +521,7 @@ impl PurePath {
         }
     }
     pub(super) fn into_object(self) -> Result<*const Object> {
-        let path = allocator_api2::boxed::Box::try_new(self).map_err(|_| Error::allocation())?;
+        let path = crate::fallible_box::try_box(self).map_err(|_| Error::allocation())?;
         crate::ObjectOwner::try_new(Object(StorageCell::new(Storage::PurePath(path))))
             .map(crate::ObjectOwner::into_raw)
             .map_err(|_| Error::allocation())

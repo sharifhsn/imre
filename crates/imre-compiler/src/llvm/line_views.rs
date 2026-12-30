@@ -217,7 +217,7 @@ impl Emitter<'_, '_> {
         let output = self.entry_alloca(format!("[{count} x i64]"));
         let (name, tail) = match op {
             Builtin::SplitIntList { sep, strip, .. } => (
-                "unpack_split_ints",
+                "unpack_ints",
                 format!(
                     "i32 {sep}, i32 {}, ptr {output}, i64 {count}",
                     strip.map_or(-1, i32::from)
@@ -375,7 +375,7 @@ impl Emitter<'_, '_> {
             return Some(Value {
                 ty: Type::ListInt,
                 operand: self.checked_pointer(format!(
-                    "call ptr @imre_span_split_int_list(ptr {data}, i64 {len}, i32 {sep}, i32 {})",
+                    "call ptr @imre_span_parse_int_list(ptr {data}, i64 {len}, i32 {sep}, i32 {})",
                     strip.map_or(-1, i32::from)
                 )),
                 small_integer: false,

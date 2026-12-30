@@ -6,20 +6,52 @@ fn tag(ty: Type) -> u8 {
     match ty {
         Type::Str => 0,
         Type::Bytes => 1,
-        // Both are Object owners and occupy separate closed unions with str.
-        Type::ListInt | Type::List(_) | Type::Dict(_) | Type::FrozenStrings | Type::Float => 2,
-        // These owners share the always-true Object tag. No admitted union
-        // contains both an exception and a LogRecord.
-        Type::Exception | Type::LogRecord => 3,
-        Type::Class(_) | Type::Tuple(_) | Type::VarTuple(_) => 4,
+        // These Object owners occupy disjoint closed unions.
+        Type::ByteArray
+        | Type::ListInt
+        | Type::List(_)
+        | Type::Dict(_)
+        | Type::FrozenStrings
+        | Type::FrozenInts
+        | Type::Float
+        | Type::ObjectValue => 2,
+        // Both stream arms have Object ownership and stay truthy after
+        // close. Their pair never coexists with other owners of tags 3 or 6.
+        Type::Exception | Type::LogRecord | Type::TextIO | Type::BuiltinClass => 3,
+        Type::Class(_)
+        | Type::Tuple(_)
+        | Type::VarTuple(_)
+        | Type::Callable(_)
+        | Type::FunctionValue => 4,
         Type::Enum(_) | Type::IntEnum(_) => 5,
-        Type::Path => 6,
+        Type::Path | Type::BinaryIO => 6,
         Type::Int => 7,
         _ => unreachable!("closed native union member"),
     }
 }
 
 impl Emitter<'_, '_> {
+    /// Use the same tag table for the runtime check and the resulting owner.
+    pub(super) fn object_buffer(&mut self, value: &Value, returns: Type) -> Value {
+        debug_assert!(self.module.types.text_or_buffer(returns));
+        let members = self.module.types.members(returns);
+        let mask = members
+            .as_deref()
+            .unwrap_or(&[returns])
+            .iter()
+            .fold(0u32, |mask, ty| mask | (1 << tag(*ty)));
+        let word = self.checked_instruction(format!(
+            "call i64 @imre_object_buffer(ptr {}, i32 {mask})",
+            value.operand
+        ));
+        let payload = if members.is_some() {
+            word
+        } else {
+            self.instruction(format!("and i64 {word}, -8"))
+        };
+        self.decode_word(payload, returns)
+    }
+
     /// The low bits select the concrete member. A nullable
     /// source preserves its absent zero word when transitioning into a union.
     pub(super) fn union_inject(&mut self, value: Value, returns: Type) -> Value {
@@ -53,6 +85,11 @@ impl Emitter<'_, '_> {
             let address = self.instruction(format!("ptrtoint ptr {view} to i64"));
             self.reference(&value, "release");
             self.instruction(format!("or i64 {address}, {tag}"))
+        } else if source == Type::BuiltinClass {
+            self.instruction(format!("call i64 @imre_union_from_class(i64 {word})"))
+        } else if source == Type::ObjectValue {
+            debug_assert!(self.module.types.value_callback(returns).is_some());
+            self.instruction(format!("call i64 @imre_union_from_object(i64 {word})"))
         } else if source == Type::Float {
             self.instruction(format!(
                 "call i64 @imre_union_from_float(i64 {word}, i1 {})",
@@ -115,6 +152,11 @@ impl Emitter<'_, '_> {
                     value.operand,
                     returns != Type::Float
                 ))
+            } else if self.module.types.payload(returns).unwrap_or(returns) == Type::BuiltinClass {
+                self.instruction(format!(
+                    "call i64 @imre_union_into_class(i64 {})",
+                    value.operand
+                ))
             } else if returns == Type::ListInt {
                 debug_assert_eq!(
                     self.module.types.sequence_union_element(value.ty),
@@ -152,6 +194,35 @@ impl Emitter<'_, '_> {
             };
         self.forget(&value);
         self.decode_word(word, returns)
+    }
+
+    /// Compare a nullable data-or-callback argument to a singleton. Only
+    /// the data tag owns an Object pointer. Both the absent word and a
+    /// function record are distinct from every enum member.
+    pub(super) fn data_member_identity(&mut self, data: &Value, member: &Value) -> Value {
+        debug_assert!(matches!(member.ty, Type::Enum(_)));
+        let bits = self.instruction(format!("and i64 {}, 7", data.operand));
+        let present = self.instruction(format!("icmp eq i64 {bits}, {}", tag(Type::ObjectValue)));
+        let (inspect, end) = (self.label(), self.label());
+        let start = self.body.current.clone();
+        self.branch(&present, &inspect, &end);
+        self.start(&inspect);
+        let address = self.instruction(format!("and i64 {}, -8", data.operand));
+        let object = self.decode_word(address, Type::ObjectValue);
+        let kind = representation_kind(member.ty, &self.module.types);
+        let equal = self.instruction(format!(
+            "call i32 @imre_exception_field_identity(ptr {}, i32 {kind}, i64 {})",
+            object.operand, member.operand
+        ));
+        let same = self.instruction(format!("icmp ne i32 {equal}, 0"));
+        let tested = self.body.current.clone();
+        self.jump(&end);
+        self.start(&end);
+        Value {
+            ty: Type::Bool,
+            operand: self.instruction(format!("phi i1 [ false, %{start} ], [ {same}, %{tested} ]")),
+            small_integer: false,
+        }
     }
 
     /// A record's header retains its actual descriptor through base-class views.
@@ -244,7 +315,36 @@ impl Emitter<'_, '_> {
         {
             return "true".to_owned();
         }
+        if let Some(callback) = self.module.types.value_callback(value.ty) {
+            let bits = self.instruction(format!("and i64 {}, 7", value.operand));
+            let is_function = self.instruction(format!("icmp eq i64 {bits}, {}", tag(callback)));
+            if matches!(classes, [InstanceType::Exact(ty)] if *ty == callback) {
+                return is_function;
+            }
+            // Compare data by its concrete descriptor, never by the outer tag.
+            let (inspect, end) = (self.label(), self.label());
+            let function = self.body.current.clone();
+            self.branch(&is_function, &end, &inspect);
+            self.start(&inspect);
+            let address = self.instruction(format!("and i64 {}, -8", value.operand));
+            let data = self.decode_word(address, Type::ObjectValue);
+            let matched = self.instance_test(&data, classes);
+            let inspected = self.body.current.clone();
+            self.jump(&end);
+            self.start(&end);
+            return self.instruction(format!(
+                "phi i1 [ false, %{function} ], [ {matched}, %{inspected} ]"
+            ));
+        }
         if value.ty == Type::ObjectValue {
+            if matches!(classes,[InstanceType::Exact(ty)] if self.module.types.nullary_object_callback(*ty))
+            {
+                let kind = self.instruction(format!(
+                    "call i32 @imre_system_exit_code_kind(ptr {})",
+                    value.operand
+                ));
+                return self.instruction(format!("icmp eq i32 {kind}, 14"));
+            }
             // The view retains its heterogeneous payload. None is not a class
             // accepted by this subset, and bool is also an instance of int.
             let mask = [
@@ -260,6 +360,7 @@ impl Emitter<'_, '_> {
                 (12, Type::Set(0)),
                 (19, Type::BytesIO),
                 (20, Type::StringIO),
+                (21, Type::ByteArray),
             ]
             .iter()
             .filter(|(_, ty)| {
@@ -277,8 +378,33 @@ impl Emitter<'_, '_> {
                 let found = self.instruction(format!("and i32 {bit}, {mask}"));
                 self.instruction(format!("icmp ne i32 {found}, 0"))
             });
+            // A boxed Enum retains its canonical one-based tag, even
+            // when its public value compares equal to a plain int or str.
+            let mut enum_tag = None;
             for class in classes {
+                let mut member_tag = || {
+                    enum_tag
+                        .get_or_insert_with(|| {
+                            self.instruction(format!(
+                                "call i64 @imre_object_enum_tag(ptr {})",
+                                value.operand
+                            ))
+                        })
+                        .clone()
+                };
                 let found = match class {
+                    InstanceType::Enum => {
+                        let tag = member_tag();
+                        self.instruction(format!("icmp ne i64 {tag}, 0"))
+                    }
+                    InstanceType::Exact(Type::Enum(id) | Type::StrEnum(id) | Type::IntEnum(id)) => {
+                        let tag = member_tag();
+                        let first = self.enum_tag(*id, 0);
+                        let count = self.module.class_metadata[*id].enum_members.len();
+                        // Unsigned subtraction also excludes zero (a non-enum).
+                        let index = self.instruction(format!("sub i64 {tag}, {first}"));
+                        self.instruction(format!("icmp ult i64 {index}, {count}"))
+                    }
                     InstanceType::Exact(Type::Class(class)) => {
                         let ptr = self.boxed_record(value, *class);
                         self.instruction(format!("icmp ne ptr {ptr}, null"))
@@ -317,20 +443,40 @@ impl Emitter<'_, '_> {
             } else if let Some(members) = self.module.types.members(value.ty) {
                 let accepts_tag = |ty| {
                     class.accepts(ty, &self.module.types)
+                        || class.inspect_stream(ty)
                         || matches!(
                             (class, ty),
                             (InstanceType::Exact(Type::Class(_)), Type::Class(_))
                         )
                 };
-                let inspect_io =
-                    |ty| matches!(class, InstanceType::IoBase(base) if base.matches(ty).is_none());
+                let inspect_io = |ty| {
+                    class.inspect_stream(ty)
+                        || matches!(class, InstanceType::IoBase(base) if base.matches(ty).is_none())
+                };
+                // A tag is sufficient to choose candidate branches, but
+                // distinct classes can share that tag. In a narrowed union
+                // of only records, every tag can match even when the
+                // requested class is only one of several possible layouts.
                 if members.iter().copied().all(accepts_tag)
                     && !members.iter().copied().any(inspect_io)
+                    && !matches!(class, InstanceType::Exact(Type::Class(_)))
                 {
                     "true".to_owned()
                 } else {
                     let mut matched = None;
                     let bits = self.instruction(format!("and i64 {}, 7", value.operand));
+                    let records = members
+                        .iter()
+                        .filter(|t| matches!(t, Type::Class(_)))
+                        .count();
+                    let shared_records = records > 1
+                        || records == 1
+                            && members.iter().any(|t| {
+                                matches!(
+                                    t,
+                                    Type::VarTuple(_) | Type::Callable(_) | Type::FunctionValue
+                                )
+                            });
                     for selected in members.into_iter().filter(|&ty| accepts_tag(ty)) {
                         let found = if selected == Type::Bool {
                             // Exclude zero (None) and every tagged integer owner.
@@ -339,11 +485,16 @@ impl Emitter<'_, '_> {
                         } else {
                             self.instruction(format!("icmp eq i64 {bits}, {}", tag(selected)))
                         };
-                        let current = if matches!(
-                            (class, selected),
-                            (InstanceType::Exception(1..), Type::Exception)
-                                | (InstanceType::Exact(Type::Class(_)), Type::Class(_))
-                        ) || inspect_io(selected)
+                        // Tuples, callable records and fixed classes share a
+                        // tag. Test the descriptor before treating one as a class.
+                        let inspect_tuple = shared_records && matches!(selected, Type::VarTuple(_));
+                        let current = if inspect_tuple
+                            || matches!(
+                                (class, selected),
+                                (InstanceType::Exception(1..), Type::Exception)
+                                    | (InstanceType::Exact(Type::Class(_)), Type::Class(_))
+                            )
+                            || inspect_io(selected)
                         {
                             let (inspect, end) = (self.label(), self.label());
                             let other = self.body.current.clone();
@@ -351,7 +502,21 @@ impl Emitter<'_, '_> {
                             self.start(&inspect);
                             let word = self.instruction(format!("and i64 {}, -8", value.operand));
                             let payload = self.decode_word(word, selected);
-                            let matches = self.instance_test(&payload, &[class]);
+                            let matches = if inspect_tuple {
+                                self.instruction(format!(
+                                    "call zeroext i1 @imre_record_is_exact_tuple(ptr {})",
+                                    payload.operand
+                                ))
+                            } else if shared_records
+                                && let InstanceType::Exact(Type::Class(id)) = class
+                                && matches!(selected, Type::Class(_))
+                            {
+                                // A base view is not yet proven here. The same
+                                // tag can still denote a tuple or callback.
+                                self.exact_record_test(&payload, id)
+                            } else {
+                                self.instance_test(&payload, &[class])
+                            };
                             let inspected = self.body.current.clone();
                             self.jump(&end);
                             self.start(&end);
@@ -368,17 +533,18 @@ impl Emitter<'_, '_> {
                     }
                     matched.unwrap_or_else(|| "false".to_owned())
                 }
-            } else if matches!(
-                (value.ty, class),
-                (Type::BinaryIO, InstanceType::Exact(Type::BytesIO))
-                    | (Type::TextIO, InstanceType::Exact(Type::StringIO))
-            ) {
+            } else if class.inspect_stream(value.ty) {
                 let text = value.ty == Type::TextIO;
                 let matched = self.instruction(format!(
                     "call ptr @imre_memory_stream_payload(ptr {}, i1 false, i1 {text})",
                     value.operand
                 ));
-                self.instruction(format!("icmp ne ptr {matched}, null"))
+                let comparison = if matches!(class, InstanceType::Exact(Type::TextWrapper)) {
+                    "eq"
+                } else {
+                    "ne"
+                };
+                self.instruction(format!("icmp {comparison} ptr {matched}, null"))
             } else if let InstanceType::IoBase(base) = class
                 && base.matches(value.ty).is_none()
             {

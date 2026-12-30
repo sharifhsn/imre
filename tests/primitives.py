@@ -21,6 +21,7 @@ REJECTED = {
     "divmod_extra": "pair = divmod(1, 2, 3)\n",
     "divmod_keyword": "pair = divmod(1, y=2)\n",
     "divmod_rebinding": "divmod = 1\nprint(divmod(3, 2))\n",
+    "divmod_not_callable": "divmod = 1\nprint(divmod(8, 2))  # ty: ignore[call-non-callable]\n",
     "extend_integer": "values = [1]\nvalues.extend(2)\n",
     "extend_wrong_type": 'values: list[int] = [1]\nvalues.extend(["wrong"])\n',
     "extend_heterogeneous_tuple": 'values: list[int] = [1]\nvalues.extend((2, "wrong"))\n',

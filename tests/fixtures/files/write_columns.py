@@ -22,6 +22,9 @@ project(0, 1)
 project(-1, -2)
 project(9, 8)
 project(8, 8)
+# These fit an index-sized integer but exceed the row length.
+project(2**62, 1)
+project(0, -(2**63))
 project(2**100, 3)
 project(3, 2**100)
 

@@ -3,27 +3,6 @@
 use super::*;
 use crate::ir::SortKeys;
 
-/// Only elide a slice immediately consumed by decimal formatting. The
-/// separator, source and bounds must still evaluate once, in that order.
-fn decimal_join(separator: Expr, bytes: Expr, bound: Type) -> Expr {
-    let unit_step = |step: &Expr| {
-        crate::ir::omitted(step)
-            || matches!(&step.kind, ExprKind::Present(n) if n.tagged_integer_literal() == Some(1))
-    };
-    let args = match bytes.kind {
-        ExprKind::Builtin(Builtin::Slice, mut parts) if unit_step(&parts[3]) => {
-            parts.pop();
-            parts.insert(0, separator);
-            parts
-        }
-        _ => vec![separator, bytes, Expr::absent(bound), Expr::absent(bound)],
-    };
-    Expr {
-        ty: Type::Str,
-        kind: ExprKind::Builtin(Builtin::JoinDecimalBytes, args),
-    }
-}
-
 /// A private comprehension over range(len(...)) appending an invariant
 /// string can use checked sequence repetition. Keep the length expression
 /// first and require a bound local: even a zero-length repeat reads it.
@@ -319,7 +298,7 @@ impl Checker<'_> {
                 iterable,
                 items: false,
             } = &input
-            && self.types.set_element(iterable.ty) == Some(Type::Int)
+            && self.types.readable_set_element(iterable.ty) == Some(Type::Int)
         {
             return Ok(Expr {
                 ty: Type::ListInt,
@@ -446,6 +425,39 @@ impl Checker<'_> {
         Ok(Expr::scope(body, self.local(result), clear))
     }
 
+    pub(super) fn mutation_receiver(
+        &self,
+        value: Expr,
+        node: &impl Ranged,
+    ) -> Result<Expr, String> {
+        if let Some(name) = self.types.static_list_name(value.ty) {
+            return Err(error(
+                self.source,
+                node,
+                &format!(
+                    "runtime mutation of {name} is unsupported. Use list({name}) to make a mutable copy"
+                ),
+            ));
+        }
+        // Only the original JSON root owns a mutable list. Nested views may be shared.
+        if self.types.element(value.ty) == Some(Type::JsonObject) {
+            return Err(error(
+                self.source,
+                node,
+                "lists of read-only document object views cannot be mutated",
+            ));
+        }
+        if value.ty == Type::JsonRoot {
+            return Ok(json::select(
+                value,
+                self.types.list(Type::JsonValue),
+                None,
+                None,
+            ));
+        }
+        Ok(value)
+    }
+
     /// Bind reverse on an instance or as a descriptor. The receiver and
     /// every argument are evaluated before a rejected call raises TypeError.
     pub(super) fn sequence_reverse(
@@ -468,7 +480,7 @@ impl Checker<'_> {
         let (owner, descriptor, builtin) = match sequence {
             ReverseSequence::List => {
                 if let Some(value) = receiver.take() {
-                    receiver = Some(self.json_mutation_receiver(value, call)?);
+                    receiver = Some(self.mutation_receiver(value, call)?);
                 }
                 ("list", "list", Builtin::ListReverse)
             }
@@ -846,7 +858,7 @@ impl Checker<'_> {
                     body: vec![Statement::Return(result)],
                 },
                 calls: helper.calls,
-                class_reads: helper.class_reads.into_inner(),
+                binding_reads: helper.binding_reads.into_inner(),
                 source_frame: false,
             },
         );
@@ -862,7 +874,12 @@ impl Checker<'_> {
 
     fn has_key_order_method(&self, ty: Type) -> bool {
         match ty {
-            Type::Class(c) => self.classes.methods[c].contains_key("__lt__"),
+            Type::Class(c) => {
+                let class = &self.classes.declarations.definitions[c];
+                class.concrete_methods.contains("__lt__")
+                    || class.concrete_methods.contains("__gt__")
+                    || class.ordering_root.is_some()
+            }
             Type::Tuple(_) => self
                 .types
                 .fields(ty)
@@ -956,23 +973,20 @@ impl Checker<'_> {
                 iterable,
                 items: false,
             }
-        } else if !self.graph.plain_native
-            && style == JoinStyle::Plain
-            && let ast::Expr::Generator(generator) = source
-        {
-            let mut bytes = None;
-            let input = self.generator_input(generator, Some(Type::Str), None, Some(&mut bytes))?;
-            if let Some(bytes) = bytes {
-                return Ok(decimal_join(
-                    receiver,
-                    bytes,
-                    self.types.optional(Type::Int),
-                ));
+        } else if style == JoinStyle::Plain {
+            let mut join = row_joins::RowJoin {
+                separator: &receiver,
+                source,
+                site: self.call_origin(call),
+                result: None,
+            };
+            let input = self.expansion_source(source, Some(Type::Str), Some(&mut join))?;
+            if let Some(result) = join.result {
+                return Ok(result);
             }
-            self.hint_empty_iteration(&input, Some(Type::Str));
-            Iteration::Prepared(input)
+            input.into_iteration(self, source)?
         } else {
-            self.expansion_input(source, (style == JoinStyle::Plain).then_some(Type::Str))?
+            self.expansion_input(source, None)?
         };
         if style == JoinStyle::WindowsCommand
             && let Iteration::Container { iterable, .. } = &input
@@ -998,13 +1012,24 @@ impl Checker<'_> {
             Iteration::Container {
                 iterable,
                 items: false,
-            } if style == JoinStyle::Plain
-                && matches!(
-                    self.types.element(iterable.ty),
-                    Some(Type::Str | Type::StrLiteral(_))
-                ) =>
-            {
+            } if style == JoinStyle::Plain && self.types.is_string_sequence(iterable.ty) => {
                 (receiver, iterable)
+            }
+            Iteration::Container {
+                iterable,
+                items: false,
+            } if style == JoinStyle::Plain
+                && self.types.element(iterable.ty) == Some(Type::ObjectValue)
+                && matches!(iterable.ty, Type::List(_)) =>
+            {
+                // Validate the original elements at runtime, after both
+                // expressions have run. Only this join's static overload
+                // is discharged. Nested calls and stores stay checked.
+                self.graph.checked_overload(self.module, call.range());
+                return Ok(Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Builtin(Builtin::ObjectListJoin, vec![receiver, iterable]),
+                });
             }
             input => {
                 // Pool roots live for the program. Hold any computed separator before pulling.
@@ -1054,7 +1079,7 @@ impl Checker<'_> {
         }))
     }
 
-    /// Dynamic receivers support only named string and integer fields.
+    /// Dynamic receivers support a closed set of named field layouts.
     pub(super) fn string_format_call(
         &mut self,
         receiver: Expr,
@@ -1088,17 +1113,20 @@ impl Checker<'_> {
         let mut layout = Vec::with_capacity(call.arguments.len());
         for keyword in &call.arguments.keywords {
             let value = self.expr(&keyword.value)?;
-            match value.ty {
-                Type::Str | Type::StrLiteral(_) | Type::Int | Type::StrEnum(_) => {}
-                _ => {
-                    return Err(error(
-                        self.source,
-                        keyword,
-                        "str.format fields require str or int",
-                    ));
-                }
+            let value = if matches!(value.ty, Type::StrLiteral(_)) {
+                Self::string_value(value)
+            } else {
+                value
+            };
+            if !self.types.named_format_field(value.ty) {
+                return Err(error(
+                    self.source,
+                    keyword,
+                    "dynamic str.format requires a supported scalar or homogeneous sequence field",
+                ));
             }
-            fields.push(Self::string_value(value));
+            // A dynamic !r needs the member, even when !s would use its value.
+            fields.push(value);
             layout.push(keyword.arg.as_ref().expect("checked keyword").to_string());
         }
         Ok(Expr {
@@ -1166,6 +1194,44 @@ impl Checker<'_> {
         })
     }
 
+    /// A stream may be passed by keyword before the prompt. Bind operands
+    /// first, including echo_char, and enter terminal mode only at the call.
+    pub(super) fn getpass(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let params = [
+            calls::parameter("prompt", Type::Str, Some(unpacking::string("Password: "))),
+            calls::parameter("stream", Type::None, Some(Expr::none())),
+            calls::ParameterKind::KeywordOnly.parameter(
+                "echo_char",
+                Type::None,
+                Some(Expr::none()),
+            ),
+        ];
+        let args = self.arguments_with(call, &params, None, |checker, index, arg| match index {
+            0 => checker.expr_expected(arg, Type::Str),
+            1 => {
+                let value = checker.expr(arg)?;
+                let stream = checker.types.payload(value.ty).unwrap_or(value.ty);
+                if matches!(stream, Type::None | Type::TextIO | Type::StringIO) {
+                    Ok(value)
+                } else {
+                    Err(checker.unsupported_builtin("getpass stream", arg))
+                }
+            }
+            _ => {
+                let value = checker.expr(arg)?;
+                if value.ty == Type::None
+                    || checker.types.payload(value.ty) == Some(Type::Str)
+                    || value.ty == Type::Str
+                {
+                    Ok(value)
+                } else {
+                    Err(checker.unsupported_builtin("getpass echo_char", arg))
+                }
+            }
+        })?;
+        Ok(self.ordered_builtin(Builtin::GetPass, Type::Str, args))
+    }
+
     /// Evaluate the prompt before selecting stdout, then run its Python string conversion.
     pub(super) fn input_prompt(
         &mut self,
@@ -1212,13 +1278,15 @@ impl Checker<'_> {
         if matches!(self.types.payload(ty), Some(Type::Str | Type::Class(_))) {
             return self.optional_text(value, at);
         }
-        if ty.is_path() || ty == Type::PathInfo {
-            let op = if ty == Type::PathInfo {
-                ir::PathOperation::InfoRepr
-            } else {
-                ir::PathOperation::Text
-            };
-            return Ok(paths::operation(op, Type::Str, vec![value]));
+        if self.builtin_path_display(ty) {
+            return self.path_text(value, at);
+        }
+        if ty == Type::PathInfo {
+            return Ok(paths::operation(
+                ir::PathOperation::InfoRepr,
+                Type::Str,
+                vec![value],
+            ));
         }
         if ty == Type::LogRecord {
             return Ok(logging_records::op(
@@ -1234,8 +1302,8 @@ impl Checker<'_> {
             | Type::PlainObject
             | Type::StrDescriptor(_)
             | Type::Placeholder(_) => Builtin::Repr,
-            Type::Int
-            | Type::Float
+            Type::Int => self.checked_builtin_call(Builtin::Str, at, std::slice::from_ref(&value)),
+            Type::Float
             | Type::Bool
             | Type::Str
             | Type::Bytes
@@ -1247,7 +1315,7 @@ impl Checker<'_> {
             | Type::TimeoutExpired
             | Type::JsonRoot
             | Type::JsonObject
-            | Type::JsonValue => Builtin::Str,
+            | Type::JsonValue => Builtin::Str(None),
             _ => {
                 return match self.structured_display("str", &value, at)? {
                     Some(text) => Ok(text),
@@ -1272,7 +1340,7 @@ impl Checker<'_> {
             return Ok(Builtin::Repr);
         }
         let methods = self
-            .field_repr_methods(ty)
+            .field_repr_methods(ty, at)?
             .ok_or_else(|| error(self.source, at, diagnostic))?;
         self.calls.extend(&methods);
         Ok(Builtin::ReprWithMethods(methods))
@@ -1286,7 +1354,7 @@ impl Checker<'_> {
         at: &impl Ranged,
     ) -> Result<Option<Expr>, String> {
         let ty = value.ty;
-        if self.types.element(ty) == Some(Type::ObjectValue) {
+        if self.types.is_line_stream(ty) || self.types.element(ty) == Some(Type::ObjectValue) {
             return Ok(Some(Expr {
                 ty: Type::Str,
                 kind: ExprKind::Builtin(Builtin::Repr, vec![value.clone()]),
@@ -1454,7 +1522,9 @@ impl Checker<'_> {
                     kind: ExprKind::Builtin(Builtin::EnumString, vec![value]),
                 }
             } else {
-                Self::enum_text(value)
+                // IntEnum.__format__ uses the integer payload. A !r field
+                // must still see the nominal member and its display policy.
+                Self::enum_integer(Self::enum_text(value))
             };
         }
         if let Some(format) = format {
@@ -1558,6 +1628,12 @@ impl Checker<'_> {
         if conversion == ast::ConversionFlag::Repr && matches!(value.ty, Type::Class(_)) {
             return self.record_repr(value, field);
         }
+        if self.types.class_display(value.ty) {
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(Builtin::Repr, vec![value]),
+            });
+        }
         if conversion == ast::ConversionFlag::Repr && value.ty == Type::ObjectValue {
             return Ok(Expr {
                 ty: Type::Str,
@@ -1621,6 +1697,9 @@ impl Checker<'_> {
                 },
             });
         }
+        if let Some(text) = self.scalar_union_text(&value) {
+            return Ok(text);
+        }
         if !matches!(
             value.ty,
             Type::Int
@@ -1648,7 +1727,7 @@ impl Checker<'_> {
         } else {
             Expr {
                 ty: Type::Str,
-                kind: ExprKind::Builtin(Builtin::Str, vec![value]),
+                kind: ExprKind::Builtin(Builtin::Str(None), vec![value]),
             }
         })
     }
@@ -1662,7 +1741,7 @@ impl Checker<'_> {
         }
         let digits = |value| Expr {
             ty: Type::Str,
-            kind: ExprKind::Builtin(Builtin::Str, vec![value]),
+            kind: ExprKind::Builtin(Builtin::Str(None), vec![value]),
         };
         if matches!(sign, "" | "-") {
             return digits(value);
@@ -1772,6 +1851,7 @@ mod tests {
             ("str(b) for b in data", false, true),
             ("str(b) for b in data", true, false),
             ("str(b) for b in data[::-1]", false, true),
+            ("map(str, data[i:-1])", false, false),
             ("str(b + 1) for b in data", false, false),
             ("str(b) for b in data if b", false, false),
             ("str(i) for b in data", false, false),
@@ -1795,14 +1875,16 @@ mod tests {
     #[test]
     fn decimal_join_borrows_only_contiguous_slices() {
         for ty in ["bytes", "bytearray"] {
-            for (bounds, copied) in [
-                ("i:-1", false),
-                (":i:1", false),
-                ("::i", true),
-                ("::-1", true),
+            for (item, bounds, copied) in [
+                ("str(b)", "i:-1", false),
+                ("f'{b}'", "i:-1", false),
+                ("str(cast(int, b))", "i:-1", false),
+                ("str(b)", ":i:1", false),
+                ("str(b)", "::i", true),
+                ("str(b)", "::-1", true),
             ] {
                 let src = format!(
-                    "def render(data: {ty}, i: int) -> str:\n    return ', '.join(str(b) for b in data[{bounds}])\n"
+                    "from typing import cast\n\ndef render(data: {ty}, i: int) -> str:\n    return ', '.join({item} for b in data[{bounds}])\n"
                 );
                 let llvm = crate::compile(&src, &Default::default()).unwrap();
                 assert!(llvm.contains(&format!("call ptr @imre_join_decimal_{ty}_slice(")));

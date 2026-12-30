@@ -1,6 +1,8 @@
 //! Checked Unicode sequence access and shallow slices of concrete list storage.
 use crate::Word;
 
+mod assignment;
+
 use crate::{StrOwner, string_cursor};
 use num_traits::{Signed, ToPrimitive};
 
@@ -50,8 +52,9 @@ pub(super) struct SliceIndices {
 }
 
 impl SliceIndices {
-    pub(super) fn is_full_forward(&self, length: usize) -> bool {
-        !self.reverse && self.remaining == length
+    pub(super) fn contiguous_range(&self) -> Option<std::ops::Range<usize>> {
+        (self.remaining == 0 || (!self.reverse && self.stride == 1))
+            .then(|| self.at..self.at + self.remaining)
     }
 
     /// Maps an original slot to its position in this slice without walking skipped slots.
@@ -110,7 +113,12 @@ impl SliceIndices {
         let distance = if step < 0 { start - stop } else { stop - start };
         let remaining = (distance.max(0) as usize).div_ceil(step.unsigned_abs());
         Self {
-            at: if remaining == 0 { 0 } else { start as usize },
+            // Even an empty unit-step slice has a meaningful insertion point.
+            at: if remaining == 0 && step != 1 {
+                0
+            } else {
+                start as usize
+            },
             stride: step.unsigned_abs(),
             remaining,
             reverse: step < 0,

@@ -314,7 +314,26 @@ main()
 
 # Every rejected program must reach the checker. Cycle cases additionally require
 # the ownership-graph diagnostic, rather than an unsupported-annotation rejection.
+FLOAT_ARRAY = 'from array import array\na = array("f", [1.0, 2.0])\n'
 REJECTED = {
+    # Compiler types must preserve the proof that every exported numeric view
+    # is writable, contiguous and aligned for its declared native format.
+    "readonly_view": 'v = memoryview(b"12345678").cast("d")\n',
+    "strided_view": FLOAT_ARRAY + 'v = memoryview(a)[::2]\n',
+    "readonly_alias": FLOAT_ARRAY + 'v = memoryview(a).toreadonly()\n',
+    "reinterpreted_floats": FLOAT_ARRAY + 'v = memoryview(a).cast("B").cast("d")\n',
+    "erased_float_width": FLOAT_ARRAY + '''
+def widen(v: memoryview) -> memoryview[float]:
+    return v.cast("d")
+b = widen(memoryview(a).cast("B"))
+''',
+    "foreign_byte_order": FLOAT_ARRAY + 'v = memoryview(a).cast("B").cast(">f")\n',
+    "array_resize": FLOAT_ARRAY + 'a.append(3.0)\n',
+    "array_dynamic_typecode": 'import sys\n' + FLOAT_ARRAY + 'b = array(sys.argv[1], [0.0])\n',
+    "array_comparison": FLOAT_ARRAY + 'print(a == a)\n',
+    "array_nested_repr": FLOAT_ARRAY + 'print([a])\n',
+    "array_hash": FLOAT_ARRAY + 'print(hash(a))\n',
+    "view_bool": FLOAT_ARRAY + 'print(bool(memoryview(a)))\n',
     "set_intersection_mixed": 'print(len({1}.intersection(["1"])))\n',
     "set_intersection_many": "print(len({1}.intersection([1], [2])))\n",
     "heap_mismatched_item": 'import heapq\nheapq.heappush([1], "a")\n',

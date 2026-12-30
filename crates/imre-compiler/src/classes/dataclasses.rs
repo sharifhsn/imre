@@ -6,7 +6,7 @@ use ruff_python_ast as ast;
 use ruff_text_size::Ranged;
 
 use super::{Field, FieldType};
-use crate::frontend::phase::Diagnostic;
+use crate::frontend::phase::Report;
 use crate::modules::{Binding, DefinitionId, Intrinsic, SourceGraph, SourceModule};
 
 #[derive(Clone, Copy)]
@@ -24,7 +24,10 @@ pub(crate) struct DataclassOptions {
 pub(crate) enum FieldDefault {
     Scalar(ast::Expr),
     Factory(ContainerFactory),
-    Record(DefinitionId),
+    Record {
+        target: DefinitionId,
+        lambda: Option<ast::ExprLambda>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +39,7 @@ pub(crate) enum ContainerFactory {
 }
 
 /// Decorator identity follows imports and re-exports, never the spelling of an alias.
-pub(super) fn options(
+pub(crate) fn options(
     graph: &SourceGraph,
     module_id: usize,
     node: &ast::StmtClassDef,
@@ -108,7 +111,7 @@ pub(super) fn field(
     name: &str,
     options: Option<&DataclassOptions>,
     class_names: &HashSet<String>,
-) -> Result<Field, Diagnostic> {
+) -> Result<Field, Report> {
     let module = &graph.modules[module_id];
     let mut field = Field {
         module: module_id,
@@ -122,6 +125,17 @@ pub(super) fn field(
     };
     let Some(value) = node.value.as_deref() else {
         return Ok(field);
+    };
+    let default = |expr: &ast::Expr| -> Result<FieldDefault, String> {
+        if options.is_some()
+            && expr.is_name_expr()
+            && !shadowed(expr, class_names)
+            && let Some(number) = graph.captured_integer(module_id, expr)
+        {
+            return Ok(FieldDefault::Scalar(number));
+        }
+        scalar(module, expr)?;
+        Ok(FieldDefault::Scalar(expr.clone()))
     };
     if let ast::Expr::Call(call) = value
         && graph.resolve(module_id, &call.func)
@@ -144,8 +158,7 @@ pub(super) fn field(
                             "field cannot specify both default and default_factory",
                         ));
                     }
-                    scalar(module, &keyword.value)?;
-                    field.default = Some(FieldDefault::Scalar(keyword.value.clone()));
+                    field.default = Some(default(&keyword.value)?);
                 }
                 "default_factory" => {
                     if field.default.is_some() {
@@ -170,8 +183,7 @@ pub(super) fn field(
             }
         }
     } else {
-        scalar(module, value)?;
-        field.default = Some(FieldDefault::Scalar(value.clone()));
+        field.default = Some(default(value)?);
     }
     Ok(field)
 }
@@ -214,7 +226,7 @@ fn factory(
     module_id: usize,
     value: &ast::Expr,
     class_names: &HashSet<String>,
-) -> Result<FieldDefault, Diagnostic> {
+) -> Result<FieldDefault, Report> {
     let constructor = if let ast::Expr::Lambda(lambda) = value
         && lambda
             .parameters
@@ -227,8 +239,8 @@ fn factory(
     } else {
         (!shadowed(value, class_names)).then_some(value)
     };
-    if let Some(Binding::Definition(id)) =
-        constructor.and_then(|target| graph.resolve(module_id, target))
+    if let Some(constructor) = constructor
+        && let Some(Binding::Definition(id)) = graph.resolve(module_id, constructor)
         && matches!(
             graph.modules[id.module].parsed.syntax().body[id.statement],
             ast::Stmt::ClassDef(_)
@@ -241,7 +253,10 @@ fn factory(
             return Err(graph.modules[module_id]
                 .diagnostic(value, "a direct default factory must already be defined"));
         }
-        return Ok(FieldDefault::Record(id));
+        return Ok(FieldDefault::Record {
+            target: id,
+            lambda: value.as_lambda_expr().cloned(),
+        });
     }
     if !shadowed(value, class_names)
         && graph.resolve(module_id, value) == Some(Binding::Intrinsic(Intrinsic::Counter))
@@ -261,7 +276,7 @@ fn factory(
     }
     Err(graph.modules[module_id].diagnostic(
         value,
-        "default_factory requires a supported container or a zero-argument dataclass constructor",
+        "default_factory requires a supported container or a zero-argument record constructor",
     ))
 }
 

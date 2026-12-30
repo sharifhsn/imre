@@ -3,6 +3,288 @@
 use super::*;
 
 impl Checker<'_> {
+    /// Preserve an explicitly constructed weak table under a mutable
+    /// mapping annotation. Its allocation site owns the invariant schema.
+    pub(super) fn annotated_weak_mapping(
+        &self,
+        assign: &ast::StmtAnnAssign,
+    ) -> Result<Option<Type>, String> {
+        let Some(call) = assign.value.as_deref().and_then(ast::Expr::as_call_expr) else {
+            return Ok(None);
+        };
+        let ast::Expr::Subscript(sub) = &*assign.annotation else {
+            return Ok(None);
+        };
+        if self.resolve(&call.func) != Some(Binding::Intrinsic(Intrinsic::WeakKeyDictionary))
+            || self.graph.resolve_type(self.module, &sub.value)
+                != Some(Binding::Intrinsic(Intrinsic::NominalClass(
+                    "collections.abc.MutableMapping",
+                )))
+        {
+            return Ok(None);
+        }
+        let ast::Expr::Tuple(pair) = &*sub.slice else {
+            return Ok(None);
+        };
+        let [key, value] = pair.elts.as_slice() else {
+            return Ok(None);
+        };
+        let layout = |annotation: &ast::Expr| {
+            annotation_in_class(
+                annotation,
+                self.graph,
+                self.module,
+                self.classes.declarations,
+                self.types,
+                self.class,
+            )
+        };
+        let key = layout(key)?;
+        let value = layout(value)?;
+        if !self.types.is_stream_handle(key)
+            || !(self.types.is_stream_handle(value) || value == Type::Int)
+        {
+            return Ok(None);
+        }
+        let value = if value == Type::TextIO {
+            self.types
+                .stream_callback_payload(self.returns)
+                .unwrap_or(value)
+        } else {
+            value
+        };
+        let ty = self
+            .types
+            .weak_dictionary((self.module, call.start().to_u32()));
+        let Type::WeakKeyDict(id) = ty else {
+            unreachable!()
+        };
+        if !self.types.bind_weak_key(id, key) || !self.types.bind_weak_value(id, value) {
+            return Err(error(
+                self.source,
+                assign,
+                "weak mapping annotation conflicts with its stored key or value type",
+            ));
+        }
+        Ok(Some(ty))
+    }
+
+    pub(super) fn weak_int_error(args: Vec<Expr>) -> Expr {
+        calls::type_error(
+            Type::None,
+            args,
+            "cannot create weak reference to 'int' object".into(),
+        )
+    }
+
+    /// With non-nullable values, get(key) is None is an absence test, even
+    /// before the first assignment has established a concrete value layout.
+    pub(super) fn weak_presence_test(
+        &mut self,
+        value: &ast::Expr,
+        op: ast::CmpOp,
+    ) -> Result<Option<Expr>, String> {
+        if let ast::Expr::Call(call) = value
+            && let ast::Expr::Attribute(attr) = call.func.as_ref()
+            && attr.attr.as_str() == "get"
+            && let ast::Expr::Name(name) = attr.value.as_ref()
+            && let Some(slot) = self.stored_name(name.id.as_str())
+            && matches!(self.locals[slot], Type::WeakKeyDict(_))
+            && let [arg] = call.arguments.args.as_ref()
+            && call.arguments.keywords.is_empty()
+        {
+            let map = self.expr(&attr.value)?;
+            let key = self.weak_dictionary_key(arg)?;
+            if key.ty == Type::Int {
+                return Ok(Some(Self::identity_is_none(
+                    Self::weak_int_error(vec![map, key]),
+                    op,
+                )));
+            }
+            let found = self.weak_operation(map, key, None, Type::Bool, call)?;
+            return Ok(Some(if op == ast::CmpOp::Is {
+                Expr::not(found)
+            } else {
+                found
+            }));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn custom_key(&self, ty: Type) -> bool {
+        matches!(ty, Type::Class(id) if self.classes.methods[id].contains_key("__hash__")
+            && self.classes.methods[id].contains_key("__eq__"))
+    }
+
+    pub(super) fn slot_hash(&mut self, key: Expr, at: &impl Ranged) -> Result<Expr, String> {
+        let Type::Class(class) = key.ty else {
+            unreachable!("a hash slot needs a record")
+        };
+        // The same base view can contain a hashable object or a child
+        // whose equality override disabled the slot. Test the concrete
+        // header after acquiring the operand exactly once.
+        let hash = |checker: &mut Self, layout: usize, object: Expr| {
+            let decl = &checker.classes.declarations.definitions[layout];
+            if matches!(
+                decl.static_bindings.get("__hash__"),
+                Some(crate::classes::ClassValue::DisabledHash)
+            ) {
+                return Ok(calls::type_error(
+                    Type::Int,
+                    vec![object],
+                    format!("unhashable type: '{}'", decl.name),
+                ));
+            }
+            checker.require_protocol(layout, "__hash__", at)?;
+            let value = checker.record_slot(layout, object, "__hash__", &[], at)?;
+            checker.expect(Type::Int, value.ty, at)?;
+            Ok(Expr {
+                ty: Type::Int,
+                kind: ExprKind::Builtin(Builtin::SlotHash, vec![value]),
+            })
+        };
+        if self.classes.has_concrete_subclasses(class) {
+            self.dispatch_record(class, key, at, hash)
+        } else {
+            hash(self, class, key)
+        }
+    }
+
+    pub(super) fn slot_equal(
+        &mut self,
+        stored: Expr,
+        query: Expr,
+        at: &impl Ranged,
+    ) -> Result<Expr, String> {
+        if stored.ty != query.ty {
+            return Err(error(
+                self.source,
+                at,
+                "custom equality requires identical nominal types",
+            ));
+        }
+        let equal = self.record_primitive(stored, "__eq__", &[query], at)?;
+        self.expect(Type::Bool, equal.ty, at)?;
+        Ok(equal)
+    }
+
+    /// Hold each source operand once, then invoke the real compiled slots.
+    /// A fresh weak reference is compared even when both referents are identical.
+    pub(super) fn weak_operation(
+        &mut self,
+        map: Expr,
+        key: Expr,
+        value: Option<Expr>,
+        result: Type,
+        at: &impl Ranged,
+    ) -> Result<Expr, String> {
+        let Type::WeakKeyDict(id) = map.ty else {
+            unreachable!()
+        };
+        let key = match self.types.weak_key(id) {
+            Some(expected)
+                if self.types.is_stream_handle(expected) && self.types.is_stream_handle(key.ty) =>
+            {
+                self.coerce(key, expected, at)?
+            }
+            _ => key,
+        };
+        if !self.types.bind_weak_key(id, key.ty) {
+            return Err(error(
+                self.source,
+                at,
+                "weak table requires a single exact key class",
+            ));
+        }
+        let op = |ty, builtin, args| Expr {
+            ty,
+            kind: ExprKind::Builtin(builtin, args),
+        };
+        if !self.custom_key(key.ty) {
+            return Ok(match value {
+                Some(v) => op(result, Builtin::WeakDictSet, vec![v, map, key]),
+                None if result == Type::Bool => {
+                    op(result, Builtin::WeakDictContains, vec![map, key])
+                }
+                None => op(result, Builtin::WeakDictGet, vec![map, key]),
+            });
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let value = value.map(|v| scope.hold(self, v));
+        let map = scope.hold(self, map);
+        let key = scope.hold(self, key);
+        let hash = self.slot_hash(key.clone(), at)?;
+        let probe = scope.hold(
+            self,
+            op(Type::WeakProbe(id), Builtin::WeakProbeNew, vec![map, hash]),
+        );
+        let optional = self.types.optional(key.ty);
+        let slot = self.hidden(optional);
+        scope.clear.push(slot);
+        let next = op(optional, Builtin::WeakProbeNext, vec![probe.clone()]);
+        let absent = Self::identity_is_none(self.local(slot), ast::CmpOp::Is);
+        let stored = Expr {
+            ty: key.ty,
+            kind: ExprKind::Unwrap(Box::new(self.local(slot))),
+        };
+        let compare = self.slot_equal(stored, key.clone(), at)?;
+        let matched = op(
+            Type::Bool,
+            Builtin::WeakProbeMatch,
+            vec![probe.clone(), compare],
+        );
+        scope.body.push(Statement::While(
+            Expr::boolean(true),
+            vec![
+                Statement::Assign(slot, next),
+                Statement::If(absent.clone(), vec![Statement::Break], vec![]),
+                Statement::If(matched, vec![Statement::Break], vec![]),
+                Statement::Clear(slot),
+            ],
+            vec![],
+        ));
+        Ok(scope.finish(match value {
+            Some(v) => op(result, Builtin::WeakProbeSet, vec![v, probe, key]),
+            None if result == Type::Bool => Expr::not(absent),
+            None => op(result, Builtin::WeakProbeGet, vec![probe]),
+        }))
+    }
+
+    /// Plain source classes may use identity or a checked pair of custom slots.
+    pub(super) fn weak_dictionary_key(&mut self, node: &ast::Expr) -> Result<Expr, String> {
+        // Integers have a checked error path, never a record ABI call.
+        let key = self.expr(node)?;
+        if key.ty == Type::Int || self.types.is_stream_handle(key.ty) {
+            return Ok(key);
+        }
+        if let Type::Class(id) = key.ty {
+            let decl = &self.classes.declarations.definitions[id];
+            if !self.graph.modules[decl.definition.module].bundled
+                && decl.dataclass.is_none()
+                && decl.enum_members.is_none()
+                && decl.custom_eq.is_none()
+                && decl.bases.is_empty()
+                && !self.classes.has_concrete_subclasses(id)
+                && !self.types.is_value_struct(key.ty)
+                && !self.classes.declarations.has_empty_slots(id)
+                && !decl.static_bindings.contains_key("__slots__")
+                && (self.custom_key(key.ty)
+                    || !["__eq__", "__hash__"].iter().any(|&name| {
+                        decl.static_bindings.contains_key(name)
+                            || self.classes.methods[id].contains_key(name)
+                            || decl.concrete_methods.contains(name)
+                    }))
+            {
+                return Ok(key);
+            }
+        }
+        Err(error(
+            self.source,
+            node,
+            "weak dictionary key needs a weak-referenceable identity class",
+        ))
+    }
+
     pub(super) fn weak_proxy(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
         let target = match call.arguments.args.as_ref() {
@@ -57,14 +339,10 @@ impl Checker<'_> {
                     "weak proxy support requires a source-defined class",
                 ));
             }
-            if std::iter::once(&layout)
-                .chain(&declaration.bases)
-                .all(|&id| {
-                    checker.classes.declarations.definitions[id]
-                        .dataclass
-                        .is_some_and(|options| options.slots)
-                })
-            {
+            // Explicit and generated slots have the same weakref rule.
+            // Dispatch on the actual layout: an unslotted subclass of
+            // this same target regains weak reference support.
+            if declaration.slots_only {
                 return Ok(calls::type_error(
                     Type::WeakProxy(class),
                     vec![target],
@@ -74,7 +352,7 @@ impl Checker<'_> {
                     ),
                 ));
             }
-            let callable = checker.classes.methods[layout].contains_key("__call__");
+            let callable = checker.classes.declares_call(layout);
             Ok(Expr {
                 ty: Type::WeakProxy(class),
                 kind: ExprKind::Builtin(
@@ -156,6 +434,7 @@ impl Checker<'_> {
         class: usize,
     ) -> Result<Expr, String> {
         let mut scope = calls::ArgumentScope::default();
+        self.require_call_slots(class, call)?;
         let proxy = scope.hold(self, proxy);
         let layouts: Vec<_> = self.classes.declarations.concrete_layouts(class).collect();
         let Some(signature) = layouts
@@ -199,9 +478,9 @@ impl Checker<'_> {
             ));
         }
         let (ty, bound) = self.bind_source(call, &signature, None, 1, Some(&mut scope))?;
-        let ty = if self.classes.contexts.contains(&signature.id)
-            || self.classes.producer_items.contains_key(&signature.id)
-        {
+        let ty = if let Some(&handle) = self.classes.contexts.get(&signature.id) {
+            handle
+        } else if self.classes.producer_items.contains_key(&signature.id) {
             Type::GeneratorContext
         } else if signature.asynchronous {
             self.types.coroutine(ty)

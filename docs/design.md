@@ -30,6 +30,59 @@ proofs fail, the compiler can still emit checked arithmetic or retain a
 reference. For example, a value read from a list must stay alive across a
 callback that might remove it.
 
+For `if key in d: value = d[key]`, the
+[dictionary lowering](../crates/imre-compiler/src/llvm/operations/dictionaries.rs)
+can use one lookup for both the branch and the assignment. The dictionary
+and key must be bound locals, and comparing keys must not call user code or
+raise. A hit retains the value, so it survives even if the next statement
+deletes the entry. A miss leaves the dictionary and the destination alone.
+
+A missing-key check followed by a float increment can also share one
+lookup. This requires a separate proof that the default and increment
+cannot raise or mutate the dictionary. For example, if Python inserts
+`0.0` before evaluating `d[key] += 1.0 / n`, that entry must still be
+present if the division fails. Imre keeps those operations separate.
+
+In `for key in d: print(d[key])`, the iterator has already located
+the entry. For a plain dictionary with string keys, Imre can ask the
+iterator for an owned value alongside the key and skip the subscript.
+It checks the entire loop body. Even a write *after* the last read could
+rebind `d` for the next iteration. If an alias can write to the dictionary
+or a call has unknown effects, the loop keeps its ordinary native lookups.
+
+In `fields[1], last = fields[:2]`, Python must give `last` the
+original second element. Imre can skip creating the slice if it
+checks the clipped length and captures both values before the first
+store. This applies to a literal forward slice of exactly the target
+width. Exposing the reads can also let
+[split-field analysis](../crates/imre-compiler/src/split_fields/text.rs)
+replace the list of fields with spans into the input string. A column
+containing comma-separated numbers can be parsed from its span. A
+missing column still raises at the subscript, and a bad number still
+raises at the conversion.
+
+If the input is first trimmed with a literal ASCII character, the
+scanner can work on the shorter span while recording offsets in the
+original string. The runtime specializes the same scanner for ordinary
+splits with a constant zero offset. Programs that use both forms
+link two scanner bodies. Ordinary splits retain their original native
+call signature and make no decisions about trimming.
+
+In `a, b = map(int, line.split())`, Python converts a third field
+before raising an arity error. It never converts a fourth. For a
+short fixed unpack, Imre captures those first conversions in locals.
+Split-field analysis can then borrow the words from the line. A bad
+number among the fields that would be pulled still fails at the
+unpack, before assigning either destination.
+
+In `",".join(str(n) for n in range(stop))`, the
+[join analysis](../crates/imre-compiler/src/frontend/row_joins.rs)
+checks that `str` resolves to the built-in and acts directly on the
+loop variable. With one unfiltered loop and a known nonzero step,
+the range can use the integer-list formatter without building a list
+of strings. It must finish conversions before allocating the result.
+A late digit-limit error retains its conversion site and generator frame.
+
 By default Imre specializes its IR even at `--opt-level 0`. For differential
 testing, `--plain-native` skips optional Imre specializations while keeping
 native lowering. The LLVM optimization level is independent.
@@ -52,3 +105,9 @@ into [code generation units](../crates/imre-compiler/src/llvm/units.rs).
 An edit can reuse an unchanged module's native object through the
 [build cache](../crates/imre-compiler/src/build_cache.rs).
 The incremental compiler also retains semantic state across checks.
+
+## Allocation policy
+
+[Select storage from escape and ownership proofs](allocation-policy.md).
+Specialization depends on observable Python behavior and verified lifetimes.
+Keep the existing owning path whenever a proof is incomplete.

@@ -1,0 +1,35 @@
+{
+  "artifacts": {
+    "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+    "interpreter": "c27397da5541f67655be462e128ca3d3eb6e0a8eb0d39036896c9042529f4304",
+    "lock": "c6fc4ea0acedd3effd1034c2a0bc6f9883568a891cf126d2a4635c4b64ef1fa2",
+    "python": "3.14.5",
+    "runtime": "a3df953e7e2ed7741a7a374b40a669a1a1935d13d1324e1141949cc09f91ac2c"
+  },
+  "attempts": [
+    {
+      "fixture_present": false,
+      "log": "\nrunning 1 test\ntest slice_sum_validation::bounded_slice_sums ... \nthread 'slice_sum_validation::bounded_slice_sums' (15) panicked at crates/imre-compiler/src/slice_sum_validation.rs:69:82:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\nFAILED\n\nfailures:\n\nfailures:\n    slice_sum_validation::bounded_slice_sums\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 708 filtered out; finished in 0.00s\n\n",
+      "sha256": "ae31eaeac70084f310dad71ef2ed8b7618b2b774e6601d5cb821481f0db776b4"
+    },
+    {
+      "fixture_present": true,
+      "log": "\nrunning 1 test\ntest slice_sum_validation::bounded_slice_sums ... materialized: 0/1512 differ (0 cleanup only)\nfused: 0/1512 differ (0 cleanup only)\nerase-full-slice: 35/1512 differ (0 cleanup only)\nstart-first: 1115/1512 differ (721 cleanup only)\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 708 filtered out; finished in 33.79s\n\n",
+      "sha256": "b32b581a93073fb59774b6bc4bab58f98869d8958c0a72cbfb7780eda3e421f2"
+    }
+  ],
+  "flags": [
+    "--ignored",
+    "--exact",
+    "slice_sum_validation::bounded_slice_sums",
+    "--nocapture"
+  ],
+  "format": "imre-pin-slice-v1",
+  "inputs": {
+    "crates/imre-compiler/src/slice_sum_validation.rs": "e963bfe4dc7f8a425c20175c20bb87f2a1a749a50918c4093b406e8be8148082",
+    "tests/fixtures/bounded_slice_sum.py": "b54cd84cb264472ac4fa299accb92c3e12f5c854ee8ef41d9ff69d65f4dccfc7",
+    "tests/validate_slice_sum.py": "7799d5c8828c28b9c4890d8d9cb3975b78ec6a9a4b5e3395d51d2bb3f9754b25"
+  },
+  "target": "slice_sum_validation::bounded_slice_sums",
+  "test_binary": "a428888680dce8b76db117ff9b4efe08e9ab9d13e174453bb79ddd157300a963"
+}

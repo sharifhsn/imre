@@ -38,11 +38,15 @@ pub(super) fn type_error(ty: Type, values: Vec<Expr>, message: String) -> Expr {
     type_error_message(ty, values, unpacking::string(message))
 }
 
-pub(super) fn type_error_message(ty: Type, mut values: Vec<Expr>, message: Expr) -> Expr {
+pub(super) fn type_error_message(ty: Type, values: Vec<Expr>, message: Expr) -> Expr {
+    failed_call(ty, values, "TypeError", message)
+}
+
+pub(super) fn failed_call(ty: Type, mut values: Vec<Expr>, exception: &str, message: Expr) -> Expr {
     values.push(Expr {
         ty: Type::Exception,
         kind: ExprKind::Exception {
-            kind: exception_kind("TypeError").unwrap(),
+            kind: exception_kind(exception).unwrap(),
             message: Some(Box::new(message)),
         },
     });
@@ -57,6 +61,10 @@ pub(super) enum ParameterKind {
     PositionalOnly,
     PositionalOrKeyword,
     KeywordOnly,
+    /// Internal bool immediately after an observed keyword-only option.
+    /// It never participates in Python argument binding, even for **strings
+    /// that happen to match the compiler's private name.
+    ForwardedPresence,
     Variadic,
     KeywordRest,
 }
@@ -70,6 +78,13 @@ impl ParameterKind {
         } else {
             Self::KeywordOnly
         }
+    }
+
+    fn fixed_slot(self) -> bool {
+        matches!(
+            self,
+            Self::PositionalOnly | Self::PositionalOrKeyword | Self::KeywordOnly
+        )
     }
 
     pub(super) fn accepts_positional(self) -> bool {
@@ -89,7 +104,7 @@ impl ParameterKind {
             Self::PositionalOnly => arguments.find_positional(index),
             Self::PositionalOrKeyword => arguments.find_argument_value(name, index),
             Self::KeywordOnly => arguments.find_keyword(name).map(|kw| &kw.value),
-            Self::Variadic | Self::KeywordRest => None,
+            Self::Variadic | Self::KeywordRest | Self::ForwardedPresence => None,
         }
     }
 
@@ -122,9 +137,9 @@ fn keyword_slot<'a>(
     rest: Option<usize>,
     occupied: impl FnOnce(usize) -> bool,
 ) -> std::result::Result<usize, String> {
-    let fixed = parameters.enumerate().find(|(_, (parameter, kind))| {
-        *parameter == name && !matches!(kind, ParameterKind::Variadic | ParameterKind::KeywordRest)
-    });
+    let fixed = parameters
+        .enumerate()
+        .find(|(_, (parameter, kind))| *parameter == name && kind.fixed_slot());
     match (fixed, rest) {
         (Some((index, (_, kind))), _) if kind != ParameterKind::PositionalOnly => {
             if occupied(index) {
@@ -198,14 +213,6 @@ impl<T, P> FixedArguments<T, P> {
     fn complete(self) -> Option<Vec<T>> {
         self.missing.is_none().then_some(self.supplied)
     }
-}
-
-pub(crate) fn missing_required_argument(
-    source: &str,
-    call: &ast::ExprCall,
-    name: &str,
-) -> Diagnostic {
-    Diagnostic::at(source, call, format!("missing required argument {name:?}"))
 }
 
 /// Bind fixed source operands after any formal supplied by the callable itself.
@@ -331,13 +338,27 @@ pub(super) struct Parameter {
     pub sign_only: bool,
 }
 
+fn observes_presence(params: &[Parameter], index: usize) -> bool {
+    params
+        .get(index + 1)
+        .is_some_and(|p| p.kind == ParameterKind::ForwardedPresence)
+}
+
 /// A source call binds the declaration's parameters after any bound receiver.
 pub(super) enum CallParameters<'a> {
     Source {
         signature: &'a Signature,
         skip: usize,
     },
+    Constructor(&'a Signature, usize, &'a Expr),
+    BoundInitializer(&'a Signature, DefinitionId),
     Slice(&'a [Parameter]),
+}
+
+#[derive(Clone, Copy)]
+enum KeywordReceiver<'a> {
+    Constructor(usize, &'a Expr),
+    Initializer(DefinitionId),
 }
 
 /// Defaults have no user-visible effects or mutable identity. Checking them at
@@ -382,6 +403,7 @@ pub(super) fn scalar_default(
             return Ok(Expr { ty: expected, kind });
         }
     }
+    let expected = types.describe(expected, &|id| Type::Class(id).to_string());
     Err(diagnostic_message(
         source,
         expression,
@@ -468,6 +490,13 @@ impl<'a> Supplied<'a> {
         coerce(checker, value, ty, node)
             .map_err(|error| error.expected_from(declaration, node.range()))
     }
+}
+
+/// Earlier operands and their source-to-formal permutation at a keyword spread.
+struct MappingSlots<'a> {
+    scope: &'a mut ArgumentScope,
+    values: &'a mut Vec<Expr>,
+    order: &'a mut [usize],
 }
 
 /// Roots source expressions in Python evaluation order while expanding fixed tuples.
@@ -584,7 +613,12 @@ pub(super) fn named_mapping<'a>(
 ) -> Option<&'a ast::Expr> {
     let (last, explicit) = call.arguments.keywords.split_last()?;
     (last.arg.is_none()
-        && !starred(call)
+        // No positional count is needed to bind named slots after a
+        // pure *args pack. Preserve the fixed count for all other calls.
+        && (!starred(call)
+            || (matches!(call.arguments.args.as_ref(), [ast::Expr::Starred(_)])
+                && params.iter().any(|p| p.kind == ParameterKind::Variadic)
+                && !params.iter().any(|p| p.kind.accepts_positional())))
         && explicit.iter().all(|kw| kw.arg.is_some())
         && params.iter().any(|p| {
             matches!(
@@ -610,7 +644,7 @@ pub(super) const UNSUPPORTED_UNPACKING: &str = "argument unpacking is unsupporte
 
 /// Every dispatch route uses a closed signature, including methods reached
 /// through iterable consumers before ordinary call-expression lowering.
-pub(super) fn reject_unpacking(call: &ast::ExprCall, source: &str) -> Result<(), String> {
+pub(super) fn reject_unpacking(call: &ast::ExprCall, source: &phase::Source) -> Result<(), String> {
     if has_unpacking(call) {
         return Err(error(source, call, UNSUPPORTED_UNPACKING));
     }
@@ -763,7 +797,7 @@ impl Checker<'_> {
     }
 
     /// A keyword-rest dictionary is packed after all arguments have evaluated.
-    /// Retain the supplied values in source order even for constructors and local calls.
+    /// Retain the supplied values in source order for local calls.
     pub(super) fn held_arguments(
         &mut self,
         call: &ast::ExprCall,
@@ -839,11 +873,21 @@ impl Checker<'_> {
         stop_return: Option<Type>,
         check: &mut dyn FnMut(&mut Self, usize, Supplied<'_>) -> Result<Expr, String>,
     ) -> Result<ControlFlow<Expr, ir::CallArgs>, String> {
-        let (params, source_signature) = match parameters {
-            CallParameters::Slice(params) => (params, None),
+        let (params, source_signature, factory) = match parameters {
+            CallParameters::Slice(params) => (params, None, None),
             CallParameters::Source { signature, skip } => {
-                (&signature.params[skip..], Some((signature, skip)))
+                (&signature.params[skip..], Some((signature, skip)), None)
             }
+            CallParameters::Constructor(signature, base, qualified) => (
+                &signature.params[1..],
+                Some((signature, 1)),
+                Some((signature, KeywordReceiver::Constructor(base, qualified))),
+            ),
+            CallParameters::BoundInitializer(signature, owner) => (
+                &signature.params[1..],
+                Some((signature, 1)),
+                Some((signature, KeywordReceiver::Initializer(owner))),
+            ),
         };
         let default_owner = source_signature.map(|(sig, skip)| (sig.id, skip));
         // Obtain this round's storage, including for calls made by a
@@ -953,64 +997,170 @@ impl Checker<'_> {
                 ControlFlow::Break(stop) => return Ok(ControlFlow::Break(stop)),
             };
 
-            return self.complete_call_arguments(call, params, values, order, default_owner);
+            return self.complete_call_arguments(call, params, values, order, source_signature);
         }
         let mut order = vec![usize::MAX; params.len() + offset];
         if offset > 0 {
             order[0] = 0;
         }
         let mut packed = Vec::new();
+        let trailing = !has_unpacking(call) && call.arguments.keywords.is_empty();
         let mut forwarded = None;
+        let pack_element = pack.and_then(|i| {
+            let ty = params[i].ty;
+            self.types
+                .var_tuple_element(ty)
+                .or_else(|| self.types.element(ty))
+        });
+        let ordinary = |i: usize| params.get(i).is_some_and(|p| p.kind.accepts_positional());
         let source_pack = self.positional_pack.as_ref().map(|(_, slot)| *slot);
         let mut extra = Vec::new();
         let mut positional = 0;
         for (at, arg) in call.arguments.args.iter().enumerate() {
-            // After the fixed arguments, a trailing list supplies the whole pack.
-            // Only the caller's bound pack is private. Capture a mutable list
-            // before a subsequent keyword expression can change its elements.
+            // Match when CPython consumes a starred list: after keywords
+            // for f(*xs, ...), before for f(a, *xs, ...).
             if let ast::Expr::Starred(star) = arg
                 && let Some(index) = pack
-                && index == positional
-                && self.types.element(params[index].ty).is_some()
+                && !ordinary(positional)
+                && let Some(element) = pack_element
                 && packed.is_empty()
                 && at + 1 == call.arguments.args.len()
                 && let Some(name) = star.value.as_name_expr()
                 && let Some(&slot) = self.names.get(name.id.as_str())
-                && (source_pack == Some(slot) || self.locals[slot] == params[index].ty)
+                && (source_pack == Some(slot)
+                    || self.locals[slot] == params[index].ty
+                    || self.types.element(self.locals[slot]) == Some(element))
             {
-                let value =
-                    self.expr_expected_from(&star.value, params[index].ty, declaration(index))?;
-                let value = if source_pack == Some(slot) {
-                    value
+                let ty = params[index].ty;
+                let is_list = self.types.element(self.locals[slot]).is_some();
+                let expected = if is_list {
+                    self.types.list(element)
                 } else {
-                    self.list_snapshot(value)
+                    ty
                 };
-                forwarded = Some(if let Some(scope) = scope.as_deref_mut() {
+                let mut value =
+                    self.expr_expected_from(&star.value, expected, declaration(index))?;
+                let mut stage = scope
+                    .as_deref_mut()
+                    .filter(|_| !call.arguments.keywords.is_empty());
+                if at == 0
+                    && let Some(scope) = stage.take()
+                {
+                    value = scope.hold(self, value);
+                }
+                if matches!(ty, Type::VarTuple(_))
+                    && (is_list || !source_signature.is_some_and(|(sig, _)| sig.can_borrow_pack))
+                {
+                    // *tuple creates a fresh nonempty tuple whenever its
+                    // identity might be observed by the receiving function.
+                    value = Expr {
+                        ty,
+                        kind: ExprKind::Builtin(Builtin::IterableTuple, vec![value]),
+                    };
+                } else if is_list && source_pack != Some(slot) {
+                    value = self.list_snapshot(value);
+                }
+                forwarded = Some(if let Some(scope) = stage {
                     scope.hold(self, value)
                 } else {
                     value
                 });
                 continue;
             }
+            // Once every ordinary positional slot is filled, a mixed
+            // tail belongs entirely to the homogeneous *args tuple. As
+            // with a tuple display, consume each iterable before evaluating
+            // the next entry. Stage the tuple before any keyword effects.
+            let tail = &call.arguments.args[at..];
+            if packed.is_empty()
+                && !ordinary(positional)
+                && let Some(index) = pack
+                && default_owner.is_some()
+                && let Some(element) = self.types.var_tuple_element(params[index].ty)
+                && element != Type::ObjectValue
+                && call.arguments.args.len() > 1
+                && tail.iter().any(|item| {
+                    let ast::Expr::Starred(star) = item else {
+                        return false;
+                    };
+                    !star.value.is_tuple_expr()
+                        && !star
+                            .value
+                            .as_name_expr()
+                            .and_then(|name| self.names.get(name.id.as_str()))
+                            .is_some_and(|&slot| self.types.fields(self.locals[slot]).is_some())
+                        && self
+                            .graph
+                            .session
+                            .tuple_spread_width(self.module, star.start())
+                            .is_none()
+                })
+            {
+                let entries = tail.iter().map(|item| {
+                    let spread = match item {
+                        ast::Expr::Starred(star) => Some(star.value.as_ref()),
+                        _ => None,
+                    };
+                    (item, spread)
+                });
+                let value = self.collect_tuple(entries)?;
+                if self.types.var_tuple_element(value.ty) != Some(element) {
+                    return Err(error(
+                        self.source,
+                        arg,
+                        "variadic arguments require a homogeneous tuple of the declared element type",
+                    ));
+                }
+                forwarded = Some(if let Some(scope) = scope.as_deref_mut() {
+                    scope.hold(self, value)
+                } else {
+                    value
+                });
+                break;
+            }
+            // A single runtime-width expansion into a homogeneous string
+            // pack has no trailing operands. Materialize it once, in order,
+            // using the same ownership rules as a starred tuple display.
+            if let ast::Expr::Starred(star) = arg
+                && let Some(0) = pack
+                && default_owner.is_some()
+                && self.types.var_tuple_element(params[0].ty) == Some(Type::Str)
+                && call.arguments.args.len() == 1
+                && call.arguments.keywords.is_empty()
+                && !star.value.is_tuple_expr()
+                && self
+                    .graph
+                    .session
+                    .tuple_spread_width(self.module, star.start())
+                    .is_none()
+            {
+                let value = self.collect_tuple([(arg, Some(star.value.as_ref()))])?;
+                if self.types.var_tuple_element(value.ty) != Some(Type::Str) {
+                    return Err(error(
+                        self.source,
+                        star,
+                        "variadic expansion requires an iterable of strings",
+                    ));
+                }
+                forwarded = Some(value);
+                continue;
+            }
             let mut bind = |checker: &mut Self,
                             input: Supplied<'_>,
                             scope: Option<&mut ArgumentScope>|
              -> Result<(), String> {
-                let ordinary = params
-                    .get(positional)
-                    .is_some_and(|p| p.kind.accepts_positional());
-                if !ordinary {
+                if !ordinary(positional) {
                     let index = pack.ok_or_else(|| {
                         error(checker.source, arg, "too many positional arguments")
                     })?;
-                    let value = if let Some(element) = checker.types.element(params[index].ty) {
+                    let value = if let Some(element) = pack_element {
                         input.checked(checker, element, false, declaration(index))?
                     } else if default_owner.is_none() {
                         check(checker, index, input)?
                     } else {
                         input.value(checker)?
                     };
-                    packed.push(if let Some(scope) = scope {
+                    packed.push(if let Some(scope) = scope.filter(|_| !trailing) {
                         scope.hold(checker, value)
                     } else {
                         value
@@ -1039,6 +1189,14 @@ impl Checker<'_> {
             }
         }
         if let Some(index) = pack {
+            // A trailing group of local reads needs no staging. Capture other
+            // operands as usual, so even an all-literal pack gets a fresh tuple.
+            if trailing
+                && let Some(scope) = scope.as_deref_mut()
+                && !packed.iter().all(|v| matches!(v.kind, ExprKind::Local(_)))
+            {
+                packed = packed.into_iter().map(|v| scope.hold(self, v)).collect();
+            }
             order[index + offset] = values.len();
             let value = if let Some(forwarded) = forwarded {
                 forwarded
@@ -1051,7 +1209,9 @@ impl Checker<'_> {
                 let ty = self.types.tuple(packed.iter().map(|arg| arg.ty).collect());
                 // A source function shares its inferred pack across calls. A builtin
                 // consumes this call's checked tuple directly.
-                if let Some((function, skip)) = default_owner {
+                if pack_element.is_none()
+                    && let Some((function, skip)) = default_owner
+                {
                     let expected = if let Some(inference) = self.inference {
                         inference.learn_parameter(function, index + skip, ty);
                         inference.parameter(function, index + skip)
@@ -1066,14 +1226,24 @@ impl Checker<'_> {
                         ));
                     }
                 }
-                Expr {
+                let tuple = Expr {
                     ty,
                     kind: ExprKind::Tuple(packed),
+                };
+                if pack_element.is_some() {
+                    self.coerce(tuple, params[index].ty, call)?
+                } else {
+                    tuple
                 }
             };
             values.push(value);
         }
-        let named_mapping = default_owner.and_then(|_| named_mapping(call, params));
+        let named_mapping = default_owner.and_then(|_| {
+            named_mapping(
+                call,
+                factory.map_or(params, |(signature, _)| &signature.params),
+            )
+        });
         let (keywords, rest_mapping) = if named_mapping.is_some() {
             (
                 &call.arguments.keywords[..call.arguments.keywords.len() - 1],
@@ -1102,6 +1272,16 @@ impl Checker<'_> {
             )
             .map_err(|message| error(self.source, keyword, &message))?;
             if Some(index) == rest {
+                if source_signature
+                    .and_then(|(sig, _)| sig.keyword_entry.as_deref())
+                    .is_some_and(|entry| !entry.accepts(name, &keyword.value))
+                {
+                    return Err(error(
+                        self.source,
+                        keyword,
+                        "keyword is outside the checked rest dictionary inputs",
+                    ));
+                }
                 let (_, element) = self
                     .types
                     .mapping(params[index].ty)
@@ -1128,6 +1308,10 @@ impl Checker<'_> {
             } else {
                 value
             });
+            if observes_presence(params, index) {
+                order[index + offset + 1] = values.len();
+                values.push(Expr::boolean(true));
+            }
         }
         let bound_mapping = if let Some(node) = named_mapping {
             let scope = scope.ok_or_else(|| error(self.source, node, UNSUPPORTED_UNPACKING))?;
@@ -1135,19 +1319,66 @@ impl Checker<'_> {
                 call,
                 node,
                 params,
-                scope,
-                &mut values,
-                &mut order[offset..],
+                factory,
+                MappingSlots {
+                    scope,
+                    values: &mut values,
+                    order: &mut order[offset..],
+                },
             )?)
         } else {
             None
         };
         if let Some(index) = rest {
+            // Check the transformed argument again. Only the fixed
+            // named slots consumed by this exact signature may be omitted.
+            if let Some(entry) = source_signature.and_then(|(sig, _)| sig.keyword_entry.as_deref())
+                && let Some(mapping) = named_mapping.or(rest_mapping)
+                && !self
+                    .graph
+                    .keyword_bounds
+                    .accepts_mapping(self.module, mapping, entry, |name| {
+                        params.iter().any(|p| {
+                            p.name == name
+                                && matches!(
+                                    p.kind,
+                                    ParameterKind::PositionalOrKeyword | ParameterKind::KeywordOnly
+                                )
+                        })
+                    })
+            {
+                return Err(error(
+                    self.source,
+                    call,
+                    "this function requires statically checked keyword rest inputs",
+                ));
+            }
             let (key, value) = self
                 .types
                 .mapping(params[index].ty)
                 .expect("typed keyword rest");
             order[index + offset] = values.len();
+            // Binding a method has already occupied its receiver. A
+            // keyword with that name must not fall through into **rest.
+            // A positional-only receiver deliberately leaves its spelling
+            // free. Check after display expansion, where a duplicate can
+            // arise even when the original call had no explicit names.
+            let receiver = source_signature.and_then(|(signature, skip)| {
+                (skip == 1 && signature.params[0].kind == ParameterKind::PositionalOrKeyword)
+                    .then(|| (signature, signature.params[0].name.as_str()))
+            });
+            let collision = receiver.and_then(|(signature, name)| {
+                let explicit = extra
+                    .iter()
+                    .any(|(key, _)| matches!(&key.kind,ExprKind::Str(s) if s == name));
+                let possible = rest_mapping.is_some_and(|mapping| {
+                    !self
+                        .graph
+                        .keyword_bounds
+                        .excludes(self.module, mapping, name)
+                });
+                (explicit || possible).then_some((signature, name, explicit))
+            });
             let dictionary = if let Some(mapping) = bound_mapping {
                 if extra.is_empty() {
                     mapping
@@ -1174,9 +1405,54 @@ impl Checker<'_> {
                     kind: ExprKind::dict_pairs(extra),
                 }
             };
+            let dictionary = if let Some((signature, name, explicit)) = collision {
+                let Some(method) = signature.method.filter(|_| factory.is_none()) else {
+                    return Err(error(
+                        self.source,
+                        call,
+                        "a forwarded keyword may duplicate the bound receiver",
+                    ));
+                };
+                let declarations = self.classes.declarations;
+                let target = &declarations.definitions[method.class];
+                let owner = target.method_origins[method.index];
+                let class = &declarations.definitions[declarations.ids[&owner]];
+                let method = &target.methods[method.index].name;
+                let message = format!(
+                    "{}.{}() got multiple values for argument '{}'",
+                    class.name,
+                    method.as_str(),
+                    name
+                );
+                // Evaluate every supplied operand before raising. For an
+                // open mapping perform the test on the single bound copy.
+                if explicit {
+                    type_error(dictionary.ty, vec![dictionary], message)
+                } else {
+                    let mut check = ArgumentScope::default();
+                    let dictionary = check.hold(self, dictionary);
+                    let contains = Expr {
+                        ty: Type::Bool,
+                        kind: ExprKind::Builtin(
+                            Builtin::DictContains,
+                            vec![unpacking::string(name), dictionary.clone()],
+                        ),
+                    };
+                    check.finish(Expr {
+                        ty: dictionary.ty,
+                        kind: ExprKind::Conditional(
+                            Box::new(contains),
+                            Box::new(type_error(dictionary.ty, vec![], message)),
+                            Box::new(dictionary),
+                        ),
+                    })
+                }
+            } else {
+                dictionary
+            };
             values.push(dictionary);
         }
-        self.complete_call_arguments(call, params, values, order, default_owner)
+        self.complete_call_arguments(call, params, values, order, source_signature)
     }
 
     /// Supply omitted formals only on the native call, after all written operands have bound.
@@ -1186,16 +1462,29 @@ impl Checker<'_> {
         params: &[Parameter],
         mut values: Vec<Expr>,
         mut order: Vec<usize>,
-        default_owner: Option<(usize, usize)>,
+        source_signature: Option<(&Signature, usize)>,
     ) -> Result<ControlFlow<Expr, ir::CallArgs>, String> {
         let offset = order.len() - params.len();
+        let default_owner = source_signature.map(|(sig, skip)| (sig.id, skip));
         values.reserve_exact(order.len() - values.len());
         for (index, parameter) in params.iter().enumerate() {
             if order[index + offset] == usize::MAX {
-                let default = parameter
-                    .default
-                    .as_ref()
-                    .ok_or_else(|| missing_required_argument(self.source, call, &parameter.name))?;
+                let Some(default) = &parameter.default else {
+                    let mut diagnostic = phase::at(
+                        self.source.span(call),
+                        format!("missing required argument {:?}", parameter.name),
+                    );
+                    if let Some(declaration) = source_signature
+                        .and_then(|(sig, skip)| sig.parameter_declaration(index + skip))
+                    {
+                        let owner = &self.graph.modules[declaration.module];
+                        diagnostic.annotate(
+                            Annotation::secondary(owner.source.span(&declaration.annotation))
+                                .message(format!("parameter `{}` declared here", parameter.name)),
+                        );
+                    }
+                    return Err(Report::new(diagnostic).into());
+                };
                 order[index + offset] = values.len();
                 self.record_default_read(default, default_owner, index);
                 values.push(self.default_value(default, parameter.ty, &call.func)?);
@@ -1209,7 +1498,7 @@ impl Checker<'_> {
         }))
     }
 
-    fn record_default_read(
+    pub(super) fn record_default_read(
         &mut self,
         default: &Expr,
         default_owner: Option<(usize, usize)>,
@@ -1257,30 +1546,79 @@ impl Checker<'_> {
         call: &ast::ExprCall,
         node: &ast::Expr,
         params: &[Parameter],
-        scope: &mut ArgumentScope,
-        values: &mut Vec<Expr>,
-        order: &mut [usize],
+        factory: Option<(&Signature, KeywordReceiver<'_>)>,
+        slots: MappingSlots<'_>,
     ) -> Result<Expr, String> {
+        let MappingSlots {
+            scope,
+            values,
+            order,
+        } = slots;
         let rest = params
             .iter()
             .position(|p| p.kind == ParameterKind::KeywordRest);
-        let Some(Binding::Definition(id)) = self.resolve(&call.func) else {
-            return Err(error(
-                self.source,
-                call,
-                "keyword mapping requires a resolved function",
-            ));
-        };
-        let module = &self.graph.modules[id.module];
-        let ast::Stmt::FunctionDef(function) = &module.parsed.syntax().body[id.statement] else {
-            return Err(error(
-                self.source,
-                call,
-                "keyword mapping requires a function definition",
-            ));
-        };
-        let name = function.name.as_str().to_owned();
-        let qualified = format!("{}.{name}", self.runtime_module_name(id.module));
+        let (qualified, initializers) =
+            if let Some((_, KeywordReceiver::Initializer(owner))) = factory {
+                // A base call already owns its self. Use the defining method for
+                // CPython's binding errors, including a duplicate between two
+                // keyword sources, which uses the module-qualified name.
+                let records = self.classes.declarations;
+                let name = format!("{}.__init__", records.definitions[records.ids[&owner]].name);
+                let qualified =
+                    unpacking::string(format!("{}.{name}", self.runtime_module_name(owner.module)));
+                let table = Expr {
+                    ty: self.types.tuple(vec![Type::Str; 2]),
+                    kind: ExprKind::Tuple(vec![qualified.clone(), unpacking::string(name)]),
+                };
+                (qualified, Some(table))
+            } else if let Some((_, KeywordReceiver::Constructor(base, class_name))) = factory {
+                let classes = self.classes.declarations;
+                let mut names = Vec::new();
+                for id in classes.concrete_layouts(base) {
+                    let class = &classes.definitions[id];
+                    let Some(index) = class.initializer else {
+                        continue;
+                    };
+                    let origin = class.method_origins[index];
+                    let parent = &classes.definitions[classes.ids[&origin]];
+                    names.push(unpacking::string(format!(
+                        "{}.{}",
+                        self.runtime_module_name(class.definition.module),
+                        class.name
+                    )));
+                    names.push(unpacking::string(format!("{}.__init__", parent.name)));
+                }
+                let table = Expr {
+                    ty: self.types.tuple(vec![Type::Str; names.len()]),
+                    kind: ExprKind::Tuple(names),
+                };
+                (class_name.clone(), Some(table))
+            } else {
+                let Some(Binding::Definition(id)) = self.resolve(&call.func) else {
+                    return Err(error(
+                        self.source,
+                        call,
+                        "keyword mapping requires a resolved function",
+                    ));
+                };
+                let module = &self.graph.modules[id.module];
+                let ast::Stmt::FunctionDef(function) = &module.parsed.syntax().body[id.statement]
+                else {
+                    return Err(error(
+                        self.source,
+                        call,
+                        "keyword mapping requires a function definition",
+                    ));
+                };
+                (
+                    unpacking::string(format!(
+                        "{}.{}",
+                        self.runtime_module_name(id.module),
+                        function.name.as_str()
+                    )),
+                    None,
+                )
+            };
         let input = self.expr(node)?;
         let (key, element) = self.types.mapping(input.ty).ok_or_else(|| {
             error(
@@ -1306,7 +1644,7 @@ impl Checker<'_> {
         let rest = empty(Type::Str);
         let slots = scope.hold(self, fixed);
         let remainder = scope.hold(self, rest);
-        let signature = self.keyword_signature(params);
+        let signature = self.keyword_signature(factory.map_or(params, |(sig, _)| &sig.params));
         let explicit: Vec<_> = call
             .arguments
             .keywords
@@ -1318,24 +1656,33 @@ impl Checker<'_> {
             ty: self.types.tuple(vec![Type::Str; explicit.len()]),
             kind: ExprKind::Tuple(explicit),
         };
+        let mut operands = vec![
+            input,
+            slots.clone(),
+            remainder.clone(),
+            qualified,
+            signature,
+            explicit,
+            Expr::integer(if starred(call) {
+                0
+            } else {
+                call.arguments.args.len()
+            }),
+        ];
+        let operation = if let Some(names) = initializers {
+            operands.push(names);
+            Builtin::BindConstructorKeywords
+        } else {
+            Builtin::BindSourceKeywords
+        };
         scope.body.push(Statement::Expr(Expr {
             ty: Type::None,
-            kind: ExprKind::Builtin(
-                Builtin::BindSourceKeywords,
-                vec![
-                    input,
-                    slots.clone(),
-                    remainder.clone(),
-                    unpacking::string(qualified),
-                    signature,
-                    explicit,
-                    Expr::integer(call.arguments.args.len()),
-                ],
-            ),
+            kind: ExprKind::Builtin(operation, operands),
         }));
-        let fixed = params.iter().enumerate().filter(|(_, p)| {
-            !matches!(p.kind, ParameterKind::Variadic | ParameterKind::KeywordRest)
-        });
+        let fixed = params
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.kind.fixed_slot());
         for (slot, (index, parameter)) in fixed.enumerate() {
             if order[index] != usize::MAX
                 || !matches!(
@@ -1350,29 +1697,75 @@ impl Checker<'_> {
                 ty: element,
                 kind: ExprKind::Builtin(Builtin::DictGet, vec![slots.clone(), key.clone()]),
             };
-            let mapped = self.direct_value(mapped, node, parameter.ty, parameter.sign_only)?;
+            // The fresh dictionary keeps ordinary erased storage,
+            // including all keys that flow on to another **rest.
+            // Project only in the presence arm for a proven scalar.
+            let mapped = if element == Type::ObjectValue
+                && parameter.ty != Type::ObjectValue
+                && let Some(ty) =
+                    self.graph
+                        .keyword_bounds
+                        .scalar(self.module, node, &parameter.name)
+            {
+                if ty == Type::Bool {
+                    self.truth_value(mapped)
+                } else {
+                    debug_assert_eq!(ty, Type::Str);
+                    Self::object_buffer_projection(mapped, ty)
+                }
+            } else {
+                mapped
+            };
             let arg = if let Some(default) = &parameter.default {
                 self.default_reads = None;
                 if let ExprKind::Call(id, _) = &default.kind {
                     self.calls.insert(*id);
                 }
-                let has = Expr {
-                    ty: Type::Bool,
-                    kind: ExprKind::Builtin(Builtin::DictContains, vec![key, slots.clone()]),
-                };
-                Expr {
-                    ty: parameter.ty,
-                    kind: ExprKind::Conditional(
-                        Box::new(has),
-                        Box::new(mapped),
-                        Box::new(self.default_value(default, parameter.ty, &call.func)?),
-                    ),
+                let default = self.default_value(default, parameter.ty, &call.func)?;
+                if self
+                    .graph
+                    .keyword_bounds
+                    .excludes(self.module, node, &parameter.name)
+                {
+                    // The native binder above still performs duplicate,
+                    // unexpected-key and missing-argument checks.
+                    default
+                } else {
+                    let mapped =
+                        self.direct_value(mapped, node, parameter.ty, parameter.sign_only)?;
+                    let has = Expr {
+                        ty: Type::Bool,
+                        kind: ExprKind::Builtin(Builtin::DictContains, vec![key, slots.clone()]),
+                    };
+                    Expr {
+                        ty: parameter.ty,
+                        kind: ExprKind::Conditional(
+                            Box::new(has),
+                            Box::new(mapped),
+                            Box::new(default),
+                        ),
+                    }
                 }
             } else {
-                mapped
+                self.direct_value(mapped, node, parameter.ty, parameter.sign_only)?
             };
             order[index] = values.len();
             values.push(scope.hold(self, arg));
+            if observes_presence(params, index) {
+                // The binder checked duplicate keys and populated this
+                // private table once. Do not reread the caller's mapping.
+                order[index + 1] = values.len();
+                values.push(scope.hold(
+                    self,
+                    Expr {
+                        ty: Type::Bool,
+                        kind: ExprKind::Builtin(
+                            Builtin::DictContains,
+                            vec![Expr::integer(slot), slots.clone()],
+                        ),
+                    },
+                ));
+            }
         }
         Ok(remainder)
     }
@@ -1380,16 +1773,14 @@ impl Checker<'_> {
     /// A pooled, immutable declaration shared by all visits to this call. The
     /// fixed parameters precede the names with keyword-only defaults; positional
     /// defaults form a suffix. Actual arguments are separate IR operands.
-    fn keyword_signature(&self, params: &[Parameter]) -> Expr {
+    pub(super) fn keyword_signature(&self, params: &[Parameter]) -> Expr {
         let pos = |p: &&Parameter| {
             matches!(
                 p.kind,
                 ParameterKind::PositionalOnly | ParameterKind::PositionalOrKeyword
             )
         };
-        let fixed = |p: &&Parameter| {
-            !matches!(p.kind, ParameterKind::KeywordRest | ParameterKind::Variadic)
-        };
+        let fixed = |p: &&Parameter| p.kind.fixed_slot();
         let mut fields = vec![
             Expr::integer(
                 params

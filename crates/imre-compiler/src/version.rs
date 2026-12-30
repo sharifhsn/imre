@@ -34,6 +34,7 @@ pub(crate) fn tuple_items(implementation: bool) -> Vec<Expr> {
     values
 }
 
+pub(crate) const IMPLEMENTATION_NAME: &str = "imre";
 pub(crate) const IMPLEMENTATION: &[&str] = &[
     "name",
     "cache_tag",
@@ -65,7 +66,7 @@ pub(crate) fn implementation_values(types: &crate::types::Types) -> Vec<Expr> {
     vec![
         Expr {
             ty: Type::Str,
-            kind: ExprKind::Str("imre".into()),
+            kind: ExprKind::Str(IMPLEMENTATION_NAME.into()),
         },
         Expr {
             ty: types.optional(Type::Str),

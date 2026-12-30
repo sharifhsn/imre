@@ -38,8 +38,7 @@ impl Socket {
     }
 
     fn into_owner(self) -> Result<crate::ObjectOwner> {
-        let socket =
-            allocator_api2::boxed::Box::try_new(self).map_err(|_| Error::memory_error())?;
+        let socket = crate::fallible_box::try_box(self).map_err(|_| Error::memory_error())?;
         crate::ObjectOwner::try_new(Object(StorageCell::new(Storage::Socket(socket))))
             .map_err(|_| Error::memory_error())
     }

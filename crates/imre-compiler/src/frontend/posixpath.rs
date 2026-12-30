@@ -8,7 +8,7 @@ impl Checker<'_> {
     /// str/bytes union when needed, so mixed types reach Python's runtime error.
     fn posix_commonpath(&mut self, expression: &ast::Expr) -> phase::Result<Expr, String> {
         let expression = if let ast::Expr::Call(call) = expression
-            && self.is_builtin_iter(call)
+            && self.unshadowed_builtin(&call.func, "iter")
             && call.arguments.keywords.is_empty()
             && let [sequence] = call.arguments.args.as_ref()
         {
@@ -108,7 +108,9 @@ impl Checker<'_> {
             PosixPathOperation::Commonpath => "paths",
             PosixPathOperation::Join => "a",
             PosixPathOperation::Realpath => "filename",
-            PosixPathOperation::Normpath
+            PosixPathOperation::ExpandUser
+            | PosixPathOperation::ExpandVars
+            | PosixPathOperation::Normpath
             | PosixPathOperation::Abspath
             | PosixPathOperation::IsFile => "path",
             PosixPathOperation::IsDir => "s",
@@ -142,7 +144,54 @@ impl Checker<'_> {
         if operation == PosixPathOperation::Commonpath {
             return self.posix_commonpath(&written[0]);
         }
-        let operands = call_arguments(call, |arg| self.expr(arg))?;
+        let mut operands = call_arguments(call, |arg| self.expr(arg))?;
+        if matches!(
+            operation,
+            PosixPathOperation::Basename
+                | PosixPathOperation::Dirname
+                | PosixPathOperation::ExpandUser
+                | PosixPathOperation::ExpandVars
+        ) {
+            // Resolve __fspath__ once, before selecting the native text or
+            // bytes operation. Each component has its input spelling type.
+            let at = &written[0];
+            let path = Self::string_value(self.fspath(operands.remove(0), at)?);
+            // Typeshed's homogeneous PathLike overloads do not describe a
+            // user method whose checked result can be either str or bytes.
+            self.graph.checked_overload(self.module, call.range());
+            let component = |value: Expr| Expr {
+                ty: value.ty,
+                kind: ExprKind::Builtin(Builtin::PosixPath(operation), vec![value]),
+            };
+            if self.types.is_text_bytes_union(path.ty)
+                && let Some(result) =
+                    self.map_path_protocol_arms(&path, at, |_, arm| Ok(component(arm)))?
+            {
+                return Ok(result);
+            }
+            if !matches!(path.ty, Type::Str | Type::Bytes) {
+                return Err(error(
+                    self.source,
+                    at,
+                    "path component requires a text or bytes spelling",
+                ));
+            }
+            return Ok(component(path));
+        }
+        if matches!(
+            operation,
+            PosixPathOperation::IsDir | PosixPathOperation::IsFile
+        ) && matches!(
+            operands[0].ty,
+            Type::Int | Type::Union(_) | Type::Optional(_) | Type::None
+        ) {
+            let op = if operation == PosixPathOperation::IsDir {
+                ir::FdOperation::PathIsDir
+            } else {
+                ir::FdOperation::PathIsFile
+            };
+            return self.filename_test(operands.remove(0), &written[0], op);
+        }
         if (join || operation == PosixPathOperation::Abspath)
             && operands.iter().any(|value| value.ty == Type::Unrepresented)
         {

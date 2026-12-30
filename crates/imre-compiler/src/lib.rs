@@ -12,6 +12,7 @@ mod digit_sums;
 mod effects;
 use imre_regex as fixed_regex;
 mod case_membership;
+mod extension_calls;
 mod frontend;
 use frontend::phase::Kind as LoweringKind;
 
@@ -152,7 +153,10 @@ pub struct CompileOptions {
     pub plain_native: bool,
     /// Marks generated functions for LLVM's AddressSanitizer pass.
     pub address_sanitizer: bool,
-    /// The base interpreter's installed filesystem standard library, when present.
+    /// Installation paths for the launcher, including sites that do not exist yet.
+    pub python_layout: Option<std::sync::Arc<imre_ast::layout::InterpreterLayout>>,
+    /// Installed Python sources searched after the bundled library and explicit roots.
+    /// File builds can supply this even when there is no interpreter layout.
     pub stdlib_dir: Option<PathBuf>,
     /// Existing user and prefix package directories in the launcher's search order.
     pub site_dirs: Vec<PathBuf>,
@@ -401,9 +405,11 @@ fn process_program(
 ) -> Result<SourceInputs, String> {
     let mut site_probes = modules::SiteProbes::default();
     let mut graph = match entry {
-        ProgramEntry::Source(source) => {
-            modules::SourceGraph::single_with_mode(source, options.reachable_only)?
-        }
+        ProgramEntry::Source(source) => modules::SourceGraph::single_for_target(
+            source,
+            options.reachable_only,
+            options.target_os,
+        )?,
         ProgramEntry::File(path, root) => {
             stage_dump_ast(path);
             options.load_graph(path, root, filesystem, &mut site_probes)?
@@ -762,6 +768,7 @@ fn checked_lower_observing(
 
 fn specialize(module: &mut ir::Module, targets: &callables::Targets) -> Result<Vec<usize>, String> {
     let mut passes = Passes::new(module);
+    passes.run("direct extension calls", extension_calls::specialize)?;
     passes.run("stable list slice iteration", |m| {
         borrows::slices::specialize(m, targets)
     })?;
@@ -771,7 +778,8 @@ fn specialize(module: &mut ir::Module, targets: &callables::Targets) -> Result<V
     })?;
     passes.run("producer-consumer loop fusion", loop_fusion::specialize)?;
     passes.run("sorted record rows", sorted_rows::specialize)?;
-    let reader_origins = passes.run("record copy scalarization", record_copies::scalarize)?;
+    let mut reader_origins = passes.run("record copy scalarization", record_copies::scalarize)?;
+    reader_origins.extend(passes.run("tuple argument scalarization", tuples::scalarize_arguments)?);
     passes.run("tuple scalarization", tuples::scalarize)?;
     passes.run("private integer forwarding", integer_updates::specialize)?;
     passes.run("invariant numeric loop prefixes", |m| {
@@ -926,6 +934,127 @@ impl DiskSource {
 #[cfg(test)]
 mod tests {
     use super::{CompileOptions, compile};
+
+    #[test]
+    fn syntax_errors_point_at_the_insertion_site() {
+        let source = "def f(x: int)\n    return x\n";
+        let error = super::check(source).unwrap_err();
+        assert!(
+            error.ends_with(concat!(
+                ":1:14: Imre: SyntaxError: Expected `:`, found newline\n",
+                "  |\n",
+                "1 | def f(x: int)\n",
+                "  |              ^ insert `:` here"
+            )),
+            "{error}"
+        );
+        assert_eq!(
+            compile(source, &CompileOptions::default()).unwrap_err(),
+            error
+        );
+        let error = super::check("if True  # missing colon\n    pass\n").unwrap_err();
+        assert!(error.contains(":1:8: Imre: SyntaxError"), "{error}");
+        let error = super::check("print([1, 2]  # )\n").unwrap_err();
+        assert!(
+            error.contains(":1:6: Imre: SyntaxError: unclosed `(`"),
+            "{error}"
+        );
+        assert!(error.contains("^ missing closing `)`"), "{error}");
+    }
+
+    #[test]
+    fn diagnostics_use_character_columns_and_display_widths() {
+        let error = super::check("def f():\n\treturn '漢' + 42\nprint(f())\n").unwrap_err();
+        assert!(
+            error.contains(":2:15: Imre: cannot add `str` and `int`"),
+            "{error}"
+        );
+        assert!(
+            error.contains("2 |     return '漢' + 42\n  |            ----   ^^"),
+            "{error}"
+        );
+        assert!(error.contains("str()"), "{error}");
+
+        let error = super::check(&format!("print('{}\x1b' + 42)\n", "a".repeat(8192))).unwrap_err();
+        assert!(
+            error.len() < 1024 && error.contains("42)") && !error.contains('\x1b'),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn argument_diagnostics_follow_the_declaration_across_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("main.py");
+        let helper = dir.path().join("helper.py");
+        std::fs::write(&file, "from helper import show\nshow('two')\n").unwrap();
+        let mut compiler = super::IncrementalCompiler::default();
+        for (prefix, line) in [("", 1), ("# moved\n", 2)] {
+            std::fs::write(
+                &helper,
+                format!("{prefix}def show(n: int) -> None:\n    print(n)\n"),
+            )
+            .unwrap();
+            let error = compiler.check_file(&file, None).unwrap_err();
+            assert!(
+                error.contains("main.py:2:6: Imre: expected int, got str"),
+                "{error}"
+            );
+            assert!(error.contains("2 | show('two')\n  |      ^^^^^"), "{error}");
+            assert!(error.contains(&format!("helper.py:{line}:13")), "{error}");
+            assert!(
+                error.contains("def show(n: int)") && error.contains("type declared here"),
+                "{error}"
+            );
+            assert_eq!(error, super::check_file(&file, None).unwrap_err());
+        }
+    }
+
+    #[test]
+    fn missing_arguments_show_the_required_parameter() {
+        let error =
+            super::check("def add(x: int, y: int) -> int:\n    return x + y\nprint(add(1))\n")
+                .unwrap_err();
+        assert!(error.contains("missing required argument \"y\""), "{error}");
+        assert!(error.contains("1 | def add(x: int, y: int)"), "{error}");
+        assert!(error.contains("--- parameter `y` declared here"), "{error}");
+        assert!(
+            error.contains("3 | print(add(1))\n  |       ^^^^^^"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn errors_explain_conflicts_and_only_suggest_unambiguous_fixes() {
+        let error = super::check(
+            "def pick(flag: bool):\n    if flag: return 1\n    return 'no'\nprint(pick(True))\n",
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("returns `str`") && error.contains("previously returned `int`"),
+            "{error}"
+        );
+        let error = super::check("items = [1, 'a']\n").unwrap_err();
+        assert!(
+            error.contains("first element is `int`") && error.contains("this element is `str`"),
+            "{error}"
+        );
+
+        let error = super::check(
+            "def length(x: str | None) -> int:\n    return len(x)\nprint(length('a'))\n",
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("str | None") && error.contains("x is not None"),
+            "{error}"
+        );
+        let error =
+            super::check("def show(answer: int):\n    print(anwser)\nshow(1)\n").unwrap_err();
+        assert!(error.contains("did you mean `answer`?"), "{error}");
+        let error = super::check("def show(cat: int, cut: int):\n    print(cot)\nshow(1, 2)\n")
+            .unwrap_err();
+        assert!(!error.contains("did you mean"), "{error}");
+    }
 
     #[test]
     fn plain_native_keeps_scalar_arithmetic_and_checked_subscripts() {
@@ -1182,7 +1311,7 @@ print(values)
             for (file, diagnostic) in [
                 (
                     "stalled_forwards.py",
-                    "14:12: Imre: name is not a local value; globals and first-class functions are unsupported",
+                    "14:12: Imre: cannot find `unknown` in this scope",
                 ),
                 (
                     "saved.py",
@@ -1195,7 +1324,10 @@ print(values)
             ] {
                 let path = directory.join(file).canonicalize().unwrap();
                 let error = super::check_file(&path, None).unwrap_err();
-                assert_eq!(error, format!("{}:{diagnostic}", path.display()));
+                assert_eq!(
+                    error.lines().next().unwrap(),
+                    format!("{}:{diagnostic}", path.display())
+                );
             }
         };
         check(&original);
@@ -1454,9 +1586,18 @@ print(is_number(3))
         std::fs::write(&path, source).unwrap();
         let error = compiler.check_file(&path, None).unwrap_err();
         assert!(
-            error.contains("main.py:4:5:") && error.contains("__next__"),
+            error.contains("main.py:2:5:") && error.contains("__iter__ requires an Iterator[T]"),
             "{error}"
         );
+        let typed = source.replace("def __iter__(self):", "def __iter__(self) -> 'Items':");
+        std::fs::write(&path, typed.replace("return 3", "return '3'")).unwrap();
+        let error = compiler.check_file(&path, None).unwrap_err();
+        assert!(
+            error.contains("main.py:5:16:") && error.contains("expected int"),
+            "{error}"
+        );
+        std::fs::write(&path, typed).unwrap();
+        compiler.check_file(&path, None).unwrap();
 
         let source =
             "class Items:\n    def take(self) -> int:\n        return 3\nprint(Items().take())\n";
@@ -1475,11 +1616,15 @@ print(is_number(3))
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("subject.py");
         let mut compiler = super::IncrementalCompiler::default();
-        // Neither insertion declares a layout. Both reach the unsupported iterator.
-        for item in ["(a, b)", "a"] {
+        // Repeated insertions can ask for types from the same nonconvergent scope.
+        for writes in [
+            "rows.append((a, b))",
+            "rows.append(a)",
+            "rows.append(a)\n        rows.extend([b])",
+        ] {
             let expected = "iterator values require an immediate";
             let source = format!(
-                "def f():\n    rows = []\n    for a, b in zip([1], [2], strict=True):\n        rows.append({item})\n    nested = []\n    for _ in range(2):\n        nested = zip(nested)\nf()\n"
+                "def f():\n    rows = []\n    for a, b in zip([1], [2], strict=True):\n        {writes}\n    nested = []\n    for _ in range(2):\n        nested = zip(nested)\nf()\n"
             );
             std::fs::write(&path, source).unwrap();
             let error = compiler.check_file(&path, None).unwrap_err();
@@ -1711,11 +1856,9 @@ print(is_number(3))
                 .contains("expected str, got list[str]")
         );
         let unbound = source.replace("lines = ['value']", "pass");
-        assert!(
-            super::check(&unbound)
-                .unwrap_err()
-                .contains("local may be uninitialized")
-        );
+        let ir = compile(&unbound, &CompileOptions::default()).unwrap();
+        let kind = crate::frontend::exception_kind("UnboundLocalError").unwrap();
+        assert!(ir.contains(&format!("call ptr @imre_exception_new(i32 {kind},")));
     }
 
     #[test]
@@ -2067,7 +2210,36 @@ def present_after_exhaustion(value: int | None) -> int:
     }
 
     #[test]
-    fn an_installed_exception_class_read_reports_the_unsupported_operation() {
+    fn failed_initializers_report_the_same_operation_in_local_and_installed_source() {
+        let project = tempfile::tempdir().unwrap();
+        let site = tempfile::tempdir().unwrap();
+        let entry = project.path().join("main.py");
+        std::fs::write(&entry, "from helper import read\nread(0)\n").unwrap();
+        let options = CompileOptions {
+            extension_paths: vec![site.path().to_owned()],
+            reachable_only: true,
+            ..CompileOptions::default()
+        };
+        for root in [site.path(), project.path()] {
+            std::fs::write(
+                root.join("helper.py"),
+                "import pkgutil\ndata = pkgutil.get_data(__name__, 'data.bin')\ndef read(i):\n    print(data[i])\n",
+            )
+            .unwrap();
+            let error = super::check_file_with_options(&entry, None, &options).unwrap_err();
+            assert!(
+                error.contains("helper.py:2:8: Imre: pkgutil.get_data"),
+                "{error}"
+            );
+            assert_eq!(
+                super::compile_file(&entry, None, &options).err().unwrap(),
+                error
+            );
+        }
+    }
+
+    #[test]
+    fn an_installed_exception_class_read_checks_the_selected_attribute() {
         let directory = tempfile::tempdir().unwrap();
         let installed = tempfile::tempdir().unwrap();
         let entry = directory.path().join("main.py");
@@ -2085,15 +2257,20 @@ def present_after_exhaustion(value: int | None) -> int:
             extension_paths: vec![installed.path().to_owned()],
             ..CompileOptions::default()
         };
+        super::compile_file(&entry, None, &options).unwrap();
+        std::fs::write(
+            installed.path().join("helper.py"),
+            "def project(error: BaseException, n: int) -> int:\n    module = type(error).__bases__\n    return n * 31415927\n",
+        ).unwrap();
         let error = super::compile_file(&entry, None, &options).err().unwrap();
         assert!(
-            error.contains("helper.py:2:14:") && error.contains("type"),
+            error.contains("helper.py:2:14:") && error.contains("field access"),
             "{error}"
         );
     }
 
     #[test]
-    fn exception_class_introspection_is_rejected_in_an_incremental_check() {
+    fn incremental_checks_distinguish_exception_class_attributes() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("main.py");
         std::fs::write(
@@ -2101,17 +2278,21 @@ def present_after_exhaustion(value: int | None) -> int:
             "try:\n    int('bad')\nexcept ValueError as error:\n    cls = type(error)\n    print(cls.__name__)\n",
         )
         .unwrap();
-        let error = super::IncrementalCompiler::default()
-            .check_file(&path, None)
-            .unwrap_err();
+        let mut compiler = super::IncrementalCompiler::default();
+        compiler.check_file(&path, None).unwrap();
+        let original = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, original.replace("__name__", "__bases__")).unwrap();
+        let error = compiler.check_file(&path, None).unwrap_err();
         assert!(
-            error.contains("main.py:4:11:") && error.contains("type"),
+            error.contains("main.py:5:11:") && error.contains("field access"),
             "{error}"
         );
+        std::fs::write(&path, original).unwrap();
+        compiler.check_file(&path, None).unwrap();
     }
 
     #[test]
-    fn handler_flow_requires_a_direct_unconditional_raise() {
+    fn handler_flow_checks_unbound_reads_unless_the_handler_always_raises() {
         let source = r#"
 class Policy:
     def stop(self, value: str) -> None:
@@ -2134,12 +2315,16 @@ def parse(policy: Policy, text: str) -> int:
         let overridden = format!(
             "{source}\nclass Continue(Policy):\n    def stop(self, value: str) -> None:\n        pass\n"
         );
-        for unproven in [conditional, overridden] {
-            let error = super::check(&unproven).unwrap_err();
-            assert!(
-                error.contains("local may be uninitialized on this path"),
-                "{error}"
-            );
+        let kind = crate::frontend::exception_kind("UnboundLocalError").unwrap();
+        let guard = format!("call ptr @imre_exception_new(i32 {kind},");
+        for (program, constructor, needs_guard) in [
+            (source, "Policy", false),
+            (conditional.as_str(), "Policy", true),
+            (overridden.as_str(), "Continue", true),
+        ] {
+            let program = format!("{program}\nprint(parse({constructor}(), ''))\n");
+            let ir = compile(&program, &CompileOptions::default()).unwrap();
+            assert_eq!(ir.contains(&guard), needs_guard, "{program}");
         }
     }
 

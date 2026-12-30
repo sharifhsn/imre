@@ -1,0 +1,76 @@
+{
+  "affinity": [
+    2
+  ],
+  "binaries": {
+    "control-new-O0": "c9f6ddb4fa66aa4e79a0236f3b087a75a7159d0622273c9d29af7d3317196b68",
+    "control-new-O3": "38c370ba93dab85162b96a2cf563bb03b8363399709d12f298bfc85fd7d6fb5e",
+    "control-old-O0": "b61050241bc44e0562ecab30708d872236f7e9b4eac283777b10ba2877b59730",
+    "control-old-O3": "37c6b1f78187ba7984068382784d6469027c129cc1e097a98c223f604b649c28",
+    "tracked-new-O0": "358e11ee1540c17b03c0a4d71c0a03d0bfceb49ae621b05de0239c7a0d6549f5",
+    "tracked-new-O3": "bed85315358d45648b64426b2d20abedbb9558bacb763aa95b17bf3e15b39e3f"
+  },
+  "clang": "Debian clang version 18.1.8 (++20240731024826+3b5b5c1ec4a3-1~exp1~20240731144843.145)",
+  "dynamic_libraries": {
+    "control-new-O0": [
+      "ld-linux-x86-64.so.2",
+      "libc.so.6",
+      "libgcc_s.so.1",
+      "libm.so.6"
+    ],
+    "control-new-O3": [
+      "ld-linux-x86-64.so.2",
+      "libc.so.6",
+      "libgcc_s.so.1",
+      "libm.so.6"
+    ],
+    "control-old-O0": [
+      "ld-linux-x86-64.so.2",
+      "libc.so.6",
+      "libgcc_s.so.1",
+      "libm.so.6"
+    ],
+    "control-old-O3": [
+      "ld-linux-x86-64.so.2",
+      "libc.so.6",
+      "libgcc_s.so.1",
+      "libm.so.6"
+    ],
+    "tracked-new-O0": [
+      "ld-linux-x86-64.so.2",
+      "libc.so.6",
+      "libgcc_s.so.1",
+      "libm.so.6"
+    ],
+    "tracked-new-O3": [
+      "ld-linux-x86-64.so.2",
+      "libc.so.6",
+      "libgcc_s.so.1",
+      "libm.so.6"
+    ]
+  },
+  "libc": [
+    "glibc",
+    "2.41"
+  ],
+  "python": "3.14.5 (main, Jun  2 2026, 22:25:17) [Clang 22.1.3 ]",
+  "python_sha256": "c27397da5541f67655be462e128ca3d3eb6e0a8eb0d39036896c9042529f4304",
+  "sample_sha256": "0a7d4cd819ab4a8f44fd619739291ad37e9a7125604372812c7b854cc78a49f8",
+  "system": [
+    "Linux",
+    "6.18.64",
+    "x86_64",
+    "AMD EPYC 9V74 80-Core Processor"
+  ],
+  "tools": {
+    "new": [
+      "b463cd81dd6c8942292bfa23119b2f297aaacd74112fc7e3e666f37832378175",
+      "38a5aab2fef000d7cbf9d0f8cd1e89908f6cb4c815cafe8f4da32bd00d322fbd"
+    ],
+    "old": [
+      "03570b7c7c4768b657c105be670df0b34bdeb1b1aac7b346e843773df6ec3627",
+      "bab04c593de1a9ecda3c01ae3ce48a53a0c7f0d1fa8c36ca4e087e171547fb24"
+    ]
+  },
+  "trials": 3
+}

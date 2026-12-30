@@ -28,7 +28,83 @@ REJECTED = {
         "main.py": "def relay(label: str) -> None:\n    print(label)\nrelay('before')\ndef print(label: str) -> None:\n    pass\nrelay('after')\n",
     },
     "entry_call_before_definition": {"main.py": "VALUE = make()\ndef make() -> int:\n    return 1\n"},
-    "entry_early_read": {"main.py": "def read() -> int:\n    return SECOND\nFIRST = read()\nSECOND = 2\ndef last() -> None:\n    pass\n"},
+    "entry_early_read": {"main.py": "def read() -> int:\n    return SECOND\nFIRST = read()\nSECOND = 2\n"},
+    "premature_local_read": {
+        "main.py": (
+            "def submit():\n"
+            "    global state\n"
+            "    state = 'sent'\n"
+            "def retry():\n"
+            "    print(state)\n"
+            "    state = 'queued'\n"
+            "state = 'draft'\n"
+            "submit()\n"
+            "retry()\n"
+        ),
+    },
+    "entry_early_write": {
+        "main.py": (
+            "def reset():\n"
+            "    global count\n"
+            "    count = 0\n"
+            "reset()\n"
+            "count = 1\n"
+        ),
+    },
+    "walrus_updates_global_in_entry": {
+        "main.py": (
+            "def current() -> str: return latest\n"
+            "latest = 'Draft'\n"
+            "rendered = [(latest := title) for title in ['Review', 'Release']]\n"
+            "print(rendered, current())\n"
+        ),
+    },
+    "walrus_updates_global_in_function": {
+        "main.py": (
+            "def render(titles: list[str]) -> list[str]:\n"
+            "    global latest\n"
+            "    return [(latest := title) for title in titles]\n"
+            "latest = 'Draft'\n"
+            "print(render(['Review', 'Release']), latest)\n"
+        ),
+    },
+    "global_handler_with_local_in_body": {
+        "main.py": (
+            "status = 0\n"
+            "def report():\n"
+            "    if False:\n"
+            "        global status\n"
+            "    try:\n"
+            "        raise ValueError('failed')\n"
+            "    except ValueError as status:\n"
+            "        print(status, [status for status in (1, 2)])\n"
+            "report()\n"
+        ),
+    },
+    "global_without_initializer": {
+        "main.py": (
+            "def current() -> str: return latest\n"
+            "def update(title: str):\n"
+            "    global latest\n"
+            "    latest = title\n"
+            "print(current())\n"
+        ),
+    },
+    "loop_overwrites_docstring": {
+        "main.py": (
+            '"""Original title"""\n'
+            "def title(): return __doc__\n"
+            "for __doc__ in ('Draft', 'Release'): pass\n"
+            "print(title())\n"
+        ),
+    },
+    "comprehension_overwrites_docstring": {
+        "main.py": (
+            '"""Original title"""\n'
+            "titles = [(__doc__ := title) for title in ('Draft', 'Release')]\n"
+            "print(titles, __doc__)\n"
+        ),
+    },
     "early_class_entry_enum": {
         "main.py": 'from enum import StrEnum\ndef read() -> str:\n    return Later.ITEM.value\nVALUE = read()\nclass Later(StrEnum):\n    ITEM = "item"\nprint(VALUE)\n',
     },
@@ -66,9 +142,6 @@ REJECTED = {
     "wrong_annotation": {"library.py": 'VALUE: int = "wrong"\n'},
     "wrong_mutation": {
         "library.py": 'VALUES: dict[str, int] = {"a": 1}\ndef change() -> None:\n    VALUES["a"] = "wrong"\n'
-    },
-    "local_shadow": {
-        "library.py": "VALUE = 1\ndef change() -> int:\n    VALUE = 2\n    return VALUE\n"
     },
     "wrong_global_rebinding": {
         "library.py": 'VALUE: int = 1\ndef change() -> None:\n    global VALUE\n    VALUE = "wrong"\n'
@@ -175,10 +248,27 @@ def main() -> None:
             actual = run([compiler, "check", str(case / "main.py")], temporary)
             assert actual.returncode == 1 and actual.stderr, (name, actual.stdout, actual.stderr)
             assert "panicked" not in actual.stderr, (name, actual.stderr)
+            if name == "entry_early_read":
+                assert 'main.py:3:1: Imre: this statement may read "SECOND"' in actual.stderr, actual.stderr
+            if name == "premature_local_read":
+                assert 'main.py:5:11: Imre: "state" may be read before it is assigned' in actual.stderr, actual.stderr
+            if name == "entry_early_write":
+                assert 'main.py:4:1: Imre: this statement may update "count"' in actual.stderr, actual.stderr
+            if name in {"loop_overwrites_docstring", "comprehension_overwrites_docstring"}:
+                assert 'this target cannot update shared global "__doc__"' in actual.stderr, actual.stderr
+            if name.startswith("walrus_updates_global_"):
+                message = 'main.py:3:14: Imre: this target cannot update shared global "latest"'
+                assert message in actual.stderr, actual.stderr
+                assert "separate `latest = value` statement" in actual.stderr, actual.stderr
+            if name == "global_handler_with_local_in_body":
+                message = 'main.py:7:26: Imre: this target cannot update shared global "status"'
+                assert message in actual.stderr, actual.stderr
+            if name == "global_without_initializer":
+                assert "Initialize it with a top-level `latest = ...`" in actual.stderr, actual.stderr
             if name.startswith("early_class_"):
-                assert "references a class before it is available" in actual.stderr, actual.stderr
+                assert 'may use "Later" before the definition' in actual.stderr, actual.stderr
             if name == "early_builtin_shadow_in_callback":
-                assert "calls a definition before it is available" in actual.stderr, actual.stderr
+                assert 'may use "print" before the definition on line 4 runs' in actual.stderr, actual.stderr
             if name == "uninitialized_rebinding":
                 assert "module value is not initialized on this path" in actual.stderr, actual.stderr
             checks += 1

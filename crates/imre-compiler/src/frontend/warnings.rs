@@ -6,12 +6,234 @@ use imre_ast::exceptions::WARNING_CATEGORIES;
 
 /// Warning categories have the ordinary, immutable identity of builtin classes.
 pub(super) fn is_warning_class(name: &str) -> bool {
-    WARNING_CATEGORIES
-        .iter()
-        .any(|category| category.name() == name)
+    WARNING_CATEGORIES.iter().any(|category| {
+        *category != imre_ast::exceptions::Kind::GetPassWarning && category.name() == name
+    })
 }
 
 impl Checker<'_> {
+    /// The decorator runs after Python evaluates all call operands but
+    /// before the original method. Keep the binder's permutation and hold
+    /// operands in source order across filtering and a possible exception.
+    pub(super) fn warn_forwarded_call(
+        &mut self,
+        signature: &Signature,
+        call: &ast::ExprCall,
+        args: ir::CallArgs,
+        scope: &mut calls::ArgumentScope,
+    ) -> ir::CallArgs {
+        let Some(method) = signature.method else {
+            return args;
+        };
+        let class = &self.classes.declarations.definitions[method.class];
+        let name = class.methods[method.index].name.as_str();
+        let Some(message) = class.deprecated_forwards.get(name) else {
+            return args;
+        };
+        self.warn_before_call(message, call.start(), args, scope)
+    }
+
+    /// The accessor can be inherited or dispatched through a base
+    /// view. Look up the concrete function's own decorator, not the
+    /// receiver's class dictionary or the other half of a property.
+    pub(super) fn accessor_call(
+        &mut self,
+        signature: &Signature,
+        attribute: &ast::ExprAttribute,
+        args: ir::CallArgs,
+    ) -> Expr {
+        let call = |args| Expr {
+            ty: signature.returns,
+            kind: ExprKind::Call(signature.id, args),
+        };
+        let Some(context) = signature.method else {
+            return call(args);
+        };
+        let class = &self.classes.declarations.definitions[context.class];
+        let method = &class.methods[context.index];
+        let module = class.method_origins[context.index].module;
+        let Some((_, message)) = crate::classes::property_deprecation(self.graph, module, method)
+        else {
+            return call(args);
+        };
+        let mut scope = calls::ArgumentScope::default();
+        let args = self.warn_before_call(message, attribute.start(), args, &mut scope);
+        scope.finish(call(args))
+    }
+
+    fn warn_before_call(
+        &mut self,
+        message: &str,
+        start: TextSize,
+        mut args: ir::CallArgs,
+        scope: &mut calls::ArgumentScope,
+    ) -> ir::CallArgs {
+        let message = unpacking::string(message.to_owned());
+        args.values = args
+            .values
+            .into_iter()
+            .map(|arg| scope.hold(self, arg))
+            .collect();
+        let line = self.source_line(start);
+        let module = if self.module == self.graph.entry {
+            "__main__"
+        } else {
+            self.graph.modules[self.module].name.as_str()
+        };
+        let test = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(
+                Builtin::CheckDeprecation { line },
+                vec![unpacking::string(module), message.clone()],
+            ),
+        };
+        let (root, environment) = self.linecache_search();
+        let text = Expr {
+            ty: Type::Str,
+            kind: ExprKind::Builtin(
+                Builtin::WarningFormat {
+                    entry: self.linecache_entry(),
+                    environment,
+                },
+                vec![
+                    message,
+                    unpacking::string("DeprecationWarning"),
+                    unpacking::string(self.source_filename()),
+                    unpacking::string(line.to_string()),
+                    Expr::integer(line),
+                    Expr::none(),
+                    root,
+                    unpacking::string("\n"),
+                ],
+            ),
+        };
+        let emit = Statement::Expr(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(
+                Builtin::WarningWrite { stdout: false },
+                vec![Expr::none(), text],
+            ),
+        });
+        scope.body.push(Statement::If(test, vec![emit], vec![]));
+        args
+    }
+
+    /// Bind a warning at its written call. Resolving a static category
+    /// does not evaluate a user expression. Root every other operand in
+    /// Python source order before inspecting the stack or filter table.
+    pub(super) fn emit_warning(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let fields = ["message", "category", "stacklevel", "source"];
+        let params = fields
+            .iter()
+            .map(|&name| Parameter {
+                name: name.into(),
+                ty: Type::None,
+                kind: ParameterKind::PositionalOrKeyword,
+                default: match name {
+                    "message" => None,
+                    "stacklevel" => Some(Expr::integer(1)),
+                    _ => Some(Expr::none()),
+                },
+                sign_only: false,
+            })
+            .collect::<Vec<_>>();
+        let mut category = WARNING_CATEGORIES
+            .iter()
+            .position(|&c| c == imre_ast::exceptions::Kind::UserWarning)
+            .unwrap() as u32;
+        let args = self.arguments_with(call, &params, None, |checker, i, node| {
+            let value = match fields[i] {
+                "message" => {
+                    let text = Self::string_value(checker.expr(node)?);
+                    if text.ty != Type::Str {
+                        return Err(error(
+                            checker.source,
+                            node,
+                            "warning messages require a string",
+                        ));
+                    }
+                    text
+                }
+                "category" if node.is_none_literal_expr() => Expr::none(),
+                "category" => {
+                    category = checker.warning_category(node).ok_or_else(|| {
+                        error(
+                            checker.source,
+                            node,
+                            "warning category requires a known warning class",
+                        )
+                    })?;
+                    Expr::none()
+                }
+                "stacklevel" => {
+                    let value = checker.expr(node)?;
+                    if !matches!(value.ty, Type::Int | Type::Bool) {
+                        return Err(error(
+                            checker.source,
+                            node,
+                            "warning stacklevel requires an integer",
+                        ));
+                    }
+                    powers::integer(value)
+                }
+                "source" if node.is_none_literal_expr() => Expr::none(),
+                "source" => {
+                    return Err(error(
+                        checker.source,
+                        node,
+                        "warning source objects require allocation traces",
+                    ));
+                }
+                _ => unreachable!(),
+            };
+            Ok(value)
+        })?;
+        let caller = args.values[args.order[2]]
+            .tagged_integer_literal()
+            .is_none_or(|v| v > 1);
+        let mut scope = calls::ArgumentScope::default();
+        let held: Vec<_> = args
+            .values
+            .into_iter()
+            .map(|v| scope.hold(self, v))
+            .collect();
+        let (root, environment) = self.linecache_search();
+        let line = self.source_line(call.start());
+        Ok(scope.finish(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(
+                Builtin::WarningEmit {
+                    category,
+                    entry: self.linecache_entry(),
+                    environment,
+                    caller,
+                    line,
+                },
+                vec![
+                    held[args.order[0]].clone(),
+                    held[args.order[2]].clone(),
+                    unpacking::string(self.runtime_module_name(self.module)),
+                    unpacking::string(self.source_filename()),
+                    root,
+                    unpacking::string("\n"),
+                ],
+            ),
+        }))
+    }
+
+    fn warning_category(&self, node: &ast::Expr) -> Option<u32> {
+        WARNING_CATEGORIES
+            .iter()
+            .position(|&kind| {
+                if kind == imre_ast::exceptions::Kind::GetPassWarning {
+                    self.exception_category(node) == Some(kind as u32)
+                } else {
+                    self.unshadowed_builtin(node, kind.name())
+                }
+            })
+            .map(|id| id as u32)
+    }
+
     /// Keep the source spelling for CPython's filter deduplication, separately
     /// from the expression that the native regular expression engine consumes.
     fn warning_pattern(
@@ -101,11 +323,8 @@ impl Checker<'_> {
                 "message" => checker.warning_pattern(arg, true, &mut message_re)?,
                 "module" => checker.warning_pattern(arg, false, &mut module_re)?,
                 "category" => {
-                    if let Some(id) = WARNING_CATEGORIES
-                        .iter()
-                        .position(|kind| checker.unshadowed_builtin(arg, kind.name()))
-                    {
-                        category = id as u32;
+                    if let Some(id) = checker.warning_category(arg) {
+                        category = id;
                         Expr::integer(0)
                     } else if !simple && checker.unshadowed_builtin(arg, "int") {
                         invalid |= 2;

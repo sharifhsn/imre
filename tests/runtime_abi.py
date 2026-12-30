@@ -18,7 +18,7 @@ def scalar(value):
     return value
 
 
-def signatures(path, mode):
+def signatures(path, mode, declared=()):
     found = {}
     with path.open() as ir:
         for number, line in enumerate(ir, 1):
@@ -27,8 +27,12 @@ def signatures(path, mode):
                 if not match:
                     raise ValueError(f"{path}:{number} invalid {mode}: {line}")
                 result, name, args = match.groups()
-                if name.startswith("imre_py_") and mode == "define":
-                    continue  # Separate C extension interface in Python.h.
+                if (
+                    mode == "define"
+                    and name.startswith("imre_py_")
+                    and name not in declared
+                ):
+                    continue  # Only extensions use this Python.h function.
                 try:
                     params = ", ".join(map(scalar, args.split(","))) if args else ""
                     shape = f"{scalar(result)}({params})"
@@ -66,7 +70,7 @@ def signatures(path, mode):
 
 def main(probe, runtime):
     declared = signatures(probe, "declare")
-    defined = signatures(runtime, "define")
+    defined = signatures(runtime, "define", declared)
     errors = []
     for name in sorted(declared.keys() | defined.keys()):
         expected = declared.get(name, "missing")

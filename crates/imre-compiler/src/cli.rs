@@ -127,6 +127,12 @@ pub(super) enum Relro {
     Off,
 }
 
+#[derive(Debug)]
+enum Definitions {
+    Reachable,
+    All,
+}
+
 impl BuildOptions {
     fn initial() -> Self {
         Self {
@@ -141,12 +147,33 @@ impl BuildOptions {
         args: &mut impl Iterator<Item = OsString>,
     ) -> Result<Self, String> {
         let mut options = Self::initial();
-        if command != "check" {
-            options.read(command, &mut environment_flags()?.into_iter(), false)?;
-        }
-        options.read(command, args, true)?;
+        let executable = command != "check";
+        let env_definitions = if executable {
+            options.read(command, &mut environment_flags()?.into_iter(), false)?
+        } else {
+            None
+        };
+        let definitions = options.read(command, args, true)?.or(env_definitions);
+        options.select_definitions(definitions, executable)?;
         options.add_pythonpath()?;
         Ok(options)
+    }
+
+    fn select_definitions(
+        &mut self,
+        explicit: Option<Definitions>,
+        reachable_by_default: bool,
+    ) -> Result<(), String> {
+        let profile = self.compile.entry_profile.is_some();
+        self.compile.reachable_only = match explicit {
+            Some(Definitions::All) if profile => {
+                return Err("--all-definitions cannot be combined with --entry-profile".into());
+            }
+            Some(Definitions::All) => false,
+            Some(Definitions::Reachable) => true,
+            None => profile || reachable_by_default,
+        };
+        Ok(())
     }
 
     /// Code generation and linker flags stay separate from Python's environment and arguments.
@@ -159,13 +186,16 @@ impl BuildOptions {
             Invocation::Script { flags, .. } => flags,
         };
         let mut options = Self::initial();
-        if !flags.isolated {
+        let definitions = if flags.isolated {
+            None
+        } else {
             options.read(
                 OsStr::new("run"),
                 &mut environment_flags()?.into_iter(),
                 false,
-            )?;
-        }
+            )?
+        };
+        options.select_definitions(definitions, true)?;
         if !flags.ignore_environment {
             options.add_pythonpath()?;
         }
@@ -197,8 +227,10 @@ impl BuildOptions {
             (version.major, version.minor),
         )
         .map_err(|e| e.to_string())?;
-        let stdlib = layout.stdlib_dir();
-        let stdlib = stdlib.is_dir().then_some(stdlib);
+        let stdlib = options.compile.stdlib_dir.clone().or_else(|| {
+            let directory = layout.stdlib_dir();
+            directory.is_dir().then_some(directory)
+        });
         let venv = layout.venv_system_site;
         let user_site_enabled = !flags.no_site
             && imre_ast::layout::InterpreterLayout::user_site_enabled(flags.no_user_site, venv)
@@ -212,9 +244,9 @@ impl BuildOptions {
         } else {
             None
         };
-        let mut prefix_sites = layout.site_packages(!flags.no_site);
         let mut site_dirs = Vec::new();
         if !flags.no_site {
+            let mut prefix_sites = layout.site_packages(true);
             let venv_site = venv.and_then(|_| prefix_sites.next());
             for dir in venv_site.into_iter().chain(user_site).chain(prefix_sites) {
                 if dir.is_dir() {
@@ -245,6 +277,7 @@ impl BuildOptions {
                 }
             }
         }
+        options.compile.python_layout = Some(layout.into());
         options.compile.stdlib_dir = stdlib;
         options.compile.site_dirs = site_dirs;
         Ok(options)
@@ -273,7 +306,8 @@ impl BuildOptions {
         command: &OsStr,
         args: &mut impl Iterator<Item = OsString>,
         command_line: bool,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Definitions>, String> {
+        let mut definitions = None;
         while let Some(flag) = args.next() {
             if command_line && !flag.as_encoded_bytes().starts_with(b"-") {
                 if self.source_path.replace(flag.into()).is_some() {
@@ -307,9 +341,11 @@ impl BuildOptions {
             }
             if command == "check"
                 && flag != "--module-root"
+                && flag != "--stdlib-dir"
                 && flag != "--extension-path"
                 && flag != "--site-packages"
                 && flag != "--reachable-only"
+                && flag != "--all-definitions"
                 && flag != "--entry-profile"
             {
                 return Err(format!(
@@ -330,10 +366,21 @@ impl BuildOptions {
                 Some("--plain-native") => self.compile.plain_native = true,
                 Some("--entry-profile") => {
                     self.compile.entry_profile = Some(value()?.into());
-                    self.compile.reachable_only = true;
                 }
-                Some("--reachable-only") => self.compile.reachable_only = true,
+                Some("--reachable-only") => definitions = Some(Definitions::Reachable),
+                Some("--all-definitions") => definitions = Some(Definitions::All),
                 Some("--module-root") => self.module_root = Some(value()?.into()),
+                Some("--stdlib-dir") => {
+                    let directory = PathBuf::from(value()?);
+                    if !directory.is_dir() {
+                        return Err(format!(
+                            "expected a standard library directory: {}",
+                            directory.display()
+                        ));
+                    }
+                    self.compile.stdlib_dir =
+                        Some(std::path::absolute(directory).map_err(|e| e.to_string())?);
+                }
                 Some("--extension-path") => {
                     let path: PathBuf = value()?.into();
                     self.add_extension_path(path)?;
@@ -385,7 +432,7 @@ impl BuildOptions {
                 _ => return Err(format!("Unknown option: {}\n{USAGE}", flag.display())),
             }
         }
-        Ok(())
+        Ok(definitions)
     }
 
     fn add_extension_path(&mut self, path: PathBuf) -> Result<(), String> {
@@ -446,6 +493,22 @@ fn environment_flags() -> Result<Vec<OsString>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_restrict_even_strict_checks_and_reject_conflicting_flags() {
+        let check = |flags: &[&str]| {
+            BuildOptions::parse(OsStr::new("check"), &mut flags.iter().map(OsString::from))
+                .map(|options| options.compile.reachable_only)
+        };
+        assert!(!check(&[]).unwrap());
+        assert!(check(&["--entry-profile", "p.json"]).unwrap());
+        for flags in [
+            ["--all-definitions", "--entry-profile", "p.json"],
+            ["--entry-profile", "p.json", "--all-definitions"],
+        ] {
+            assert!(check(&flags).unwrap_err().contains("--all-definitions"));
+        }
+    }
 
     #[test]
     fn plain_native_is_an_opt_in_codegen_mode() {

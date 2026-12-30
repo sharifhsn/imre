@@ -171,7 +171,10 @@ fn check_callback_refusal(path: &std::path::Path, source: &str, operand: &str) {
         .unwrap();
     let expected = format!("{module}.py:{line}:{column}: Imre: expected int, got bool");
     let error = check_file(path, None).expect_err(source);
-    assert!(error.ends_with(&expected), "{error}");
+    assert!(
+        error.lines().next().unwrap().ends_with(&expected),
+        "{error}"
+    );
 
     assert_eq!(
         compile_file(path, None, &CompileOptions::default())

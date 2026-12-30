@@ -1,18 +1,22 @@
-//! Recover written contracts from the selected source bindings. Inferred locals
-//! and fields have no such contract, even when ty gives them a concrete type.
+//! Select native storage for source bindings and recover their written type contracts.
+
+use std::collections::{HashMap, HashSet};
 
 use super::{
-    Session, annotation_type, concrete_scalar, contract_initializer, resolved_name_definition,
-    with_alias_value,
+    NameLookup, Session, annotation_type, concrete_scalar, contract_initializer, is_builtin_name,
+    name_lookup, resolved_name_definition, scalar_contracts::type_declaration, with_alias_value,
 };
-use crate::frontend::phase::Diagnostic;
+use ruff_db::diagnostic::Diagnostic;
 use ruff_db::{files::File, parsed::ParsedModuleRef};
-use ruff_python_ast::{AnyNodeRef, Expr, ExprSubscript, find_node::covering_node};
-use ruff_text_size::{Ranged, TextRange};
+use ruff_python_ast::{
+    AnyNodeRef, Expr, ExprSubscript, Stmt, find_node::covering_node, name::Name,
+};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_core::{
     SemanticIndex,
-    definition::{Definition, DefinitionKind},
-    scope::{FileScopeId, NodeWithScopeKind},
+    definition::{Definition, DefinitionKind, ParameterDefinitionNodeKind},
+    scope::{FileScopeId, NodeWithScopeKind, ScopeKind},
+    symbol::ScopedSymbolId,
 };
 use ty_python_semantic::{
     Db, HasType, ResolvedDefinition, SemanticModel,
@@ -110,9 +114,7 @@ pub(super) fn reaching_declaration<'db>(
         let mut parents = index.ancestor_scopes(scope).skip(1);
         loop {
             let (id, outer) = parents.next()?;
-            if outer.kind() == ty_python_core::scope::ScopeKind::Class
-                && implicit_cell(symbol.name())
-            {
+            if outer.kind() == ScopeKind::Class && implicit_cell(symbol.name()) {
                 return None;
             }
             if !outer.kind().is_function_like() {
@@ -221,12 +223,21 @@ fn declaration<'db>(
     }
 }
 
+/// A rest annotation describes one element of the fresh tuple or
+/// dictionary. The local binding itself has the container's type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Contract {
+    Whole,
+    Positional,
+    Keyword,
+}
+
 impl<'db> Store<'db, '_> {
     fn with_annotation<T>(
         self,
         model: &SemanticModel<'db>,
         files: &[File],
-        check: impl FnOnce(&SemanticModel<'db>, &Expr) -> Option<T>,
+        check: impl FnOnce(&SemanticModel<'db>, &Expr, Contract) -> Option<T>,
     ) -> Option<T> {
         let db = model.db();
         let def = declaration(model, self.target, self.binding)?;
@@ -234,17 +245,30 @@ impl<'db> Store<'db, '_> {
             return None;
         }
         let parsed = ruff_db::parsed::parsed_module(db, def.python_file(db)).load(db);
-        let annotation = match def.kind(db) {
-            DefinitionKind::AnnotatedAssignment(a) => a.annotation(&parsed),
-            DefinitionKind::Parameter(p) => p.annotation(&parsed)?,
+        let (annotation, contract) = match def.kind(db) {
+            DefinitionKind::AnnotatedAssignment(a) => (a.annotation(&parsed), Contract::Whole),
+            DefinitionKind::Parameter(p) => {
+                let contract = match p {
+                    ParameterDefinitionNodeKind::VariadicKeywordParameter(_) => Contract::Keyword,
+                    ParameterDefinitionNodeKind::VariadicPositionalParameter(_) => {
+                        Contract::Positional
+                    }
+                    ParameterDefinitionNodeKind::Parameter(_) => Contract::Whole,
+                };
+                (p.annotation(&parsed)?, contract)
+            }
             _ => return None,
         };
-        check(&SemanticModel::new(db, def.program_file(db)), annotation)
+        check(
+            &SemanticModel::new(db, def.program_file(db)),
+            annotation,
+            contract,
+        )
     }
 
     pub(super) fn error(self, model: &SemanticModel<'db>, files: &[File]) -> Option<Diagnostic> {
         let value = self.value?;
-        self.with_annotation(model, files, |owner, annotation| {
+        self.with_annotation(model, files, |owner, annotation, contract| {
             let mut items = Vec::new();
             if !self.binding.is_some_and(|binding| {
                 matches!(
@@ -258,7 +282,15 @@ impl<'db> Store<'db, '_> {
                     target = &sub.value;
                 }
             }
-            value_error(model, owner, annotation, value, &items)
+            contract_error(
+                model,
+                owner,
+                annotation,
+                value,
+                &items,
+                "type declared here",
+                contract,
+            )
         })
     }
 }
@@ -292,10 +324,11 @@ pub(super) fn assignment_declaration(
                     return;
                 }
                 result = result.or_else(|| {
-                    store.with_annotation(&model, files, |owner, annotation| {
+                    store.with_annotation(&model, files, |owner, annotation, contract| {
                         // Preserve the existing exact scalar diagnostic for name reassignments.
                         let declared = annotation_type(db, owner, annotation)?;
-                        if store.value.is_some()
+                        if contract == Contract::Whole
+                            && store.value.is_some()
                             && store.target.is_name_expr()
                             && concrete_scalar(db, &owner.program_environment(), declared)
                         {
@@ -367,6 +400,27 @@ pub(super) fn value_error<'db>(
     annotation: &Expr,
     value: &Expr,
     items: &[&ExprSubscript],
+    label: &'static str,
+) -> Option<Diagnostic> {
+    contract_error(
+        model,
+        owner,
+        annotation,
+        value,
+        items,
+        label,
+        Contract::Whole,
+    )
+}
+
+fn contract_error<'db>(
+    model: &SemanticModel<'db>,
+    owner: &SemanticModel<'db>,
+    annotation: &Expr,
+    value: &Expr,
+    items: &[&ExprSubscript],
+    label: &'static str,
+    contract: Contract,
 ) -> Option<Diagnostic> {
     let db = model.db();
     let env = owner.program_environment();
@@ -382,18 +436,41 @@ pub(super) fn value_error<'db>(
                     .iter()
                     .any(|r| r.range.contains_range(arm.range()))
             })
-            .find_map(|arm| value_error(model, owner, annotation, arm, items));
+            .find_map(|arm| contract_error(model, owner, annotation, arm, items, label, contract));
+    }
+    if contract != Contract::Whole {
+        // ty checks the whole container, key types and mutability. Project
+        // the written annotation only onto values, before e.g. True widens
+        // to int. For opts["key"][i] the first index consumes the pack.
+        if let Some((_, tail)) = items.split_last() {
+            return value_error(model, owner, annotation, value, tail, label);
+        }
+        let check = |item: &Expr| value_error(model, owner, annotation, item, &[], label);
+        return match (contract, value) {
+            (Contract::Keyword, Expr::Dict(d)) => d
+                .items
+                .iter()
+                .filter(|item| item.key.is_some())
+                .find_map(|item| check(&item.value)),
+            (Contract::Keyword, Expr::DictComp(c)) => check(&c.value),
+            (Contract::Positional, Expr::Tuple(t)) => t
+                .elts
+                .iter()
+                .filter(|item| !item.is_starred_expr())
+                .find_map(check),
+            _ => None,
+        };
     }
     let expected = annotation_type(db, owner, annotation)?;
     if let Some(Type::TypeAlias(alias)) = annotation.inferred_type(owner) {
         return with_alias_value(db, &env, alias, |_, owner, rhs, _| {
-            value_error(model, owner, rhs, value, items)
+            value_error(model, owner, rhs, value, items, "type declared here")
         })?;
     }
     if let Expr::StringLiteral(text) = annotation
         && let Some((parsed, inner)) = owner.enter_string_annotation(text)
     {
-        return value_error(model, &inner, &parsed.syntax().body, value, items);
+        return value_error(model, &inner, &parsed.syntax().body, value, items, label);
     }
     // Check a nullable scalar only when the operand is known to be in
     // its non-null arm. Keep explicit scalar unions that ty simplified.
@@ -422,7 +499,9 @@ pub(super) fn value_error<'db>(
         if Session::written_scalar_union_accepts(owner, written, actual) {
             return None;
         }
-        return Session::scalar_contract_error(model, scalar, value, actual, || true);
+        let mut error = Session::scalar_contract_error(model, scalar, value, actual, || true)?;
+        error.annotate(type_declaration(owner.file(), written, label));
+        return Some(error);
     }
     let Expr::Subscript(sub) = annotation else {
         return None;
@@ -435,13 +514,14 @@ pub(super) fn value_error<'db>(
         Expr::Tuple(tuple) => tuple.elts.as_slice(),
         arg => std::slice::from_ref(arg),
     };
-    let check = |annotation: &Expr, value: &Expr| value_error(model, owner, annotation, value, &[]);
+    let check =
+        |annotation: &Expr, value: &Expr| value_error(model, owner, annotation, value, &[], label);
     if let Some((item, tail)) = items.split_last() {
         if item.slice.is_slice_expr() {
             // A slice assignment replaces a run of elements. A further
             // subscript projects a copy, so it cannot constrain this list.
             return if tail.is_empty() && builtin(KnownClass::List) {
-                value_error(model, owner, annotation, value, &[])
+                check(annotation, value)
             } else {
                 None
             };
@@ -457,7 +537,7 @@ pub(super) fn value_error<'db>(
                     }
                     Session::scalar_contract_error(model, int, &*item.slice, actual, || true)
                 };
-                let element_error = || value_error(model, owner, element, value, tail);
+                let element_error = || value_error(model, owner, element, value, tail, label);
                 // An unpacked target carries its projected type. Its index is
                 // checked before that projection, unlike an explicit RHS.
                 if value.range() == item.range() {
@@ -472,7 +552,7 @@ pub(super) fn value_error<'db>(
                 {
                     return Some(error);
                 }
-                value_error(model, owner, element, value, tail)
+                value_error(model, owner, element, value, tail, label)
             }
             _ => None,
         };
@@ -490,9 +570,226 @@ pub(super) fn value_error<'db>(
     }
 }
 
-fn implicit_cell(name: &str) -> bool {
+pub(super) fn implicit_cell(name: &str) -> bool {
     matches!(
         name,
         "__class__" | "__classdict__" | "__conditional_annotations__"
     )
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq, salsa::SalsaValue)]
+pub(super) struct Uses {
+    pub(super) implicit: bool,
+    pub(super) shadowed: bool,
+    pub(super) nested_write: bool,
+    needs_slot: bool,
+}
+
+/// Find names with initial values and globals that must survive the entry script's frame.
+#[salsa::tracked(returns(ref))]
+pub(super) fn module_uses(db: &dyn Db, file: File) -> HashMap<Name, Uses> {
+    let index = ty_python_core::semantic_index(db, db.program_file(file));
+    let globals = index.place_table(FileScopeId::global());
+    let mut result = HashMap::<Name, Uses>::new();
+    for scope in index.scope_ids() {
+        let scope = scope.file_scope_id(db);
+        let table = index.place_table(scope);
+        // A generator local to the script is consumed in its entry frame.
+        // Only a separately lowered body needs longer-lived storage.
+        let separate_body = separate_frame(index, scope);
+        // An explicit global in a class body also writes outside the script's frame.
+        let separate_writer = separate_body || index.scope(scope).kind().is_class();
+        for symbol in table.symbols() {
+            let implicit = is_builtin_name(symbol.name())
+                || matches!(
+                    symbol.name().as_str(),
+                    "__package__" | "__doc__" | "__spec__"
+                );
+            let module_read = separate_body
+                && symbol.is_used()
+                && globals
+                    .symbol_by_name(symbol.name())
+                    .is_some_and(|s| s.is_bound())
+                && name_lookup::lookup(index, scope, table.symbol_id(symbol.name()).unwrap())
+                    != NameLookup::Slot;
+            let nested_write = !scope.is_global() && symbol.is_global() && symbol.is_bound();
+            if !implicit && !module_read && !nested_write {
+                continue;
+            }
+            let uses = result.entry(symbol.name().clone()).or_default();
+            uses.implicit = implicit;
+            uses.shadowed |= symbol.is_bound() || symbol.is_declared();
+            uses.nested_write |= nested_write;
+            uses.needs_slot |= module_read || nested_write && separate_writer;
+        }
+    }
+    result
+}
+
+fn separate_frame(index: &SemanticIndex<'_>, scope: FileScopeId) -> bool {
+    index.ancestor_scopes(scope).any(|(_, s)| !s.is_eager())
+}
+
+fn source_bindings<'db>(
+    db: &'db dyn Db,
+    index: &'db SemanticIndex<'db>,
+    scope: FileScopeId,
+) -> impl Iterator<Item = (ScopedSymbolId, &'db DefinitionKind<'db>)> {
+    index
+        .use_def_map(scope)
+        .definitions_with_usage()
+        .filter_map(move |(_, def, _)| {
+            let symbol = def.place(db).as_symbol()?;
+            match def.kind(db) {
+                DefinitionKind::LoopHeader(_) | DefinitionKind::NestedBindings(_) => None,
+                kind => Some((symbol, kind)),
+            }
+        })
+}
+
+/// A definition's range identifies the target even when Ty has mangled its
+/// name for a class body. A whole statement can contain several such targets.
+#[salsa::tracked(returns(ref))]
+fn function_local_targets(db: &dyn Db, file: File) -> Box<[(TextSize, TextSize)]> {
+    let file = db.program_file(file);
+    let parsed = ruff_db::parsed::parsed_module(db, file.python_file(db)).load(db);
+    let index = ty_python_core::semantic_index(db, file);
+    let mut targets = Vec::new();
+    for scope in index.scope_ids() {
+        let scope = scope.file_scope_id(db);
+        // A walrus inside a comprehension writes to the enclosing scope.
+        let Some((owner, body)) = index
+            .ancestor_scopes(scope)
+            .find(|(_, s)| s.kind() != ScopeKind::Comprehension)
+        else {
+            continue;
+        };
+        if !matches!(body.kind(), ScopeKind::Function | ScopeKind::Lambda) {
+            continue;
+        }
+        let symbols = index.place_table(scope);
+        let locals = index.place_table(owner);
+        for (id, kind) in source_bindings(db, index, scope) {
+            let name = symbols.symbol(id).name();
+            if (scope == owner || matches!(kind, DefinitionKind::NamedExpression(_)))
+                && locals.symbol_by_name(name).is_some_and(|s| s.is_local())
+            {
+                let range = kind.target_range(&parsed);
+                targets.push((range.start(), range.end()));
+            }
+        }
+    }
+    targets.sort_unstable();
+    targets.into_boxed_slice()
+}
+
+/// Find writes that can only use a local variable, such as a loop target.
+/// Keep a site for the diagnostic if a function needs that name as a global.
+#[salsa::tracked(returns(ref))]
+fn local_only_stores(db: &dyn Db, file: File, start: usize) -> HashMap<Name, TextRange> {
+    let file = db.program_file(file);
+    let parsed = ruff_db::parsed::parsed_module(db, file.python_file(db)).load(db);
+    let tail = &parsed.suite()[start..];
+    let mut locals = HashMap::new();
+    let Some(first) = tail.first() else {
+        return locals;
+    };
+    let mut shared = HashSet::new();
+    for write in crate::modules::value_writes(tail) {
+        // Deletions don't define a value, so ty doesn't list them below.
+        if let Stmt::Delete(delete) = write {
+            for target in &delete.targets {
+                ruff_python_ast::helpers::any_over_expr(target, |e| {
+                    if let Expr::Name(n) = e
+                        && n.ctx.is_del()
+                    {
+                        locals.entry(n.id.clone()).or_insert(n.range());
+                    }
+                    false
+                });
+            }
+        } else if let Some(target) = crate::modules::write_target(write) {
+            shared.insert(target.range());
+        }
+    }
+    let index = ty_python_core::semantic_index(db, file);
+    let start = first.start();
+    for scope in index.scope_ids() {
+        let scope = scope.file_scope_id(db);
+        if separate_frame(index, scope) {
+            continue;
+        }
+        let table = index.place_table(scope);
+        for (id, kind) in source_bindings(db, index, scope) {
+            if !index.symbol_resolves_to_global_scope(id, scope) {
+                continue;
+            }
+            let target = kind.target_range(&parsed);
+            if target.start() >= start && !shared.contains(&target) {
+                locals
+                    .entry(table.symbol(id).name().clone())
+                    .or_insert(target);
+            }
+        }
+    }
+    locals
+}
+
+impl Session {
+    pub(crate) fn local_only_store(
+        &self,
+        module: usize,
+        name: &str,
+        start: usize,
+    ) -> Option<TextRange> {
+        local_only_stores(&self.db, self.files[module], start)
+            .get(name)
+            .copied()
+    }
+
+    /// Determine if an entry assignment needs storage visible to later calls.
+    pub(crate) fn needs_module_slot(&self, module: usize, name: &str) -> bool {
+        module_uses(&self.db, self.files[module])
+            .get(name)
+            .is_some_and(|u| u.needs_slot)
+    }
+
+    pub(crate) fn needs_mutable_slot(&self, module: usize, name: &str) -> bool {
+        module_uses(&self.db, self.files[module])
+            .get(name)
+            .is_some_and(|u| u.needs_slot && u.nested_write)
+    }
+
+    pub(crate) fn function_local_target(&self, module: usize, at: TextRange) -> bool {
+        function_local_targets(&self.db, self.files[module])
+            .binary_search(&(at.start(), at.end()))
+            .is_ok()
+    }
+
+    pub(crate) fn may_update_global(&self, module: usize, name: &str, at: TextRange) -> bool {
+        self.needs_mutable_slot(module, name) && !self.function_local_target(module, at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::Session;
+
+    #[test]
+    fn slot_requirements_refresh_after_edits() {
+        let root = Path::new("/project");
+        let mut session = Session::new(root, &[]).unwrap();
+        let body = "def copy():\n    global right\n    right = left\n";
+        let path = root.join("main.py");
+        session
+            .add(&path, &format!("{body}left = 1\n"), crate::SourceKind::File)
+            .unwrap();
+        assert!(session.needs_module_slot(0, "left"));
+        assert!(session.needs_module_slot(0, "right"));
+        session.write_file(path.to_str().unwrap(), body).unwrap();
+        assert!(!session.needs_module_slot(0, "left"));
+        assert!(session.needs_module_slot(0, "right"));
+    }
 }

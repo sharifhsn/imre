@@ -23,15 +23,49 @@ pub(super) fn member(value: Word) -> (Word, WordKind) {
     let kind = match value & 7 {
         0 => 3,                                      // str
         1 => 8,                                      // bytes
-        2 => 5,                                      // list[str] or frozenset[str]
-        3 => 5,                                      // always-true Object (exception or LogRecord)
-        4 => 6,                                      // fixed record
-        6 => 5,                                      // pathlib.Path
+        2 => 5, // Object with a truth protocol, including bytearray
+        3 => 5, // always-true Object, including a text stream
+        4 => 6, // fixed record
+        6 => 5, // pathlib.Path or a binary stream
         5 => return (value >> 3, WordKind::new(10)), // ordinary Enum tag
         7 => 2, // aligned integer storage, even for an ordinary immediate integer
         _ => unreachable!(),
     };
     (value & !7, WordKind::new(kind))
+}
+
+/// Collapse a boxed None into the unique absent optional word. A live
+/// Object owner carries tag 2 and a function record carries tag 4.
+///
+/// # Safety
+/// The caller transfers one owning object view or a nullable zero.
+/// If a certified provider can enter this view, the compiler checks
+/// the destination callable signature against that provider ABI.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_union_from_object(word: usize) -> usize {
+    if word == 0 {
+        return 0;
+    }
+    let ptr = word as *const Object;
+    // SAFETY: this view roots its concrete member until we release or transfer it.
+    if unsafe { super::exceptions::imre_system_exit_code_kind(ptr) } == 0 {
+        // SAFETY: the caller transferred this owner for the None arm.
+        drop(unsafe { crate::ObjectOwner::from_raw(ptr) });
+        return 0;
+    }
+    // An erased callback may have travelled through a mutable mapping.
+    // Transfer its original singleton to the callable arm, so the data
+    // arm remains disjoint from callable() even after widening.
+    // SAFETY: the incoming owner roots the record until retained.
+    unsafe {
+        let function = super::typing::provider_payload(ptr);
+        if !function.is_null() {
+            super::records::imre_record_retain(function);
+            drop(crate::ObjectOwner::from_raw(ptr));
+            return function as usize | 4;
+        }
+    }
+    word | 2
 }
 
 /// # Safety
@@ -112,6 +146,34 @@ pub unsafe extern "C" fn imre_union_into_int(word: Word) -> Word {
         .into_raw()
 }
 
+/// Keep class handles distinct from their string names in containers
+/// and repr. Tag 3 denotes an always-true Object owner.
+///
+/// # Safety
+/// The caller transfers an owned class handle or an absent optional.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_union_from_class(word: usize) -> usize {
+    if word == 0 {
+        return 0;
+    }
+    // SAFETY: class handles own an interned name with representation 11.
+    let held = unsafe { super::words::OwnedWord::from_owned(word, WordKind::new(11)) };
+    let view = Object(super::StorageCell::new(super::Storage::ObjectValue(held)));
+    crate::ObjectOwner::into_raw(crate::ObjectOwner::new(view)) as usize | 3
+}
+
+/// # Safety
+/// The caller transfers a narrowed class view, or zero for an optional result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_union_into_class(value: usize) -> usize {
+    if value == 0 {
+        return 0;
+    }
+    debug_assert_eq!(value & 7, 3);
+    // SAFETY: the view holds the original class object until acquisition.
+    unsafe { unbox_owner(value, 11) }
+}
+
 /// Transfer a narrowed list[int] out of its owning union view.
 ///
 /// # Safety
@@ -119,11 +181,18 @@ pub unsafe extern "C" fn imre_union_into_int(word: Word) -> Word {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_union_into_int_list(value: Word) -> Word {
     debug_assert_eq!(value & 7, 2);
-    // SAFETY: the union owns this view, which roots the list until acquisition.
+    // SAFETY: the view holds an int list until acquisition.
+    unsafe { unbox_owner(value, 4) }
+}
+
+/// # Safety
+/// The tagged word owns a boxed view holding the indicated representation.
+unsafe fn unbox_owner(value: usize, expected: u32) -> usize {
+    // SAFETY: the union owns this view, which roots the member until acquisition.
     unsafe {
         let view = crate::ObjectOwner::from_raw((value & !7) as *const Object);
         let (kind, word) = super::exceptions::exit_word(crate::ObjectOwner::as_ptr(&view));
-        debug_assert_eq!(kind.raw(), 4);
+        debug_assert_eq!(kind.raw(), expected);
         kind.acquire(word).into_word()
     }
 }
@@ -158,13 +227,29 @@ pub unsafe extern "C" fn imre_union_truthy(value: Word) -> u32 {
     unsafe {
         u32::from(match value & 7 {
             0 => !(*(word as *const Str)).is_empty(),
-            1 => !(*(word as *const Bytes)).is_empty(),
-            2 => object(word as *const Object).0.with(|s| match s {
-                super::Storage::Set(set) => !set.is_empty(),
-                super::Storage::ByteArray(bytes) => !bytes.is_empty(),
-                super::Storage::ObjectValue(v) => f64::from_bits(v.word as u64) != 0.0,
-                _ => crate::finish(s.sequence().map(|words| !words.values.is_empty()), false),
-            }),
+            1 => !(&*(word as *const Bytes)).is_empty(),
+            2 => {
+                let ptr = word as *const Object;
+                match object(ptr).0.with(|s| match s {
+                    super::Storage::Set(set) => Some(!set.is_empty()),
+                    super::Storage::ByteArray(bytes) => Some(!bytes.is_empty()),
+                    super::Storage::ObjectValue(_) | super::Storage::ModuleMember(_) => None,
+                    _ => Some(crate::finish(
+                        s.sequence().map(|words| !words.values.is_empty()),
+                        false,
+                    )),
+                }) {
+                    Some(result) => result,
+                    None => super::exceptions::imre_system_exit_code_truth(ptr) != 0,
+                }
+            }
+            4 => {
+                // Empty tuples are false. Class and function records can
+                // also have no fields, but still denote live objects.
+                let record = word as *const usize;
+                !super::records::imre_record_is_exact_tuple(record)
+                    || super::records::descriptor(record).length != 0
+            }
             7 => !Int::borrow(word).big().is_zero(),
             _ => true,
         })
@@ -223,7 +308,7 @@ mod tests {
     #[test]
     fn tagged_members_keep_exact_owners_and_truth_values() {
         let text = StrOwner::new(Str::from("text"));
-        let bytes = crate::BytesOwner::new(Bytes::new());
+        let bytes = crate::BytesOwner::default();
         let text_word = StrOwner::as_ptr(&text) as Word;
         let bytes_word = crate::BytesOwner::as_ptr(&bytes) as Word | 1;
         // SAFETY: both locals root their exact tagged payloads throughout.

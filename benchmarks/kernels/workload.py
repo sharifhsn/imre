@@ -1,6 +1,21 @@
 import sys
 import time
 
+total = 0
+
+
+def account(delta: int) -> None:
+    global total
+    total += delta
+
+
+def global_counter(seed: int, rounds: int) -> int:
+    global total
+    total = seed
+    for i in range(rounds):
+        account(i % 7)
+    return total
+
 
 def long_keys(width: int, rounds: int) -> int:
     prefix = "x" * (width - 1)
@@ -188,6 +203,64 @@ def count_iterated(size: int, rounds: int) -> int:
     return total
 
 
+def first_diff(a: str, b: str) -> int:
+    n = min(len(a), len(b))
+    for i in range(n):
+        if a[i] != b[i]:
+            return i
+    return n
+
+
+def first_diff_named(a: str, b: str) -> int:
+    n = min(len(a), len(b))
+    for i in range(n):
+        x = a[i]
+        y = b[i]
+        if x != y:
+            return i
+    return n
+
+
+def first_selected_diff(a: str, b: str, selected: list[bool]) -> int:
+    n = min(len(a), len(b))
+    for i in range(n):
+        if selected[i] and a[i] != b[i]:
+            return i
+    return n
+
+
+def compare_prefixes(name: str, size: int, rounds: int) -> int:
+    total = 0
+    if name == "prefix_skipped":
+        a, b = "🙂" * size, "界" * size
+        selected = [False] * size
+        for _ in range(rounds):
+            total += first_selected_diff(a, b, selected)
+        return total
+
+    if name in ("prefix_direct", "prefix_named"):
+        common = "Aé界🙂" * (size // 4)
+        a, b = common + "x", common + "y"
+    elif name == "prefix_early":
+        suffix = "Aé界🙂" * (size // 4)
+        a, b = "ax" + suffix, "ay" + suffix
+    elif name == "prefix_short":
+        path = "src/" * (size // 4)
+        a, b = path + "a.py", path + "b.py"
+    elif name == "prefix_empty":
+        a, b = "", "🙂"
+    else:
+        raise ValueError(name)
+
+    if name == "prefix_named":
+        for _ in range(rounds):
+            total += first_diff_named(a, b)
+    else:
+        for _ in range(rounds):
+            total += first_diff(a, b)
+    return total
+
+
 def masked(seed: int, rounds: int) -> int:
     state = seed
     for _ in range(rounds):
@@ -248,6 +321,8 @@ elif name == "churn":
     result = churn(size, rounds)
 elif name == "mixed_mutation":
     result = mixed_mutation(size, rounds)
+elif name == "global_counter":
+    result = global_counter(size, rounds)
 elif name == "sparse_edits":
     result = sparse_edits(size, rounds)
 elif name == "histogram":
@@ -262,6 +337,8 @@ elif name == "count_indexed":
     result = count_indexed(size, rounds)
 elif name == "count_iterated":
     result = count_iterated(size, rounds)
+elif name.startswith("prefix_"):
+    result = compare_prefixes(name, size, rounds)
 elif name == "masked":
     result = masked(size, rounds)
 elif name == "masked_commuted":

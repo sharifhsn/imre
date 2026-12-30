@@ -72,7 +72,7 @@ impl Arguments<'_> {
                     module.types.payload(v.ty).unwrap_or(v.ty),
                     Type::Str | Type::StrEnum(_) | Type::Int | Type::Bool
                 ),
-                (Builtin::Str, [v]) if v.ty == Type::Int => {
+                (Builtin::Str(_), [v]) if v.ty == Type::Int => {
                     // Large integers can exceed the decimal digit limit.
                     let Some(field) = projection(v, param) else {
                         return v.tagged_integer_literal().is_some();

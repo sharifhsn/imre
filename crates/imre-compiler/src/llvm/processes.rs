@@ -37,7 +37,7 @@ impl Emitter<'_, '_> {
             );
         }
         let (params, result) = self.module.types.signature(copy.value.ty).unwrap();
-        let target = self.instruction(format!("load ptr, ptr {}", copy.value.operand));
+        let target = self.indirect_entry(&copy.value);
         let slot = self.callable_context_slot(&copy.value);
         let context = self.instruction(format!("load ptr, ptr {}", slot));
         let tagged = u32::from(matches!(params[0], Type::Union(_)))
@@ -144,6 +144,40 @@ impl Emitter<'_, '_> {
                     operand,
                     small_integer: false,
                 })
+            }
+            ProcessOperation::ExitStackNew => {
+                let operand = self.instruction("call ptr @imre_exit_stack_new()");
+                self.owned(Value {
+                    ty: returns,
+                    operand,
+                    small_integer: false,
+                })
+            }
+            ProcessOperation::ExitStackPush => {
+                let callback = &args[1].value;
+                let entry = self.indirect_entry(callback);
+                let slot = self.callable_context_slot(callback);
+                let context = self.instruction(format!("load ptr, ptr {slot}"));
+                self.line(format!(
+                    "call void @imre_exit_stack_push(ptr {}, ptr {}, ptr {entry}, ptr {context})",
+                    args[0].value.operand, callback.operand
+                ));
+                // The registration and the Python result own independent references.
+                self.retain(callback);
+                let operand =
+                    self.instruction(format!("getelementptr i8, ptr {}, i64 0", callback.operand));
+                self.owned(Value {
+                    ty: returns,
+                    operand,
+                    small_integer: false,
+                })
+            }
+            ProcessOperation::ExitStackClose => {
+                self.checked_line(format!(
+                    "call void @imre_exit_stack_close(ptr {})",
+                    args[0].value.operand
+                ));
+                none()
             }
             ProcessOperation::ContextNew { function } => {
                 self.async_frames
@@ -867,6 +901,11 @@ impl Emitter<'_, '_> {
                 ));
                 none()
             }
+            ProcessOperation::Gettext(symbol) => self.call(
+                symbol,
+                returns,
+                &args.iter().map(|arg| &arg.value).collect::<Vec<_>>(),
+            ),
             ProcessOperation::EnvironGet if returns == Type::Str => self.call(
                 "imre_environ_get",
                 Type::Str,
@@ -937,6 +976,14 @@ impl Emitter<'_, '_> {
                 }
             }
             ProcessOperation::GetPid => self.call("imre_os_getpid", Type::Int, &[]),
+            ProcessOperation::TerminalSize => {
+                let tuple = self.record(returns);
+                self.line(format!(
+                    "call void @imre_shutil_terminal_size(ptr {}, ptr {})",
+                    args[0].value.operand, tuple.operand
+                ));
+                tuple
+            }
             ProcessOperation::GetCwd { bytes: false } => self.call("imre_getcwd", Type::Str, &[]),
             ProcessOperation::GetCwd { bytes: true } => self.call("imre_getcwdb", Type::Bytes, &[]),
             ProcessOperation::RmTree => {
@@ -993,8 +1040,7 @@ impl Emitter<'_, '_> {
                     ("null".into(), "null".into(), 0)
                 } else {
                     let (_, ret) = self.module.types.signature(ignore.value.ty).unwrap();
-                    let target =
-                        self.instruction(format!("load ptr, ptr {}", ignore.value.operand));
+                    let target = self.indirect_entry(&ignore.value);
                     let slot = self.callable_context_slot(&ignore.value);
                     let context = self.instruction(format!("load ptr, ptr {slot}"));
                     (

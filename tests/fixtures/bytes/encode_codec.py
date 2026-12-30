@@ -22,3 +22,4 @@ assert '¥‾'.encode('sjis') == b'\\~'
 for text in ["", "\0", "é🙂", "abcdefghijkλ"]:
     data = bytes(text, "utf-8")
     print(data, int.from_bytes(data), int.from_bytes(data, "big"), int.from_bytes(data, "little"))
+    print(int.from_bytes(data, byteorder="big"), int.from_bytes(byteorder="little", bytes=data))

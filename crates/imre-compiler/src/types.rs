@@ -20,12 +20,35 @@ pub(crate) const STAT_SEQUENCE_FIELDS: [&str; 10] = [
     "st_mtime", "st_ctime",
 ];
 
+/// A TypedDict keeps one native table. Literal keys determine whether
+/// the stored word needs a checked union injection or projection.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct DictionaryFields {
+    pub(crate) name: String,
+    pub(crate) total: bool,
+    pub(crate) entries: Vec<(String, Type)>,
+    pub(crate) storage: Type,
+}
+
+impl DictionaryFields {
+    pub(crate) fn member(&self, name: &str) -> Option<Type> {
+        self.entries
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, ty)| *ty)
+    }
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum Shape {
     StringLiterals(Vec<String>),
+    IntegerLiterals(Vec<String>),
     Cursor(Type),
     List(Type),
+    /// A module's single read-only list. Aliases retain its identity, copies do not.
+    StaticStrings(&'static str),
     Dict(Type, Type),
+    TypedDict(Rc<DictionaryFields>),
     OrderedDict(Type, Type),
     DefaultListDict(Type, Type),
     Counter(Type),
@@ -48,6 +71,8 @@ enum Shape {
     DeferredCmpFrame((usize, u32), Vec<Type>),
     Callable(Vec<Type>, Type),
     IndexCallable(Type),
+    /// True with a false fallback proves a binary stream.
+    BinaryPredicate(Type),
     SourceMethod(Type, usize, usize, Option<Type>),
     RecordConstructor(usize, Vec<Type>),
     PartialCallable(PartialFunction),
@@ -137,6 +162,7 @@ pub(crate) struct NamedTuple {
 pub(crate) struct FunctionSite {
     pub module: String,
     pub qualname: String,
+    pub doc: Option<String>,
     pub line: u32,
 }
 #[derive(Clone, Copy)]
@@ -146,27 +172,49 @@ pub(crate) enum CoroutineTarget {
 }
 #[derive(Default)]
 struct Storage {
+    // One homogeneous table layout per source allocation, shared by aliases.
+    weak_sites: HashMap<(usize, u32), usize>,
+    weak_keys: HashMap<usize, Type>,
+    weak_values: Vec<Option<Type>>,
     shapes: Vec<Shape>,
     has_module_spec: bool,
     named_tuples: HashMap<DefinitionId, Rc<NamedTuple>>,
+    binary_readers: HashSet<usize>,
     cache_adapters: HashMap<usize, (CachePolicy, Option<usize>)>,
     source_sites: HashMap<(usize, u32), Rc<FunctionSite>>,
     module_list_appends: HashMap<DefinitionId, ModuleListAppends>,
+    mapping_operands: HashMap<(usize, ruff_text_size::TextRange), MappingOperand>,
     document_list_sites: HashSet<(usize, u32, Option<usize>)>,
+    writable_maps: HashSet<(usize, u32)>,
     function_sites: HashMap<usize, Rc<FunctionSite>>,
     coroutine_targets: HashMap<usize, CoroutineTarget>,
     plain_callbacks: HashSet<Type>,
     directly_reflected: HashSet<usize>,
+    object_providers: HashSet<usize>,
+    function_list_items: HashMap<String, Option<Type>>,
     constructor_targets: HashMap<usize, usize>,
+    // type[T] may be interned before the source initializer has been
+    // normalized. The class owns one checked, receiver-free call ABI.
+    constructor_signatures: HashMap<usize, Type>,
     constructor_slots: BTreeMap<usize, usize>,
     exceptions: Vec<NamedException>,
     ids: HashMap<Shape, usize>,
     hashable_records: HashSet<usize>,
     value_structs: HashSet<usize>,
     custom_truth: HashSet<usize>,
+    exact_record_arms: HashSet<usize>,
     pathlike_records: HashSet<usize>,
     fallible_keys: HashSet<usize>,
     concrete_subclasses: HashMap<usize, Vec<Type>>,
+}
+
+/// A store site is a hint only. Disagreeing checks permanently abandon
+/// the hint and let ordinary insertion diagnostics decide the result.
+#[derive(Clone, Copy)]
+enum MappingOperand {
+    Pending,
+    Known(Type),
+    Conflicting,
 }
 
 /// Only an unannotated allocation with exclusively string appends needs a
@@ -188,6 +236,73 @@ pub(crate) struct Types(RefCell<Storage>);
 pub(crate) struct ShapePrefix(Vec<Shape>);
 
 impl Types {
+    pub(crate) fn weak_dictionary(&self, site: (usize, u32)) -> Type {
+        let mut storage = self.0.borrow_mut();
+        let next = storage.weak_values.len();
+        let id = *storage.weak_sites.entry(site).or_insert(next);
+        if id == next {
+            storage.weak_values.push(None);
+        }
+        Type::WeakKeyDict(id)
+    }
+
+    pub(crate) fn bind_weak_key(&self, id: usize, key: Type) -> bool {
+        *self.0.borrow_mut().weak_keys.entry(id).or_insert(key) == key
+    }
+
+    pub(crate) fn weak_key(&self, id: usize) -> Option<Type> {
+        self.0.borrow().weak_keys.get(&id).copied()
+    }
+
+    pub(crate) fn bind_weak_value(&self, id: usize, value: Type) -> bool {
+        *self.0.borrow_mut().weak_values[id].get_or_insert(value) == value
+    }
+
+    pub(crate) fn weak_value(&self, id: usize) -> Option<Type> {
+        self.0.borrow().weak_values.get(id).copied().flatten()
+    }
+
+    pub(crate) fn mapping_operand(
+        &self,
+        module: usize,
+        site: ruff_text_size::TextRange,
+    ) -> Option<Type> {
+        match self
+            .0
+            .borrow_mut()
+            .mapping_operands
+            .entry((module, site))
+            .or_insert(MappingOperand::Pending)
+        {
+            MappingOperand::Known(ty) => Some(*ty),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn observe_mapping_operand(
+        &self,
+        module: usize,
+        site: ruff_text_size::TextRange,
+        ty: Type,
+    ) -> bool {
+        if !matches!(
+            ty,
+            Type::Str | Type::Bytes | Type::Int | Type::Bool | Type::Float
+        ) {
+            return false;
+        }
+        let mut storage = self.0.borrow_mut();
+        let Some(state) = storage.mapping_operands.get_mut(&(module, site)) else {
+            return false;
+        };
+        *state = match *state {
+            MappingOperand::Pending => MappingOperand::Known(ty),
+            MappingOperand::Known(previous) if previous != ty => MappingOperand::Conflicting,
+            _ => return false,
+        };
+        true
+    }
+
     pub(crate) fn infer_module_list(&self, owner: DefinitionId) {
         self.0
             .borrow_mut()
@@ -216,6 +331,14 @@ impl Types {
             *state = ModuleListAppends::Strings;
         }
         (*state == ModuleListAppends::Strings) != (previous == ModuleListAppends::Strings)
+    }
+
+    pub(crate) fn writable_map(&self, module: usize, site: u32) -> bool {
+        self.0.borrow().writable_maps.contains(&(module, site))
+    }
+
+    pub(crate) fn request_writable_map(&self, module: usize, site: u32) -> bool {
+        self.0.borrow_mut().writable_maps.insert((module, site))
     }
 
     pub(crate) fn collects_document_lists(
@@ -264,9 +387,14 @@ impl Types {
         let storage = self.0.borrow();
         let valid = match ty {
             // A temporary inference marker cannot be emitted.
+            Type::WeakProbe(id) => storage.weak_keys.contains_key(&id),
+            Type::WeakKeyDict(id) => id < storage.weak_values.len(),
             Type::Unrepresented | Type::PrivateComplex => false,
             Type::StrLiteral(id) => {
                 matches!(storage.shapes.get(id), Some(Shape::StringLiterals(_)))
+            }
+            Type::IntLiteral(id) => {
+                matches!(storage.shapes.get(id), Some(Shape::IntegerLiterals(_)))
             }
             Type::ModuleSpec(id) => {
                 matches!(storage.shapes.get(id), Some(Shape::ModuleSpec(fields)) if fields.len() == 8)
@@ -275,12 +403,17 @@ impl Types {
                 matches!(storage.shapes.get(id), Some(Shape::Dict(Type::Str, _)))
             }
             Type::Cursor(id) => matches!(storage.shapes.get(id), Some(Shape::Cursor(_))),
-            Type::List(id) => matches!(storage.shapes.get(id), Some(Shape::List(_))),
+            Type::List(id) => matches!(
+                storage.shapes.get(id),
+                Some(Shape::List(_) | Shape::StaticStrings(_))
+            ),
+            Type::ReadOnlyMapping(id) => matches!(storage.shapes.get(id), Some(Shape::Dict(..))),
             Type::CacheState(id) => matches!(storage.shapes.get(id), Some(Shape::Dict(..))),
             Type::Dict(id) => matches!(
                 storage.shapes.get(id),
                 Some(
                     Shape::Dict(..)
+                        | Shape::TypedDict(_)
                         | Shape::OrderedDict(..)
                         | Shape::DefaultListDict(..)
                         | Shape::Counter(_)
@@ -306,6 +439,9 @@ impl Types {
             Type::CmpKey(id, bound) => {
                 matches!(storage.shapes.get(id), Some(Shape::PartialFrame(fields) | Shape::DeferredCmpFrame(_, fields)) if fields.len() == if bound { 2 } else { 1 })
             }
+            Type::NullContext(id) | Type::YieldingContext { item: id, .. } => {
+                matches!(storage.shapes.get(id), Some(Shape::Tuple(fields)) if fields.len() == 1)
+            }
             Type::ForwardRef(id) => {
                 matches!(storage.shapes.get(id), Some(Shape::Tuple(fields)) if fields.len() == 5)
             }
@@ -323,6 +459,7 @@ impl Types {
                     Shape::Callable(..)
                         | Shape::RecordConstructor(..)
                         | Shape::IndexCallable(_)
+                        | Shape::BinaryPredicate(_)
                         | Shape::SourceMethod(..)
                         | Shape::DeclaredCache(..)
                         | Shape::CachedCallable(_)
@@ -353,6 +490,7 @@ impl Types {
             }
             Type::Int
             | Type::Float
+            | Type::FunctionValue
             | Type::BuiltinClass
             | Type::Bool
             | Type::Str
@@ -360,17 +498,25 @@ impl Types {
             | Type::ListInt
             | Type::StringIterable
             | Type::FrozenStrings
+            | Type::FrozenInts
             | Type::StringKeys
             | Type::Iterator
             | Type::ByteArray
+            | Type::FloatArray(_)
+            | Type::FloatView(_)
+            | Type::ByteView(_)
             | Type::ByteOutput
             | Type::TupleBuffer
             | Type::Exception
+            | Type::ExceptionClass
+            | Type::ExceptionTraceback
             | Type::ObjectValue
             | Type::ReadOnlyObjectMapping
             | Type::ImportException
             | Type::TimeoutExpired
+            | Type::RedirectStdout { .. }
             | Type::TextIO
+            | Type::TextWrapper
             | Type::StringIO
             | Type::HandlerLock
             | Type::SourceModule
@@ -385,6 +531,7 @@ impl Types {
             | Type::EventLoop
             | Type::TaskGroup
             | Type::GeneratorContext
+            | Type::ExitStack
             | Type::Context
             | Type::ContextMissing
             | Type::Semaphore
@@ -447,7 +594,9 @@ impl Types {
         let storage = self.0.borrow();
         for (id, shape) in storage.shapes.iter().enumerate() {
             let children: Vec<Type> = match shape {
-                Shape::StringLiterals(_) => Vec::new(),
+                Shape::StringLiterals(_) | Shape::IntegerLiterals(_) | Shape::StaticStrings(_) => {
+                    Vec::new()
+                }
                 Shape::LenFrame(prefix) => prefix.clone(),
                 Shape::CallbackArgument(positional) => vec![Type::Str, *positional, Type::Bool],
                 Shape::CallbackPositional => Vec::new(),
@@ -464,6 +613,7 @@ impl Types {
                 | Shape::DirectoryContext(ty)
                 | Shape::ProcessArgs(ty)
                 | Shape::Optional(ty) => vec![*ty],
+                Shape::TypedDict(fields) => vec![Type::Str, fields.storage],
                 Shape::Dict(key, value)
                 | Shape::OrderedDict(key, value)
                 | Shape::DefaultListDict(key, value) => vec![*key, *value],
@@ -475,6 +625,7 @@ impl Types {
                 | Shape::DeferredCmpFrame(_, fields)
                 | Shape::Union(fields) => fields.clone(),
                 Shape::IndexCallable(callable)
+                | Shape::BinaryPredicate(callable)
                 | Shape::SourceMethod(callable, ..)
                 | Shape::DeclaredCache(callable, _) => {
                     vec![*callable]
@@ -494,10 +645,12 @@ impl Types {
             for child in children {
                 self.verify_type(child, classes)?;
                 if let Type::StrLiteral(child_id)
+                | Type::IntLiteral(child_id)
                 | Type::Cursor(child_id)
                 | Type::VarTuple(child_id)
                 | Type::List(child_id)
                 | Type::CacheState(child_id)
+                | Type::ReadOnlyMapping(child_id)
                 | Type::Dict(child_id)
                 | Type::ChainMap(child_id)
                 | Type::Deque(child_id)
@@ -510,6 +663,8 @@ impl Types {
                 | Type::Task(child_id)
                 | Type::Future(child_id)
                 | Type::SimpleNamespace(child_id)
+                | Type::NullContext(child_id)
+                | Type::YieldingContext { item: child_id, .. }
                 | Type::DirectoryContext(child_id)
                 | Type::ContextVar(child_id)
                 | Type::ContextToken(child_id)
@@ -528,10 +683,19 @@ impl Types {
 }
 
 impl Types {
-    pub(crate) fn set_reflected_functions(&self, safe: HashSet<Type>, direct: HashSet<usize>) {
+    pub(crate) fn set_reflected_functions(
+        &self,
+        safe: HashSet<Type>,
+        direct: HashSet<usize>,
+        providers: HashSet<usize>,
+    ) {
         let mut storage = self.0.borrow_mut();
         storage.plain_callbacks = safe;
         storage.directly_reflected = direct;
+        storage.object_providers = providers;
+    }
+    pub(crate) fn is_object_provider(&self, id: usize) -> bool {
+        self.0.borrow().object_providers.contains(&id)
     }
     pub(crate) fn needs_function_metadata(&self, ty: Type, id: usize) -> bool {
         let storage = self.0.borrow();
@@ -539,6 +703,33 @@ impl Types {
     }
     pub(crate) fn is_plain_callback(&self, ty: Type) -> bool {
         self.0.borrow().plain_callbacks.contains(&ty)
+    }
+    pub(crate) fn clear_function_list_hints(&self) {
+        self.0.borrow_mut().function_list_items.clear();
+    }
+
+    pub(crate) fn suggest_function_list(&self, name: &str, item: Type) {
+        self.0
+            .borrow_mut()
+            .function_list_items
+            .entry(name.to_owned())
+            .and_modify(|existing| {
+                if *existing != Some(item) {
+                    *existing = None;
+                }
+            })
+            .or_insert(Some(item));
+    }
+    pub(crate) fn function_list_item(&self, name: &str) -> Option<Type> {
+        self.0
+            .borrow()
+            .function_list_items
+            .get(name)
+            .copied()
+            .flatten()
+    }
+    pub(crate) fn has_function_lists(&self) -> bool {
+        !self.0.borrow().function_list_items.is_empty()
     }
     pub(crate) fn has_reflected_functions(&self) -> bool {
         !self.0.borrow().function_sites.is_empty()
@@ -573,6 +764,24 @@ impl Types {
         Ref::map(self.0.borrow(), |storage| storage.exceptions.as_slice())
     }
 
+    pub(crate) fn integer_literal(&self, mut values: Vec<String>) -> Type {
+        values.sort_unstable();
+        values.dedup();
+        Type::IntLiteral(self.intern(Shape::IntegerLiterals(values)))
+    }
+
+    pub(crate) fn literal_integers(&self, ty: Type) -> Option<Ref<'_, [String]>> {
+        let Type::IntLiteral(id) = ty else {
+            return None;
+        };
+        Some(Ref::map(self.0.borrow(), |storage| {
+            match &storage.shapes[id] {
+                Shape::IntegerLiterals(values) => values.as_slice(),
+                _ => unreachable!("literal type identity has an integer domain"),
+            }
+        }))
+    }
+
     pub(crate) fn string_literal(&self, mut values: Vec<String>) -> Type {
         values.sort_unstable();
         values.dedup();
@@ -605,6 +814,24 @@ impl Types {
 
     pub(crate) fn set_pathlike_records(&self, records: HashSet<usize>) {
         self.0.borrow_mut().pathlike_records = records;
+    }
+
+    pub(crate) fn set_exact_record_arms(&self, records: HashSet<usize>) {
+        self.0.borrow_mut().exact_record_arms = records;
+    }
+
+    pub(crate) fn exact_record_arm(&self, ty: Type) -> bool {
+        matches!(ty, Type::Class(id) if self.0.borrow().exact_record_arms.contains(&id))
+    }
+
+    pub(crate) fn exact_record_union(&self, ty: Type) -> Option<Vec<usize>> {
+        self.members(ty)?
+            .into_iter()
+            .map(|ty| match ty {
+                Type::Class(id) if self.exact_record_arm(ty) => Some(id),
+                _ => None,
+            })
+            .collect()
     }
 
     pub(crate) fn set_custom_truth(&self, records: HashSet<usize>) {
@@ -726,17 +953,26 @@ impl Types {
     pub(crate) fn sortable_key(&self, ty: Type) -> bool {
         matches!(ty, Type::JsonValue | Type::ListInt)
             || self.ordered_key(ty)
-            || self.float_priority(ty)
+            || self.flat_priority(ty, true)
     }
 
     /// Flat float priorities are checked for NaN before ordering. They do
     /// not provide the unconditional total order required by other consumers.
     pub(crate) fn float_priority(&self, ty: Type) -> bool {
+        self.flat_priority(ty, false)
+    }
+
+    fn flat_priority(&self, ty: Type, tagged: bool) -> bool {
+        let numeric = |ty| {
+            ty == Type::Float
+                || (tagged && matches!(ty, Type::Union(_)) && ty == self.int_or_float())
+        };
         matches!(ty, Type::Tuple(_))
             && self.fields(ty).is_some_and(|fields| {
-                fields.contains(&Type::Float)
+                fields.iter().copied().any(numeric)
                     && fields.into_iter().all(|field| {
-                        matches!(field, Type::None | Type::Float)
+                        field == Type::None
+                            || numeric(field)
                             || (!matches!(field, Type::Tuple(_)) && self.ordered_key(field))
                     })
             })
@@ -795,9 +1031,73 @@ impl Types {
         }
     }
 
+    /// A group carries a single invariant text-or-enum element layout.
+    /// Check every nested container and every top-level enum against it.
+    /// This guarantees one meaning per tag even after a guard removes arms.
+    fn text_enum_group(&self, members: &[Type]) -> bool {
+        let item = |owner| {
+            self.element(owner)
+                .or_else(|| self.var_tuple_element(owner))
+        };
+        let Some(element) = members.iter().copied().find_map(item) else {
+            return false;
+        };
+        if element == Type::Str {
+            // A marker beside a sequence need not be a permitted item.
+            // Keep the exact list/tuple element contract, and require
+            // every top-level marker to use the same enum descriptor.
+            let Some(&marker) = members.iter().find(|t| matches!(t, Type::Enum(_))) else {
+                return false;
+            };
+            return members
+                .iter()
+                .all(|&ty| ty == marker || ty == Type::Str || item(ty) == Some(Type::Str));
+        }
+        let Some(inner) = self.members(element) else {
+            return false;
+        };
+        matches!(inner.as_slice(), [Type::Str, Type::Enum(_)])
+            && members
+                .iter()
+                .all(|ty| inner.contains(ty) || item(*ty) == Some(element))
+    }
+
+    pub(crate) fn text_enum_values(&self, ty: Type) -> bool {
+        self.members(ty).is_some_and(|members| {
+            matches!(members.as_slice(), [Type::Str, Type::Enum(_)])
+                || self.text_enum_group(&members)
+        })
+    }
+
+    /// A read-only tuple may expose a wider tagged item type if all source
+    /// words are already valid at the destination. Raw text has tag zero.
+    /// A raw enum needs a shift, so it cannot cross this boundary unchanged.
+    pub(crate) fn text_enum_view(&self, source: Type, target: Type) -> bool {
+        self.text_enum_values(target)
+            && self.members(target).is_some_and(|arms| {
+                if source == Type::Str {
+                    arms.contains(&source)
+                } else {
+                    self.members(source)
+                        .is_some_and(|src| src.iter().all(|ty| arms.contains(ty)))
+                }
+            })
+    }
+
     /// Canonicalizes a deliberately bounded union. Mutable container layouts
     /// remain invariant, and distinct numeric kinds keep their Python identity.
     pub(crate) fn union(&self, values: &[Type]) -> Option<Type> {
+        self.canonical_union(values, false)
+    }
+
+    /// Explicit annotations and their narrowed subsets can use the tagged
+    /// integer, string and fixed tuple layouts. Do not infer a new union
+    /// solely from unrelated unannotated return paths.
+    pub(crate) fn declared_union(&self, values: &[Type]) -> Option<Type> {
+        self.canonical_union(values, true)
+    }
+
+    fn canonical_union(&self, values: &[Type], declared: bool) -> Option<Type> {
         let mut members = Vec::new();
         let mut nullable = false;
         for &value in values {
@@ -833,11 +1133,125 @@ impl Types {
             {
                 Type::Union(self.intern(Shape::Union(vec![Type::Float, *clock])))
             }
+            [list @ Type::List(_), tuple @ Type::VarTuple(_)]
+                if matches!(self.element(*list), Some(Type::Class(_)))
+                    && self.element(*list) == self.var_tuple_element(*tuple) =>
+            {
+                // Optional promotion flattens the two physical members of a
+                // record sequence. Preserve their exact common item layout.
+                self.sequence_union(*list)
+            }
+            choices @ [_, _, ..]
+                if (2..=3).contains(&choices.len())
+                    && choices.iter().any(|ty| matches!(ty, Type::VarTuple(_)))
+                    && choices.contains(&self.list(Type::Str))
+                    && choices.contains(&self.var_tuple(Type::Str))
+                    && (choices.len() == 2 || choices.contains(&Type::Str)) =>
+            {
+                let list = self.list(Type::Str);
+                if choices.contains(&Type::Str) {
+                    Type::Union(self.intern(Shape::Union(vec![
+                        Type::Str,
+                        list,
+                        self.var_tuple(Type::Str),
+                    ])))
+                } else {
+                    self.sequence_union(list)
+                }
+            }
+            choices @ [_, _, ..] if self.text_enum_group(choices) => {
+                let mut ordered = choices.to_vec();
+                ordered.sort_by_key(|ty| match ty {
+                    Type::Str => 0,
+                    Type::List(_) => 1,
+                    Type::VarTuple(_) => 2,
+                    _ => 3,
+                });
+                Type::Union(self.intern(Shape::Union(ordered)))
+            }
+            [Type::TextIO, Type::BinaryIO] | [Type::BinaryIO, Type::TextIO] => self.io_union(),
+            [Type::ObjectValue, Type::Class(_)] | [Type::Class(_), Type::ObjectValue]
+                if declared =>
+            {
+                // The existing object view already carries None and eligible
+                // record descriptors. Each store must still prove boxability.
+                return Some(Type::ObjectValue);
+            }
+            [Type::Str, Type::FunctionValue] | [Type::FunctionValue, Type::Str] if declared => {
+                Type::Union(self.intern(Shape::Union(vec![Type::Str, Type::FunctionValue])))
+            }
+            [record @ Type::Class(id), callback] | [callback, record @ Type::Class(id)]
+                if declared
+                    && (*callback == Type::FunctionValue
+                        || self.is_synchronous_callback(*callback))
+                    && !self.0.borrow().custom_truth.contains(id) =>
+            {
+                // A decorator factory can return a record immediately or a
+                // callback that constructs it. Both own one record pointer.
+                Type::Union(self.intern(Shape::Union(vec![*record, *callback])))
+            }
+            [Type::ObjectValue, function] | [function, Type::ObjectValue]
+                if self.is_synchronous_callback(*function) =>
+            {
+                // The data arm can itself be None. Canonicalize it to the
+                // optional zero outside the tagged owner in every spelling.
+                nullable = true;
+                Type::Union(self.intern(Shape::Union(vec![Type::ObjectValue, *function])))
+            }
+            [Type::Int, Type::Float] | [Type::Float, Type::Int]
+                if declared
+                    || values
+                        .iter()
+                        .any(|&ty| self.payload(ty).unwrap_or(ty) == self.int_or_float()) =>
+            {
+                // Explicit alternatives share the bounded-float layout.
+                // Keep unrelated inferred numeric branches unchanged.
+                self.int_or_float()
+            }
+            [Type::Str, Type::Int] | [Type::Int, Type::Str] if declared => self.string_or_int(),
+            choices @ [_, _, ..]
+                if declared
+                    && choices
+                        .iter()
+                        .filter(|ty| matches!(ty, Type::Tuple(_)))
+                        .count()
+                        == 1
+                    && choices.iter().all(|&ty| {
+                        matches!(ty, Type::Int | Type::Str)
+                            || self.is_plain_tuple(ty)
+                                && self.homogeneous_tuple_element(ty) == Some(Type::Int)
+                    }) =>
+            {
+                // Source order cannot determine the tag or layout identity.
+                // All fixed tuples share one owner tag, hence exactly one shape.
+                let mut ordered = choices.to_vec();
+                ordered.sort_by_key(|ty| match ty {
+                    Type::Str => 0,
+                    Type::Int => 1,
+                    _ => 2,
+                });
+                Type::Union(self.intern(Shape::Union(ordered)))
+            }
             [Type::Bool, Type::Int] | [Type::Int, Type::Bool] => {
                 Type::Union(self.intern(Shape::Union(vec![Type::Bool, Type::Int])))
             }
             [Type::Bool, Type::LogRecord] | [Type::LogRecord, Type::Bool] => {
                 Type::Union(self.intern(Shape::Union(vec![Type::Bool, Type::LogRecord])))
+            }
+            choices @ [_, _, ..]
+                if choices
+                    .iter()
+                    .all(|ty| matches!(ty, Type::Int | Type::IntLiteral(_))) =>
+            {
+                if choices.contains(&Type::Int) {
+                    Type::Int
+                } else {
+                    let mut values = Vec::new();
+                    for &ty in choices {
+                        values.extend(self.literal_integers(ty).unwrap().iter().cloned());
+                    }
+                    self.integer_literal(values)
+                }
             }
             choices @ [_, _, ..]
                 if choices
@@ -853,6 +1267,50 @@ impl Types {
                     }
                     self.string_literal(strings)
                 }
+            }
+            choices @ [_, _, ..]
+                if declared && choices.iter().all(|&ty| self.exact_record_arm(ty)) =>
+            {
+                // Record owners have one shared tag. The descriptor selects
+                // the exact arm, independent of the spelling of the alias.
+                let mut ordered = choices.to_vec();
+                ordered.sort_unstable_by_key(|ty| match ty {
+                    Type::Class(id) => *id,
+                    _ => unreachable!(),
+                });
+                Type::Union(self.intern(Shape::Union(ordered)))
+            }
+            // A class selector may be a class object, a tuple of class
+            // objects or one family of instances. Preserve the same order
+            // for narrowed pairs and for either spelling of a union.
+            choices @ [_, _, ..]
+                if choices.len() <= 3
+                    && choices
+                        .iter()
+                        .filter(|t| matches!(t, Type::Class(_)))
+                        .count()
+                        <= 1
+                    && choices.iter().all(|&ty| match ty {
+                        Type::BuiltinClass => true,
+                        Type::VarTuple(_) => self.var_tuple_element(ty) == Some(Type::BuiltinClass),
+                        Type::Class(id) => !self.0.borrow().custom_truth.contains(&id),
+                        _ => false,
+                    }) =>
+            {
+                let mut ordered = choices.to_vec();
+                ordered.sort_by_key(|ty| match ty {
+                    Type::BuiltinClass => 0,
+                    Type::VarTuple(_) => 1,
+                    _ => 2,
+                });
+                Type::Union(self.intern(Shape::Union(ordered)))
+            }
+            [Type::Str, record @ Type::Class(id)] | [record @ Type::Class(id), Type::Str]
+                if declared && !self.0.borrow().custom_truth.contains(id) =>
+            {
+                // No coercion to str. The original record owner and its
+                // descriptor survive until a checked projection.
+                Type::Union(self.intern(Shape::Union(vec![Type::Str, *record])))
             }
             [dict @ Type::Dict(_), record @ Type::Class(id)]
             | [record @ Type::Class(id), dict @ Type::Dict(_)]
@@ -879,19 +1337,69 @@ impl Types {
                 });
                 Type::Union(self.intern(Shape::Union(ordered)))
             }
+            choices @ [_, _, ..]
+                if choices.contains(&Type::Path)
+                    && choices.contains(&Type::Int)
+                    && choices.iter().all(|ty| {
+                        matches!(ty, Type::Int | Type::Path | Type::Str | Type::Bytes)
+                    }) =>
+            {
+                // File descriptors are integers, never path spellings. Split
+                // them first to keep the remaining path protocol intact.
+                let ordered = [Type::Int, Type::Str, Type::Bytes, Type::Path]
+                    .into_iter()
+                    .filter(|ty| choices.contains(ty))
+                    .collect();
+                Type::Union(self.intern(Shape::Union(ordered)))
+            }
             [Type::Str, other] | [other, Type::Str]
                 if matches!(
                     other,
-                    Type::Bytes | Type::Path | Type::FrozenStrings | Type::Enum(_)
+                    Type::Bool | Type::Bytes | Type::Path | Type::FrozenStrings | Type::Enum(_)
                 ) || self.element(*other) == Some(Type::Str) =>
             {
                 Type::Union(self.intern(Shape::Union(vec![Type::Str, *other])))
             }
-            [Type::Str, record @ Type::Class(id)] | [record @ Type::Class(id), Type::Str]
-                if self.0.borrow().pathlike_records.contains(id)
-                    && !self.0.borrow().custom_truth.contains(id) =>
+            choices @ [_, _, ..]
+                if choices
+                    .iter()
+                    .filter(|t| matches!(t, Type::Class(_)))
+                    .count()
+                    == 1
+                    && choices.iter().all(|&ty| match ty {
+                        Type::Int | Type::Str | Type::Bytes | Type::Path => true,
+                        Type::Class(id) => {
+                            self.0.borrow().pathlike_records.contains(&id)
+                                && !self.0.borrow().custom_truth.contains(&id)
+                        }
+                        _ => false,
+                    }) =>
             {
-                Type::Union(self.intern(Shape::Union(vec![Type::Str, *record])))
+                // The record arm stays a record until a path operation is
+                // evaluated, so __fspath__ side effects happen at that use.
+                let mut ordered = choices.to_vec();
+                ordered.sort_by_key(|ty| match ty {
+                    Type::Int => 0,
+                    Type::Str => 1,
+                    Type::Bytes => 2,
+                    Type::Path => 3,
+                    _ => 4,
+                });
+                Type::Union(self.intern(Shape::Union(ordered)))
+            }
+            choices @ [_, _, ..]
+                if choices.contains(&Type::ByteArray)
+                    && choices
+                        .iter()
+                        .all(|ty| matches!(ty, Type::Str | Type::Bytes | Type::ByteArray)) =>
+            {
+                // The same tag always denotes the same owner in this family,
+                // including the pair left after eliminating the text arm.
+                let ordered = [Type::Str, Type::Bytes, Type::ByteArray]
+                    .into_iter()
+                    .filter(|ty| choices.contains(ty))
+                    .collect();
+                Type::Union(self.intern(Shape::Union(ordered)))
             }
             [record @ Type::Class(id), Type::Exception]
             | [Type::Exception, record @ Type::Class(id)]
@@ -915,10 +1423,223 @@ impl Types {
         Some(if nullable { self.optional(ty) } else { ty })
     }
 
+    pub(crate) fn record_or_callback(&self, ty: Type) -> bool {
+        matches!(
+            self.members(ty).as_deref(),
+            Some([Type::Class(_), Type::Callable(_) | Type::FunctionValue])
+        )
+    }
+
+    /// A class arm may itself implement __call__, so accepting a function
+    /// on assignment does not make callable() a discriminator for that pair.
+    pub(crate) fn accepts_erased_function(&self, ty: Type) -> bool {
+        let inner = self.payload(ty).unwrap_or(ty);
+        self.callable_arm(ty) == Some(Type::FunctionValue)
+            || matches!(
+                self.members(inner).as_deref(),
+                Some([Type::Class(_), Type::FunctionValue])
+            )
+    }
+
+    /// Return the sole callable member when callable() can inspect the
+    /// native tag. A text alternative is never a boxed object.
+    pub(crate) fn callable_arm(&self, ty: Type) -> Option<Type> {
+        let inner = self.payload(ty).unwrap_or(ty);
+        // A bare erased view admits exactly one native call convention.
+        // Verified stores below and a runtime certificate on the original
+        // singleton keep this distinct from arbitrary Python function records.
+        if inner == Type::ObjectValue {
+            return Some(self.callable(Vec::new(), Type::ObjectValue));
+        }
+        if inner == Type::FunctionValue
+            || matches!(
+                self.members(inner).as_deref(),
+                Some([Type::Str, Type::FunctionValue])
+            )
+        {
+            return Some(Type::FunctionValue);
+        }
+        self.value_callback(ty)
+    }
+
+    /// A value or a function with a closed positional calling convention.
+    pub(crate) fn value_callback(&self, ty: Type) -> Option<Type> {
+        let ty = self.payload(ty).unwrap_or(ty);
+        let Type::Union(id) = ty else { return None };
+        let storage = self.0.borrow();
+        let Shape::Union(members) = &storage.shapes[id] else {
+            return None;
+        };
+        let [Type::ObjectValue, function @ Type::Callable(_)] = members.as_slice() else {
+            return None;
+        };
+        Some(*function)
+    }
+
+    /// Sequences with identical display and repr and no user callbacks.
+    pub(crate) fn format_sequence(&self, ty: Type) -> bool {
+        let element = match ty {
+            Type::ListInt | Type::List(_) => self.element(ty),
+            Type::VarTuple(_) => self.var_tuple_element(ty),
+            Type::Tuple(_) if self.is_plain_tuple(ty) => self.homogeneous_tuple_element(ty),
+            Type::Union(_) => self.sequence_union_element(ty),
+            _ => None,
+        };
+        matches!(element, Some(Type::Str | Type::Int))
+    }
+
+    /// A named field uses structural repr for the list as a whole. Lists
+    /// of erased data already have the same display service as repr(list).
+    /// A selected element must also have a concrete native tag.
+    pub(crate) fn named_format_field(&self, ty: Type) -> bool {
+        let ty = self.payload(ty).unwrap_or(ty);
+        let supported = |ty| {
+            matches!(ty, Type::Str | Type::Int | Type::Bool | Type::Float)
+                || self.format_sequence(ty)
+                || (matches!(ty, Type::List(_))
+                    && self.element(ty).is_some_and(|element| {
+                        matches!(
+                            self.payload(element).unwrap_or(element),
+                            Type::ObjectValue
+                                | Type::Str
+                                | Type::Int
+                                | Type::Bool
+                                | Type::Float
+                                | Type::Bytes
+                                | Type::None
+                                | Type::Enum(_)
+                                | Type::StrEnum(_)
+                        )
+                    }))
+        };
+        matches!(ty, Type::None | Type::StrEnum(_))
+            || supported(ty)
+            || self
+                .members(ty)
+                .is_some_and(|arms| arms.into_iter().all(supported))
+    }
+
     /// A closed builtin result that can be either a string or an integer.
     /// Narrow the result before using it as either concrete type.
     pub(crate) fn string_or_int(&self) -> Type {
         Type::Union(self.intern(Shape::Union(vec![Type::Str, Type::Int])))
+    }
+
+    pub(crate) fn filename(&self) -> Type {
+        self.union(&[Type::Int, Type::Str, Type::Bytes, Type::Path])
+            .unwrap()
+    }
+
+    pub(crate) fn io_union(&self) -> Type {
+        Type::Union(self.intern(Shape::Union(vec![Type::TextIO, Type::BinaryIO])))
+    }
+
+    /// A factory can either keep an original stream or create a Python
+    /// TextIOWrapper subclass. Preserve the record's separate tag and owner.
+    pub(crate) fn wrapped_stream(&self, class: usize) -> Option<Type> {
+        self.record_stream(vec![class])
+    }
+
+    /// A stream record retains both its concrete descriptor and its own
+    /// lifetime. All records share the native class tag, so membership
+    /// tests must inspect their descriptors before reading fields.
+    pub(crate) fn record_stream(&self, records: Vec<usize>) -> Option<Type> {
+        self.stream_layout(vec![Type::TextIO, Type::BinaryIO], records)
+    }
+
+    /// An underlying buffer is either a native binary handle or the
+    /// original Python delegate. It cannot be a plain text handle.
+    pub(crate) fn binary_stream(&self, records: Vec<usize>) -> Option<Type> {
+        self.stream_layout(vec![Type::BinaryIO], records)
+    }
+
+    fn stream_layout(&self, mut members: Vec<Type>, mut records: Vec<usize>) -> Option<Type> {
+        records.sort_unstable();
+        records.dedup();
+        if records
+            .iter()
+            .any(|id| self.0.borrow().custom_truth.contains(id))
+        {
+            return None;
+        }
+        members.extend(records.into_iter().map(Type::Class));
+        Some(Type::Union(self.intern(Shape::Union(members))))
+    }
+
+    pub(crate) fn stream_records(&self, ty: Type) -> Option<Vec<usize>> {
+        let members = self.members(ty)?;
+        let classes = match members.as_slice() {
+            [Type::TextIO, Type::BinaryIO, classes @ ..] | [Type::BinaryIO, classes @ ..] => {
+                classes
+            }
+            _ => return None,
+        };
+        if classes.is_empty() {
+            return None;
+        }
+        classes
+            .iter()
+            .map(|&ty| match ty {
+                Type::Class(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Optional and required stream views preserve each member tag and
+    /// every concrete record layout. A narrowing requires a separate guard.
+    pub(crate) fn stream_widens(&self, actual: Type, expected: Type) -> bool {
+        self.stream_records(expected).is_some()
+            && self.members(expected).is_some_and(|target| {
+                self.members(actual)
+                    .is_some_and(|members| members.iter().all(|arm| target.contains(arm)))
+            })
+    }
+
+    /// A tuple of class guards can eliminate the IO handles while leaving
+    /// several concrete proxy layouts. Their descriptor tags stay intact.
+    pub(crate) fn guarded_stream_records(&self, storage: Type, members: &[Type]) -> Option<Type> {
+        let declared = self.stream_records(self.payload(storage).unwrap_or(storage))?;
+        (members.len() > 1
+            && members
+                .iter()
+                .all(|m| matches!(m, Type::Class(id) if declared.contains(id))))
+        .then(|| Type::Union(self.intern(Shape::Union(members.to_vec()))))
+    }
+
+    /// The payload shared by a text callback and its captured weak mapping.
+    pub(crate) fn stream_callback_payload(&self, callback: Type) -> Option<Type> {
+        let (params, result) = self.signature(callback)?;
+        let payload = self.payload(result).unwrap_or(result);
+        (params.is_empty() && self.stream_wrapper(payload).is_some()).then_some(payload)
+    }
+
+    pub(crate) fn stream_wrapper(&self, ty: Type) -> Option<usize> {
+        let Type::Union(id) = ty else { return None };
+        match &self.0.borrow().shapes[id] {
+            Shape::Union(members) => match members.as_slice() {
+                [Type::TextIO, Type::BinaryIO, Type::Class(class)] => Some(*class),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// One identity-bearing native Object pointer, without union tagging.
+    pub(crate) fn is_stream_handle(&self, ty: Type) -> bool {
+        matches!(
+            ty,
+            Type::TextIO | Type::TextWrapper | Type::StringIO | Type::BinaryIO | Type::BytesIO
+        )
+    }
+
+    pub(crate) fn is_line_stream(&self, ty: Type) -> bool {
+        self.is_io_union(ty) || self.is_stream_handle(ty)
+    }
+
+    pub(crate) fn is_io_union(&self, ty: Type) -> bool {
+        let Type::Union(id) = ty else { return false };
+        matches!(&self.0.borrow().shapes[id], Shape::Union(members) if members == &[Type::TextIO, Type::BinaryIO])
     }
 
     pub(crate) fn int_or_float(&self) -> Type {
@@ -959,6 +1680,22 @@ impl Types {
         Type::Union(self.intern(Shape::Union(vec![list, self.var_tuple(item)])))
     }
 
+    /// A checked read-only initializer can iterate class objects from
+    /// their original tuple or tagged selectors from the declared list.
+    /// Each alternative describes its actual storage, including the tuple.
+    pub(crate) fn class_sequence(&self, list: Type) -> Type {
+        debug_assert!(self.element(list).is_some_and(|t| self.class_selector(t)));
+        let tuple = self.var_tuple(Type::BuiltinClass);
+        Type::Union(self.intern(Shape::Union(vec![list, tuple])))
+    }
+
+    pub(crate) fn text_or_sequence(&self, ty: Type) -> bool {
+        self.members(ty).is_some_and(|members| {
+            matches!(members.as_slice(), [Type::Str, list, tuple] | [Type::Str, list, tuple, Type::Enum(_)]
+                if self.element(*list) == Some(Type::Str) && self.var_tuple_element(*tuple) == Some(Type::Str))
+        })
+    }
+
     pub(crate) fn sequence_union_element(&self, ty: Type) -> Option<Type> {
         let Type::Union(id) = ty else { return None };
         let shapes = self.0.borrow();
@@ -969,7 +1706,18 @@ impl Types {
             return None;
         };
         let item = self.var_tuple_element(tuple)?;
-        (self.element(list) == Some(item)).then_some(item)
+        let expected = self.element(list)?;
+        (expected == item || item == Type::BuiltinClass && self.class_selector(expected))
+            .then_some(expected)
+    }
+
+    /// Physical tuple item type for an already validated read-only sequence.
+    pub(crate) fn sequence_tuple_element(&self, ty: Type) -> Option<Type> {
+        let members = self.members(ty)?;
+        let [_, tuple] = members.as_slice() else {
+            return None;
+        };
+        self.var_tuple_element(*tuple)
     }
 
     pub(crate) fn members(&self, ty: Type) -> Option<Vec<Type>> {
@@ -978,6 +1726,19 @@ impl Types {
             Shape::Union(members) => Some(members.clone()),
             _ => unreachable!("union type identity has a union shape"),
         }
+    }
+
+    pub(crate) fn text_or_buffer(&self, ty: Type) -> bool {
+        let member = |ty| matches!(ty, Type::Str | Type::Bytes | Type::ByteArray);
+        member(ty)
+            || self
+                .members(ty)
+                .is_some_and(|arms| arms.into_iter().all(member))
+    }
+
+    pub(crate) fn byte_buffer(&self, ty: Type) -> bool {
+        matches!(ty, Type::ByteArray | Type::Bytes)
+            || self.members(ty).as_deref() == Some(&[Type::Bytes, Type::ByteArray])
     }
 
     pub(crate) fn is_text_bytes_union(&self, ty: Type) -> bool {
@@ -1006,6 +1767,8 @@ impl Types {
             Type::Class(id) if self.0.borrow().custom_truth.contains(&id) => None,
             Type::SimpleNamespace(_) | Type::ModuleSpec(_) => Some(true),
             Type::Class(_)
+            | Type::BuiltinClass
+            | Type::FunctionValue
             | Type::Callable(_)
             | Type::Enum(_)
             | Type::Iterator
@@ -1014,9 +1777,13 @@ impl Types {
             | Type::ByteOutput
             | Type::TupleBuffer
             | Type::Exception
+            | Type::ExceptionClass
+            | Type::ExceptionTraceback
             | Type::ImportException
             | Type::TimeoutExpired
+            | Type::RedirectStdout { .. }
             | Type::TextIO
+            | Type::TextWrapper
             | Type::StringIO
             | Type::HandlerLock
             | Type::Path
@@ -1029,6 +1796,9 @@ impl Types {
             | Type::TaskGroup
             | Type::Document(_)
             | Type::GeneratorContext
+            | Type::YieldingContext { .. }
+            | Type::NullContext(_)
+            | Type::ExitStack
             | Type::DirectoryContext(_)
             | Type::Semaphore
             | Type::Popen(..)
@@ -1129,6 +1899,12 @@ impl Types {
         }
     }
 
+    pub(crate) fn is_string_sequence(&self, ty: Type) -> bool {
+        matches!(self.element(ty), Some(Type::Str | Type::StrLiteral(_)))
+            || self.var_tuple_element(ty) == Some(Type::Str)
+            || self.is_plain_tuple(ty) && self.homogeneous_tuple_element(ty) == Some(Type::Str)
+    }
+
     /// Homogeneous displays share the ordinary `tuple[T, ...]` type. Heterogeneous
     /// ones retain their guaranteed fixed positions on either side of a spread.
     pub(crate) fn display_tuple(&self, parts: Vec<(Type, bool)>) -> Type {
@@ -1137,6 +1913,20 @@ impl Types {
             self.var_tuple(first)
         } else {
             Type::VarTuple(self.intern(Shape::DisplayTuple(parts)))
+        }
+    }
+
+    /// A spread marker can stand for any number of entries of its type.
+    /// Preserve the fixed prefix and suffix of prior concatenations.
+    pub(crate) fn tuple_parts(&self, ty: Type) -> Option<Vec<(Type, bool)>> {
+        match ty {
+            Type::Tuple(id) | Type::VarTuple(id) => match &self.0.borrow().shapes[id] {
+                Shape::Tuple(fields) => Some(fields.iter().map(|&ty| (ty, false)).collect()),
+                Shape::VarTuple(element) => Some(vec![(*element, true)]),
+                Shape::DisplayTuple(parts) => Some(parts.clone()),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -1191,6 +1981,27 @@ impl Types {
             Type::ListInt
         } else {
             Type::List(self.intern(Shape::List(element)))
+        }
+    }
+
+    pub(crate) fn static_strings(&self, name: &'static str) -> Type {
+        Type::List(self.intern(Shape::StaticStrings(name)))
+    }
+
+    pub(crate) fn static_list_name(&self, ty: Type) -> Option<&'static str> {
+        let Type::List(id) = ty else { return None };
+        match self.0.borrow().shapes[id] {
+            Shape::StaticStrings(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Reads and fresh copies use the ordinary list layout, without the owner's identity.
+    pub(crate) fn sequence_layout(&self, ty: Type) -> Type {
+        if self.static_list_name(ty).is_some() {
+            self.list(Type::Str)
+        } else {
+            ty
         }
     }
 
@@ -1307,7 +2118,14 @@ impl Types {
                             | Type::Str
                             | Type::StrLiteral(_)
                             | Type::Bytes
-                    ) || self.payload(field) == Some(Type::Str)
+                            | Type::ObjectValue
+                    ) || (self.is_plain_tuple(field)
+                        && self.fields(field).is_some_and(|items| {
+                            items
+                                .iter()
+                                .all(|t| matches!(t, Type::Int | Type::Str | Type::Bool))
+                        }))
+                        || self.payload(field) == Some(Type::Str)
                         || self
                             .members(field)
                             .is_some_and(|members| members == [Type::Str, Type::Bytes])
@@ -1389,6 +2207,49 @@ impl Types {
         )
     }
 
+    /// A class selector contains at most one instance family alongside
+    /// class objects and tuples of classes. Absence uses the optional word.
+    pub(crate) fn class_selector(&self, ty: Type) -> bool {
+        let ty = self.payload(ty).unwrap_or(ty);
+        ty == Type::BuiltinClass
+            || self.members(ty).is_some_and(|arms| {
+                arms.contains(&Type::BuiltinClass)
+                    && arms.iter().all(|&member| {
+                        matches!(member, Type::BuiltinClass | Type::Class(_))
+                            || self.var_tuple_element(member) == Some(Type::BuiltinClass)
+                    })
+            })
+    }
+
+    /// Class objects, tuples of classes and None all use the same
+    /// representation for str and repr. Exclude instance alternatives.
+    pub(crate) fn class_display(&self, ty: Type) -> bool {
+        let payload = self.payload(ty).unwrap_or(ty);
+        let display =
+            |t| t == Type::BuiltinClass || self.var_tuple_element(t) == Some(Type::BuiltinClass);
+        display(payload)
+            || self
+                .members(payload)
+                .is_some_and(|arms| arms.into_iter().all(display))
+    }
+
+    /// CPython can pool equal constant tuples within a code unit. Nested
+    /// mutable containers are always built at evaluation time. Empty tuples
+    /// have one canonical identity independent of their native allocation.
+    pub(crate) fn stable_tuple_identity(&self, ty: Type) -> bool {
+        matches!(ty, Type::VarTuple(_))
+            || (self.is_plain_tuple(ty)
+                && self.fields(ty).is_some_and(|fields| {
+                    fields.is_empty()
+                        || fields.iter().any(|field| {
+                            matches!(
+                                field,
+                                Type::ListInt | Type::List(_) | Type::Dict(_) | Type::Set(_)
+                            )
+                        })
+                }))
+    }
+
     pub(crate) fn is_plain_tuple(&self, ty: Type) -> bool {
         matches!(ty, Type::Tuple(id) if matches!(self.0.borrow().shapes[id], Shape::Tuple(_)))
     }
@@ -1465,7 +2326,8 @@ impl Types {
         }
     }
 
-    /// Immutable private storage for the callable and arguments retained by partial.
+    /// Immutable private storage for partials, cached functions and captured
+    /// bindings. These frames are never exposed as ordinary Python tuples.
     pub(crate) fn partial_frame(&self, fields: Vec<Type>) -> Type {
         Type::Tuple(self.intern(Shape::PartialFrame(fields)))
     }
@@ -1579,10 +2441,54 @@ impl Types {
             Shape::Callable(_, Type::Coroutine(_))))
     }
 
+    /// An erased data slot may contain a synchronous nullary provider.
+    pub(crate) fn nullary_object_callback(&self, ty: Type) -> bool {
+        matches!(ty, Type::Callable(id) if matches!(
+            &self.0.borrow().shapes[id], Shape::Callable(params, Type::ObjectValue)
+                if params.is_empty()))
+    }
+
+    /// An exact single-argument callback whose input and result are both erased.
+    pub(crate) fn unary_object_callback(&self, ty: Type) -> bool {
+        matches!(ty, Type::Callable(id) if matches!(
+            &self.0.borrow().shapes[id], Shape::Callable(params, Type::ObjectValue)
+                if params.as_slice() == [Type::ObjectValue]))
+    }
+
     /// Whether an ordinary dictionary can store this synchronous callback.
     pub(crate) fn is_synchronous_callback(&self, ty: Type) -> bool {
         let Type::Callable(id) = ty else { return false };
         matches!(self.0.borrow().shapes[id], Shape::Callable(_, result) if !matches!(result, Type::Coroutine(_)))
+    }
+
+    /// A function accepting a wider set of tagged stream owners can still
+    /// be called with only the original stream pair. The result is invariant.
+    pub(crate) fn accepts_stream_callback(&self, actual: Type, expected: Type) -> bool {
+        if actual == expected
+            || !self.is_synchronous_callback(actual)
+            || !self.is_synchronous_callback(expected)
+        {
+            return false;
+        }
+        let (inputs, returns) = self.signature(actual).unwrap();
+        let (arguments, result) = self.signature(expected).unwrap();
+        returns == result
+            && inputs.len() == arguments.len()
+            && inputs.into_iter().zip(arguments).all(|(input, arg)| {
+                input == arg || (self.is_io_union(arg) && self.stream_widens(arg, input))
+            })
+    }
+
+    pub(crate) fn binary_predicate(&self, signature: Type) -> Type {
+        Type::Callable(self.intern(Shape::BinaryPredicate(signature)))
+    }
+
+    pub(crate) fn predicate_signature(&self, ty: Type) -> Option<Type> {
+        let Type::Callable(id) = ty else { return None };
+        match self.0.borrow().shapes[id] {
+            Shape::BinaryPredicate(signature) => Some(signature),
+            _ => None,
+        }
     }
 
     /// A subscription method accepts booleans in its first positional integer slot.
@@ -1657,6 +2563,19 @@ impl Types {
         }
     }
 
+    /// Keep the nominal factory identity stable across earlier annotations.
+    /// A separate ordinary callable shape preserves topological ordering
+    /// and goes through the same verification as other native signatures.
+    pub(crate) fn set_constructor_signature(&self, base: usize, params: Vec<Type>) {
+        if !params.contains(&Type::Unrepresented) {
+            let signature = self.callable(params, Type::Class(base));
+            self.0
+                .borrow_mut()
+                .constructor_signatures
+                .insert(base, signature);
+        }
+    }
+
     pub(crate) fn register_constructor(&self, function: usize, class: usize) {
         self.0
             .borrow_mut()
@@ -1700,6 +2619,20 @@ impl Types {
     }
 
     /// Adapter identity survives storage in a parameter or return typed as Callable.
+    pub(crate) fn mark_binary_reader(&self, function: usize) {
+        self.0.borrow_mut().binary_readers.insert(function);
+    }
+
+    /// This is the sole context shape recognized by the stream name ABI.
+    pub(crate) fn binary_reader_layout(&self, function: usize, ty: Type, context: Type) -> bool {
+        let marked = self.0.borrow().binary_readers.contains(&function);
+        marked
+            && ty == self.callable(vec![], Type::Bytes)
+            && self
+                .fields(context)
+                .is_some_and(|fields| matches!(fields.as_slice(), [Type::BinaryIO | Type::BytesIO]))
+    }
+
     pub(crate) fn cache_adapter(&self, function: usize) -> Option<CachePolicy> {
         self.0
             .borrow()
@@ -1822,8 +2755,15 @@ impl Types {
         let Type::Callable(id) = ty else { return None };
         match &self.0.borrow().shapes[id] {
             Shape::Callable(params, returns) => Some((params.clone(), *returns)),
-            Shape::RecordConstructor(base, params) => Some((params.clone(), Type::Class(*base))),
+            Shape::RecordConstructor(base, params) => {
+                if let Some(&signature) = self.0.borrow().constructor_signatures.get(base) {
+                    self.signature(signature)
+                } else {
+                    Some((params.clone(), Type::Class(*base)))
+                }
+            }
             Shape::IndexCallable(callable)
+            | Shape::BinaryPredicate(callable)
             | Shape::SourceMethod(callable, ..)
             | Shape::DeclaredCache(callable, _) => self.signature(*callable),
             Shape::CachedCallable(c) => self.signature(c.callable),
@@ -1843,6 +2783,69 @@ impl Types {
     pub(crate) fn chainmap_entries(&self, ty: Type) -> Option<(Type, Type)> {
         let Type::ChainMap(id) = ty else { return None };
         self.mapping(Type::Dict(id))
+    }
+
+    pub(crate) fn read_only_mapping(&self, key: Type, field: Type) -> Type {
+        if (key, field) == (Type::Str, Type::ObjectValue) {
+            Type::ReadOnlyObjectMapping
+        } else {
+            Type::ReadOnlyMapping(self.intern(Shape::Dict(key, field)))
+        }
+    }
+
+    pub(crate) fn read_only_entries(&self, ty: Type) -> Option<(Type, Type)> {
+        match ty {
+            Type::ReadOnlyObjectMapping => Some((Type::Str, Type::ObjectValue)),
+            Type::ReadOnlyMapping(id) => self.plain_dict(Type::Dict(id)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn typed_dict(
+        &self,
+        name: String,
+        total: bool,
+        entries: Vec<(String, Type)>,
+    ) -> Option<Type> {
+        let mut members = Vec::new();
+        for (_, field) in &entries {
+            if !members.contains(field) {
+                members.push(*field);
+            }
+        }
+        let storage = match members.as_slice() {
+            [only] => *only,
+            [Type::Str, tuple @ Type::VarTuple(_)] | [tuple @ Type::VarTuple(_), Type::Str]
+                if self.var_tuple_element(*tuple) == Some(Type::Str) =>
+            {
+                Type::Union(self.intern(Shape::Union(vec![Type::Str, *tuple])))
+            }
+            [_, _] => {
+                let storage = self.declared_union(&members)?;
+                let arms = self.members(storage)?;
+                if arms.len() != members.len() || !arms.iter().all(|ty| members.contains(ty)) {
+                    return None;
+                }
+                storage
+            }
+            _ => return None,
+        };
+        Some(Type::Dict(self.intern(Shape::TypedDict(Rc::new(
+            DictionaryFields {
+                name,
+                total,
+                entries,
+                storage,
+            },
+        )))))
+    }
+
+    pub(crate) fn dictionary_fields(&self, ty: Type) -> Option<Rc<DictionaryFields>> {
+        let Type::Dict(id) = ty else { return None };
+        match &self.0.borrow().shapes[id] {
+            Shape::TypedDict(fields) => Some(Rc::clone(fields)),
+            _ => None,
+        }
     }
 
     pub(crate) fn dict(&self, key: Type, value: Type) -> Type {
@@ -1956,6 +2959,7 @@ impl Types {
     pub(crate) fn readable_set_element(&self, ty: Type) -> Option<Type> {
         match ty {
             Type::StringKeys | Type::FrozenStrings => Some(Type::Str),
+            Type::FrozenInts => Some(Type::Int),
             _ => self.set_element(ty),
         }
     }
@@ -1981,6 +2985,7 @@ impl Types {
             Type::ListInt => Some(Type::Int),
             Type::List(id) => match self.0.borrow().shapes[id] {
                 Shape::List(element) => Some(element),
+                Shape::StaticStrings(_) => Some(Type::Str),
                 _ => unreachable!("list type identity has a list shape"),
             },
             _ => None,
@@ -2067,11 +3072,43 @@ impl Types {
         }
     }
 
+    /// A projection must select one of the actual tags of the stored
+    /// union. A related class or a callable with a similar ABI is not
+    /// sufficient. An optional projection preserves the absent word.
+    pub(crate) fn optional_union_member(&self, storage: Type, fact: Type) -> bool {
+        let Some(union) = self.payload(storage) else {
+            return false;
+        };
+        let member = self.payload(fact).unwrap_or(fact);
+        matches!(
+            member,
+            Type::Class(_)
+                | Type::Callable(_)
+                | Type::Str
+                | Type::Bytes
+                | Type::Int
+                | Type::Float
+                | Type::Bool
+        ) && self
+            .members(union)
+            .is_some_and(|members| members.contains(&member))
+    }
+
+    pub(crate) fn plain_dict(&self, ty: Type) -> Option<(Type, Type)> {
+        if let Type::Dict(id) = ty
+            && let Shape::Dict(key, value) = self.0.borrow().shapes[id]
+        {
+            return Some((key, value));
+        }
+        None
+    }
+
     pub(crate) fn mapping(&self, ty: Type) -> Option<(Type, Type)> {
         let Type::Dict(id) = ty else {
             return None;
         };
         match self.0.borrow().shapes[id] {
+            Shape::TypedDict(ref fields) => Some((Type::Str, fields.storage)),
             Shape::Counter(key) => Some((key, Type::Int)),
             Shape::DispatchRegistry(target) => Some((Type::Str, target)),
             Shape::Dict(key, value)
@@ -2100,7 +3137,10 @@ impl Types {
                 Type::Tuple(_) if self.is_callback_storage(ty) => return true,
                 Type::Cursor(_)
                 | Type::SqliteConnection
+                | Type::RedirectStdout { .. }
+                | Type::WeakKeyDict(_)
                 | Type::TextIO
+                | Type::TextWrapper
                 | Type::StringIO
                 | Type::HandlerLock
                 | Type::BytesIO
@@ -2116,6 +3156,8 @@ impl Types {
                 | Type::Context
                 | Type::ContextToken(_)
                 | Type::GeneratorContext
+                | Type::YieldingContext { .. }
+                | Type::ExitStack
                 | Type::EventLoop
                 | Type::Coroutine(_)
                 | Type::Task(_)
@@ -2134,7 +3176,12 @@ impl Types {
 
     /// Enumerates stored types for the class-field acyclicity check.
     pub(crate) fn children(&self, ty: Type) -> Vec<Type> {
-        if let Type::ForwardRef(id) | Type::AnnotationValue(id) | Type::CmpKey(id, _) = ty {
+        if let Type::ForwardRef(id)
+        | Type::AnnotationValue(id)
+        | Type::CmpKey(id, _)
+        | Type::YieldingContext { item: id, .. }
+        | Type::NullContext(id) = ty
+        {
             return self.fields(Type::Tuple(id)).unwrap();
         }
         if let Type::ModuleSpec(id) = ty {
@@ -2145,7 +3192,7 @@ impl Types {
         {
             return parts.iter().map(|&(field, _)| field).collect();
         }
-        if let Type::ChainMap(id) | Type::SimpleNamespace(id) = ty {
+        if let Type::ChainMap(id) | Type::ReadOnlyMapping(id) | Type::SimpleNamespace(id) = ty {
             return vec![Type::Dict(id)];
         }
         if let Some(element) = self
@@ -2217,6 +3264,7 @@ impl TypeDescription<'_> {
         self.remaining_nodes = self.remaining_nodes.checked_sub(1).ok_or(fmt::Error)?;
         let id = match ty {
             Type::StrLiteral(id)
+            | Type::IntLiteral(id)
             | Type::List(id)
             | Type::Cursor(id)
             | Type::VarTuple(id)
@@ -2226,6 +3274,7 @@ impl TypeDescription<'_> {
             | Type::ContextToken(id)
             | Type::Dict(id)
             | Type::ChainMap(id)
+            | Type::ReadOnlyMapping(id)
             | Type::Deque(id)
             | Type::Set(id)
             | Type::Optional(id)
@@ -2241,6 +3290,15 @@ impl TypeDescription<'_> {
         };
         let shape = &self.shapes[id];
         match shape {
+            Shape::IntegerLiterals(values) => {
+                self.write_str("Literal[")?;
+                for (i, value) in values.iter().enumerate() {
+                    if i != 0 {
+                        self.write_str(", ")?;
+                    }
+                    self.write_str(value)?;
+                }
+            }
             Shape::StringLiterals(values) => {
                 self.write_str("Literal[")?;
                 for (i, value) in values.iter().enumerate() {
@@ -2262,6 +3320,7 @@ impl TypeDescription<'_> {
             Shape::ModuleSpec(_) => return self.write_str("importlib.machinery.ModuleSpec"),
             Shape::JsonRow(..) => return self.write_str("dict[str, Any]"),
             Shape::IndexCallable(callable)
+            | Shape::BinaryPredicate(callable)
             | Shape::SourceMethod(callable, ..)
             | Shape::DeclaredCache(callable, _) => {
                 return self.write_type(*callable);
@@ -2311,6 +3370,7 @@ impl TypeDescription<'_> {
                 self.write_str("Iterator[")?;
                 self.write_type(*element)?;
             }
+            Shape::StaticStrings(name) => return write!(self, "read-only {name}"),
             Shape::List(element) | Shape::Set(element) => {
                 self.write_str(if matches!(shape, Shape::List(_)) {
                     "list["
@@ -2330,6 +3390,7 @@ impl TypeDescription<'_> {
                 self.write_str("deque[")?;
                 self.write_type(*element)?;
             }
+            Shape::TypedDict(fields) => return self.write_str(&fields.name),
             Shape::Counter(key) => {
                 self.write_str("Counter[")?;
                 self.write_type(*key)?;
@@ -2343,6 +3404,7 @@ impl TypeDescription<'_> {
             | Shape::DefaultListDict(key, value) => {
                 self.write_str(match shape {
                     _ if matches!(ty, Type::ChainMap(_)) => "ChainMap[",
+                    _ if matches!(ty, Type::ReadOnlyMapping(_)) => "Mapping[",
                     Shape::Dict(..) => "dict[",
                     Shape::OrderedDict(..) => "OrderedDict[",
                     _ => "defaultdict[",

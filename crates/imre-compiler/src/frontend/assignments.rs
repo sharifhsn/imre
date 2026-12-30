@@ -149,6 +149,9 @@ pub(super) struct Assigned {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum ValueSource {
     Declaration(TypeDeclaration),
+    /// Possible owners guide representation discovery only. They cannot
+    /// establish an operand's declared type or a narrowing proof.
+    MapOrigins(std::rc::Rc<[TypeDeclaration]>),
     /// A single unbound target stored under an exact coroutine callback annotation.
     CoroutineCallback(TypeDeclaration, usize),
     /// All copies of a fresh allocation share its storage requirements.
@@ -163,6 +166,7 @@ pub(super) enum ValueSource {
     /// A refused capture is an argument contract only if this partial is invoked.
     CapturedArgument(std::rc::Rc<Failure>, Option<TypeDeclaration>),
     LiteralStrings(Type),
+    BuiltinLen,
     Function(usize),
     /// A different source method can occupy this captured slot when it is called.
     ReboundMethod,
@@ -405,7 +409,60 @@ impl Checker<'_> {
     /// Intersects one normally completed branch with the exits checked so far.
     pub(super) fn merge_exit(&self, joined: &mut Option<LocalState>) {
         if let Some(exit) = joined {
+            let previous = exit.narrowed.clone();
             exit.retain_common(&self.local_state());
+            // One normal exit can clear the binding while the other
+            // excludes some tags. The only added possibility is None.
+            // A missing fact on either path still drops the refinement.
+            if !previous.ptr_eq(&self.narrowed) {
+                for (&slot, &left) in &previous {
+                    let Some(&right) = self.narrowed.get(&slot) else {
+                        continue;
+                    };
+                    // Distinct positive and negative isinstance edges
+                    // may still prove the same non-None storage. Forget
+                    // the selected tags, never the outer presence fact.
+                    // Require a fact on *both* exits, including the else
+                    // path through a test with no explicit else suite.
+                    if left != right
+                        && exit.assigned.contains(&slot)
+                        && let Some(payload @ Type::Union(_)) =
+                            self.types.payload(self.locals[slot])
+                        && let Some(tags) = self.types.members(payload)
+                        && tags.iter().all(|tag| {
+                            matches!(
+                                tag,
+                                Type::Class(_)
+                                    | Type::TextIO
+                                    | Type::BinaryIO
+                                    | Type::Str
+                                    | Type::Bytes
+                                    | Type::Bool
+                                    | Type::Int
+                                    | Type::Float
+                            )
+                        })
+                        && [left, right].into_iter().all(|arm| {
+                            tags.contains(&arm)
+                                || self.types.members(arm).is_some_and(|members| {
+                                    !members.is_empty() && members.iter().all(|m| tags.contains(m))
+                                })
+                        })
+                    {
+                        exit.narrowed.insert_mut(slot, payload);
+                        continue;
+                    }
+                    let other = match (left, right) {
+                        (Type::None, other) | (other, Type::None) => other,
+                        _ => continue,
+                    };
+                    if exit.assigned.contains(&slot)
+                        && self.types.optional_union_member(self.locals[slot], other)
+                    {
+                        exit.narrowed.insert_mut(slot, self.types.optional(other));
+                    }
+                }
+            }
         } else {
             *joined = Some(self.local_state());
         }
@@ -462,7 +519,7 @@ impl Checker<'_> {
         } else {
             Cow::Owned(self.coerce(value.clone(), storage, expression)?)
         };
-        let slot = self.declare(name.id.as_str(), storage, expression)?;
+        let slot = self.declare(name.id.as_str(), storage, name)?;
         if let Some(&declaration) = self.declared_slots.get(&slot) {
             self.declare_container(&stored, declaration, expression);
         }
@@ -586,6 +643,9 @@ impl Checker<'_> {
                     return Some((ty, None));
                 }
                 let receiver = Self::weak_target(probe.expr(&attribute.value).ok()?);
+                if let Some(ty) = self.function_list(receiver.ty, attribute.attr.as_str()) {
+                    return Some((ty, None));
+                }
                 // A mock accepts arbitrary effects and return values, including empty containers.
                 if self.native_mock_instance(receiver.ty)
                     && matches!(attribute.attr.as_str(), "side_effect" | "return_value")
@@ -618,8 +678,26 @@ impl Checker<'_> {
                 probe
                     .writable_field_value(attribute, receiver)
                     .ok()
-                    .filter(|(_, _, ty)| *ty != Type::Unrepresented)
-                    .map(|(_, _, ty)| (ty, None))
+                    .filter(|(_, _, ty)| {
+                        // A constructor class argument keeps its own representation.
+                        // Let the defining field store check the actual incoming
+                        // owner before the provisional callback hint can reject it.
+                        *ty != Type::Unrepresented
+                            && !(self.inference.is_some()
+                                && self.types.unary_object_callback(*ty)
+                                && rhs
+                                    .and_then(ast::Expr::as_name_expr)
+                                    .and_then(|name| self.names.get(name.id.as_str()))
+                                    .is_some_and(|&slot| self.locals[slot] == Type::BuiltinClass))
+                    })
+                    .map(|(owner, index, ty)| {
+                        let site = if self.inference.is_some() && ty == Type::JsonObject {
+                            self.map_field_source(owner.ty, index)
+                        } else {
+                            None
+                        };
+                        (ty, site)
+                    })
             }
             ast::Expr::Subscript(subscript) => {
                 let receiver = probe.expr(&subscript.value).ok()?;
@@ -654,6 +732,10 @@ impl Checker<'_> {
                 }
                 if receiver.ty == Type::JsonRoot {
                     return Some((Type::JsonValue, declaration));
+                }
+                if let Some(fields) = self.types.dictionary_fields(receiver.ty) {
+                    return typed_dictionaries::field(&fields, &subscript.slice)
+                        .map(|ty| (ty, declaration));
                 }
                 self.types
                     .mapping(receiver.ty)

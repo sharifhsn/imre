@@ -249,14 +249,21 @@ fn option(
     flags: &Flags,
 ) -> Result<(OptionField, Option<Registration>), String> {
     let module = &graph.modules[id];
-    let Some((flag, rest)) = call.arguments.args.split_first() else {
+    // Without option strings argparse accepts a positional destination
+    // supplied solely by keyword. An explicit positional and dest conflict.
+    let keyword_only = call.arguments.args.is_empty();
+    let (flag, rest) = if let Some(args) = call.arguments.args.split_first() {
+        args
+    } else if let Some(dest) = call.arguments.find_argument_value("dest", 0) {
+        (dest, &[][..])
+    } else {
         return Err(module.error(
             call,
             "add_argument requires a literal option or positional name",
         ));
     };
     let flag_name = literal(flag, module)?;
-    let positional = !flags.prefixed(flag_name);
+    let positional = keyword_only || !flags.prefixed(flag_name);
     let aliases = rest
         .iter()
         .map(|expr| literal(expr, module))
@@ -269,7 +276,7 @@ fn option(
         ],
         module,
     )?;
-    if positional && (!aliases.is_empty() || kw.contains_key("dest")) {
+    if positional && !keyword_only && (!aliases.is_empty() || kw.contains_key("dest")) {
         return Err(module.error(flag, "argparse positional arguments have one destination"));
     }
     let spellings = std::iter::once(flag_name).chain(aliases.iter().copied());
@@ -895,10 +902,14 @@ fn namespace_class(
     let class = classes.definitions.len();
     layouts.push(fields.iter().map(|field| field.ty).collect());
     classes.definitions.push(Class {
+        attribute_delegate: None,
         skip_decorators: Vec::new(),
         forwarder: None,
+        positional_payload: false,
+        value_hooks: Default::default(),
         init_hooks: Default::default(),
         init_exposes_self: false,
+        pending_slots: HashSet::new(),
         exception_aliases: Default::default(),
         static_bindings: Default::default(),
         name: "Namespace".into(),
@@ -929,10 +940,17 @@ fn namespace_class(
         method_kinds: Vec::new(),
         method_origins: Vec::new(),
         storage_base: None,
+        fixed_slots: false,
+        slots_only: false,
         bases: Vec::new(),
+        concrete_methods: Default::default(),
         abstract_methods: Default::default(),
+        allocation_guard: None,
+        custom_eq: None,
+        ordering_root: None,
         toml_hash: false,
         abc: false,
+        context_manager: false,
         mapping: false,
         dataclass: Some(DataclassOptions {
             value_struct: false,
@@ -945,6 +963,7 @@ fn namespace_class(
         }),
         enum_members: None,
         initializer: None,
+        deprecated_forwards: Default::default(),
         generated_initializer: false,
     });
     class
@@ -1092,6 +1111,7 @@ impl Parsers {
                             "prog",
                             "prefix_chars",
                             "add_help",
+                            "color",
                             "allow_abbrev",
                         ],
                         module,
@@ -1111,6 +1131,11 @@ impl Parsers {
                         Some(ast::Expr::BooleanLiteral(value)) => Ok(value.value),
                         _ => Err(module.error(ctor, "argparse flags require literal booleans")),
                     };
+                    // The explicit CPython default uses the normal rendering
+                    // policy, including plain text for redirected output.
+                    if !boolean("color")? {
+                        return Err(module.error(ctor, "nondefault argparse color policy"));
+                    }
                     let flags =
                         Flags::new(prefixes, boolean("add_help")?, boolean("allow_abbrev")?);
                     let raw = if let Some(&value) = kw.get("formatter_class") {
@@ -1719,6 +1744,17 @@ impl Checker<'_> {
             if slot == 1 || arg.is_none_literal_expr() {
                 return Ok(Expr::none());
             }
+            if let ast::Expr::Name(name) = arg
+                && let Some(&slot) = checker.names.get(name.id.as_str())
+                && checker.locals[slot] == Type::None
+            {
+                // A local bound only to None selects the actual process argv.
+                // Check definite assignment before discarding the pure read.
+                let value = checker.expr(arg)?;
+                if value.ty == Type::None && matches!(value.kind, ExprKind::Local(_)) {
+                    return Ok(value);
+                }
+            }
             if let ast::Expr::Tuple(tuple) = arg {
                 return Ok(Expr {
                     ty: argv_type,
@@ -1792,14 +1828,16 @@ impl Checker<'_> {
             let mut reassigned = false;
             for operand in value.values.iter().rev() {
                 if !reassigned && let Some(guard) = self.namespace_guard(operand, truth, body) {
-                    self.present_fields.push(guard);
+                    self.present_fields
+                        .push(records::PresentField::Namespace(guard));
                 }
                 if !matches!(operand, ast::Expr::Attribute(attr) if attr.value.is_name_expr()) {
                     reassigned = true
                 }
             }
         } else if let Some(guard) = self.namespace_guard(test, truth, body) {
-            self.present_fields.push(guard);
+            self.present_fields
+                .push(records::PresentField::Namespace(guard));
         }
     }
 

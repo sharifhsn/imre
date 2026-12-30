@@ -1,0 +1,50 @@
+{
+  "profiles": [
+    {
+      "children_sys_s": 4.26,
+      "children_user_s": 27.37,
+      "clock": "Clock-profiling, interval = 997 microsecs.",
+      "executable_sha256": "37c6b1f78187ba7984068382784d6469027c129cc1e097a98c223f604b649c28",
+      "function_lines": 181,
+      "label": "control-100-old-O3",
+      "passes": 40,
+      "profile_wall_ns": 32296573842,
+      "saved_lines": 84
+    },
+    {
+      "children_sys_s": 5.32,
+      "children_user_s": 32.98,
+      "clock": "Clock-profiling, interval = 997 microsecs.",
+      "executable_sha256": "38c370ba93dab85162b96a2cf563bb03b8363399709d12f298bfc85fd7d6fb5e",
+      "function_lines": 186,
+      "label": "control-100-new-O3",
+      "passes": 40,
+      "profile_wall_ns": 38983338299,
+      "saved_lines": 84
+    },
+    {
+      "children_sys_s": 5.54,
+      "children_user_s": 34.15,
+      "clock": "Clock-profiling, interval = 997 microsecs.",
+      "executable_sha256": "bed85315358d45648b64426b2d20abedbb9558bacb763aa95b17bf3e15b39e3f",
+      "function_lines": 194,
+      "label": "tracked-0-new-O3",
+      "passes": 40,
+      "profile_wall_ns": 41085876674,
+      "saved_lines": 86
+    },
+    {
+      "children_sys_s": 5.46,
+      "children_user_s": 41.35,
+      "clock": "Clock-profiling, interval = 997 microsecs.",
+      "executable_sha256": "bed85315358d45648b64426b2d20abedbb9558bacb763aa95b17bf3e15b39e3f",
+      "function_lines": 200,
+      "label": "tracked-100-new-O3",
+      "passes": 40,
+      "profile_wall_ns": 48459813674,
+      "saved_lines": 86
+    }
+  ],
+  "settings": "-p hi -F off -a off",
+  "tool": "GNU gprofng binutils version 2.44"
+}

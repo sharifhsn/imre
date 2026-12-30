@@ -15,6 +15,19 @@ REJECTED = {
     "mixed_intersection": 'KNOWN = {"a"}\ndef matches(rows) -> list[str]:\n    words = set()\n    for row in rows:\n        fields = row.split()\n        if fields:\n            words.add(fields[-1])\n    alias = words\n    alias.add(9)\n    return sorted(words & KNOWN)\nprint(matches(["a"]))\n',
     "conflicting_returns": 'def choose(flag: bool):\n    if flag:\n        return 1\n    return "one"\nchoose(True)\n',
     "mixed_appends": 'items = []\nitems.append("one")\nitems.append(2)\n',
+    "conflicting_row_writes": (
+        "def row(text):\n    return text.split()\n"
+        "def collect(text):\n    rows = []\n    rows.append(row(text))\n"
+        '    rows.append([1])\ncollect("a b")\n'
+    ),
+    "annotated_extend": (
+        "def collect(text):\n    fields: list[int] = []\n"
+        '    fields.extend(text.partition(":"))\ncollect("a:b")\n'
+    ),
+    "typed_empty_caller": (
+        "def count(items):\n    return len(items)\n"
+        'numbers: list[int] = []\ncount(numbers)\ncount(["one"])\n'
+    ),
     "live_loop_rebind": 'def f(xs: list[str]) -> None:\n    x = 1\n    for x in xs:\n        print(x)\n    print(x)\nf([])\n',
     "annotated_loop_rebind": 'def f(xs: list[str]) -> None:\n    x: int = 1\n    for x in xs:\n        print(x)\nf([])\n',
     "finally_loop_rebind": 'def f(xs: list[str]) -> None:\n    x = 1\n    try:\n        for x in xs:\n            print(x)\n    finally:\n        print(x)\nf([])\n',

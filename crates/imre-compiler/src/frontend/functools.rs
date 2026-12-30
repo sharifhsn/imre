@@ -36,6 +36,40 @@ fn type_error(message: &str) -> Statement {
     })
 }
 
+/// Expand exactly the same bounded attribute path during reachability and lowering.
+pub(crate) fn attrgetter_lookup(
+    factory: &ast::ExprCall,
+    call: &ast::ExprCall,
+) -> Option<ast::Expr> {
+    let ([ast::Expr::StringLiteral(path)], [operand]) = (
+        factory.arguments.args.as_ref(),
+        call.arguments.args.as_ref(),
+    ) else {
+        return None;
+    };
+    let parts = path.value.to_str().split('.');
+    // A long runtime string must not manufacture unbounded recursive compiler nodes.
+    if !factory.arguments.keywords.is_empty()
+        || !call.arguments.keywords.is_empty()
+        || operand.is_starred_expr()
+        || parts.clone().nth(8).is_some()
+    {
+        return None;
+    }
+    let range = call.range();
+    let mut lookup = operand.clone();
+    for part in parts {
+        lookup = ast::Expr::Attribute(ast::ExprAttribute {
+            node_index: ast::AtomicNodeIndex::NONE,
+            range,
+            value: Box::new(lookup),
+            attr: ast::Identifier::new(part, range),
+            ctx: ast::ExprContext::Load,
+        });
+    }
+    Some(lookup)
+}
+
 impl Checker<'_> {
     pub(super) fn runtime_attrgetter(&self, node: &impl Ranged) -> Failure {
         self.classified_error(
@@ -56,32 +90,8 @@ impl Checker<'_> {
         if self.resolve(&factory.func) != Some(Binding::Intrinsic(Intrinsic::AttrGetter)) {
             return Ok(None);
         }
-        let ([ast::Expr::StringLiteral(path)], [operand]) = (
-            factory.arguments.args.as_ref(),
-            call.arguments.args.as_ref(),
-        ) else {
-            return Err(self.runtime_attrgetter(call));
-        };
-        let parts = path.value.to_str().split('.');
-        // A long runtime string must not manufacture unbounded recursive compiler nodes.
-        if !factory.arguments.keywords.is_empty()
-            || !call.arguments.keywords.is_empty()
-            || operand.is_starred_expr()
-            || parts.clone().nth(8).is_some()
-        {
-            return Err(self.runtime_attrgetter(call));
-        }
-        let range = call.range();
-        let mut lookup = operand.clone();
-        for part in parts {
-            lookup = ast::Expr::Attribute(ast::ExprAttribute {
-                node_index: ast::AtomicNodeIndex::NONE,
-                range,
-                value: Box::new(lookup),
-                attr: ast::Identifier::new(part, range),
-                ctx: ast::ExprContext::Load,
-            });
-        }
+        let lookup =
+            attrgetter_lookup(factory, call).ok_or_else(|| self.runtime_attrgetter(call))?;
         self.expr(&lookup).map(Some)
     }
 

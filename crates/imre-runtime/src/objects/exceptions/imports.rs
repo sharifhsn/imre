@@ -117,7 +117,8 @@ fn view(kind: WordKind, word: Word) -> *const Object {
     ))))
 }
 
-/// Test identity against None or a string, bytes, list or stream with a stable native owner.
+/// Test identity against None, a boolean singleton, a sealed enum tag,
+/// or a stable native owner. Integer equality cannot match a boolean.
 ///
 /// # Safety
 /// Both the retained view and the compiler-checked comparison operand are rooted.
@@ -127,7 +128,8 @@ pub unsafe extern "C" fn imre_exception_field_identity(
     kind: u32,
     word: Word,
 ) -> u32 {
-    debug_assert!(matches!(kind, 0 | 3 | 4 | 5 | 8));
+    debug_assert!(matches!(kind, 0 | 1 | 3 | 4 | 5 | 8 | 10 | 14));
+    debug_assert!(kind != 1 || word <= 1);
     // SAFETY: a field view owns the concrete value.
     let owner = unsafe { object(value) };
     if super::super::errno::with_nonscalar_member(owner, |_| ()).is_some() {
@@ -357,6 +359,7 @@ pub(in crate::objects) unsafe fn type_name(
             return unsafe {
                 object(word as *const Object).0.with(|s| match s {
                     Storage::Sequence(_) => "list".into(),
+                    Storage::ByteArray(_) => "bytearray".into(),
                     Storage::RegexMatch(_) | Storage::RegexBytesMatch(_) => "re.Match".into(),
                     Storage::Dictionary(_) => "dict".into(),
                     Storage::Set(_) => "set".into(),
@@ -389,6 +392,7 @@ pub(in crate::objects) unsafe fn type_name(
         7 => "float",
         8 => "bytes",
         10 => return super::super::string_enums::class_name(word).into(),
+        14 => "function",
         _ => unreachable!("checked exception field"),
     };
     plain.into()
@@ -419,6 +423,51 @@ pub unsafe extern "C" fn imre_exception_field_len(value: *const Object) -> Word 
     }
 }
 
+/// Keep the checked source for two projections. A negative offset denotes
+/// direct unpacking. A nonnegative offset selects a two-element window.
+/// Check the complete arity before storing either destination.
+///
+/// # Safety
+/// The caller roots a boxed field through the observation and acquisition.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_exception_unpack_source(
+    value: *const Object,
+    offset: i64,
+) -> *const Object {
+    // SAFETY: the view retains the projected value throughout this call.
+    let (kind, word) = unsafe { exit_word(value) };
+    let len = match length(kind, word) {
+        Ok(Some(len)) => len,
+        Ok(None) => {
+            // SAFETY: the projected word remains rooted by the caller.
+            let name = unsafe { type_name(kind, word) };
+            let message = if offset < 0 {
+                format!("cannot unpack non-iterable {name} object")
+            } else {
+                format!("'{name}' object is not subscriptable")
+            };
+            return Error::new(Kind::TypeError, message).returning(std::ptr::null());
+        }
+        Err(error) => return error.returning(std::ptr::null()),
+    };
+    let count = if offset < 0 {
+        len
+    } else {
+        len.saturating_sub(offset as usize).min(2)
+    };
+    if count != 2 {
+        let message = if count < 2 {
+            format!("not enough values to unpack (expected 2, got {count})")
+        } else if matches!(kind.raw(), 4..=6) {
+            format!("too many values to unpack (expected 2, got {count})")
+        } else {
+            "too many values to unpack (expected 2)".to_owned()
+        };
+        return Error::new(Kind::ValueError, message).returning(std::ptr::null());
+    }
+    view(kind, word)
+}
+
 /// # Safety
 /// Both the field and the integer index remain rooted; success returns an independent owner.
 #[unsafe(no_mangle)]
@@ -437,6 +486,19 @@ pub unsafe extern "C" fn imre_exception_field_index(
     // SAFETY: the field and integer stay live throughout indexing.
     unsafe {
         let (kind, word) = exit_word(value);
+        if kind.raw() == 5
+            && object(word as *const Object)
+                .0
+                .with(|s| matches!(s, Storage::ByteArray(_)))
+        {
+            let byte = super::super::bytes::imre_bytearray_get(word as *const Object, index);
+            return if byte == 0 {
+                std::ptr::null()
+            } else {
+                // Byte values always have the immediate integer representation.
+                view(WordKind::new(2), byte)
+            };
+        }
         if kind.raw() == 5
             && let Some(item) = object(word as *const Object)
                 .0

@@ -220,7 +220,7 @@ def applications(args, measure, shared):
                         ("route_planner", width, 3),
                         args.samples,
                         stdin,
-                        expected,
+                        expected=expected,
                     )
                     | meta
                     | {"input_sha256": sha256(stdin).hexdigest()}
@@ -264,7 +264,7 @@ def storage(args, build, measure):
                     ("storage_" + name, size, 1),
                     args.samples,
                     stdin,
-                    f"{expected}\n",
+                    expected=f"{expected}\n",
                 )
                 | meta
                 | {"input_sha256": sha256(stdin).hexdigest()}
@@ -307,7 +307,7 @@ def planners(args, build, measure, shared):
                     "expected_sha256": sha256(expected.encode()).hexdigest(),
                     "actual_sha256": sha256(actual.encode()).hexdigest(),
                 }
-        return measure(commands, case, args.samples, stdin, expected) | details
+        return measure(commands, case, args.samples, stdin, expected=expected) | details
 
     validator = suites / "dependency_validate.py"
     dep = SimpleNamespace(**runpy.run_path(str(validator)))

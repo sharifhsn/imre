@@ -198,6 +198,17 @@ impl InterpreterLayout {
 
     /// Return the installation destination or its format string for sysconfig.
     pub fn path(&self, scheme: &str, name: &str, expand: bool) -> Option<String> {
+        self.path_with_vars(scheme, name, expand, &[])
+    }
+
+    /// sysconfig allows the caller to relocate each root independently.
+    pub fn path_with_vars(
+        &self,
+        scheme: &str,
+        name: &str,
+        expand: bool,
+        vars: &[(&str, &str)],
+    ) -> Option<String> {
         let template = match (scheme, name) {
             ("posix_user", "stdlib" | "platstdlib") => "{userbase}/lib/python{py_version_short}",
             ("posix_user", "purelib" | "platlib") => {
@@ -224,8 +235,11 @@ impl InterpreterLayout {
         if !expand {
             return Some(template.to_owned());
         }
+        let root = template.strip_prefix('{')?.split_once('}')?.0;
         let userbase;
-        let prefix = if scheme == "posix_user" {
+        let prefix = if let Some((_, value)) = vars.iter().rev().find(|(key, _)| *key == root) {
+            Path::new(value)
+        } else if scheme == "posix_user" {
             userbase = Self::user_base()?;
             &userbase
         } else if template == STDLIB {

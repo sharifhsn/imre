@@ -107,6 +107,7 @@ impl Checker<'_> {
             other => self.type_name(other),
         };
         if let Type::Class(id) = value.ty {
+            self.require_protocol(id, "__index__", at)?;
             let Some(method) = self.classes.methods[id].get("__index__") else {
                 return Ok(invalid_id(group, &actual));
             };

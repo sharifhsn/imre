@@ -141,6 +141,12 @@ impl Emitter<'_, '_> {
         none()
     }
 
+    /// The index may raise, but it cannot replace a field or row that owns
+    /// the list. Updating an exact integer cannot run a finalizer either.
+    fn can_borrow_int_list(&self, table: &Expr, key: &Expr) -> bool {
+        !self.plain_native && table.ty == Type::ListInt && super::read_only_integer(key)
+    }
+
     fn subscript(&mut self, op: &Builtin, operands: &[Expr], returns: Type) -> Value {
         let [base_expr, key_expr] = operands else {
             unreachable!("checked subscript operands")
@@ -149,7 +155,8 @@ impl Emitter<'_, '_> {
             return value;
         }
         let base = if matches!(op, Builtin::ListGet(_))
-            && matches!(key_expr.kind, ExprKind::Local(_) | ExprKind::Int(_))
+            && (matches!(key_expr.kind, ExprKind::Local(_) | ExprKind::Int(_))
+                || self.can_borrow_int_list(base_expr, key_expr))
         {
             self.immediate_receiver(base_expr)
         } else {

@@ -265,6 +265,13 @@ field can be the integer array, keep the ordinary element owners. The
 [alias fixture](../../tests/fixtures/primitives/borrowed_rows.py) replaces
 the only list owner of a large integer before consuming the old value.
 
+For `rows[i][j] = value`, Python evaluates the value before selecting the
+row. An exact integer index that cannot replace the row lets the emitter
+borrow it until the store completes. For `+=`, the increment runs after
+selection, so it must preserve the row too. The [indexed store tests](../../tests/fixtures/primitives/indexed_owners.py)
+replace the last owner during each of these steps and check the surviving
+aliases, large integers and out-of-range indices.
+
 A different pattern copies a prefix or suffix using a filter on the
 index from `enumerate`. The [selection pass](../../crates/imre-compiler/src/list_specialization/selection.rs)
 requires an empty destination, an exact comparison against a constant,

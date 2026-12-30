@@ -298,6 +298,16 @@ an increment. The [tests](../../tests/fixtures/primitives/indexed_add.py)
 include the asymmetric lower bound and a call that pops the target
 before the write.
 
+In a fixed-size integer loop, one indexed bitwise update used to
+prevent every list in the loop from reusing its storage. Addition,
+subtraction, multiplication, AND, OR and XOR now share the proof that
+evaluating the index and right-hand side cannot call user code or
+resize the list. Check the target first, read the live word, and
+transfer the result only after both operands succeed. A second
+parameter can refer to the same list. The [tests](../../tests/fixtures/primitives/augmented_words.py)
+cover shared words, negative and oversized indices, failed division
+and a call that grows the target before a negative-index store.
+
 A scalar loop can also follow a chain through a local bound to a record
 field. The [view analysis](../../crates/imre-compiler/src/llvm/int_buffers.rs)
 requires that the assignment precede the entire scalar region on every

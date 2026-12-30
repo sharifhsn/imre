@@ -147,15 +147,13 @@ impl Checker<'_> {
                 });
             }
             if index == 1 {
-                let value = checker.expr(arg)?;
-                if !matches!(value.ty, Type::Int | Type::Float | Type::Bool) {
-                    return Err(error(
+                return math::number(checker.expr(arg)?, Type::Float).ok_or_else(|| {
+                    error(
                         checker.source,
                         arg,
                         "socket.create_connection timeout must be a number or None",
-                    ));
-                }
-                return checker.coerce(value, Type::Float, arg);
+                    )
+                });
             }
             checker.direct_argument(arg, params[index].ty, params[index].sign_only)
         })?;
@@ -229,15 +227,13 @@ impl Checker<'_> {
                         ir::CallArgs::positional(vec![receiver]),
                     ));
                 }
-                let seconds = self.expr(value)?;
-                if !matches!(seconds.ty, Type::Int | Type::Float | Type::Bool) {
-                    return Err(error(
+                let seconds = math::number(self.expr(value)?, Type::Float).ok_or_else(|| {
+                    error(
                         self.source,
                         value,
                         "settimeout() takes a number of seconds or None",
-                    ));
-                }
-                let seconds = self.coerce(seconds, Type::Float, value)?;
+                    )
+                })?;
                 return Ok(self.ordered_builtin(
                     Builtin::Socket(SetTimeout),
                     Type::None,
@@ -326,6 +322,8 @@ def inspect_address(name: str, port: int) -> None:
     print(len(socket.getaddrinfo(host, port)))
     first = socket.create_connection((host, port), timeout=2)
     first.settimeout(0.5)
+    first.settimeout(port)
+    first.settimeout(False)
     first.settimeout(None)
     first.close()
     second = socket.create_connection((host, port), None)
@@ -338,7 +336,7 @@ inspect_address("127.0.0.1", 1)
             ("ptr", "gethostbyname", 1),
             ("ptr", "getaddrinfo", 1),
             ("ptr", "create_connection", 2),
-            ("void", "settimeout", 1),
+            ("void", "settimeout", 3),
             ("void", "cleartimeout", 1),
         ] {
             let call = format!("call {result} @imre_socket_{name}(");

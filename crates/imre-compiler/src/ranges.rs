@@ -1995,7 +1995,7 @@ def pop_ready(ready: list[int]) -> int:
                         "a bounded index does not bound its element"
                     );
                 }
-                ExprKind::Binary(_, _, _, ..) => {
+                ExprKind::Binary(..) => {
                     arithmetic += 1;
                     assert!(facts.integer(expression).is_some());
                 }
@@ -2108,12 +2108,7 @@ def continuing(again: bool, huge: int) -> int:
         }
         let multiply = expressions(&module.functions[0])
             .into_iter()
-            .find(|expression| {
-                matches!(
-                    expression.kind,
-                    ExprKind::Binary(Binary::Multiply, _, _, ..)
-                )
-            })
+            .find(|expression| matches!(expression.kind, ExprKind::Binary(Binary::Multiply, ..)))
             .unwrap();
         assert_eq!(facts.integer(multiply), None);
     }
@@ -2497,12 +2492,10 @@ def exhausted_assignment() -> int:
         for function in &module.functions {
             let returned = expressions(function)
                 .into_iter()
-                .rfind(|expression| {
-                    matches!(expression.kind, ExprKind::Binary(Binary::Add, _, _, ..))
-                })
+                .rfind(|expression| matches!(expression.kind, ExprKind::Binary(Binary::Add, ..)))
                 .unwrap();
             assert!(facts.integer(returned).is_none());
-            let ExprKind::Binary(_, value, _, ..) = &returned.kind else {
+            let ExprKind::Binary(_, value, ..) = &returned.kind else {
                 unreachable!()
             };
             let ExprKind::Local(slot) = value.kind else {

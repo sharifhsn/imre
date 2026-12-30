@@ -38,14 +38,6 @@ pub(crate) fn names() -> Option<&'static imre_opt_names::Names> {
     return Some(&imre_opt_names::IMRE_OPT_NAMES);
 }
 
-/// Python parsing for traceback carets.
-pub(crate) fn parser() -> Option<&'static imre_opt_parser::Parser> {
-    #[cfg(target_family = "wasm")]
-    return weak!(IMRE_OPT_PARSER: imre_opt_parser::Parser);
-    #[cfg(not(target_family = "wasm"))]
-    return Some(&imre_opt_parser::IMRE_OPT_PARSER);
-}
-
 /// Unicode normalization (unicodedata.normalize, IDNA nameprep).
 pub(crate) fn normalization() -> Option<&'static imre_opt_normalization::Normalization> {
     #[cfg(target_family = "wasm")]

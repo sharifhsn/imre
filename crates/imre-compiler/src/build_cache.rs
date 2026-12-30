@@ -757,6 +757,14 @@ impl Cache {
     }
 }
 
+/// Marks a stage end when dropped (experiment instrumentation).
+struct Done(&'static str);
+impl Drop for Done {
+    fn drop(&mut self) {
+        imre_compiler::stage_mark(self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -768,13 +776,5 @@ mod tests {
         assert!(Stamp::optional(&database).unwrap().is_none());
         fs::write(&database, "").unwrap();
         assert!(Stamp::optional(&database).unwrap().is_some());
-    }
-}
-
-/// Marks a stage end when dropped (experiment instrumentation).
-struct Done(&'static str);
-impl Drop for Done {
-    fn drop(&mut self) {
-        imre_compiler::stage_mark(self.0);
     }
 }

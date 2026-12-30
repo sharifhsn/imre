@@ -2,17 +2,7 @@
 use super::exceptions::Result;
 use super::futex::RawLock;
 use super::{Error, Int, Kind};
-#[cfg(unix)]
-use std::sync::Arc;
 use std::time::Duration;
-
-/// An ordinary wait can poll for Python signals without starting another acquisition.
-#[derive(Copy, Clone, Eq, PartialEq)]
-pub(crate) enum WaitPhase {
-    Initial,
-    Parked,
-    Interrupted,
-}
 
 /// The unsigned pthread identifier exposed by Python's get_ident.
 pub(crate) fn thread_ident() -> usize {
@@ -35,31 +25,18 @@ pub(crate) fn native_thread_id() -> u64 {
 }
 
 pub(crate) struct PrimitiveLock {
-    // A child cannot acquire Rust synchronization left locked by a vanished thread.
-    creator_pid: u32,
     state: RawLock,
 }
 
 impl Default for PrimitiveLock {
     fn default() -> Self {
         Self {
-            creator_pid: crate::objects::os::process_id(),
             state: RawLock::new(),
         }
     }
 }
 
 impl PrimitiveLock {
-    #[cfg(unix)]
-    pub(crate) fn at_fork_reinit(lock: &mut Arc<Self>) {
-        if lock.creator_pid == crate::objects::os::process_id() {
-            // Keep the state shared by existing native holders of this Python lock.
-            lock.state.force(false);
-        } else {
-            *lock = Arc::default();
-        }
-    }
-
     pub(crate) fn locked(&self) -> bool {
         self.state.locked()
     }
@@ -89,7 +66,6 @@ const MAX_TIMEOUT_NS: i64 = if cfg!(windows) {
 } else {
     i64::MAX / 1_000 * 1_000
 };
-pub(crate) const TIMEOUT_MAX: f64 = (MAX_TIMEOUT_NS / 1_000_000_000) as f64;
 
 /// Validate the requested wait before inspecting the lock, including nonblocking calls.
 fn wait_duration(blocking: bool, ns: i64) -> Result<Option<Duration>> {

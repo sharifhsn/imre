@@ -116,8 +116,8 @@ impl Finder {
         if top == "unicodedata" {
             self.parts.insert("names");
         }
-        if module.starts_with("encodings.") {
-            self.literal(&module["encodings.".len()..]);
+        if let Some(name) = module.strip_prefix("encodings.") {
+            self.literal(name);
         }
     }
 

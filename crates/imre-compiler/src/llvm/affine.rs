@@ -328,7 +328,7 @@ impl<'a> Reduction<'a> {
             }
             Statement::Clear(slot) => self.clear(*slot, locals)?,
             Statement::Assign(slot, rhs) if *slot != self.target && locals[*slot] == rhs.ty => {
-                if matches!(&rhs.kind, ExprKind::Binary(Binary::Add,a,_, ..) if matches!(a.kind, ExprKind::Local(id) if id==*slot))
+                if matches!(&rhs.kind, ExprKind::Binary(Binary::Add, a, ..) if matches!(a.kind, ExprKind::Local(id) if id==*slot))
                 {
                     let value = self.addend(*slot, rhs)?;
                     self.increment = self.increment.add(value)?;

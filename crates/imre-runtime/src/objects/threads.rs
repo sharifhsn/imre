@@ -323,7 +323,7 @@ pub unsafe extern "C" fn imre_thread_start(handle: *const Object) {
             shared.finish();
             Error::new(
                 Kind::RuntimeError,
-                &format!("can't start new thread: {error}"),
+                format!("can't start new thread: {error}"),
             )
             .raise();
         }
@@ -934,15 +934,16 @@ pub unsafe extern "C" fn imre_pool_submit(
         queue.idle < queue.jobs.len() && pool.workers.borrow().len() < pool.max_workers
     };
     pool.shared.ready.notify_one();
-    if spawn && let Err(error) = spawn_worker(pool) {
-        if pool.workers.borrow().is_empty() {
-            Error::new(
-                Kind::RuntimeError,
-                &format!("can't start new thread: {error}"),
-            )
-            .raise();
-            return std::ptr::null();
-        }
+    if spawn
+        && let Err(error) = spawn_worker(pool)
+        && pool.workers.borrow().is_empty()
+    {
+        Error::new(
+            Kind::RuntimeError,
+            format!("can't start new thread: {error}"),
+        )
+        .raise();
+        return std::ptr::null();
     }
     new_resource(Storage::Future(Box::new(FutureHandle { shared: future })))
 }

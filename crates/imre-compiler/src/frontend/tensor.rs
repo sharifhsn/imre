@@ -49,8 +49,7 @@ impl Checker<'_> {
                     params.len(),
                     args.len()
                 ),
-            )
-            .into());
+            ));
         }
         let values = args
             .iter()

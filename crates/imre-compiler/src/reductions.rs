@@ -383,7 +383,7 @@ fn bound_accumulator(body: &mut [Statement], accumulator: usize, bounds: IntRang
     for statement in body {
         match statement {
             Statement::Assign(slot, expression) if *slot == accumulator => {
-                let ExprKind::Binary(Binary::Add, left, _, ..) = &mut expression.kind else {
+                let ExprKind::Binary(Binary::Add, left, ..) = &mut expression.kind else {
                     unreachable!("the unique accumulator write was checked");
                 };
                 let value = left.as_ref().clone();
@@ -518,7 +518,7 @@ def total(text: str) -> int:
         let mut generic_adds = 0;
         for function in &module.functions {
             walk_expressions(&function.body, &mut |value| {
-                if let ExprKind::Binary(Binary::Add, left, _, ..) = &value.kind {
+                if let ExprKind::Binary(Binary::Add, left, ..) = &value.kind {
                     if matches!(left.kind, ExprKind::Builtin(Builtin::IntBounded { .. }, _)) {
                         assert!(ranges.integer(value).is_some());
                         native_adds += 1;

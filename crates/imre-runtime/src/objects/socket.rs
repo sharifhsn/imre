@@ -1648,112 +1648,6 @@ pub extern "C" fn imre_socket_getsockopt(s: &Object, level: Word, name: Word) ->
     )
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn socket_closes_after_its_last_object_owner_drops() {
-        use std::io::{ErrorKind, Read};
-        use std::os::fd::IntoRawFd;
-        use std::os::unix::net::UnixStream;
-
-        let (socket, mut peer) = UnixStream::pair().unwrap();
-        peer.set_nonblocking(true).unwrap();
-        let owner = super::handle(
-            socket.into_raw_fd(),
-            true,
-            libc::AF_UNIX,
-            libc::SOCK_STREAM,
-            0,
-        )
-        .ok()
-        .expect("socket handle");
-        let alias = owner.clone();
-        drop(owner);
-        let mut byte = [0];
-        assert_eq!(
-            peer.read(&mut byte).unwrap_err().kind(),
-            ErrorKind::WouldBlock
-        );
-        drop(alias);
-        assert_eq!(peer.read(&mut byte).unwrap(), 0);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn truncated_datagram_uses_only_the_receive_buffer() {
-        use std::os::fd::IntoRawFd;
-        use std::os::unix::net::UnixDatagram;
-
-        let (sender, socket) = UnixDatagram::pair().unwrap();
-        let receiver = super::handle(
-            socket.into_raw_fd(),
-            true,
-            libc::AF_UNIX,
-            libc::SOCK_DGRAM,
-            0,
-        )
-        .ok()
-        .expect("socket handle");
-        sender.send(b"larger packet").unwrap();
-        let received = super::recv(&receiver, 3, libc::MSG_TRUNC)
-            .ok()
-            .expect("packet");
-        assert_eq!(received.len(), 3);
-        assert_eq!(received, b"lar");
-    }
-
-    use super::is_reverse_owner;
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn discarded_tcp_payload_returns_initialized_bytes() {
-        use std::io::Write;
-        use std::net::{TcpListener, TcpStream};
-        use std::os::fd::IntoRawFd;
-
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (socket, _) = listener.accept().unwrap();
-        let receiver = super::handle(
-            socket.into_raw_fd(),
-            true,
-            libc::AF_INET,
-            libc::SOCK_STREAM,
-            0,
-        )
-        .ok()
-        .expect("socket handle");
-        sender.write_all(&[0x5a; 258]).unwrap();
-        let scratch = vec![0xa5; 257];
-        std::hint::black_box(&scratch);
-        drop(scratch);
-        let received = super::recv(&receiver, 257, libc::MSG_TRUNC | libc::MSG_WAITALL)
-            .ok()
-            .expect("discarded receive");
-        assert_eq!(received.len(), 257);
-        assert!(received.iter().all(|&byte| byte == 0));
-        assert_eq!(
-            super::recv(&receiver, 1, 0).ok().expect("trailing byte"),
-            [0x5a]
-        );
-    }
-
-    #[test]
-    fn darwin_ptr_owner_leaves_real_host_aliases_available() {
-        let v4 = "127.0.0.1".parse().unwrap();
-        assert!(is_reverse_owner(v4, "1.0.0.127.in-addr.arpa"));
-        assert!(is_reverse_owner(v4, "1.0.0.127.IN-ADDR.ARPA."));
-        assert!(!is_reverse_owner(v4, "loopback.example"));
-        assert!(!is_reverse_owner(v4, "2.0.0.127.in-addr.arpa"));
-        let v6 = "2001:db8::1".parse().unwrap();
-        assert!(is_reverse_owner(
-            v6,
-            "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa"
-        ));
-        assert!(!is_reverse_owner(v6, "router.ip6.arpa"));
-    }
-}
-
 /// Encode a host name as CPython's socket functions do (IDNA, no NUL).
 fn host_bytes(host: &str, function: &str) -> Result<Vec<u8>> {
     let host = super::Codec::encode_str(host, "idna", "strict")?;
@@ -1947,4 +1841,110 @@ pub(crate) fn getaddrinfo_raw(
         cursor = entry.ai_next;
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn socket_closes_after_its_last_object_owner_drops() {
+        use std::io::{ErrorKind, Read};
+        use std::os::fd::IntoRawFd;
+        use std::os::unix::net::UnixStream;
+
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let owner = super::handle(
+            socket.into_raw_fd(),
+            true,
+            libc::AF_UNIX,
+            libc::SOCK_STREAM,
+            0,
+        )
+        .ok()
+        .expect("socket handle");
+        let alias = owner.clone();
+        drop(owner);
+        let mut byte = [0];
+        assert_eq!(
+            peer.read(&mut byte).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        drop(alias);
+        assert_eq!(peer.read(&mut byte).unwrap(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn truncated_datagram_uses_only_the_receive_buffer() {
+        use std::os::fd::IntoRawFd;
+        use std::os::unix::net::UnixDatagram;
+
+        let (sender, socket) = UnixDatagram::pair().unwrap();
+        let receiver = super::handle(
+            socket.into_raw_fd(),
+            true,
+            libc::AF_UNIX,
+            libc::SOCK_DGRAM,
+            0,
+        )
+        .ok()
+        .expect("socket handle");
+        sender.send(b"larger packet").unwrap();
+        let received = super::recv(&receiver, 3, libc::MSG_TRUNC)
+            .ok()
+            .expect("packet");
+        assert_eq!(received.len(), 3);
+        assert_eq!(received, b"lar");
+    }
+
+    use super::is_reverse_owner;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn discarded_tcp_payload_returns_initialized_bytes() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+        use std::os::fd::IntoRawFd;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let receiver = super::handle(
+            socket.into_raw_fd(),
+            true,
+            libc::AF_INET,
+            libc::SOCK_STREAM,
+            0,
+        )
+        .ok()
+        .expect("socket handle");
+        sender.write_all(&[0x5a; 258]).unwrap();
+        let scratch = vec![0xa5; 257];
+        std::hint::black_box(&scratch);
+        drop(scratch);
+        let received = super::recv(&receiver, 257, libc::MSG_TRUNC | libc::MSG_WAITALL)
+            .ok()
+            .expect("discarded receive");
+        assert_eq!(received.len(), 257);
+        assert!(received.iter().all(|&byte| byte == 0));
+        assert_eq!(
+            super::recv(&receiver, 1, 0).ok().expect("trailing byte"),
+            [0x5a]
+        );
+    }
+
+    #[test]
+    fn darwin_ptr_owner_leaves_real_host_aliases_available() {
+        let v4 = "127.0.0.1".parse().unwrap();
+        assert!(is_reverse_owner(v4, "1.0.0.127.in-addr.arpa"));
+        assert!(is_reverse_owner(v4, "1.0.0.127.IN-ADDR.ARPA."));
+        assert!(!is_reverse_owner(v4, "loopback.example"));
+        assert!(!is_reverse_owner(v4, "2.0.0.127.in-addr.arpa"));
+        let v6 = "2001:db8::1".parse().unwrap();
+        assert!(is_reverse_owner(
+            v6,
+            "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa"
+        ));
+        assert!(!is_reverse_owner(v6, "router.ip6.arpa"));
+    }
 }

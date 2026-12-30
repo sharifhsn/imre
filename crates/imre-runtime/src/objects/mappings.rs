@@ -544,7 +544,11 @@ struct Prefix {
 // Project low untagged bits. A collision starts the SipHash tail.
 // A matching residue alone is never proof of membership.
 fn residue(word: Word, capacity: usize) -> usize {
-    ((word >> 1) as usize) & (capacity - 1)
+    let low = word >> 1;
+    // Only low bits enter the power-of-two bucket index, even on wasm32.
+    #[cfg(target_pointer_width = "32")]
+    let low = low as usize;
+    low & (capacity - 1)
 }
 
 /// Generated labels often end with their insertion ordinal. A bounded

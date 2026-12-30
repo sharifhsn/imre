@@ -206,7 +206,7 @@ def main() -> None:
             assert result.returncode == 1 and not result.stdout, result
             line = 5 if definitions[0] == formatter else 2
             assert f"format_contract.py:{line}:12" in result.stderr, result
-            assert "invalid-return-type" in result.stderr or "expected int, got str" in result.stderr, result
+            assert "invalid-explicit-return" in result.stderr or "expected int, got str" in result.stderr, result
             checks += 1
 
         rejected = {name: {"main.py": source} for name, source in REJECTED.items()}

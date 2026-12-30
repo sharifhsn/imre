@@ -549,7 +549,7 @@ REJECTED = {
     "live_traceback_and_invalid_return": ({
         "main.py": "from helper import bad, render\nprint(render())\nprint(bad())\n",
         "helper.py": "import traceback as tb\ndef render():\n    return tb.format_exc()\ndef bad() -> int:\n    return 'wrong'\n",
-    }, "invalid-return-type"),
+    }, "invalid-explicit-return"),
     "unused_lzma_exports_preserve_typed_call": ({
         "main.py": (
             "from lzma import decompress, LZMAError, FORMAT_AUTO, FORMAT_XZ, FORMAT_ALONE\n"
@@ -1037,6 +1037,10 @@ def main() -> None:
             case = temporary / name
             write_files(case, files)
             result = run([compiler, "check", str(case / "main.py")], temporary)
+            if name == "generator_local_keeps_typed_call" and "error[invalid-argument-type]" in result.stderr:
+                # The declaration checker can diagnose the same operand before lowering.
+                assert "main.py:3:7" in result.stderr, result.stderr
+                expected = 'Expected `int`, found `Literal["wrong"]`'
             assert result.returncode == 1 and expected in result.stderr, (name, result.stdout, result.stderr)
             checks += 1
             if name.startswith("pkgutil_get_data_"):

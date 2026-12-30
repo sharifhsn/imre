@@ -54,8 +54,12 @@ class Cache:
                         "-qfsSL",
                         "--proto",
                         "=https",
+                        # A survey fetches many pins from a single host. Give
+                        # curl time to honor Retry-After on transient 429s.
                         "--retry",
-                        "3",
+                        "7",
+                        "--retry-max-time",
+                        "240",
                         "--max-time",
                         "90",
                         "-o",

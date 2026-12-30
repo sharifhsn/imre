@@ -13161,6 +13161,12 @@ mod tests {
     items[i] += delta
     items[i] += -1
     items[i] += items.pop()
+    items[i] -= 1
+    items[i] -= -3
+    items[i] -= 4611686018427387903
+    items[i] -= -4611686018427387904
+    items[i] -= delta
+    items[i] -= items.pop()
 ";
         for plain_native in [false, true] {
             let options = CompileOptions {
@@ -13168,10 +13174,10 @@ mod tests {
                 ..Default::default()
             };
             let llvm = compile(source, &options).unwrap();
-            let fused = if plain_native { 0 } else { 2 };
+            let fused = if plain_native { 0 } else { 5 };
             assert_eq!(llvm.matches("call i32 @imre_list_add_at(").count(), fused);
-            assert_eq!(llvm.matches("call i64 @imre_list_get(").count(), 3 - fused);
-            assert_eq!(llvm.matches("call i32 @imre_list_set(").count(), 3 - fused);
+            assert_eq!(llvm.matches("call i64 @imre_list_get(").count(), 9 - fused);
+            assert_eq!(llvm.matches("call i32 @imre_list_set(").count(), 9 - fused);
         }
     }
 
@@ -13186,6 +13192,16 @@ mod tests {
         );
         assert_eq!(stable.matches("@imre_list_update_view(").count(), 1);
         assert!(!stable.contains("@imre_list_add_at("));
+
+        let decrement = function_body(
+            "def take(items: list[int], n: int) -> None:
+    while n > 0:
+        n -= 1
+        items[n] -= 1
+",
+        );
+        assert_eq!(decrement.matches("@imre_list_update_view(").count(), 1);
+        assert!(!decrement.contains("@imre_list_set"));
 
         let growing = function_body(
             "def add(items: list[int], other: list[int], n: int) -> None:

@@ -1,4 +1,4 @@
-//! Expose masked arithmetic and dictionary updates through private integer locals.
+//! Expose checked integer updates and forward private scalar intermediates.
 
 use crate::ir::{self, Binary, Builtin, Expr, ExprKind, ItemOrder, Module, Statement, Type};
 
@@ -84,7 +84,10 @@ pub(crate) fn specialize(module: &mut Module) {
         return;
     }
     for f in module.functions.iter_mut().chain([&mut module.entry]) {
-        if f.locals.contains(&Type::Int) {
+        if f.locals
+            .iter()
+            .any(|ty| matches!(ty, Type::Int | Type::ListInt))
+        {
             let private = f.single_use_locals();
             forward(&mut f.body, &private);
         }
@@ -93,6 +96,19 @@ pub(crate) fn specialize(module: &mut Module) {
 
 fn forward(body: &mut Vec<Statement>, private: &[bool]) {
     for stmt in body.iter_mut() {
+        // Normalize before selecting a single update, fixed view or repeated
+        // scatter. Both spellings must be allocation-free literals. A computed
+        // RHS could raise or change the list after the initial bounds check.
+        if let Statement::AugmentItem(list, _, op, rhs) = stmt
+            && list.ty == Type::ListInt
+            && *op == Binary::Subtract
+            && rhs.ty == Type::Int
+            && let Some(value) = rhs.tagged_integer_literal()
+            && let Some(delta) = ir::tagged_integer(-value)
+        {
+            *op = Binary::Add;
+            *rhs = Expr::integer(delta);
+        }
         ir::statement_children_mut(stmt, |child| {
             if let ir::ChildMut::Suite(suite) = child {
                 forward(suite, private);

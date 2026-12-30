@@ -24,6 +24,24 @@ fn origin(expr: &Expr, slots: &[Option<Origin>]) -> Option<Origin> {
 fn unpack(body: &[Statement], slots: &mut [Option<Origin>]) -> Option<()> {
     for stmt in body {
         match stmt {
+            // Tuple unpacking takes its field temporaries through
+            // take_pattern_temporary, an empty scope clearing just the
+            // local it returns. Track the move and invalidate the source.
+            Statement::Assign(
+                dst,
+                Expr {
+                    kind: ExprKind::Scope { body, value, clear },
+                    ..
+                },
+            ) if body.is_empty() => {
+                let (ExprKind::Local(src), [cleared]) = (&value.kind, clear.as_slice()) else {
+                    return None;
+                };
+                if src != cleared || src == dst {
+                    return None;
+                }
+                slots[*dst] = Some(slots[*src].take()?);
+            }
             Statement::Assign(s, value) => slots[*s] = Some(origin(value, slots)?),
             Statement::Move(dst, src) if dst != src => slots[*dst] = slots[*src].take(),
             Statement::Clear(s) => slots[*s] = None,

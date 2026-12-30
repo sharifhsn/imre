@@ -353,8 +353,7 @@ mod tests {
                     ];
                     for i in 0..n {
                         let key = keys[i % keys.len()];
-                        list.push(0, &Int::from(key[0]), &Int::from(key[1]))
-                            .unwrap();
+                        assert!(list.push(0, &Int::from(key[0]), &Int::from(key[1])).is_ok());
                         expected.push((key, list.values(0)[i]));
                     }
                     expected.sort_by(|(a, _), (b, _)| if reverse { b.cmp(a) } else { a.cmp(b) });

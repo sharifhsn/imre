@@ -1159,7 +1159,8 @@ mod tests {
                     let (span, indices) = unsafe {
                         (
                             contiguous(length, first, stop),
-                            SliceIndices::new(length, first, stop, 0).unwrap(),
+                            SliceIndices::new(length, first, stop, 0)
+                                .unwrap_or_else(|_| panic!("unexpected slice error")),
                         )
                     };
                     assert!(span.eq(indices));

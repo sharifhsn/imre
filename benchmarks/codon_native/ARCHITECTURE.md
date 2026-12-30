@@ -1007,8 +1007,8 @@ python3.14 benchmarks/oss/codon_compare.py --codon "$CODON" --cpu "$CPU" \
   --path-walk --only grpc-tracers grpc-includes grpc-banned grpc-deprecated \
   --runtime "$RUNTIME" --samples 6 --output benchmarks/local/walk.json
 python3.14 benchmarks/oss/codon_compare.py --codon "$CODON" --cpu "$CPU" \
-  --native-apis --only blender-bytes cmake galaxy-fasta galaxy-length \
-  godot-headers libvirt-merge meson-clean verkko duckdb-extensions \
+  --native-apis --only blender-bytes blender-cmake cmake galaxy-fasta galaxy-length \
+  godot-headers libadwaita-palette libvirt-merge meson-clean verkko duckdb-extensions \
   harfbuzz llama.cpp lwip-sarif systemd bazel-lock ruff-checksums uv-checksums \
   --runtime "$RUNTIME" --samples 6 --output benchmarks/local/apis.json
 ```
@@ -1080,11 +1080,25 @@ identifies the compiler. The compatibility copy therefore checks for
 Codon 0.20.9 on that platform and keeps the Python version check
 elsewhere. The original entry remains in the unmodified catalogue.
 The Meson tree uses
-the same walk adapter and a native list annotation. The Blender adapter
+the same walk adapter and a native list annotation. The Blender byte adapter
 converts the input integers to bytes, checking every element before
 storing it in a Codon byte buffer. It closes the output and input
 explicitly before returning. Relying on collection at process exit
 left an empty file despite the correct byte count on standard output.
+
+Blender's CMake option lister uses `re.MULTILINE` to find options after
+the first line. The original Codon program printed only a newline.
+The separate Codon copy moves the flag into the pattern as `(?m)`.
+It scans the same file in one pass and uses match offsets into the
+original string. Both spellings give byte-identical output in CPython
+on the pinned input. The ordinary run keeps the original mismatch.
+
+The libadwaita palette generator matches one SCSS line at a time.
+Python's `$` matches immediately before a final newline. With the
+original pattern Codon printed the table frame without its colors.
+The Codon copy uses raw regex escapes and `(?m)` to keep that boundary.
+On the pinned lines CPython gives the same offsets and captures for
+both patterns. The comparison still requires the complete HTML output.
 
 DuckDB and HarfBuzz use path reads and writes to copy regular files.
 DuckDB also projects the two path arguments. HarfBuzz retains the

@@ -288,12 +288,14 @@ def directory_checks(source):
 API_CASES = {
     "bazel-lock",
     "blender-bytes",
+    "blender-cmake",
     "cmake",
     "duckdb-extensions",
     "galaxy-fasta",
     "galaxy-length",
     "godot-headers",
     "harfbuzz",
+    "libadwaita-palette",
     "libvirt-merge",
     "llama.cpp",
     "lwip-sarif",
@@ -419,6 +421,18 @@ def native_apis(name, source):
         edit("import typing as T", "")
         edit("T.List[str]", "list[str]")
         source = path_walk(source)
+    elif name == "libadwaita-palette":
+        # Each match sees one line, including its optional terminal newline.
+        # In CPython $ already matches just before that newline. Use raw
+        # regex escapes and request the same boundary in RE2.
+        pattern = r"^\$(\w+)_([1-5]):\s*(#\w+);$"
+        edit(f"re.compile('{pattern}')", f"re.compile(r'(?m){pattern}')")
+    elif name == "blender-cmake":
+        # Codon's RE2 options leave ^ at the start of the entire string
+        # here. The inline flag applies to the same expression and preserves
+        # match offsets into the original, unsplit file.
+        edit(r're.finditer(r"^\s*option', r're.finditer(r"(?m)^\s*option')
+        edit(", file_data, re.MULTILINE):", ", file_data):")
     elif name == "blender-bytes":
         edit("bytes(data_as_list)", "_native_bytes(data_as_list)")
         # CPython closes both local handles on return. A buffered Codon

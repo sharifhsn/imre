@@ -24,6 +24,30 @@ def dependent(items: list[int], indices: list[int]) -> None:
     print(items)
 
 
+def deplete(items: list[int], at: int) -> None:
+    try:
+        items[at] -= 1
+        print(items)
+        items[at] -= -3
+        print(items)
+        items[at] -= 4611686018427387903
+        print(items)
+        items[at] -= -4611686018427387904
+        print(items)
+        items[at] -= 1 << 99
+        print(items)
+    except IndexError as error:
+        print(str(error), items)
+
+
+def effectful(items: list[int], at: int) -> None:
+    try:
+        items[at] -= items.pop()
+    except IndexError as error:
+        print(str(error))
+    print(items)
+
+
 accumulate([3, 4, 5], [0, 1, 1, -1, -2], -3, 7, -2)
 accumulate([1, 2], [1, 0, 3], 10, 22, 7)
 accumulate([4, 8], [], 0, 4, 3)
@@ -35,3 +59,6 @@ accumulate([1], [0], 1 << 67, (1 << 67) + 3, 2)
 shared = [0, 0, 1]
 accumulate(shared, shared, 0, 6, 1)
 dependent([3, 4, 5], [0, 2, -1, 1])
+for index in [0, 1, -1, -2, 2, -3, 1 << 91]:
+    deplete([-(1 << 62), (1 << 62) - 1], index)
+    effectful([11, 3], index)

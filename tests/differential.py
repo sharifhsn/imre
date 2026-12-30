@@ -52,6 +52,7 @@ SPECIALIZATIONS = (
     "primitives/private_scans.py",
     "primitives/indexed_walk.py",
     "primitives/indexed_owners.py",
+    "primitives/captured_links.py",
     "primitives/loop_powers.py",
     "primitives/inferred_batches.py",
     "primitives/periodic_text.py",

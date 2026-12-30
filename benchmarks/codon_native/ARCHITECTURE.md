@@ -272,6 +272,22 @@ selection, so it must preserve the row too. The [indexed store tests](../../test
 replace the last owner during each of these steps and check the surviving
 aliases, large integers and out-of-range indices.
 
+The [integer update pass](../../crates/imre-compiler/src/integer_updates.rs)
+rewrites subtraction of an exact small integer literal as addition of its
+negation. Both literals must fit the tagged range. This lets a decrement
+use the same checked slot update, fixed-size loop or repeated scatter as
+an increment. The [tests](../../tests/fixtures/primitives/indexed_add.py)
+include the asymmetric lower bound and a call that pops the target
+before the write.
+
+A scalar loop can also follow a chain through a local bound to a record
+field. The [view analysis](../../crates/imre-compiler/src/llvm/int_buffers.rs)
+requires that the assignment precede the entire scalar region on every
+path. The region must use a single list and keep its length fixed. The
+[chain fixture](../../tests/fixtures/primitives/captured_links.py) updates
+links in place, checks oversized indices and shrinks the same list through
+an alias in a separate loop that must keep ordinary lookups.
+
 A different pattern copies a prefix or suffix using a filter on the
 index from `enumerate`. The [selection pass](../../crates/imre-compiler/src/list_specialization/selection.rs)
 requires an empty destination, an exact comparison against a constant,

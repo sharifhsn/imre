@@ -208,7 +208,7 @@ impl Emitter<'_, '_> {
         .cloned()
     }
 
-    /// After the last resize or call, root each incoming list once for a
+    /// After the last resize or call, root each stable list once for a
     /// scalar loop and its surrounding reads and writes. Parameters may alias:
     /// the view caches addresses and bounds, never element values.
     pub(super) fn int_buffer_region(&self, f: &Function) -> Option<(usize, BTreeSet<usize>)> {
@@ -246,11 +246,24 @@ impl Emitter<'_, '_> {
         ir::walk_expressions(tail, &mut |e| {
             if let ExprKind::Local(slot) = e.kind
                 && e.ty == Type::ListInt
-                && self.borrowed_params[slot]
             {
                 slots.insert(slot);
             }
         });
+        // A direct field capture immediately before the scalar tail has
+        // already completed on every incoming edge. The tail can neither
+        // rebind the local nor resize its buffer. Require that it is the
+        // only list used there, so every overwrite uses the same view.
+        let captured = !self.plain_native
+            && !self.uses_threads
+            && !self.has_extensions
+            && self.module.source_frames.is_empty()
+            && slots.len() == 1
+            && matches!(f.body[..start].last(), Some(Statement::Assign(slot, value))
+                if slots.contains(slot) && integer_field(value).is_some());
+        if !captured {
+            slots.retain(|slot| self.borrowed_params[*slot]);
+        }
         (!slots.is_empty()).then_some((start, slots))
     }
 
@@ -571,6 +584,32 @@ impl Emitter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crate::{CompileOptions, compile};
+
+    #[test]
+    fn a_field_capture_can_root_a_fixed_loop_but_not_a_resizing_one() {
+        let source = include_str!("../../../../tests/fixtures/primitives/captured_links.py");
+        for plain_native in [false, true] {
+            let options = CompileOptions {
+                plain_native,
+                ..Default::default()
+            };
+            let llvm = compile(source, &options).unwrap();
+            let view = "call ptr @imre_list_update_view(";
+            assert_eq!(llvm.matches(view).count(), usize::from(!plain_native));
+            if !plain_native {
+                let body = llvm
+                    .split_once(view)
+                    .unwrap()
+                    .1
+                    .split_once("\n}")
+                    .unwrap()
+                    .0;
+                assert!(!body.contains("call i64 @imre_list_get"));
+                assert!(!body.contains("call i32 @imre_list_set"));
+                assert_eq!(body.matches("call void @imre_list_index_error(").count(), 4);
+            }
+        }
+    }
 
     #[test]
     fn repeated_field_loads_require_read_only_scalar_code() {

@@ -1,6 +1,139 @@
 use super::*;
 use std::result::Result;
 
+/// A direct unpack of a small literal table can project its columns by
+/// index. No row or container escapes and none of its entries can raise,
+/// call user code, or read a variable changed by an earlier iteration.
+pub(super) struct IntegerRows {
+    row_type: Type,
+    rows: Vec<Vec<i64>>,
+}
+
+impl IntegerRows {
+    pub(super) fn from_input(target: &ast::Expr, input: &Iteration) -> Option<Self> {
+        let Iteration::Container {
+            iterable,
+            items: false,
+        } = input
+        else {
+            return None;
+        };
+        let (ExprKind::List(rows) | ExprKind::Tuple(rows)) = &iterable.kind else {
+            return None;
+        };
+        let fields = pattern_elements(target)?;
+        if !(1..=8).contains(&rows.len())
+            || !(1..=4).contains(&fields.len())
+            || !fields.iter().all(ast::Expr::is_name_expr)
+        {
+            return None;
+        }
+        let row_type = rows[0].ty;
+        if !matches!(row_type, Type::Tuple(_)) {
+            return None;
+        }
+        let rows = rows
+            .iter()
+            .map(|row| {
+                let ExprKind::Tuple(values) = &row.kind else {
+                    return None;
+                };
+                if row.ty != row_type || fields.len() != values.len() {
+                    return None;
+                }
+                values
+                    .iter()
+                    .map(|entry| {
+                        if entry.ty != Type::Int {
+                            return None;
+                        }
+                        entry.tagged_integer_literal()
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { row_type, rows })
+    }
+
+    fn projection(&self, index: usize) -> Expr {
+        let (last, prefix) = self.rows.split_last().unwrap();
+        let items = last
+            .iter()
+            .enumerate()
+            .map(|(column, &fallback)| {
+                let mut selected = Expr::integer(fallback);
+                for (i, row) in prefix.iter().enumerate().rev() {
+                    selected = Expr {
+                        ty: Type::Int,
+                        kind: ExprKind::Conditional(
+                            Box::new(pipelines::compare(
+                                Compare::Equal,
+                                Expr::local(index, Type::Int),
+                                Expr::integer(i),
+                            )),
+                            Box::new(Expr::integer(row[column])),
+                            Box::new(selected),
+                        ),
+                    };
+                }
+                selected
+            })
+            .collect();
+        Expr {
+            ty: self.row_type,
+            kind: ExprKind::Tuple(items),
+        }
+    }
+}
+
+impl Checker<'_> {
+    pub(super) fn integer_row_loop(
+        &mut self,
+        loop_: &ast::StmtFor,
+        rows: IntegerRows,
+        emit: bool,
+    ) -> super::Result<statements::Block> {
+        let index = self.hidden(Type::Int);
+        let before = self.assigned.clone();
+        let mut facts = self.narrowed.clone();
+        let mut body = Vec::new();
+        // Use the ordinary parallel assignment for target writes, including
+        // duplicate targets, instead of declaring or updating names here.
+        unpacking::bind_input(self, &loop_.target, rows.projection(index), None, &mut body)?;
+        assignments::forget_binding_writes(&mut facts, &body);
+        self.loop_breaks.push(None);
+        let emit = emit && !self.discarded_function_body();
+        let depth = self.regex_guards.len();
+        self.lower_block(&loop_.body, emit.then_some(&mut body))?;
+        self.regex_guards.truncate(depth);
+        let breaks = self.loop_breaks.pop().unwrap();
+        self.assigned.after_iteration(before);
+        self.narrowed = facts;
+        let (orelse, falls) = self.loop_else(&loop_.orelse, breaks, true)?;
+        if !emit || self.discarded_function_body() {
+            return Ok((Vec::new(), falls));
+        }
+        let cursor = self.hidden(Type::Int);
+        let stop = self.hidden(Type::Int);
+        let step = self.hidden(Type::Int);
+        let output = pipelines::scoped_loop(
+            Vec::new(),
+            vec![index, cursor, stop, step],
+            orelse,
+            |orelse| Statement::For {
+                target: index,
+                cursor,
+                stop,
+                step,
+                args: vec![Expr::integer(rows.rows.len())],
+                body,
+                orelse,
+            },
+        );
+        Ok((output, falls))
+    }
+}
+
 pub(super) fn unsigned_scalar(
     expression: &ast::Expr,
     source: &str,

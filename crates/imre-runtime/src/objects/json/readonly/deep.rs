@@ -92,42 +92,104 @@ fn push<T>(items: &mut Vec<T>, value: T) -> Result<(), Problem> {
     Ok(())
 }
 
-/// Read consecutive compact text fields directly into the arena. The caller
-/// ruled out escapes and controls. Stop at the first field with different
-/// syntax, leaving nested values and diagnostics to the ordinary frame loop.
-fn string_fields(
+/// Scan one unescaped string. A compact document or a validated span
+/// already excludes escapes and forbidden controls. For general input
+/// stop at either, leaving the original decoder to validate or diagnose it.
+#[inline]
+fn plain_string<'a, const PLAIN: bool>(
+    cursor: &mut Cursor<'a>,
+    marks: &mut Markers,
+) -> Option<&'a str> {
+    debug_assert_eq!(cursor.peek(), Some(b'"'));
+    cursor.pos += 1;
+    let start = cursor.pos;
+    if PLAIN {
+        cursor.pos += memchr::memchr(b'"', &cursor.source.as_bytes()[start..])?;
+    } else {
+        marks.scan(cursor)?;
+        if cursor.peek() != Some(b'"') {
+            return None;
+        }
+    }
+    let token = &cursor.source[start..cursor.pos];
+    cursor.pos += 1;
+    Some(token)
+}
+
+/// Write scalar fields straight to their final arena span. Commit a field
+/// only after checking its delimiter. On a nested value, escape, long number
+/// or malformed token the frame parser resumes at the original key.
+fn leaf_fields<const PLAIN: bool>(
     cursor: &mut Cursor<'_>,
     nodes: &mut Vec<Node>,
     fields: &mut FieldArena,
+    digit_limit: u32,
 ) -> Result<Option<Node>, Problem> {
-    fn quoted(text: &str) -> Option<(&str, &str)> {
-        let end = memchr::memchr(b'"', text.as_bytes())?;
-        Some((&text[..end], &text[end + 1..]))
-    }
     let first = fields.entries.len();
-    let mut rest = &cursor.source[cursor.pos..];
-    while let Some((key, field)) = rest.strip_prefix('"').and_then(quoted) {
-        let Some((value, tail)) = field.strip_prefix(":\"").and_then(quoted) else {
+    let mut candidate = Cursor {
+        source: cursor.source,
+        pos: cursor.pos,
+    };
+    let mut marks = Markers::default();
+    while candidate.peek() == Some(b'"') {
+        let Some(key) = plain_string::<PLAIN>(&mut candidate, &mut marks) else {
             break;
         };
-        if tail.starts_with(",\"") {
-            rest = &tail[1..];
-        } else if tail.starts_with('}') {
-            rest = tail;
-        } else {
+        candidate.space();
+        if candidate.peek() != Some(b':') {
             break;
         }
+        candidate.pos += 1;
+        candidate.space();
+        let value = match candidate.peek() {
+            Some(b'"') => {
+                let Some(s) = plain_string::<PLAIN>(&mut candidate, &mut marks) else {
+                    break;
+                };
+                let text = Str::try_new(s).map_err(|_| Problem::Parse(Error::allocation()))?;
+                Node::string(StrOwner::try_new(text)?)
+            }
+            Some(first @ b'0'..=b'9') => {
+                let Some((digits, value)) =
+                    crate::short_decimal(candidate.source.as_bytes(), candidate.pos)
+                else {
+                    break;
+                };
+                if (digits > 1 && first == b'0')
+                    || (digit_limit != 0 && digits > digit_limit as usize)
+                {
+                    break;
+                }
+                candidate.pos += digits;
+                Node::Integer(crate::Int::from(value))
+            }
+            _ => break,
+        };
+        candidate.space();
+        let complete = match candidate.peek() {
+            Some(b',') => {
+                candidate.pos += 1;
+                candidate.space();
+                if candidate.peek() != Some(b'"') {
+                    break;
+                }
+                false
+            }
+            Some(b'}') => {
+                candidate.pos += 1;
+                true
+            }
+            _ => break,
+        };
         let key = Str::try_new(key).map_err(|_| Problem::Parse(Error::allocation()))?;
-        let value = Str::try_new(value).map_err(|_| Problem::Parse(Error::allocation()))?;
         push(&mut fields.entries, (key, nodes.len()))?;
-        push(nodes, Node::string(StrOwner::try_new(value)?))?;
+        push(nodes, value)?;
+        cursor.pos = candidate.pos;
+        if complete {
+            return Ok(Some(Node::Object(fields.span(first))));
+        }
     }
-    cursor.pos = cursor.source.len() - rest.len();
-    if rest.starts_with('}') {
-        cursor.pos += 1;
-        return Ok(Some(Node::Object(fields.span(first))));
-    }
-    // A child could add its own span before this object closes.
+    // An intervening child may install its own span before this object closes.
     fields
         .pending
         .try_reserve(fields.entries.len() - first)
@@ -208,6 +270,22 @@ pub(super) fn arena_hint(text: &str) -> ArenaHint {
     ArenaHint { nodes, fields }
 }
 
+/// Arrays of short records benefit from one pass through the document.
+/// This density estimate only selects the decoder. The general lexer
+/// checks every byte, including escapes, nesting and integer limits.
+/// Keep very large documents and sparse arrays on the deferred path.
+pub(super) fn records(text: &str) -> Option<ArenaHint> {
+    let bytes = text.as_bytes();
+    if !(4096..=1024 * 1024).contains(&bytes.len()) || bytes[0] != b'{' {
+        return None;
+    }
+    let sample = &bytes[..bytes.len().min(8192)];
+    if !sample.contains(&b'[') || memchr::memchr_iter(b'{', sample).nth(15).is_none() {
+        return None;
+    }
+    Some(arena_hint(text))
+}
+
 /// Materialize an already validated span with the parent document's key
 /// identities. Numeric limits were applied when the document was read.
 pub(super) fn flat_array(text: &str, keys: &KeyMemo) -> Result<Option<View>, Error> {
@@ -250,9 +328,9 @@ fn parse<const PLAIN: bool>(
                 cursor.pos += 1;
                 cursor.space();
                 let start = fields.pending.len();
-                if PLAIN
-                    && open == b'{'
-                    && let Some(node) = string_fields(cursor, &mut nodes, &mut fields)?
+                if open == b'{'
+                    && let Some(node) =
+                        leaf_fields::<PLAIN>(cursor, &mut nodes, &mut fields, digit_limit)?
                 {
                     node
                 } else {
@@ -446,6 +524,59 @@ mod tests {
                 assert!(
                     matches!(string::<false>(&mut cursor), Err(Problem::Syntax(e)) if e == expected)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn scalar_fields_resume_at_a_nested_or_noncanonical_field() {
+        let row = r#"{
+            "tag": "π", "k": 98765432, "n": 0, "k": 12, "raw": "a\tb",
+            "long": 123456789012, "nested": {"child": 15}, "ratio": 3.5,
+            "last": 21
+        }"#;
+        let text = format!(r#"{{"values": [{}]}}"#, vec![row; 40].join(","));
+        let hint = records(&text).unwrap();
+        let nodes = validated_nodes::<false>(&text, || None, hint).ok().unwrap();
+        let root = nodes.last().unwrap();
+        let Node::Array(items) = &nodes[root.lookup("values").unwrap()] else {
+            panic!("array expected");
+        };
+        assert_eq!(items.len(), 40);
+        for &i in items {
+            let field = |key| &nodes[nodes[i].lookup(key).unwrap()];
+            for (name, value) in [("k", 12), ("n", 0), ("long", 123456789012), ("last", 21)] {
+                assert!(matches!(field(name), Node::Integer(n) if n.as_small() == Some(value)));
+            }
+            assert!(matches!(field("tag"), Node::String(s) if s.as_str() == "π"));
+            assert!(matches!(field("raw"), Node::String(s) if s.as_str() == "a\tb"));
+            assert!(matches!(field("ratio"), Node::Float(3.5)));
+            let child = &nodes[field("nested").lookup("child").unwrap()];
+            assert!(matches!(child, Node::Integer(n) if n.as_small() == Some(15)));
+        }
+        assert!(records(&format!(r#"{{"values":[{}0]}}"#, "1,".repeat(9000))).is_none());
+    }
+
+    #[test]
+    fn scalar_field_scanner_rejects_partial_tokens_and_controls() {
+        for pad in 0..80 {
+            for bad in [
+                "00",
+                "12e",
+                "12.",
+                "1 3",
+                "3,",
+                "0x10",
+                "\"a\nb\"",
+                "\"x\u{0}y\"",
+            ] {
+                let text = format!(r#"{{"id": 2,"k":"{}", "v": {bad}}}"#, "z".repeat(pad));
+                let result = validated_nodes::<false>(
+                    &text,
+                    || Some(StrOwner::new(Str::new(&text))),
+                    Default::default(),
+                );
+                assert!(result.is_err(), "{text}");
             }
         }
     }

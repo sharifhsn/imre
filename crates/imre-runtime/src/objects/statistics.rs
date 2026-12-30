@@ -203,3 +203,30 @@ pub unsafe extern "C" fn imre_statistic(
     };
     finish(result, 0)
 }
+
+/// Reduce a forward, contiguous slice without allocating its temporary list.
+///
+/// # Safety
+/// The list is rooted and contains binary64 words. Both bounds are rooted
+/// integers or omitted. Only the checked unary moment operations are valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_sliced_moment(
+    op: Statistic,
+    data: *const Object,
+    start: Word,
+    stop: Word,
+) -> Word {
+    debug_assert!(matches!(
+        op,
+        Mean | FMean | Stdev | PStdev | Variance | PVariance
+    ));
+    // SAFETY: both bounds have already been evaluated. The checked reduction
+    // cannot reenter Python, return an alias or change the list.
+    let result = unsafe {
+        object(data).0.with(|storage| {
+            let values = &storage.sequence()?.values;
+            Data::Floats(super::sequences::contiguous_slice(values, start, stop)).reduce(op, 0)
+        })
+    };
+    finish(result, 0)
+}

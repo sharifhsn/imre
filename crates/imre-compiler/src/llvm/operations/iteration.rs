@@ -81,10 +81,15 @@ impl Emitter<'_, '_> {
                 crate::ranges::distinct_range_keys(body, target, &self.module.functions)
             {
                 self.reserve_range_keys(table, &args);
+                if unit_step {
+                    self.fill_range_keys(body, table, target, cursor, stop);
+                }
             }
             self.uniform_append(body, &args, target, cursor, &exhausted);
             if unit_step {
                 self.uniform_indexed_sum(body, target, cursor, &args, &exhausted);
+                self.private_integer_reduction(body, target, cursor, stop);
+                self.repeated_indexed_add(body, target, cursor, stop);
             }
         }
         self.branch(&zero.operand, &fail, &condition);
@@ -108,9 +113,11 @@ impl Emitter<'_, '_> {
         ));
         self.branch(&test, &body_label, &exhausted);
         self.start(&body_label);
-        if unit_step && !self.plain_native {
-            self.advance_affine(body, target, cursor, stop);
-            self.advance_scalar_sum(body, Some([target, cursor, stop]));
+        if !self.plain_native {
+            self.advance_affine(body, target, cursor, stop, (!unit_step).then_some(step));
+            if unit_step {
+                self.advance_scalar_sum(body, Some([target, cursor, stop]));
+            }
         }
         let current = self.load(cursor, small_cursor);
         self.store(target, &current);
@@ -159,15 +166,27 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn scoped_suite(&mut self, statements: &[Statement], clear: &[usize]) {
-        if !self.plain_native && self.sorted_set_loop(statements, clear, None) {
+        if !self.plain_native
+            && (self.sorted_set_loop(statements, clear, None)
+                || self.split_histogram(statements, clear))
+        {
             return;
         }
+        let swapped = if self.plain_native {
+            None
+        } else {
+            self.swap_int_items(statements, clear)
+        };
         self.push_slot_cleanup(clear);
         self.emit_block(statements);
         self.finish_scope(clear);
+        if let Some(done) = swapped {
+            self.jump_open(&done);
+            self.start(&done);
+        }
     }
 
-    fn finish_scope(&mut self, clear: &[usize]) {
+    pub(super) fn finish_scope(&mut self, clear: &[usize]) {
         self.cleanups.pop();
         if !self.body.terminated {
             self.clear_slots(clear);
@@ -448,6 +467,11 @@ impl Emitter<'_, '_> {
         {
             return;
         }
+        let moved = if !self.plain_native && order == ItemOrder::Assignment {
+            self.try_move_add(table, key, value)
+        } else {
+            None
+        };
         let buffer = self.fixed_int_buffer_slot(table);
         let nonnegative = self.nonnegative_index(key);
         let (list, index, value) = order.evaluate(table, key, value, |expr| self.operand(expr));
@@ -472,6 +496,10 @@ impl Emitter<'_, '_> {
             self.release_operand(&value);
             self.release_operand(&index);
             self.release_operand(&list);
+        }
+        if let Some(done) = moved {
+            self.jump(&done);
+            self.start(&done);
         }
     }
 

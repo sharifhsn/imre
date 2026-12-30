@@ -89,6 +89,15 @@ pub(super) fn select(f: &Function, emitter: &mut Emitter<'_, '_>) -> (Vec<bool>,
             }
         }
         Statement::Move(a, b) => safe &= slots[*a] == slots[*b],
+        Statement::UnpackSplitInts { input, .. } => {
+            // Only this consumer can borrow an entire whitespace split.
+            if let ExprKind::Builtin(Builtin::Split, args) = &input.kind
+                && let Some(slot) = local(&args[0])
+            {
+                needs_bytes |= slots[slot];
+                uses[slot] -= 1;
+            }
+        }
         Statement::For {
             target,
             cursor,
@@ -201,27 +210,33 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn unpack_split_ints(&mut self, input: &Expr, length: usize, items: &[usize]) {
-        let ExprKind::Builtin(op @ Builtin::SplitIntList { sep, strip, .. }, args) = &input.kind
-        else {
-            unreachable!("checked eager integer conversion")
+        let ExprKind::Builtin(op, args) = &input.kind else {
+            unreachable!("checked integer conversion")
         };
         let count = items.len();
         let output = self.entry_alloca(format!("[{count} x i64]"));
-        let tail = format!(
-            "i32 {sep}, i32 {}, ptr {output}, i64 {count}",
-            strip.map_or(-1, i32::from)
-        );
+        let (name, tail) = match op {
+            Builtin::SplitIntList { sep, strip, .. } => (
+                "unpack_split_ints",
+                format!(
+                    "i32 {sep}, i32 {}, ptr {output}, i64 {count}",
+                    strip.map_or(-1, i32::from)
+                ),
+            ),
+            Builtin::Split => ("unpack_mapped_ints", format!("ptr {output}, i64 {count}")),
+            _ => unreachable!("checked integer conversion"),
+        };
         let (call, owner) = if let Some(slot) = local(&args[0]).filter(|&s| self.line_slots[s]) {
             let (data, len) = self.line_data(slot);
             (
-                format!("call i64 @imre_span_unpack_split_ints(ptr {data}, i64 {len}, {tail})"),
+                format!("call i64 @imre_span_{name}(ptr {data}, i64 {len}, {tail})"),
                 None,
             )
         } else {
             let source = self.operand(&args[0]);
             (
                 format!(
-                    "call i64 @imre_str_unpack_split_ints(ptr {}, {tail})",
+                    "call i64 @imre_str_{name}(ptr {}, {tail})",
                     source.value.operand
                 ),
                 Some(source),

@@ -455,6 +455,9 @@ pub(crate) enum Intrinsic {
     },
     IntConstant(i64),
     WallTime,
+    MonotonicTime {
+        nanos: bool,
+    },
     MathAcos,
     MathAsin,
     MathAtan,
@@ -1379,6 +1382,10 @@ impl IntrinsicModule {
             (Self::Time, "clock_gettime_ns") => Intrinsic::Named("time.clock_gettime_ns"),
             (Self::Time, "sleep") => Intrinsic::TimeSleep,
             (Self::Time, "time") => Intrinsic::WallTime,
+            (Self::Time, "monotonic" | "perf_counter") => Intrinsic::MonotonicTime { nanos: false },
+            (Self::Time, "monotonic_ns" | "perf_counter_ns") => {
+                Intrinsic::MonotonicTime { nanos: true }
+            }
             (Self::Signal | Self::SignalNative, "signal") if cfg!(unix) => {
                 Intrinsic::Named("_signal.signal")
             }
@@ -3628,12 +3635,10 @@ impl SourceGraph {
             ast::Expr::Name(_) => (expression, None),
             _ => return None,
         };
-        if !self.session.has_import_binding(
-            module,
-            root,
-            import.alias,
-            &self.modules[module].parsed,
-        ) {
+        if !self
+            .session
+            .has_binding_at(module, root, import.alias, &self.modules[module].parsed)
+        {
             return None;
         }
         let owner = IntrinsicModule::named(import.module_name)?;

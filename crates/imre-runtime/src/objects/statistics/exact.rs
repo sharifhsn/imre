@@ -70,6 +70,52 @@ fn sqrt_ratio(mut n: BigInt, mut d: BigInt) -> Result<f64> {
     }
 }
 
+/// Small fixed-point samples (integers, prices and binary fractions) don't
+/// require the general 2^-1074 lanes. The round trip checks every bit, so
+/// an inexact conversion, infinity or NaN restarts the untouched wide path.
+/// The caller has already checked the sample size required by the statistic.
+fn short_moment(xs: &[Word], op: Statistic) -> Option<f64> {
+    const SCALE: f64 = 65536.0;
+    if xs.len() >= 512 || !matches!(op, Mean | Stdev | PStdev) {
+        return None;
+    }
+    // |x| < 2^51 and count < 2^9 imply |sum| < 2^60 and
+    // count * sum_squares < 2^120. No partial sum can overflow.
+    let mut sum = 0i64;
+    let mut squares = 0i128;
+    for &word in xs {
+        let scaled = f64::from_bits(word as u64) * SCALE;
+        let x = scaled as i64;
+        if x.unsigned_abs() >= 1 << 51 || x as f64 != scaled {
+            return None;
+        }
+        sum += x;
+        if op != Mean {
+            squares += i128::from(x) * i128::from(x);
+        }
+    }
+    if op == Mean {
+        // Both operands of the binary64 division must be exact.
+        return (sum.unsigned_abs() <= 1 << 53).then(|| sum as f64 / (xs.len() as f64 * SCALE));
+    }
+    let count = xs.len();
+    let n = (squares * count as i128 - i128::from(sum).pow(2)) as u128;
+    if n == 0 {
+        return Some(0.0);
+    }
+    let d = (count * (count - usize::from(op == Stdev))) as u128;
+    // Same round-to-odd step as sqrt_ratio, before removing the scale.
+    // n/d < 2^103 so this always shifts the numerator left. Its new
+    // length is at most bits(d) + 110 <= 128, even when n is odd.
+    let shift = (109 + d.ilog2() - n.ilog2()).div_ceil(2);
+    let numerator = n << (2 * shift);
+    let mut root = (numerator / d).isqrt();
+    if root * root * d != numerator {
+        root |= 1;
+    }
+    Some(root as f64 / (SCALE * (1u64 << shift) as f64))
+}
+
 pub(super) fn moment(data: Data<'_>, op: Statistic) -> Result<Word> {
     let count = data.len();
     let sample = matches!(op, Variance | Stdev);
@@ -83,6 +129,17 @@ pub(super) fn moment(data: Data<'_>, op: Statistic) -> Result<Word> {
             _ => unreachable!(),
         }));
     }
+    if let Data::Floats(xs) = data
+        && let Some(value) = short_moment(xs, op)
+    {
+        return Ok(value.to_bits() as Word);
+    }
+    wide_moment(data, op)
+}
+
+fn wide_moment(data: Data<'_>, op: Statistic) -> Result<Word> {
+    let count = data.len();
+    let sample = matches!(op, Variance | Stdev);
     let std = matches!(op, Stdev | PStdev);
     let (sx, sxx, scale) = match data {
         Data::Ints(xs) => {
@@ -208,4 +265,54 @@ pub(super) fn harmonic(data: Data<'_>) -> Result<Word> {
         return Err(error("Weighted sum must be positive"));
     }
     Ok(boxed_float(ratio(BigInt::from(len) << 1074, d)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_binary_fractions_match_full_exact_moments() {
+        let mut xs = Vec::new();
+        let mut state = 23u64;
+        for size in 1..=511 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let value = ((state as i64) >> 14) as f64 / 65536.0;
+            xs.push(value.to_bits() as Word);
+            for op in [Mean, Stdev, PStdev] {
+                if size == 1 && op == Stdev {
+                    continue;
+                }
+                if let Some(value) = short_moment(&xs, op) {
+                    let reference = wide_moment(Data::Floats(&xs), op).ok().unwrap();
+                    assert_eq!(value.to_bits() as Word, reference);
+                } else {
+                    assert!(op == Mean);
+                }
+            }
+        }
+        let one = 1.0_f64.to_bits() as Word;
+        let unit = (1.0_f64 / 65536.0).to_bits() as Word;
+        let mut close = [one; 511];
+        close[7] = unit;
+        for values in [&[0, unit][..], &close, &[one, one], &[0, one, one]] {
+            for op in [Mean, Stdev, PStdev] {
+                let value = short_moment(values, op).unwrap();
+                assert_eq!(
+                    value.to_bits() as Word,
+                    wide_moment(Data::Floats(values), op).ok().unwrap()
+                );
+            }
+        }
+        for value in [
+            f64::INFINITY,
+            f64::NAN,
+            f64::MIN_POSITIVE,
+            0.1,
+            2.0f64.powi(35),
+        ] {
+            assert!(short_moment(&[one, value.to_bits() as Word], Stdev).is_none());
+        }
+        assert!(short_moment(&[one; 512], PStdev).is_none());
+    }
 }

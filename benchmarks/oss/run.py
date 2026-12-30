@@ -127,7 +127,7 @@ def run_timed(command, *, timeout, **kwargs):
         return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
 
 
-def execute(job, command, work, *, env=None, trace=(), traceback=False):
+def execute(job, command, work, *, env=None, trace=(), traceback=False, timeout=60):
     env = (env or environment(work)) | job.env
     if job.creates_directory and job.creates_directory.exists():
         shutil.rmtree(job.creates_directory)
@@ -148,7 +148,7 @@ def execute(job, command, work, *, env=None, trace=(), traceback=False):
                 stdin=inp,
                 stdout=out,
                 stderr=subprocess.PIPE,
-                timeout=60,
+                timeout=timeout,
             )
             check_status(proc, trace, job.status, job.stderr, traceback=traceback)
         elapsed = time.perf_counter_ns() - start
@@ -198,16 +198,31 @@ def verify_case(case, commands, work):
     )
 
 
-def measure_latency(args, job, work, source, flags):
+def measure_latency(args, job, work, source, flags, *, codon=False, timeout=None):
     """Time independent cold builds and runs, then a cache hit and an edit."""
     original = source.read_bytes()
     samples = {"cold_build": [], "cold_run": [], "cached_run": [], "edit_run": []}
-    run = [args.compiler, "run", *flags, source, "--"]
+    run = [args.compiler, "run", *flags, source]
+    if not codon:
+        run.append("--")
+    miss, hit = ((), ()) if codon else (MISS, HIT)
+    limit = {} if timeout is None else {"timeout": timeout}
     for _ in range(args.samples or 6):
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(
-                environment(work), IMRE_CACHE_DIR=tmp + "/build", IMRE_CACHE_TRACE="1"
-            )
+
+            def fresh_env(folder):
+                env = environment(work)
+                if codon:
+                    # A second invocation exercises the source CLI as shipped.
+                    # No claim about reuse of a native executable by that CLI.
+                    return dict(
+                        env,
+                        XDG_CACHE_HOME=tmp + folder,
+                        CODON_PYTHON="/nonexistent/imre-native-codon-libpython.so",
+                    )
+                return dict(env, IMRE_CACHE_DIR=tmp + folder, IMRE_CACHE_TRACE="1")
+
+            env = fresh_env("/build")
             binary = work / "cold"
             start = time.perf_counter_ns()
             proc = subprocess.run(
@@ -216,14 +231,18 @@ def measure_latency(args, job, work, source, flags):
                 cwd=work,
                 env=env,
                 capture_output=True,
-                timeout=120,
+                timeout=120 if timeout is None else timeout,
             )
             samples["cold_build"].append(time.perf_counter_ns() - start)
-            check_status(proc, MISS)
-            invoke(job, [binary], work)
-            fresh = dict(env, IMRE_CACHE_DIR=tmp + "/run")
-            samples["cold_run"].append(invoke(job, run, work, env=fresh, trace=MISS))
-            samples["cached_run"].append(invoke(job, run, work, env=env, trace=HIT))
+            check_status(proc, miss)
+            invoke(job, [binary], work, **limit)
+            fresh = fresh_env("/run")
+            samples["cold_run"].append(
+                invoke(job, run, work, env=fresh, trace=miss, **limit)
+            )
+            samples["cached_run"].append(
+                invoke(job, run, work, env=env, trace=hit, **limit)
+            )
 
             # Require new behavior, so stale executable or object reuse fails.
             marker = b"latency edit"
@@ -232,7 +251,7 @@ def measure_latency(args, job, work, source, flags):
             try:
                 source.write_bytes(original + b"\nprint('" + marker + b"')\n")
                 samples["edit_run"].append(
-                    invoke(edited, run, work, env=env, trace=MISS)
+                    invoke(edited, run, work, env=env, trace=miss, **limit)
                 )
             finally:
                 source.write_bytes(original)
@@ -253,7 +272,7 @@ def engine_order(commands, sample):
     return order if sample % 2 else order[::-1]
 
 
-def measure(args, spec, work, cache):
+def stage_source(spec, work, cache):
     pin = cache.raw(spec["source"], spec["sha256"])
     relative = Path(spec["source"].split("/", 3)[3])
     source = work / (relative if spec.get("in_tree") else relative.name)
@@ -265,6 +284,12 @@ def measure(args, spec, work, cache):
         if source.exists():
             raise ValueError(f"Driver would overwrite upstream module: {driver}")
         shutil.copyfile(HERE / driver, source)
+    return source
+
+
+def measure(args, spec, work, cache):
+    source = stage_source(spec, work, cache)
+    driver = spec.get("driver")
     binary = source.with_name("native")
     flags = ["--quiet", "--opt-level", "3", "--runtime", args.runtime]
     if driver:
@@ -650,7 +675,7 @@ def diagnostics(rows):
     print("\n</details>")
 
 
-def main():
+def catalogue():
     specs = tomllib.loads((HERE / "workloads.toml").read_text())["script"]
     scripts = tomllib.loads((HERE / "survey.toml").read_text())["script"]
     sample = survey.sample()
@@ -670,6 +695,11 @@ def main():
             spec.update(source=pin["source"], sha256=pin["sha256"])
     if promoted:
         raise ValueError(f"Missing workload specifications for {sorted(promoted)}")
+    return specs, scripts, sample, challenge
+
+
+def main():
+    specs, scripts, sample, challenge = catalogue()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--compiler", default="target/release/imre")
     p.add_argument(

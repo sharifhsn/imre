@@ -165,6 +165,33 @@ pub(crate) fn monotonic_time() -> std::io::Result<std::time::Duration> {
     ))
 }
 
+/// Use the same process-independent origin for monotonic and perf_counter.
+/// Convert the entire timestamp to seconds in one division, as in CPython.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_monotonic_time() -> f64 {
+    finish(
+        monotonic_time()
+            .map(|stamp| stamp.as_nanos() as f64 / 1e9)
+            .map_err(super::errno_error),
+        0.0,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_monotonic_time_ns() -> Word {
+    let nanos = monotonic_time().map(|stamp| stamp.as_nanos());
+    finish(
+        nanos
+            .map(|stamp| {
+                u64::try_from(stamp)
+                    .map_or_else(|_| Int::new(stamp.into()), Int::from_u64)
+                    .into_raw()
+            })
+            .map_err(super::errno_error),
+        0,
+    )
+}
+
 /// The nine sequence fields and two named timezone attributes of a civil time.
 pub(crate) struct ClockParts {
     pub fields: [i64; 9],

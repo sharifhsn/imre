@@ -2,6 +2,7 @@
 
 pub(crate) mod getters;
 mod private;
+pub(crate) mod slices;
 
 use crate::callables::Targets;
 use crate::ir::{self, Builtin, Expr, ExprKind, Function, Module, Statement, Type};
@@ -28,8 +29,8 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
     let mut result = Vec::with_capacity(private.len());
     for (id, function) in functions.enumerate() {
         let summary = summaries[id];
-        let mut facts = if summary.owners {
-            local_roots(function, &module.types, &module.functions, &writes[id])
+        let mut facts = if summary.rows {
+            local_roots(function, module, &writes[id], summary.owners)
         } else {
             FunctionBorrows {
                 rooted: vec![false; function.locals.len()],
@@ -49,6 +50,9 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
 #[derive(Clone, Copy, Default)]
 struct Summary {
     owners: bool,
+    /// Preserves at least the edges reachable from flat record and text
+    /// inputs. Integer arrays and lookup tables may replace their entries.
+    rows: bool,
     storage: bool,
     requires_fresh: bool,
 }
@@ -76,6 +80,7 @@ fn summaries(
     for (id, function) in module.functions.iter().chain([&module.entry]).enumerate() {
         let summary = local_summary(
             function,
+            module,
             &private[id],
             &writes[id],
             targets,
@@ -100,6 +105,7 @@ fn summaries(
             // Even a bound initializer is an ordinary call on an existing object.
             let allowed = constructs || !summary.requires_fresh;
             summaries[id].owners &= allowed && summary.owners;
+            summaries[id].rows &= allowed && summary.rows;
             summaries[id].storage &= allowed && summary.storage;
             pending[id] -= 1;
             if id < callers.len() && pending[id] == 0 {
@@ -130,11 +136,20 @@ pub(crate) fn written_except(function: &Function, permitted: impl Fn(&Expr) -> b
 
 fn local_summary(
     function: &Function,
+    module: &Module,
     private: &[bool],
     written: &[bool],
     targets: &Targets,
     mut require: impl FnMut(usize, bool) -> bool,
 ) -> Summary {
+    let fields = &module.class_fields;
+    let table = |ty: Type| {
+        matches!(
+            module.types.mapping(ty),
+            Some((Type::Str | Type::Int, Type::Int))
+        )
+    };
+    let mut rows_only = false;
     let receiver = function
         .params
         .first()
@@ -144,7 +159,19 @@ fn local_summary(
     let mut requires_fresh = false;
     ir::walk_statements(&function.body, &mut |statement| {
         safe &= match statement {
-            Statement::SetItem(..) | Statement::AugmentItem(..) => false,
+            Statement::SetItem(_, receiver, ..) | Statement::AugmentItem(receiver, ..) => {
+                rows_only = true;
+                receiver.ty == Type::ListInt || table(receiver.ty)
+            }
+            // A write to an unboxed scalar cannot replace an owning edge.
+            // Use the destination layout. A scalar RHS can be coerced into a
+            // nullable box, and even an integer may have a heap owner.
+            Statement::SetField(value, field, _) | Statement::AugmentField(value, field, _, _)
+                if matches!(value.ty, Type::Class(class)
+                    if matches!(fields.get(class).and_then(|row| row.get(*field)), Some(Type::Float | Type::Bool))) =>
+            {
+                true
+            }
             Statement::AugmentField(value, _, _, _) => {
                 matches!(value.kind, ExprKind::Local(slot) if private[slot])
             }
@@ -179,7 +206,16 @@ fn local_summary(
                         Builtin::SetAdd | Builtin::Append | Builtin::ListReserveRange
                     ) && matches!(args[0].kind, ExprKind::Local(slot) if private[slot]));
                 storage &= stable;
-                stable || contract.preserves_owners()
+                if stable || contract.preserves_owners() {
+                    true
+                } else {
+                    rows_only = true;
+                    match operation {
+                        Builtin::Pop => args[0].ty == Type::ListInt,
+                        Builtin::DictIter(_) | Builtin::DictInsertInt => table(args[0].ty),
+                        _ => false,
+                    }
+                }
             }
             // A binding can replace an earlier borrowed operand during evaluation.
             ExprKind::Bind(..) => false,
@@ -187,8 +223,9 @@ fn local_summary(
         };
     });
     Summary {
-        owners: safe,
-        storage: safe && storage,
+        owners: safe && !rows_only,
+        rows: safe,
+        storage: safe && storage && !rows_only,
         requires_fresh,
     }
 }
@@ -223,19 +260,37 @@ pub(crate) fn projection_root(
     }
 }
 
+/// Restrict the entire graph reachable through projections, not just the
+/// incoming list. A row containing an integer array can share that array
+/// with an argument to a mutating helper. Its elements can own BigInts.
+fn disjoint_from_integer_tables(module: &Module, ty: Type) -> bool {
+    let field = |ty| {
+        matches!(ty, Type::Str | Type::Int | Type::Float | Type::Bool)
+            || module.types.element(ty) == Some(Type::Str)
+    };
+    match module.types.element(ty).unwrap_or(ty) {
+        Type::Class(i) => module.class_fields[i].iter().copied().all(field),
+        Type::Str => true,
+        _ => false,
+    }
+}
+
 /// A local is borrowed only if all its definitions preserve an incoming root.
 /// Elimination rejects mixed owned definitions; reachability rejects rootless cycles.
 fn local_roots(
     function: &Function,
-    types: &Types,
-    functions: &[Function],
+    module: &Module,
     written: &[bool],
+    all_owners: bool,
 ) -> FunctionBorrows {
+    let types = &module.types;
+    let functions = &module.functions;
     let mut parameters = vec![false; function.locals.len()];
     let mut roots = parameters.clone();
     for &slot in &function.params {
         parameters[slot] = true;
-        roots[slot] = !written[slot];
+        roots[slot] = !written[slot]
+            && (all_owners || disjoint_from_integer_tables(module, function.locals[slot]));
     }
     let mut dependencies = vec![Vec::new(); function.locals.len()];
     let mut candidates = function
@@ -823,6 +878,65 @@ def stored(rows: list[Row]) -> Row:
             .map(written)
             .collect::<Vec<_>>();
         assert!(!private::analyze(&module, &writes)[1][1]);
+    }
+
+    #[test]
+    fn scalar_table_updates_keep_disjoint_rows_but_never_snapshot_storage() {
+        let source = r#"
+class Row:
+    name: str
+    labels: list[str]
+    def __init__(self, name: str, labels: list[str]) -> None:
+        self.name = name
+        self.labels = labels
+
+def update(work: list[int]) -> None:
+    work[0] += 1
+    work.append(work.pop())
+
+def scan(rows: list[Row], work: list[int]) -> int:
+    index: dict[str, int] = {}
+    for i, row in enumerate(rows):
+        index[row.name] = i
+        update(work)
+    size = 0
+    for name, n in index.items():
+        size += len(name) + n
+    return size
+"#;
+        for (case, expected) in [
+            (source.to_owned(), true),
+            (source.replace("list[str]", "list[int]"), false),
+            (source.replace("update(work)", "rows.pop()"), false),
+            (
+                source.replace("update(work)", "row.name = 'changed'"),
+                false,
+            ),
+        ] {
+            let module = lower(&case);
+            let id = module
+                .functions
+                .iter()
+                .position(|f| f.returns == Type::Int)
+                .unwrap();
+            let all = analyze(&module);
+            let facts = &all[id];
+            assert_eq!(facts.rooted[0], expected, "{case}");
+            assert!(!facts.rooted[1]);
+            assert!(facts.length_roots.iter().all(Option::is_none));
+            assert_eq!(
+                module.functions[id]
+                    .locals
+                    .iter()
+                    .enumerate()
+                    .any(|(i, ty)| matches!(ty, Type::Class(_)) && facts.locals[i]),
+                expected
+            );
+            if expected {
+                let body = emitted_body(&module, id);
+                assert!(!body.contains("call void @imre_record_retain"), "{body}");
+            }
+        }
     }
 
     #[test]

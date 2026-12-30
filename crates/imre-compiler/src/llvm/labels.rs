@@ -197,7 +197,7 @@ impl Proof<'_> {
                 self.pure(*id, false)
             }
             ExprKind::Construct { initializer, args } => matches!(e.ty, Type::Class(i)
-                if self.m.class_metadata[i].frozen_initializer == Some(*initializer) && records::field_initializer(self.m,i,*initializer,args)),
+                if self.m.class_metadata[i].frozen_initializer == Some(*initializer) && self.m.field_initializer(i,*initializer,args)),
             ExprKind::Builtin(op, args) => match op {
                 Builtin::GlobalGet(i) => self.tables.contains(i),
                 Builtin::SetContains => args[1].ty == Type::FrozenStrings,

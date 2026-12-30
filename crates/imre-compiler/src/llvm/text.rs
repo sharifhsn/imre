@@ -297,6 +297,25 @@ impl Emitter<'_, '_> {
                     ))
                 }
             }
+            TextOperation::Search(op) => {
+                let (name, ty) = match (args[0].value.ty, args[1].value.ty) {
+                    (Type::Bytes, Type::Int) => ("imre_bytes_search_int", "i64"),
+                    (Type::Bytes, _) => ("imre_bytes_search", "ptr"),
+                    _ => ("imre_str_search", "ptr"),
+                };
+                let needle = &args[1].value.operand;
+                let start = args.get(2).map_or("0", |arg| &arg.value.operand);
+                let end = args.get(3).map_or("0", |arg| &arg.value.operand);
+                let result = self.checked_instruction(format!(
+                    "call i64 @{name}(i32 {}, ptr {source}, {ty} {needle}, i64 {start}, i64 {end})",
+                    op as u32,
+                ));
+                if op.is_affix() {
+                    self.instruction(format!("icmp ne i64 {result}, 0"))
+                } else {
+                    result
+                }
+            }
             TextOperation::Partition => {
                 // A failed partition leaves zeroed fields, so ordinary pending
                 // error cleanup can safely release the already rooted record.

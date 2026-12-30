@@ -55,8 +55,8 @@ fn heapify<T>(heap: &mut [T], less: &impl Fn(&T, &T) -> bool) {
     }
 }
 
-fn mutate<T>(
-    heap: &mut SmallVec<[T; 3]>,
+fn mutate<T, A: smallvec::Array<Item = T>>(
+    heap: &mut SmallVec<A>,
     op: Heap,
     acquire: impl FnOnce() -> T,
     less: impl Fn(&T, &T) -> bool,

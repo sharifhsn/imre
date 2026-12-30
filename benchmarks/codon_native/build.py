@@ -5,9 +5,9 @@ import ast
 import hashlib
 import json
 import os
-from pathlib import Path
 import shlex
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
@@ -15,6 +15,13 @@ COMPILER_SHA256 = "cde8229e41a67e87edce088fbbd851acdf1b62e913677bb7cd9a9ce5d61c5
 LIBRARIES = {
     "libcodonc.so": "8aeedf95ba48fbcb7be24b9acb2e213a86b7773c46c40d05eee54c2526edc4b0",
     "libcodonrt.so": "b7dbed21f9bd086d6331581b0bc330e48abab14766e3a69fb970c9855baf878d",
+}
+# Official GitHub Actions Linux artifact 17801181526, run 51663161497.
+CI_REVISION = "e0cf82cc62ac48e70a458a2d4c6886410482be51"
+CI_COMPILER = "4688133fdfd655e94a74a88e6715dcecfa2c4916d2fe94115e1bf02114283390"
+CI_LIBRARIES = {
+    "libcodonc.so": "ac2209750f491266364d9efce8f4bf0993e42ccda7a55c99ce6d107541644d18",
+    "libcodonrt.so": "e4b8e15a2c9f4a87e7bdf043193b1500b3e5e276de5c963c5e4dee3d47611a91",
 }
 FILES = {
     "conformance_report": ["__init__.py", "__main__.py", "compute.py", "app.py", "model.py", "parse.py", "render.py", "live.py"],
@@ -306,7 +313,13 @@ def native_verbose(pattern: str) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codon", required=True, type=Path)
+    parser.add_argument("--native-cpu", action="store_true",
+                        help="use Codon's default host CPU tuning")
+    parser.add_argument("--codon-ci", action="store_true",
+                        help=f"use the pinned Linux CI build at {CI_REVISION} instead of 0.20.4")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--stage-only", action="store_true",
+                        help="regenerate source hashes for comparison without compiling binaries")
     parser.add_argument("--applications", nargs="+", choices=FILES, default=list(FILES))
     parser.add_argument("--conformance-scanner", action="store_true", help="also compile the isolated preloaded-line scanner")
     parser.add_argument("--platform-library", type=Path, help="native benchmark platform shared library, required for conformance")
@@ -317,10 +330,13 @@ def main() -> None:
     if "conformance_report" in args.applications and args.platform_library is None:
         parser.error("conformance_report requires --platform-library (native Rust OS/TOML boundary)")
     codon = args.codon.resolve(strict=True)
-    if digest(codon.read_bytes()) != COMPILER_SHA256:
-        parser.error("use the pinned official Codon 0.20.4 Linux x86_64 release")
+    release = CI_REVISION if args.codon_ci else "v0.20.4"
+    compiler_hash = CI_COMPILER if args.codon_ci else COMPILER_SHA256
+    expected_libraries = CI_LIBRARIES if args.codon_ci else LIBRARIES
+    if digest(codon.read_bytes()) != compiler_hash:
+        parser.error(f"use the pinned official Codon {release} Linux x86_64 build")
     libraries = {}
-    for name, expected in LIBRARIES.items():
+    for name, expected in expected_libraries.items():
         path = codon.parent.parent / "lib/codon" / name
         actual = digest(path.read_bytes())
         if actual != expected:
@@ -331,8 +347,8 @@ def main() -> None:
     source_root = output / "source"
     source_root.mkdir()
     record = {
-        "schema": 1, "status": "preparing", "release": "v0.20.4", "compiler": str(codon),
-        "compiler_sha256": COMPILER_SHA256, "source_inputs": {}, "transformations": {}, "generated": {}, "application_function_bodies": {}, "generated_application_function_bodies": {},
+        "schema": 1, "status": "preparing", "release": release, "compiler": str(codon),
+        "compiler_sha256": compiler_hash, "source_inputs": {}, "transformations": {}, "generated": {}, "application_function_bodies": {}, "generated_application_function_bodies": {},
         "libraries": libraries,
         "commands": [], "binaries": {}, "environment_overrides": {"CODON_PYTHON": "/nonexistent/imre-native-codon-libpython.so", "CODON_PATH": str(source_root)},
         "domain": {"integers": "signed 64-bit; no arbitrary-precision fallback", "duplicate_json_keys": "stock Codon JSON keeps the last value; typed Imre rejects known-field duplicates", "python_interop": False},
@@ -358,7 +374,7 @@ def main() -> None:
                 name: generated_bodies[name] for name in record["application_function_bodies"][relative]
             }
     (source_root / "codon_json_helpers.codon").write_bytes((HERE / "json_helpers.py").read_bytes())
-    (source_root / "codon_decimal.codon").write_bytes((HERE / "decimal.py").read_bytes())
+    (source_root / "codon_decimal.codon").write_bytes((HERE / "codon_decimal.py").read_bytes())
     (source_root / "codon_sort.codon").write_bytes((HERE / "sort.py").read_bytes())
     if "memory_report" in args.applications:
         for filename, target in (("memory_model.py", "model.codon"), ("memory_compare.py", "__main__.codon")):
@@ -446,13 +462,18 @@ def main() -> None:
         str(path.relative_to(source_root)): digest(path.read_bytes())
         for path in sorted(source_root.rglob("*")) if path.is_file()
     }
+    if args.stage_only:
+        record["status"] = "staged"
+        (output / "source-record.json").write_text(json.dumps(record, indent=2) + "\n")
+        return
     for name, entry in entries:
         binary = output / name
-        command = [str(codon), "build", "-release", "-numerics=py", "-disable-native", "-exe", "-o", str(binary), str(entry)]
+        tuning = [] if args.native_cpu else ["-disable-native"]
+        command = [str(codon), "build", "-release", "-numerics=py", *tuning, "-exe", "-o", str(binary), str(entry)]
         if args.platform_library is not None:
             command.extend(["--linker-flags", shlex.join([str(platform), "-Wl,-rpath," + str(platform.parent)])])
         print("Building " + name, flush=True)
-        result = subprocess.run(command, cwd=source_root, env={**os.environ, **record["environment_overrides"]}, capture_output=True)
+        result = subprocess.run(command, cwd=source_root, env={**os.environ, **record["environment_overrides"]}, capture_output=True, check=False)
         captures = {}
         for stream in ("stdout", "stderr"):
             data = getattr(result, stream)

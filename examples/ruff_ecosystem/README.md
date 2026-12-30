@@ -40,7 +40,7 @@ python3 examples/ruff_ecosystem/replay.py captures 1 > cpython-report.md
 cmp report.md cpython-report.md
 ```
 
-The benchmark corpus uses Ruff 0.15.0 and 0.16.1 on full Sphinx and Prefect checkouts. Check out the revisions in the [fixture manifest](../../benchmarks/fixtures/ruff_ecosystem/corpus.json), with directories named `sphinx` and `prefect`. The capture command checks both Ruff versions, repository revisions, and the four stdout hashes.
+The benchmark corpus uses Ruff 0.15.0 and 0.16.1 on full Sphinx and Prefect checkouts. Check out the revisions in the [fixture manifest](../../benchmarks/fixtures/ruff_ecosystem/corpus.json), with directories named `sphinx` and `prefect`. Initialize Prefect’s pinned submodule with `git -C /path/to/projects/prefect submodule update --init --depth 1 -- compat-tests`. Its Python files are included in the captured diagnostics. The capture command checks both Ruff versions, repository revisions, and the four stdout hashes.
 
 ```sh
 python3 benchmarks/ruff_ecosystem_benchmark.py capture \

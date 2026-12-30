@@ -911,7 +911,7 @@ impl Checker<'_> {
             Err(error(
                 self.source,
                 node,
-                "sorted keys require int, bool, str, bytes, POSIX paths, or fixed tuples of ordered scalar fields. Float fields are supported only in flat tuples",
+                "sorted keys require int, bool, str, bytes, list[int], POSIX paths, or fixed tuples of ordered scalar fields. Float fields are supported only in flat tuples",
             ))
         }
     }
@@ -1147,6 +1147,9 @@ impl Checker<'_> {
         let [value] = call.arguments.args.as_ref() else {
             return Err(error(self.source, call, "abs requires one int or float"));
         };
+        if self.complex_source(value) && self.unshadowed_builtin(&call.func, "abs") {
+            return self.complex_read(value, None);
+        }
         let mut value = self.expr(value)?;
         if value.ty == Type::Bool {
             value = Expr {

@@ -2,7 +2,7 @@
 use super::*;
 use ir::ScalarMath;
 
-fn float(x: f64) -> Expr {
+pub(super) fn float(x: f64) -> Expr {
     Expr {
         ty: Type::Float,
         kind: ExprKind::Float(x),
@@ -27,7 +27,7 @@ fn unary(ty: Type, op: Builtin, arg: Expr) -> Expr {
     }
 }
 
-fn number(value: Expr, ty: Type) -> Option<Expr> {
+pub(super) fn number(value: Expr, ty: Type) -> Option<Expr> {
     match (ty, value.ty) {
         (Type::Int, Type::Int | Type::Bool) => Some(powers::integer(value)),
         (Type::Float, Type::Float) => Some(value),

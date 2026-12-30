@@ -1,4 +1,24 @@
 //! Recover string spellings and code points that the decoded AST does not retain.
+
+/// Search operations shared by the compiler and the immutable text and bytes ABIs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Search {
+    Find,
+    RFind,
+    Index,
+    RIndex,
+    Count,
+    StartsWith,
+    EndsWith,
+}
+
+impl Search {
+    pub fn is_affix(self) -> bool {
+        matches!(self, Self::StartsWith | Self::EndsWith)
+    }
+}
+
 /// Method names known to the string checker.
 pub const STR_METHODS: &[&str] = &[
     "__add__",

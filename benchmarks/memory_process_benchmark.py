@@ -206,7 +206,8 @@ def load_case(workload):
     return validator.case_from_record(json.loads(gzip.decompress(path.read_bytes())))
 
 
-def prepare_workloads(args, prepared, paths, provenance):
+def materialize_workloads(args, paths, provenance):
+    """Retain one set of inputs for the four-engine and native comparisons."""
     directory = args.artifact_dir.resolve() / "process-inputs"
     directory.mkdir()
     for role in ("old", "new"):
@@ -257,6 +258,11 @@ def prepare_workloads(args, prepared, paths, provenance):
                        "expected_markdown_sha256": validator.digest(expected["rendered"].encode()),
                        "expected_markdown_bytes": len(expected["rendered"].encode())}
             workloads.append(save_case(directory, details, compute, compute=True))
+    return directory, real, captures, workloads
+
+
+def prepare_workloads(args, prepared, paths, provenance):
+    directory, real, captures, workloads = materialize_workloads(args, paths, provenance)
     commands = process_commands(prepared, paths)
     compute_commands = compute_commands_for(prepared, paths)
     filesystem_commands = base.commands_for(prepared, paths)
@@ -295,6 +301,20 @@ def verify_processes(record, args):
     assert record["directories"] == [str(path) for path in sorted(Path(record["directory"]).rglob("*")) if path.is_dir()]
 
 
+def pinned_projects(args, paths):
+    provenance = json.loads((validator.PACKAGE / "sample/provenance.json").read_text())
+    for role, index in (("old", 0), ("new", 1)):
+        paths[role + "_ty"] = Path(shared.executable(str(getattr(args, role + "_ty"))))
+        if shared.sha256(paths[role + "_ty"]) != provenance["reports"][index]["producer"]["binary_sha256"]:
+            raise ValueError(f"changed {role} ty binary")
+    for name, index, source in (("inventory", 0, base.ROOT), ("ruff-scripts", 2, args.ruff_source)):
+        for relative, digest in provenance["reports"][index]["producer"]["sources"].items():
+            paths[f"project:{name}:{relative}"] = (source / relative).resolve(strict=True)
+            if shared.sha256(paths[f"project:{name}:{relative}"]) != digest:
+                raise ValueError(f"changed {name} input {relative}")
+    return provenance
+
+
 def main():
     parser = base.argument_parser()
     parser.description = __doc__
@@ -309,14 +329,7 @@ def main():
     assert args.samples % 6 == 0, "samples must balance all six three-engine permutations"
     assert not (args.prepare_only and args.prepared_record)
     paths, rust_record = base.source_paths(args)
-    provenance = json.loads((validator.PACKAGE / "sample/provenance.json").read_text())
-    for role, index in (("old", 0), ("new", 1)):
-        paths[role + "_ty"] = Path(shared.executable(getattr(args, role + "_ty")))
-        assert shared.sha256(paths[role + "_ty"]) == provenance["reports"][index]["producer"]["binary_sha256"]
-    for name, index, source in (("inventory", 0, base.ROOT), ("ruff-scripts", 2, args.ruff_source)):
-        for relative, digest in provenance["reports"][index]["producer"]["sources"].items():
-            paths[f"project:{name}:{relative}"] = (source / relative).resolve(strict=True)
-            assert shared.sha256(paths[f"project:{name}:{relative}"]) == digest
+    provenance = pinned_projects(args, paths)
     hashes = {name: shared.sha256(path) for name, path in paths.items()}
     revision = targets.run_checked(["git", "-C", str(base.ROOT), "rev-parse", "HEAD"]).strip()
     dirty = bool(targets.run_checked(["git", "-C", str(base.ROOT), "status", "--porcelain"]).strip())

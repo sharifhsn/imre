@@ -37,6 +37,14 @@ impl Checker<'_> {
         ) {
             return Err(self.unsupported_builtin("map", call));
         }
+        // The fixed pattern can consume this private split directly. Leave
+        // starred assignments and escaped cursors on the ordinary iterator.
+        if !self.graph.plain_native
+            && matches!(limit, Some(1..=8))
+            && matches!(source.kind, ExprKind::Builtin(Builtin::Split, _))
+        {
+            return Ok(Some(source));
+        }
         let input = self.iteration_value(source, false, mapped.unwrap_or(expression))?;
         let (body, result) =
             self.collect_list_body(input, Type::Int, call, |checker, result, item| {
@@ -271,7 +279,7 @@ impl Checker<'_> {
     /// `map` acquires its source iterator before `start` is evaluated, but
     /// conversion is lazy. Ordinary `sum` acquires its iterator afterward.
     pub(super) fn sum_call(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        self.integer_sum(call).map_err(|error| {
+        self.native_sum(call).map_err(|error| {
             // Only explain a type mismatch owned by sum. Errors in a nested
             // expression such as sum([f(wrong)]) keep their original context.
             let item = match call.arguments.args.first() {
@@ -279,14 +287,14 @@ impl Checker<'_> {
                 _ => false,
             };
             if item || error.is_storage_mismatch(call) {
-                error.map_message(|message| format!("{message}. Native sum requires integers. Use a loop if ordinary addition gives the desired result"))
+                error.map_message(|message| format!("{message}. This form of sum requires integers. Use a loop for other element types"))
             } else {
                 error
             }
         })
     }
 
-    fn integer_sum(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    fn native_sum(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
         if !(1..=2).contains(&call.arguments.args.len())
             || call.arguments.keywords.len() > 1
             || call
@@ -299,7 +307,7 @@ impl Checker<'_> {
             return Err(error(
                 self.source,
                 call,
-                "sum requires an integer iterable and an optional integer start",
+                "sum accepts one iterable and an optional start",
             ));
         }
         let source = &call.arguments.args[0];
@@ -365,7 +373,8 @@ impl Checker<'_> {
             let start = self.integer_fold_start(call)?;
             return Ok(add_start(subtotal, start));
         }
-        let infer_elements = matches!(source, ast::Expr::Generator(_) | ast::Expr::Tuple(_));
+        let infer_elements = matches!(source, ast::Expr::Generator(_) | ast::Expr::Tuple(_))
+            || matches!(source, ast::Expr::List(items) if !items.elts.is_empty());
         let mut zip_sum = None;
         let (input, convert) = if let Some(input) = method_input {
             (input, false)
@@ -383,6 +392,30 @@ impl Checker<'_> {
                 iterable,
                 items: false,
             } if !convert && iterable.ty == Type::ListInt => iterable,
+            Iteration::Container {
+                iterable,
+                items: false,
+            } if !convert
+                && start.is_none()
+                && matches!(iterable.ty, Type::List(_))
+                && matches!(
+                    self.types.element(iterable.ty),
+                    Some(Type::Float | Type::ObjectValue)
+                ) =>
+            {
+                // A runtime length of zero produces 0, not 0.0. Only a
+                // statically nonempty exact float list has one result layout.
+                let exact = self.types.element(iterable.ty) == Some(Type::Float)
+                    && iterable.is_nonempty_list_literal();
+                return Ok(Expr {
+                    ty: if exact {
+                        Type::Float
+                    } else {
+                        Type::ObjectValue
+                    },
+                    kind: ExprKind::Builtin(Builtin::NumberListSum, vec![iterable]),
+                });
+            }
             input => {
                 let result = self.hidden(Type::Int);
                 if let Some(sum) = zip_sum {
@@ -737,6 +770,20 @@ mod tests {
     use crate::{CompileOptions, compile};
 
     #[test]
+    fn numeric_sum_requires_known_nonempty_input_for_unboxed_result() {
+        let source = include_str!("../../../../tests/fixtures/primitives/numeric_lists.py");
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        assert!(llvm.contains("call double @imre_sum_float_list("));
+        assert!(llvm.contains("call ptr @imre_sum_number_list("));
+        assert!(
+            crate::check(
+                "def total(xs: list[float]) -> float:\n    return sum(xs)\nprint(total([]))\n"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn mapped_string_digits_use_the_bulk_list_path() {
         let llvm = compile(
             "def digits(text: str) -> list[int]:\n    return list(map(int, text))\n",
@@ -768,5 +815,23 @@ mod tests {
         .unwrap();
         assert!(llvm.contains("@imre_int_parse"));
         assert!(!llvm.contains("@imre_dyn_register"));
+    }
+
+    #[test]
+    fn mapped_whitespace_unpack_keeps_the_iterator_arity_check() {
+        for (target, fixed) in [("a, b", true), ("a, *rest", false)] {
+            let source = format!(
+                "def parse(text: str) -> int:\n    {target} = map(int, text.split())\n    return a\n"
+            );
+            let llvm = compile(&source, &CompileOptions::default()).unwrap();
+            assert_eq!(
+                llvm.contains("call i64 @imre_str_unpack_mapped_ints("),
+                fixed
+            );
+            assert_eq!(
+                llvm.contains("call ptr @imre_str_split_whitespace("),
+                !fixed
+            );
+        }
     }
 }

@@ -8,6 +8,7 @@ mod labels;
 pub(crate) mod legacy;
 mod lowercase;
 mod normalization;
+mod search;
 
 /// The optional normalization tables, or the error a WebAssembly build
 /// without them raises (`crate::optional`).
@@ -588,12 +589,18 @@ pub(super) fn push_part(parts: &mut Words, source: &StrOwner, value: &str) {
         .values
         .try_reserve(1)
         .unwrap_or_else(|_| fail("MemoryError", "sequence allocation failed"));
-    let value = if value.len() == source.len() {
+    let value = split_owner(source, value);
+    parts.values.push(StrOwner::into_raw(value) as Word);
+}
+
+/// Use the same owner policy for a materialized split and a fused consumer.
+#[inline]
+pub(super) fn split_owner(source: &StrOwner, value: &str) -> StrOwner {
+    if value.len() == source.len() {
         StrOwner::clone(source)
     } else {
         owned_string(value)
-    };
-    parts.values.push(StrOwner::into_raw(value) as Word);
+    }
 }
 
 /// Whitespace runs count as one split; a zero limit only strips the starting end.

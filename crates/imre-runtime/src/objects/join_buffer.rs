@@ -151,7 +151,7 @@ pub unsafe extern "C" fn imre_join_buffer_append_decimal(
     // compiler-internal collector cannot alias the bytearray it reads.
     let ok = unsafe {
         let append = |data: &[u8]| {
-            let data = super::sequences::decimal_slice(data, start, stop);
+            let data = super::sequences::contiguous_slice(data, start, stop);
             let Some(row) = super::bytes::DecimalRow::new(&*prefix, &*separator, data, &*suffix)
             else {
                 return false;

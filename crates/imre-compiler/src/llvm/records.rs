@@ -19,7 +19,7 @@ pub(super) fn replacement_fields<'a>(module: &Module, expression: &'a Expr) -> O
         return None;
     };
     if args.order.iter().copied().ne(0..args.values.len())
-        || !field_initializer(module, class, *initializer, args)
+        || !module.field_initializer(class, *initializer, args)
         || !module.class_fields[class].iter().all(|ty| {
             matches!(
                 ty,
@@ -30,38 +30,6 @@ pub(super) fn replacement_fields<'a>(module: &Module, expression: &'a Expr) -> O
         return None;
     }
     Some(&args.values)
-}
-
-/// Each formal parameter is stored once, without conversion or other work.
-/// Keyword arguments are already evaluated before consulting the permutation.
-pub(super) fn field_initializer(
-    module: &Module,
-    class: usize,
-    initializer: usize,
-    args: &CallArgs,
-) -> bool {
-    let function = &module.functions[initializer];
-    let Some((receiver, params)) = function.params.split_first() else {
-        return false;
-    };
-    let fields = &module.class_fields[class];
-    if fields.is_empty() || function.body.len() != fields.len() || params.len() != fields.len() {
-        return false;
-    }
-    for (field, (statement, ty)) in function.body.iter().zip(fields).enumerate() {
-        let Statement::SetField(object, index, value) = statement else {
-            return false;
-        };
-        if *index != field
-            || value.ty != *ty
-            || args.values[args.order[field]].ty != *ty
-            || !matches!(object.kind, ExprKind::Local(slot) if slot == *receiver)
-            || !matches!(value.kind, ExprKind::Local(slot) if slot == params[field])
-        {
-            return false;
-        }
-    }
-    true
 }
 
 /// Names and field flags are shared constants. Record allocation size, field

@@ -143,6 +143,9 @@ impl ChildPipes {
 /// Explicit descriptors and any handles already opened by Popen's constructor.
 pub(super) struct Redirects<'a> {
     pub(super) fds: [RawFd; 3],
+    /// The two owned write ends in prepared, with all pipe fds above stderr.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    pub(super) capture: Option<[RawFd; 2]>,
     pub(super) oversized: bool,
     pub(super) prepared: Option<ChildPipes>,
     pub(super) environment: Option<ByteEnvironment>,
@@ -155,6 +158,8 @@ impl Default for Redirects<'_> {
     fn default() -> Self {
         Self {
             fds: [-1; 3],
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            capture: None,
             oversized: false,
             prepared: None,
             environment: None,
@@ -588,6 +593,13 @@ unsafe fn spawn(config: &LaunchConfig, mut extras: LaunchExtras<'_, '_>) -> Resu
             parent_fds: handles.parent_fds,
         }
     });
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    let capture = (modes == [0, 1, 1]
+        && handles.child_fds[1..]
+            .iter()
+            .chain(&handles.parent_fds[1..])
+            .all(|&fd| fd > 2))
+    .then_some([handles.child_fds[1], handles.child_fds[2]]);
     let PreparedHandles {
         child: prepared,
         pipes,
@@ -595,6 +607,8 @@ unsafe fn spawn(config: &LaunchConfig, mut extras: LaunchExtras<'_, '_>) -> Resu
     } = handles;
     let redirects = Redirects {
         fds: descriptors,
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        capture,
         oversized,
         prepared: Some(prepared),
         environment: extras.environment,

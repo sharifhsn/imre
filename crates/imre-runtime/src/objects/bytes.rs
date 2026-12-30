@@ -12,7 +12,7 @@ use num_traits::ToPrimitive;
 use ruff_python_literal::escape::{AsciiEscape, Escape};
 
 use super::exceptions::{Error, Kind, Result, finish};
-use super::sequences::{SliceIndices, decimal_slice};
+use super::sequences::{SliceIndices, contiguous_slice};
 use super::words::{OwnedWord, WordKind, Words};
 use super::{Bytes, Int, List, Object, Storage, StorageCell, Str, fail};
 
@@ -616,7 +616,7 @@ pub unsafe extern "C" fn imre_join_decimal_bytes_slice(
     stop: Word,
 ) -> *const Str {
     // SAFETY: all inputs are rooted and no borrowed bytes escape.
-    unsafe { join_decimal(&*separator, decimal_slice(&*data, start, stop)) }
+    unsafe { join_decimal(&*separator, contiguous_slice(&*data, start, stop)) }
 }
 
 /// # Safety
@@ -632,7 +632,10 @@ pub unsafe extern "C" fn imre_join_decimal_bytearray_slice(
     // and formatting bytes cannot invoke callbacks or mutate this buffer.
     unsafe {
         super::object(data).0.with(|storage| {
-            join_decimal(&*separator, decimal_slice(storage.bytearray(), start, stop))
+            join_decimal(
+                &*separator,
+                contiguous_slice(storage.bytearray(), start, stop),
+            )
         })
     }
 }

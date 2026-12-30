@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,6 +52,8 @@ class Case:
     arguments: list[str] | tuple[str, ...]
     stdout: bytes
     report: bytes
+    report_name: str = "report.txt"
+    validate: Callable[[subprocess.CompletedProcess], None] | None = None
 
 
 def fixtures(work):
@@ -253,13 +256,15 @@ def build(target, work, toolchain, clang):
     return commands, hashes
 
 
-def measure(case, commands, env):
-    report = case.directory / "report.txt"
-    orders = list(itertools.permutations(ENGINES))
+def measure(
+    case, commands, env, *, engines=ENGINES, warmups=WARMUPS, rounds=ROUNDS, timeout=120
+):
+    report = case.directory / case.report_name
+    orders = list(itertools.permutations(engines))
     rows = []
-    for i in range(WARMUPS + ROUNDS):
+    for i in range(warmups + rounds):
         times = {}
-        for engine in orders[(i - WARMUPS) % len(orders)]:
+        for engine in orders[(i - warmups) % len(orders)]:
             report.unlink(missing_ok=True)
             start = time.perf_counter_ns()
             process = subprocess.run(
@@ -268,7 +273,7 @@ def measure(case, commands, env):
                 env=env,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                timeout=120,
+                timeout=timeout,
                 check=False,
             )
             times[engine] = time.perf_counter_ns() - start
@@ -279,6 +284,8 @@ def measure(case, commands, env):
                 )
             if process.stdout != case.stdout or report.read_bytes() != case.report:
                 raise ValueError(f"{engine} produced incorrect output for {case.name}")
+            if case.validate is not None:
+                case.validate(process)
         rows.append(times)
     return {
         "name": case.name,
@@ -287,8 +294,8 @@ def measure(case, commands, env):
         "stdout": case.stdout.decode(),
         "report_bytes": len(case.report),
         "report_sha256": hashlib.sha256(case.report).hexdigest(),
-        "warmups_ns": rows[:WARMUPS],
-        "samples_ns": rows[WARMUPS:],
+        "warmups_ns": rows[:warmups],
+        "samples_ns": rows[warmups:],
     }
 
 

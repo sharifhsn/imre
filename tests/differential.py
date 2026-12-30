@@ -15,12 +15,56 @@ ROOT = Path(__file__).resolve().parent
 # here to compare the specialized loops and layouts with ordinary lowering.
 SPECIALIZATIONS = (
     "primitives/masked_arithmetic.py",
+    "primitives/low_bits.py",
+    "primitives/factorial.py",
+    "primitives/inferred_counts.py",
+    "primitives/indexed_add.py",
+    "primitives/private_fill.py",
+    "primitives/range_dicts.py",
+    "primitives/float_records.py",
+    "primitives/stable_suffix.py",
+    "primitives/enumerated_selection.py",
+    "primitives/monotonic_time.py",
+    "floats/private_complex.py",
+    "floats/nonnegative_power.py",
+    "floats/row_sweeps.py",
+    "fstrings/alignment.py",
+    "text/search_bounds.py",
+    "primitives/dictionary_moves.py",
+    "primitives/pair_sort.py",
+    "primitives/field_views.py",
+    "primitives/mapped_ints.py",
+    "primitives/forwarded_inputs.py",
+    "primitives/dense_histogram.py",
+    "primitives/numeric_lists.py",
+    "primitives/inferred_buckets.py",
+    "primitives/invariant_prefix.py",
+    "primitives/invariant_query.py",
+    "primitives/guarded_counts.py",
+    "primitives/invariant_record.py",
+    "primitives/invariant_unpack.py",
+    "primitives/borrowed_rows.py",
+    "primitives/module_defaults.py",
+    "primitives/sliced_moments.py",
+    "primitives/guarded_float.py",
+    "primitives/private_reduction.py",
+    "primitives/periodic_text.py",
+    "primitives/stored_range_sum.py",
+    "primitives/swap_items.py",
+    "primitives/terminal_count.py",
     "expressions/slice_boundaries.py",
     "text/indexed_ordinals.py",
     "text/indexed_comparisons.py",
     "iterator_pipelines/split_matches.py",
     "iterator_pipelines/ownership.py",
+    "iterator_pipelines/resume_producers.py",
+    "iterator_pipelines/file_yields.py",
+    "containers/literal_integer_rows.py",
+    "containers/list_parts.py",
+    "containers/row_keys.py",
+    "processes/explicit_capture.py",
     "containers/dictionaries.py",
+    "containers/numbered_keys.py",
     "containers/packed_pair_table.py",
     "containers/index_proofs.py",
     "dataclasses/copy_readers.py",
@@ -234,10 +278,10 @@ def main() -> None:
         ))
         cases.extend((name, source, "", None, levels) for name, source in SOURCE_BOUNDARIES.items())
         cases.extend((name, source, "", error, modes) for name, (source, error) in ERRORS.items())
-        if comparisons:
-            for fixture in SPECIALIZATIONS:
-                path = ROOT / "fixtures" / fixture
-                cases.append((f"{path.parent.name}_{path.stem}", path.read_text(), "", None, comparisons))
+        # Also compare the optimized fixtures in a single-level sanitizer run.
+        for fixture in SPECIALIZATIONS:
+            path = ROOT / "fixtures" / fixture
+            cases.append((f"{path.parent.name}_{path.stem}", path.read_text(), "", None, comparisons or modes))
         for name, source, stdin, expected_error, builds in cases:
             path = temporary / f"{name}.py"
             path.write_text(source)

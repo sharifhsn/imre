@@ -247,8 +247,20 @@ def main():
         checks.append("A runtime linker script with indirect inputs bypassed the cache")
         ok(cli("run", "--no-cache"), BYPASS, expected("alpha"))
         ir = root / "out.ll"
-        ok(cli("build", "--emit-llvm", ir), BYPASS)
-        assert "define " in ir.read_text()
+        stages = root / "stages"
+        stages.mkdir()
+        ok(cli("build", "--opt-level", "3", "--emit-llvm", ir, e=dict(env, IMRE_STAGES=str(stages))), BYPASS)
+        header, *rows = (stages / "functions.tsv").read_text().splitlines()
+        assert header == "symbol\tmodule\tqualname\tline", header
+        names = [row.split("\t") for row in rows]
+        [symbol] = [name for name, module, function, line in names
+                    if (module, function, line) == ("helper", "message", "1")]
+        text = ir.read_text()
+        assert "define " in text and f"@{symbol}(" in text, names
+        passes = [row.split("\t") for row in (stages / "passes.tsv").read_text().splitlines()]
+        assert any(name == "invariant numeric loop prefixes" for name, _, _ in passes)
+        assert all(int(elapsed) >= 0 and int(check) >= 0 for _, elapsed, check in passes)
+        checks.append("Profiling matched a source function to its emitted symbol and timed the verified passes")
         ok(cli("build", "--clang", shutil.which("clang-18") or shutil.which("clang")), BYPASS)
         unavailable = root / "regular-file"
         unavailable.touch()

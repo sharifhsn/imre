@@ -43,6 +43,13 @@ main()
 """
 
 
+def program() -> str:
+    fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/containers"
+    scan = (fixtures / "guarded_list_length.py").read_text().split("def main()", 1)[0]
+    private = (fixtures / "fresh_list_length.py").read_text().split("def maybe_alias(", 1)[0]
+    return "from sys import argv\n\n" + scan + private + DRIVER
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
@@ -52,13 +59,10 @@ def main() -> None:
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("the length counter requires a Linux linker with --wrap")
-    fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/containers"
-    scan = (fixtures / "guarded_list_length.py").read_text().split("def main()", 1)[0]
-    private = (fixtures / "fresh_list_length.py").read_text().split("def maybe_alias(", 1)[0]
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         source = directory / "scan.py"
-        source.write_text("from sys import argv\n\n" + scan + private + DRIVER)
+        source.write_text(program())
         counter = directory / "count.c"
         counter.write_text(COUNTER)
         obj = directory / "count.o"

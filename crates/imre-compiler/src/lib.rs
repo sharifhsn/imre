@@ -421,7 +421,12 @@ fn process_program(
         return Ok(graph.inputs);
     };
     if !options.plain_native {
-        for original in specialize(module)? {
+        for original in specialize(module, &program.targets)? {
+            if let Some(sites) = &mut fixed.profile_sites
+                && let Some(site) = sites.get(&original).cloned()
+            {
+                sites.insert(owners.len(), site);
+            }
             owners.push(owners[original]);
         }
     }
@@ -667,9 +672,11 @@ pub fn compile_file_units(
 }
 
 type CheckedIr = (ir::Module, Vec<modules::ModuleId>);
+type ProfileSites = std::collections::BTreeMap<usize, std::rc::Rc<types::FunctionSite>>;
 
 pub(crate) struct FixedProgram {
     ir: CheckedIr,
+    profile_sites: Option<ProfileSites>,
     #[cfg(feature = "managed-dotnet")]
     declaration_ranges: Vec<ruff_text_size::TextRange>,
     callables: callables::TargetCollector,
@@ -753,45 +760,89 @@ fn checked_lower_observing(
     Err(reason.to_string())
 }
 
-fn specialize(module: &mut ir::Module) -> Result<Vec<usize>, String> {
-    json_rows::specialize(module);
-    json_predicates::specialize(module);
-    verify_after(module, "private JSON record storage")?;
-    loop_fusion::specialize(module);
-    verify_after(module, "producer-consumer loop fusion")?;
-    sorted_rows::specialize(module);
-    verify_after(module, "sorted record rows")?;
-    let reader_origins = record_copies::scalarize(module);
-    verify_after(module, "record copy scalarization")?;
-    tuples::scalarize(module);
-    verify_after(module, "tuple scalarization")?;
-    integer_updates::specialize(module);
-    verify_after(module, "private integer forwarding")?;
-    character_locals::specialize(module);
-    verify_after(module, "character local specialization")?;
-    digit_sums::specialize(module);
-    verify_after(module, "digit reduction fusion")?;
-    write_parts::specialize(module);
-    verify_after(module, "text write forwarding")?;
-    split_fields::specialize(module);
-    verify_after(module, "integer split fields")?;
-    numbered_keys::specialize(module);
-    verify_after(module, "guarded integer insertions")?;
-    case_membership::specialize(module);
-    verify_after(module, "case-converted string set membership")?;
-    list_bounds::specialize(module);
-    verify_after(module, "list bounds specialization")?;
-    list_specialization::specialize(module);
-    verify_after(module, "list specialization")?;
-    range_specialization::specialize(module);
-    verify_after(module, "range specialization")?;
-    reductions::specialize(module);
-    verify_after(module, "reduction specialization")?;
-    guarded_text::specialize(module);
-    verify_after(module, "guarded text specialization")?;
-    pair_tables::specialize(module);
-    verify_after(module, "packed integer-pair tables")?;
+fn specialize(module: &mut ir::Module, targets: &callables::Targets) -> Result<Vec<usize>, String> {
+    let mut passes = Passes::new(module);
+    passes.run("stable list slice iteration", |m| {
+        borrows::slices::specialize(m, targets)
+    })?;
+    passes.run("private JSON record storage", |m| {
+        json_rows::specialize(m);
+        json_predicates::specialize(m);
+    })?;
+    passes.run("producer-consumer loop fusion", loop_fusion::specialize)?;
+    passes.run("sorted record rows", sorted_rows::specialize)?;
+    let reader_origins = passes.run("record copy scalarization", record_copies::scalarize)?;
+    passes.run("tuple scalarization", tuples::scalarize)?;
+    passes.run("private integer forwarding", integer_updates::specialize)?;
+    passes.run("invariant numeric loop prefixes", |m| {
+        reductions::repeated::specialize(m, targets)
+    })?;
+    passes.run(
+        "character local specialization",
+        character_locals::specialize,
+    )?;
+    passes.run("digit reduction fusion", digit_sums::specialize)?;
+    passes.run("text write forwarding", write_parts::specialize)?;
+    passes.run("integer split fields", split_fields::specialize)?;
+    passes.run("guarded integer insertions", numbered_keys::specialize)?;
+    passes.run(
+        "case-converted string set membership",
+        case_membership::specialize,
+    )?;
+    passes.run("list bounds specialization", list_bounds::specialize)?;
+    passes.run("list specialization", list_specialization::specialize)?;
+    passes.run(
+        "terminal count comparisons",
+        reductions::existence::specialize,
+    )?;
+    passes.run("range specialization", range_specialization::specialize)?;
+    passes.run("reduction specialization", reductions::specialize)?;
+    passes.run("guarded text specialization", guarded_text::specialize)?;
+    passes.run("packed integer-pair tables", pair_tables::specialize)?;
     Ok(reader_origins)
+}
+
+/// The pass name identifies both its IR checkpoint and its timing row.
+/// Keep the verifier and checkpoint dumper out of the transform duration.
+struct Passes<'a> {
+    module: &'a mut ir::Module,
+    profile: Option<std::io::BufWriter<std::fs::File>>,
+}
+
+impl<'a> Passes<'a> {
+    fn new(module: &'a mut ir::Module) -> Self {
+        let profile = std::env::var_os("IMRE_STAGES").and_then(|directory| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(Path::new(&directory).join("passes.tsv"))
+                .ok()
+                .map(std::io::BufWriter::new)
+        });
+        Self { module, profile }
+    }
+
+    fn run<T>(
+        &mut self,
+        stage: &'static str,
+        transform: impl FnOnce(&mut ir::Module) -> T,
+    ) -> Result<T, String> {
+        use std::io::Write;
+        let start = self.profile.as_ref().map(|_| std::time::Instant::now());
+        let value = transform(self.module);
+        let elapsed = start.map(|time| time.elapsed());
+        let checked = verify_after(self.module, stage);
+        if let (Some(output), Some(start), Some(elapsed)) = (&mut self.profile, start, elapsed) {
+            let checkpoint = start.elapsed().saturating_sub(elapsed);
+            let _ = writeln!(
+                output,
+                "{stage}\t{}\t{}",
+                elapsed.as_nanos(),
+                checkpoint.as_nanos()
+            );
+        }
+        checked.map(|()| value)
+    }
 }
 
 /// Names the first stage that produces malformed IR, before later passes consume it.
@@ -910,6 +961,34 @@ def compute(x: int, text: str, words: list[str], n: int) -> int:
                 "call i64 @imre_ord(",
             ] {
                 assert_eq!(llvm.contains(checked), plain_native, "{checked}");
+            }
+        }
+    }
+
+    #[test]
+    fn private_complex_loop_keeps_checked_fallbacks_in_both_modes() {
+        let source = r#"
+def advance(a: float, b: float, limit: int) -> float:
+    value = 0j
+    step = complex(a, b)
+    while abs(value) <= 2 and limit > 0:
+        value = value**2 + step
+        limit -= 1
+    return value.imag
+"#;
+        for plain_native in [false, true] {
+            let options = CompileOptions {
+                plain_native,
+                ..CompileOptions::default()
+            };
+            let llvm = compile(source, &options).unwrap();
+            for name in ["abs", "square_real", "square_imag"] {
+                assert!(llvm.contains(&format!("call double @imre_complex_{name}(")));
+            }
+            // The square needs a magnitude guard. The comparison needs
+            // a second guard just below the squared limit.
+            for bound in ["0x5F30000000000000", "0x400FFFFFFFE00000"] {
+                assert_eq!(llvm.contains(bound), !plain_native, "{bound}");
             }
         }
     }

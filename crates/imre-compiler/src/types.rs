@@ -264,7 +264,7 @@ impl Types {
         let storage = self.0.borrow();
         let valid = match ty {
             // A temporary inference marker cannot be emitted.
-            Type::Unrepresented => false,
+            Type::Unrepresented | Type::PrivateComplex => false,
             Type::StrLiteral(id) => {
                 matches!(storage.shapes.get(id), Some(Shape::StringLiterals(_)))
             }
@@ -724,7 +724,9 @@ impl Types {
     /// A top-level JSON key is shape-checked before sorting. JSON members
     /// inside tuples cannot use the tuple comparator's statically proven order.
     pub(crate) fn sortable_key(&self, ty: Type) -> bool {
-        ty == Type::JsonValue || self.ordered_key(ty) || self.float_priority(ty)
+        matches!(ty, Type::JsonValue | Type::ListInt)
+            || self.ordered_key(ty)
+            || self.float_priority(ty)
     }
 
     /// Flat float priorities are checked for NaN before ordering. They do

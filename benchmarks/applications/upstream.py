@@ -6,16 +6,19 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from itertools import combinations, permutations
 from pathlib import Path
 from statistics import median
+
+import tomllib
 
 HERE = Path(__file__).resolve().parent
 BENCH = HERE.parent
@@ -110,11 +113,16 @@ def build(a, work, source, crate, name):
     }, info
 
 
-def ruff(a, work):
+def ruff_source(work):
     upstream = EXAMPLES / "conformance_report/upstream"
     source = upstream / "conformance.py"
     pin = captures.read(upstream / "UPSTREAM.json")
     check(sha256(source), pin["files"][source.name], source)
+    return source, pin["revision"]
+
+
+def ruff(a, work):
+    source, revision = ruff_source(work)
     cmds, info = build(
         a,
         work,
@@ -141,23 +149,29 @@ def ruff(a, work):
         cmd += ["--format", "github", "--old-ty", "./old", "--new-ty"]
         checked_run([*cmd, "./old"], work, UNCHANGED_SHA)
         cmd.append("./new")
-    info.update(revision=pin["revision"], fixture_sha256=captures.ARCHIVE_SHA256)
+    info.update(revision=revision, fixture_sha256=captures.ARCHIVE_SHA256)
     return cmds, REPORT_SHA, None, info
 
 
-def installer(a, work):
-    tests = runpy.run_path(str(ROOT / "tests/wheel_record.py"))
-    tests["verify_vendor"]()
-    wheel = a.wheel.resolve()
-    check(sha256(wheel), PIP_SHA, wheel)
+def installer_source(work):
+    runpy.run_path(str(ROOT / "tests/wheel_record.py"))["verify_vendor"]()
     example = EXAMPLES / "wheel_record"
     src = shutil.copytree(
         example / "upstream", work / "src", ignore=shutil.ignore_patterns("__pycache__")
     )
-    driver = shutil.copy2(example / "validate.py", src)
-    cmds, info = build(a, work, Path(driver), HERE, "verify-wheel")
+    driver = Path(shutil.copy2(example / "validate.py", src))
+    return driver, captures.read(example / "UPSTREAM.json")["commit"]
+
+
+def installer(a, work):
+    driver, revision = installer_source(work)
+    wheel = a.wheel.resolve()
+    check(sha256(wheel), PIP_SHA, wheel)
+    cmds, info = build(a, work, driver, HERE, "verify-wheel")
     bad = work / "bad" / wheel.name
-    member = tests["tamper_real"](wheel, bad)
+    member = runpy.run_path(str(ROOT / "tests/wheel_record.py"))["tamper_real"](
+        wheel, bad
+    )
     for engine, cmd in cmds.items():
         proc = subprocess.run(
             [*cmd, bad],
@@ -170,14 +184,11 @@ def installer(a, work):
         if proc.returncode <= 0 or member.encode() not in proc.stderr:
             raise ValueError(f"{engine} failed corrupt member check: {proc.stderr!r}")
         cmd.append(wheel)
-    info.update(
-        revision=captures.read(example / "UPSTREAM.json")["commit"],
-        fixture_sha256=PIP_SHA,
-    )
+    info.update(revision=revision, fixture_sha256=PIP_SHA)
     return cmds, hashlib.sha256(b"").hexdigest(), None, info
 
 
-def uv(a, work):
+def uv_source(work):
     example = EXAMPLES / "python_catalog"
     source = example / "upstream/fetch-download-metadata.py"
     pin = captures.read(source.parent / "UPSTREAM.json")
@@ -185,10 +196,16 @@ def uv(a, work):
     shutil.copyfile(source, work / "catalog.py")
     for name in ("main.py", "httpx.py"):
         shutil.copyfile(HERE / "uv" / name, work / name)
+    return work / "main.py", pin["revision"]
+
+
+def uv(a, work):
+    example = EXAMPLES / "python_catalog"
+    driver, revision = uv_source(work)
     cmds, info = build(
         a,
         work,
-        work / "main.py",
+        driver,
         BENCH / "reference/python_catalog",
         "python-catalog-reference",
     )
@@ -213,26 +230,114 @@ def uv(a, work):
     with gzip.open(archive) as src, release_index.open("wb") as dst:
         shutil.copyfileobj(src, dst)
     check(sha256(release_index), provenance["sha256"], release_index)
-    info.update(revision=pin["revision"], fixture_sha256=provenance["sha256"])
+    info.update(revision=revision, fixture_sha256=provenance["sha256"])
     return cmds, CATALOG_SHA, output, info
+
+
+def application_probes(a, base):
+    """Try the same sources used by the original three application jobs."""
+    report = {}
+    for name, stage in (
+        ("ruff", ruff_source),
+        ("installer", installer_source),
+        ("uv", uv_source),
+    ):
+        work = base / name
+        work.mkdir()
+        source, revision = stage(work)
+        native = work / "native"
+        build_native(a, source, source.parent, native)
+        flags = ["-release", "-numerics=py"]
+        codon = work / "codon"
+        result = subprocess.run(
+            [a.codon_streams, "build", *flags, source, "-o", codon],
+            env=dict(ENV, CODON_PATH=str(source.parent)),
+            cwd=work,
+            capture_output=True,
+            check=False,
+        )
+        text = re.sub(r"\x1b\[[0-9;]*m", "", result.stderr.decode(errors="replace"))
+        report[name] = {
+            "revision": revision,
+            "source_files": {
+                str(path.relative_to(source.parent)): sha256(path)
+                for path in sorted(source.parent.rglob("*.py"))
+            },
+            "imre_sha256": sha256(native),
+            "codon_flags": flags,
+            "codon_returncode": result.returncode,
+            "codon_diagnostic": text.replace(str(source.parent), "<src>").splitlines()[
+                :3
+            ],
+        }
+        if result.returncode == 0:
+            report[name]["codon_sha256"] = sha256(codon)
+    return report
 
 
 def count_sha(n):
     return hashlib.sha256(f"{n}\n".encode()).hexdigest()
 
 
+def codon_stream(compiler, source, work):
+    """Stage only the type adapters needed by the two pinned stream inputs."""
+    text = source.read_text()
+    if source.stem == "diagnostics":
+        # The fixture uses strings for severity. Codon requires the string
+        # projection when comparing a JSON value with a string literal.
+        text = text.replace('row["severity"]', 'row["severity"].as_str()')
+    elif source.stem == "fastq":
+        text = (
+            text.replace("from collections.abc import Iterator\n", "")
+            .replace("from typing import TextIO\n", "")
+            .replace("rows: TextIO", "rows")
+            .replace(" -> Iterator[str]", "")
+        )
+    else:
+        raise ValueError(f"unknown stream {source.name}")
+    staged = work / source.name
+    staged.write_text(text)
+    binary = work / "codon"
+    flags = ["-release", "-numerics=py"]
+    subprocess.run([compiler, "build", *flags, staged, "-o", binary], check=True)
+    return [binary], {
+        "flags": flags,
+        "source": text,
+        "compiler_sha256": sha256(compiler),
+        "binary_sha256": sha256(binary),
+        "binary_bytes": binary.stat().st_size,
+    }
+
+
 def stream(a, work, chunk, count, damaged, exception):
     source = HERE / f"{work.name}.py"
     cmds, info = build(a, work, source, HERE, work.name)
+    if a.codon_streams:
+        cmds["codon"], info["codon"] = codon_stream(a.codon_streams, source, work)
     empty, bad = work / "empty", work / "bad"
     empty.touch()
     bad.write_bytes(damaged)
     for engine, cmd in cmds.items():
         checked_run([*cmd, empty], work, count_sha(0))
         proc = subprocess.run(
-            [*cmd, bad], check=False, cwd=work, env=ENV, capture_output=True, timeout=120
+            [*cmd, bad],
+            check=False,
+            cwd=work,
+            env=ENV,
+            capture_output=True,
+            timeout=120,
         )
         error = b"Error:" if engine == "rust" else exception
+        if engine == "codon":
+            # An uncaught Codon exception aborts the process after reporting
+            # the error class. Retain this difference from the Python CLI.
+            info["codon"]["damaged_exit"] = proc.returncode
+            if (
+                proc.returncode == -signal.SIGABRT
+                and not proc.stdout
+                and exception in proc.stderr
+            ):
+                continue
         if proc.returncode <= 0 or proc.stdout or error not in proc.stderr:
             raise ValueError(f"{work.name} failed {engine} error check: {proc!r}")
     (work / "small").write_bytes(chunk)
@@ -410,6 +515,11 @@ def main():
         "--streams", action="store_true", help="Also measure streaming reductions"
     )
     parser.add_argument("--fastq", type=Path, help="Use a local copy of vg's sim.fq")
+    parser.add_argument(
+        "--codon-streams",
+        type=Path,
+        help="Check the three application builds and time both streams with Codon",
+    )
     parser.add_argument("--output", type=Path, required=True)
     a = parser.parse_args()
     if (
@@ -420,7 +530,12 @@ def main():
         parser.error("run with CPython 3.14 or newer without -O")
     if a.samples < 1:
         parser.error("--samples must be positive")
-    if a.fastq and not a.streams:
+    if a.codon_streams:
+        if a.samples % 12:
+            parser.error("use a multiple of 12 samples for the four engines")
+        a.codon_streams = a.codon_streams.resolve(strict=True)
+        ENV["CODON_PYTHON"] = "/nonexistent/imre-native-codon-libpython.so"
+    if a.fastq and not (a.streams or a.codon_streams):
         parser.error("--fastq requires --streams")
     rows = {}
     result = {
@@ -436,14 +551,16 @@ def main():
     }
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
+        if a.codon_streams:
+            result["application_probes"] = application_probes(a, base)
         launcher = base / "timer"
         subprocess.run(
             [a.clang, "-O2", BENCH / "catalog_process_usage.c", "-o", launcher],
             check=True,
         )
         cases = {}
-        plans = [ruff, installer, uv]
-        if a.streams:
+        plans = [] if a.codon_streams else [ruff, installer, uv]
+        if a.streams or a.codon_streams:
             plans.extend((diagnostics, fastq))
         for prepare in plans:
             work = base / prepare.__name__
@@ -460,10 +577,15 @@ def main():
     if streams:
         result["streams"] = streams
     a.output.write_text(json.dumps(result, indent=2) + "\n")
-    report(rows)
+    if rows:
+        report(rows)
     if streams:
         print("\n## Streaming reductions\n")
         report(streams, streaming=True)
+        if a.codon_streams:
+            for name, row in streams.items():
+                ns = row["median_ns"]
+                print(f"{name} Codon / Imre {ns['codon'] / ns['imre']:.3f}×")
 
 
 if __name__ == "__main__":

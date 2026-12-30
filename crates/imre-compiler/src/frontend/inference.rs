@@ -1,6 +1,7 @@
 //! Resolve function signatures to native layouts.
 
 mod fields;
+mod forwarding;
 
 use std::cell::{Cell, RefCell};
 use std::ops::ControlFlow;
@@ -39,6 +40,119 @@ fn insertion_operand<'a>(
         && owner.as_name_expr()?.id.as_str() == name
         && call.arguments.keywords.is_empty())
     .then_some((value, index))
+}
+
+/// Two common forms of a first bucket insertion use setdefault directly
+/// or bind its result for the very next append. Both need a layout for the
+/// empty default before checking the call itself.
+fn inserted_bucket<'a>(
+    name: &str,
+    stmt: &'a ast::Stmt,
+    next: Option<&'a ast::Stmt>,
+) -> Option<(&'a ast::Expr, &'a ast::Expr, &'a ast::Expr)> {
+    let (call, item) = match stmt {
+        ast::Stmt::Assign(a) => {
+            let [ast::Expr::Name(alias)] = a.targets.as_slice() else {
+                return None;
+            };
+            let call = a.value.as_call_expr()?;
+            if alias.id == name {
+                return None;
+            }
+            let (item, _) = insertion_operand(next?, alias.id.as_str(), "append", false)?;
+            (call, item)
+        }
+        ast::Stmt::Expr(e) => {
+            let append = e.value.as_call_expr()?;
+            let attr = append.func.as_attribute_expr()?;
+            let [item] = append.arguments.args.as_slice() else {
+                return None;
+            };
+            if attr.attr.as_str() != "append" || !append.arguments.keywords.is_empty() {
+                return None;
+            }
+            (attr.value.as_call_expr()?, item)
+        }
+        _ => return None,
+    };
+    let method = call.func.as_attribute_expr()?;
+    let [key, default] = call.arguments.args.as_slice() else {
+        return None;
+    };
+    (method.attr.as_str() == "setdefault"
+        && method.value.as_name_expr()?.id == name
+        && call.arguments.keywords.is_empty()
+        && matches!(default, ast::Expr::List(items) if items.elts.is_empty()))
+    .then_some((key, default, item))
+}
+
+/// A fresh numeric comprehension can be returned before an indexed write
+/// introduces another numeric kind. Use one object list from construction
+/// so the early and late returns agree without converting any elements.
+pub(super) fn returned_mixed_list(
+    name: &str,
+    display: &ast::ExprListComp,
+    later: &[ast::Stmt],
+) -> bool {
+    fn floating(expression: &ast::Expr) -> Option<bool> {
+        match expression {
+            ast::Expr::NumberLiteral(n) => match n.value {
+                ast::Number::Int(_) => Some(false),
+                ast::Number::Float(_) => Some(true),
+                _ => None,
+            },
+            ast::Expr::UnaryOp(op) if matches!(op.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd) => {
+                floating(&op.operand)
+            }
+            _ => None,
+        }
+    }
+    let Some(first) = floating(&display.elt) else {
+        return false;
+    };
+    struct Stores<'a> {
+        name: &'a str,
+        first: bool,
+        returned: bool,
+        mixed: bool,
+        rebound: bool,
+    }
+    impl<'a> Visitor<'a> for Stores<'_> {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            if self.rebound || self.mixed {
+                return;
+            }
+            let same = |e: &ast::Expr| e.as_name_expr().is_some_and(|n| n.id == self.name);
+            match stmt {
+                ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {}
+                ast::Stmt::Return(ret) => self.returned |= ret.value.as_deref().is_some_and(same),
+                ast::Stmt::Assign(a) => {
+                    self.rebound = a.targets.iter().any(same);
+                    if self.returned
+                        && let [ast::Expr::Subscript(sub)] = a.targets.as_slice()
+                        && same(&sub.value)
+                        && !sub.slice.is_slice_expr()
+                        && floating(&a.value) == Some(!self.first)
+                    {
+                        self.mixed = true;
+                    }
+                }
+                ast::Stmt::AnnAssign(a) => self.rebound = same(&a.target),
+                ast::Stmt::Delete(d) => self.rebound = d.targets.iter().any(same),
+                _ => walk_stmt(self, stmt),
+            }
+        }
+        fn visit_expr(&mut self, _: &'a ast::Expr) {}
+    }
+    let mut uses = Stores {
+        name,
+        first,
+        returned: false,
+        mixed: false,
+        rebound: false,
+    };
+    uses.visit_body(later);
+    uses.mixed
 }
 
 /// Direct class appends may share a declared base across ordinary if/for
@@ -223,8 +337,17 @@ impl Checker<'_> {
         }
         impl<'ast> Visitor<'ast> for Uses<'_, '_, 'ast> {
             fn visit_body(&mut self, body: &'ast [ast::Stmt]) {
-                for stmt in body {
+                for (i, stmt) in body.iter().enumerate() {
                     if self.done {
+                        break;
+                    }
+                    if self.store.is_none()
+                        && let Some((key, default, item)) =
+                            inserted_bucket(self.name, stmt, body.get(i + 1))
+                    {
+                        self.store = Some((key, default));
+                        self.added = Some(item);
+                        self.done = true;
                         break;
                     }
                     self.visit_stmt(stmt);
@@ -294,9 +417,37 @@ impl Checker<'_> {
         let value = if self.empty_constructor(value, "set") {
             self.types.set(hashable(uses.added?)?)
         } else if value.is_list_expr() {
-            self.types.list(item(uses.added?)?)
+            let element = match uses.added? {
+                ast::Expr::Tuple(row) => {
+                    let fields = row.elts.iter().map(item).collect::<Option<Vec<_>>>()?;
+                    self.types.tuple(fields)
+                }
+                value => item(value)?,
+            };
+            self.types.list(element)
         } else {
-            item(value)?
+            // The first update can read the very dictionary whose value
+            // type is still unknown. Infer the arithmetic layout from the
+            // default and increment, then check the entire assignment.
+            item(value).or_else(|| {
+                let ast::Expr::BinOp(op) = value else {
+                    return None;
+                };
+                if !matches!(op.op, ast::Operator::Add | ast::Operator::Sub) {
+                    return None;
+                }
+                let call = op.left.as_call_expr()?;
+                let attr = call.func.as_attribute_expr()?;
+                let [_, default] = call.arguments.args.as_slice() else {
+                    return None;
+                };
+                (attr.attr.as_str() == "get"
+                    && attr.value.as_name_expr()?.id == name
+                    && call.arguments.keywords.is_empty()
+                    && item(default)? == Type::Int
+                    && item(&op.right)? == Type::Int)
+                    .then_some(Type::Int)
+            })?
         };
         Some(self.types.dict(key, value))
     }
@@ -1806,16 +1957,30 @@ impl Inference {
         })();
         let mut first_open_return = sources.as_ref().map(|_| 0);
         let argument_sources = sources.as_ref().filter(|callers| !callers.is_empty());
+        // Origins of captured lists are fixed by the declaration. Keep
+        // just these edges across rounds, never a provisional layout or
+        // a module slot from a previous initialization.
+        let mut captures = Vec::new();
+        for signature in signatures.values() {
+            for (index, owner) in signature.module_lists() {
+                captures.push((signature.id, index, owner));
+            }
+        }
         loop {
             let widened = self.widened.replace(false);
             let signatures_settled = !self.unresolved();
             let pending_field = classes.pending_field();
-            if pending_field.is_some() {
+            let pending_items = classes
+                .producer_items
+                .values()
+                .any(|item| matches!(item, native_generators::Item::Pending));
+            if pending_field.is_some() || pending_items {
                 // A settled __init__ return does not imply settled stores.
                 first_open_return = None;
             }
             if !widened
                 && signatures_settled
+                && !pending_items
                 && pending_field.is_none()
                 && inherited_defaults.is_empty()
             {
@@ -1855,6 +2020,15 @@ impl Inference {
                 if let Err(diagnostic) = Initialization::lower(checker, &mut available, range, None)
                 {
                     errors.push((module, diagnostic));
+                }
+            }
+            // A captured list may itself be the result of a function call.
+            // Wait for its initializer to settle instead of guessing a
+            // layout from the first explicit argument or copying a slot
+            // number between independent inference rounds.
+            for &(id, index, owner) in &captures {
+                if let Some(ty) = globals.settled_type(owner) {
+                    self.learn_parameter(id, index, ty);
                 }
             }
             for (module, function, signature) in definitions.iter() {
@@ -2014,6 +2188,7 @@ impl Inference {
                         }
                     }
                 }
+                let item = checker.generator_item;
                 if let Err(diagnostic) = result {
                     if let Failure::Pending {
                         dependency: Dependency::Signature { id: callee, .. },
@@ -2069,6 +2244,16 @@ impl Inference {
                         completed_calls.insert(signature.id);
                     }
                 }
+                // A recursive call can block later iteration. The type of
+                // a yield reached before that call is already known, and
+                // can unblock the recursive consumer in the next round.
+                if let Some(item @ native_generators::Item::Known(_)) = item
+                    && let Some(stored @ native_generators::Item::Pending) =
+                        classes.producer_items.get_mut(&signature.id)
+                {
+                    *stored = item;
+                    self.revision.set(self.revision.get() + 1);
+                }
             }
             // A changed round with only resolved return slots has no input or layout
             // left to learn from the entry. Its ordinary check can own these operations.
@@ -2090,6 +2275,7 @@ impl Inference {
                 );
                 checker.inference = Some(self);
                 checker.module_scope = true;
+                checker.plan_named_generators(entry_statements);
                 checker.nonreturning_functions = &completed_calls;
                 let result = checker.lower_block(entry_statements, None);
                 let result = checker.finish_region(result);
@@ -2484,7 +2670,8 @@ impl Checker<'_> {
         });
         let inference = self.inference;
         let can_stop = direct && scope.is_none() && !self.nonreturning_functions.is_empty();
-        self.bind_eager_arguments(
+        let mut waiting = None;
+        let bound = self.bind_eager_arguments(
             call,
             calls::CallParameters::Source { signature, skip },
             receiver,
@@ -2766,7 +2953,18 @@ impl Checker<'_> {
                         )?
                     }
                 } else {
-                    let value = argument.value(checker)?;
+                    let value = match argument.value(checker) {
+                        Err(error @ Failure::Pending {
+                            dependency: Dependency::Signature { id, missing_callable_parameters: true }, ..
+                        }) if direct && waiting.is_none()
+                            && inference.can_defer(checker, call, signature, node, id) =>
+                        {
+                            // This discovery-only argument list is discarded below.
+                            waiting = Some((index, id, error));
+                            return Ok(Expr::unrepresented());
+                        }
+                        other => other?,
+                    };
                     checker.keep_module_list_layout(&value);
                     if !can_stop || !checker.terminating_operand(&value) {
                         inference.learn_parameter(signature.id, index, value.ty);
@@ -2775,7 +2973,18 @@ impl Checker<'_> {
                 };
                 Ok(value)
             },
-        )
+        );
+        if let Some((index, target, error)) = waiting {
+            if matches!(
+                bound,
+                Ok(ControlFlow::Continue(_)) | Err(Failure::Pending { .. })
+            ) && let Some(inference) = inference
+            {
+                inference.forwarded_inputs(self, binding, signature, index, target);
+            }
+            return Err(error);
+        }
+        bound
     }
 }
 
@@ -3060,6 +3269,31 @@ print(Reader().read())
         std::fs::write(&file, source.replace("Reader(), 2", "Reader(), 'bad'")).unwrap();
         let error = crate::check_file(&file, None).unwrap_err();
         assert!(error.contains("expected int, got str"), "{error}");
+    }
+
+    #[test]
+    fn a_module_list_default_requires_a_stable_binding_and_exact_layout() {
+        let good = "def make(): return [1, 2]
+values = make()
+def read(data=values): return data[0]
+print(read())
+";
+        let mut graph = SourceGraph::single(good).unwrap();
+        crate::checked_lower(&mut graph).unwrap();
+        for bad in [
+            good.replace("print(read())", "values = [3]\nprint(read())"),
+            good.replace("print(read())", "print(read(['different']))"),
+            good.replace("return [1, 2]", "return 'text'"),
+            good.replace(
+                "print(read())",
+                "def reset():\n    global values\n    values = [3]\nreset()\nprint(read())",
+            ),
+        ] {
+            let Ok(mut graph) = SourceGraph::single(&bad) else {
+                continue;
+            };
+            assert!(crate::checked_lower(&mut graph).is_err(), "{bad}");
+        }
     }
 
     #[test]

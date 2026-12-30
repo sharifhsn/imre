@@ -50,6 +50,14 @@ REJECTED = {
     "round_keyword_digits": "print(round(2.0, ndigits=1))\n",
     "round_integer": "print(round(2))\n",
     "complex_literal": "print(1j)\n",
+    "complex_argument": "z = complex(3, 4)\nprint(z)\n",
+    "complex_container": "z = 0j\nvalues = [z]\n",
+    "complex_variable_power": "z = 1j\nn = 3\nz = z**n\n",
+    "complex_unassigned": (
+        "def read(flag: bool) -> float:\n"
+        "    if flag:\n        z = 1j\n"
+        "    return abs(z)\n"
+    ),
     "float_boolean_arithmetic": "print(1.0 + True)\n",
     "float_boolean_comparison": "print(1.0 == True)\n",
     "float_index": "print([1][0.0])\n",

@@ -53,3 +53,77 @@ pub(super) fn expression_bindings(expression: &ast::Expr) -> (BTreeSet<String>, 
     names.visit_expr(expression);
     (names.reads, names.stores)
 }
+
+/// A scalar in the entry suite can use a builtin function's name when that
+/// name never participates in call dispatch or a separate lexical scope.
+/// Check the whole script before allowing the first unconditional binding.
+/// A function body may run before or after that binding regardless of its
+/// textual position, so it cannot use this local-slot shortcut.
+pub(super) fn script_value_only(body: &[ast::Stmt], name: &str) -> bool {
+    struct Uses<'a> {
+        name: &'a str,
+        nested: bool,
+        valid: bool,
+    }
+    impl<'a> Visitor<'a> for Uses<'_> {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            if self.valid {
+                let nested = self.nested;
+                self.nested |= matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_));
+                visitor::walk_stmt(self, stmt);
+                self.nested = nested;
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            if !self.valid {
+                return;
+            }
+            if let ast::Expr::Name(n) = expr {
+                self.valid = !self.nested || n.id.as_str() != self.name;
+                return;
+            }
+            if let ast::Expr::Call(call) = expr
+                && let ast::Expr::Name(n) = &*call.func
+                && n.id.as_str() == self.name
+            {
+                self.valid = false;
+                return;
+            }
+            let nested = self.nested;
+            self.nested |= matches!(expr, ast::Expr::Lambda(_))
+                || imre_ast::comprehension::Plan::from_expr(expr).is_some();
+            visitor::walk_expr(self, expr);
+            self.nested = nested;
+        }
+    }
+    let mut uses = Uses {
+        name,
+        nested: false,
+        valid: true,
+    };
+    uses.visit_body(body);
+    uses.valid
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CompileOptions, compile};
+
+    #[test]
+    fn scalar_script_values_may_shadow_builtin_functions() {
+        for name in ["sum", "min", "max"] {
+            let body = format!("{name} = 0\nfor k in range(7):\n    {name} += k\nprint({name})\n");
+            let options = CompileOptions::default();
+            compile(&body, &options).unwrap();
+            assert!(compile(&format!("{body}{name}([1])\n"), &options).is_err());
+            assert!(
+                compile(
+                    &format!("{body}def f() -> int:\n    return {name}([1])\nprint(f())\n"),
+                    &options
+                )
+                .is_err()
+            );
+        }
+    }
+}

@@ -454,6 +454,12 @@ impl Checker<'_> {
         rhs: &ast::Expr,
         output: &mut Vec<Statement>,
     ) -> Result<bool, String> {
+        if let [ast::Expr::Name(name)] = targets
+            && self.complex_source(rhs)
+        {
+            self.assign_complex(name, rhs, output)?;
+            return Ok(true);
+        }
         for target in targets {
             if let ast::Expr::Attribute(attribute) = target
                 && matches!(attribute.attr.as_str(), "compile" | "MULTILINE" | "M")
@@ -799,7 +805,16 @@ impl Checker<'_> {
                 } else {
                     self.expr_expected_from(&subscript.slice, key, declaration)?
                 };
-                Statement::assign_item(receiver, index, value?)
+                if self.fill_target == Some(target.range()) {
+                    // The checked index is the range induction variable. The
+                    // private buffer already has capacity for every append.
+                    Statement::Expr(Expr {
+                        ty: Type::None,
+                        kind: ExprKind::Builtin(Builtin::Append, vec![receiver, value?]),
+                    })
+                } else {
+                    Statement::assign_item(receiver, index, value?)
+                }
             } else if let ast::Expr::Attribute(attribute) = target {
                 let binding = self.resolve(target);
                 if binding == Some(Binding::Intrinsic(Intrinsic::PopenSelector)) {
@@ -1375,14 +1390,15 @@ impl PatternBinder for Checker<'_> {
                 ));
             }
         };
-        // The eager list cannot escape a single fixed unpack. Bound scratch
-        // space and reuse the ordinary arity checks and ordered target stores.
+        // A private conversion cannot escape this fixed unpack. A mapped
+        // split consumes at most one surplus element. An eager list must
+        // convert every field. Both use the original ordered target stores.
         if star.is_none()
-            && row.is_none()
             && (1..=8).contains(&fixed)
             && matches!(
-                value.kind,
-                ExprKind::Builtin(Builtin::SplitIntList { .. }, _)
+                (&row, &value.kind),
+                (None, ExprKind::Builtin(Builtin::SplitIntList { .. }, _))
+                    | (Some(Row::Mapped), ExprKind::Builtin(Builtin::Split, _))
             )
         {
             let length = self.hidden(Type::Int);

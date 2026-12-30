@@ -3,6 +3,53 @@
 
 use super::*;
 
+impl Checker<'_> {
+    /// The first store of a nonempty counted loop determines the layout of
+    /// a fresh local initialized to None. There must be no way to observe the
+    /// placeholder, even when evaluating the replacement raises an exception.
+    pub(super) fn overwritten_placeholder(&self, name: &str, next: Option<&ast::Stmt>) -> bool {
+        let Some(ast::Stmt::For(loop_)) = next else {
+            return false;
+        };
+        if name == "range"
+            || self.module_scope
+            || self.interactive_names
+            || self.in_try_body
+            || self.in_finally
+            || self.block_depth != self.loop_breaks.len() + 1
+            || !self.local_functions.is_empty()
+            || !self.named_generators.is_empty()
+            || loop_.is_async
+            || !loop_.orelse.is_empty()
+            || !matches!(&*loop_.target, ast::Expr::Name(n) if n.id != name)
+        {
+            return false;
+        }
+        let Some(call) = loop_.iter.as_call_expr() else {
+            return false;
+        };
+        let [ast::Expr::NumberLiteral(stop)] = call.arguments.args.as_ref() else {
+            return false;
+        };
+        if !self.unshadowed_builtin(&call.func, "range")
+            || !call.arguments.keywords.is_empty()
+            || !matches!(&stop.value, ast::Number::Int(n) if n.as_i64().is_some_and(|n| n > 0))
+        {
+            return false;
+        }
+        let [ast::Stmt::Assign(store), tail @ ..] = loop_.body.as_slice() else {
+            return false;
+        };
+        if !matches!(store.targets.as_slice(), [ast::Expr::Name(n)] if n.id == name)
+            || narrowing::assigned_names(tail).contains(name)
+        {
+            return false;
+        }
+        let (reads, writes) = function_scope::expression_bindings(&store.value);
+        !reads.contains(name) && !writes.contains(name)
+    }
+}
+
 /// The assignment and narrowing facts at a checked control-flow edge.
 #[derive(Clone)]
 pub(super) struct Flow {

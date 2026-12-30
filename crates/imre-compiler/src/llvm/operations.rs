@@ -162,10 +162,12 @@ impl Emitter<'_, '_> {
         } else {
             self.operand(base_expr)
         };
+        let buffer = self.fixed_int_buffer_slot(base_expr);
+        let (key_expr, offset) = self.view_index(key_expr, buffer.is_some());
         let key = self.operand(key_expr);
         self.at_builtin_origin(op, |e| {
-            let result = if let Some(slot) = e.fixed_int_buffer_slot(base_expr) {
-                e.fixed_int_get(slot, &key.value)
+            let result = if let Some(slot) = buffer {
+                e.fixed_int_get(slot, &key.value, offset)
             } else {
                 let nonnegative = matches!(op, Builtin::ListGet(_) | Builtin::BytesGet)
                     && e.nonnegative_index(key_expr);

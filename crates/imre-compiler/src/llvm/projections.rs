@@ -290,7 +290,22 @@ mod tests {
                 .filter(|s| s.contains("%last_key") && s.contains(" = alloca i64"))
                 .count()
         };
-        assert_eq!(count(&optimized), 3);
+        // The last range loop has two copies in the generated code. Check
+        // each source call independently by making its other field live.
+        assert_eq!(count(&optimized), 4);
+        let mut all_fields = source.to_owned();
+        for (one, both, sites) in [
+            ("return expand(depth)", "return expand(depth + _key)", 1),
+            ("return check(depth)", "return check(depth + _key)", 1),
+            ("return wide(x)", "return wide(x + _y)", 2),
+        ] {
+            let changed = source.replace(one, both);
+            let llvm = compile(&changed, &CompileOptions::default()).unwrap();
+            assert_eq!(count(&llvm), 4 - sites, "{one}");
+            all_fields = all_fields.replace(one, both);
+        }
+        let llvm = compile(&all_fields, &CompileOptions::default()).unwrap();
+        assert_eq!(count(&llvm), 0);
         let plain = compile(
             source,
             &CompileOptions {

@@ -29,6 +29,9 @@ The first full run needs curl and access to GitHub and Maven Central
 (about 130 MiB). The runner caches and verifies the downloads, including both
 GPU source archives, in `benchmarks/local/oss`. Use `--cache DIR` to share
 the files between revisions. A changed checksum stops the run, even offline.
+If Maven Central still returns an HTTP error after retries, the runner
+requests the same JAR from Google's Maven Central mirror. Both sources must
+match the SHA-256 pin. Offline runs never contact either service.
 Review sources and build rules before updating any pin or expected result.
 Only the workload catalog is executed. Each script runs in a temporary
 directory and receives a minimal environment. This is **not a sandbox**.

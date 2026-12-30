@@ -49,6 +49,16 @@ class LayoutTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native_apis("galaxy-fasta", original.replace("2, 4", "3, 8"))
 
+    def test_filename_match_uses_pattern_first_and_checks_the_return_code(self):
+        source = "import fnmatch\nif fnmatch.fnmatchcase(f, p):\n    return True\n"
+        self.assertEqual(
+            native_apis("wireshark-ignore", source),
+            "from C import fnmatch(cobj, cobj, i32) -> i32\n"
+            "if fnmatch(p.c_str(), f.c_str(), i32(0)) == i32(0):\n    return True\n",
+        )
+        with self.assertRaises(ValueError):
+            native_apis("wireshark-ignore", source.replace("f, p", "p, f"))
+
     def test_palette_preserves_captures_on_each_line(self):
         pattern = r"^\$(\w+)_([1-5]):\s*(#\w+);$"
         source = f"re.compile('{pattern}')"

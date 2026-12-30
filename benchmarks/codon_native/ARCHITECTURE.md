@@ -1020,6 +1020,7 @@ python3.14 benchmarks/oss/codon_compare.py --codon "$CODON" --cpu "$CPU" \
   --native-apis --only blender-bytes blender-cmake cmake galaxy-fasta galaxy-length \
   godot-headers libadwaita-palette libvirt-merge meson-clean verkko duckdb-extensions \
   harfbuzz llama.cpp lwip-sarif systemd bazel-lock ruff-checksums uv-checksums \
+  wireshark-ignore \
   --runtime "$RUNTIME" --samples 6 --output benchmarks/local/apis.json
 ```
 
@@ -1109,6 +1110,14 @@ original pattern Codon printed the table frame without its colors.
 The Codon copy uses raw regex escapes and `(?m)` to keep that boundary.
 On the pinned lines CPython gives the same offsets and captures for
 both patterns. The comparison still requires the complete HTML output.
+
+Codon lacks Python's `fnmatch` module. The Wireshark adapter calls
+POSIX `fnmatch` with flags zero for each pattern and path. An asterisk
+can then match slashes and leading dots, and zero means a match.
+This comparison is limited to the pinned ASCII input without escapes
+or bracket expressions. On Linux all 65,568 combinations of 16 patterns
+and 4,098 paths agreed with Python's `fnmatchcase`. The script still
+reads the configuration and standard input and filters paths in order.
 
 DuckDB and HarfBuzz use path reads and writes to copy regular files.
 DuckDB also projects the two path arguments. HarfBuzz retains the

@@ -24,7 +24,11 @@ from benchmark import link_flags, link_options
 from codon_native.build_cache import cached_build
 from codon_native.build_cache import codon_identity as toolchain
 
-CODON_FLAGS = ["-release", "-numerics=py"]
+
+def codon_flags(args):
+    """Keep the native build, latency runs and cache identity in the same mode."""
+    mode = "-release-quick" if getattr(args, "codon_quick", False) else "-release"
+    return [mode, "-numerics=py"]
 
 
 def build(command, work, *, env=None):
@@ -38,8 +42,8 @@ def build(command, work, *, env=None):
     }
 
 
-def codon_identity(compiler, hashes):
-    return toolchain(compiler, hashes, CODON_FLAGS)
+def codon_identity(args, hashes):
+    return toolchain(args.codon, hashes, codon_flags(args))
 
 
 @contextmanager
@@ -60,7 +64,7 @@ def script_workspace(builds, name):
 def reference_build(args, spec, script, entry, work, env, binary):
     path_dependent = b"__file__" in entry.read_bytes()
     source = script if path_dependent else entry
-    command = [args.codon, "build", *CODON_FLAGS, source, "-o", binary]
+    command = [args.codon, "build", *codon_flags(args), source, "-o", binary]
     shim = Path(env["CODON_PATH"]) / "__future__.codon" if env else None
     if env is None and entry == script:
         # Drivers import the pinned module beside the script.
@@ -721,7 +725,7 @@ def main():
     if args.lto_linker:
         report["sha256"][str(args.lto_linker)] = suite.sha256(args.lto_linker)
     if args.codon_builds:
-        args.codon_identity = codon_identity(args.codon, report["sha256"])
+        args.codon_identity = codon_identity(args, report["sha256"])
         report["codon_builds"] = args.codon_identity
     args.output.parent.mkdir(exist_ok=True, parents=True)
     for spec in specs:

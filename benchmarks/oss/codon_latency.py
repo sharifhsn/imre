@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from codon_compare import (
-    CODON_FLAGS,
+    codon_flags,
     codon_identity,
     native_apis,
     normalize_continuations,
@@ -35,7 +35,7 @@ def run_round(args, job, work, source, entries, order):
                 samples=1,
             )
             flags = (
-                CODON_FLAGS
+                codon_flags(args)
                 if is_codon
                 else ["--quiet", "--opt-level", "3", "--runtime", args.runtime]
             )
@@ -100,6 +100,11 @@ def main():
     parser.add_argument(
         "--codon-builds", type=Path, help="Use only to verify the untimed probe"
     )
+    parser.add_argument(
+        "--codon-quick",
+        action="store_true",
+        help="Use Codon's -release-quick for the probe and all timed invocations",
+    )
     parser.add_argument("--cpu", type=int, required=True)
     parser.add_argument("--samples", type=int, default=6)
     parser.add_argument("--timeout", type=float, default=1800)
@@ -136,7 +141,7 @@ def main():
     else:
         inputs.append(Path(suite.executable("clang-18")))
     hashes = {str(p): suite.sha256(p) for p in inputs}
-    args.codon_identity = codon_identity(args.codon, hashes)
+    args.codon_identity = codon_identity(args, hashes)
     cache = suite.Cache(args.cache.resolve(), args.offline)
     report = {
         "cpu": suite.pin_cpu(args.cpu),

@@ -234,6 +234,57 @@ shutil.copyfile(source, destination)
             with self.assertRaises(ValueError):
                 native_apis(name, "pass")
 
+    def test_latency_mode_binds_probes_cache_and_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            source = work / "main.py"
+            source.write_text("print(1)\n")
+            args = SimpleNamespace(
+                compiler="imre",
+                runtime="lib",
+                codon=work / "bin" / "codon",
+                codon_builds=work / "cache",
+                timeout=10,
+            )
+            spec = {"name": "probe", "sha256": "input"}
+            inputs = dict.fromkeys(latency.ENGINES, source.read_bytes())
+
+            def probe():
+                args.codon_identity = latency.codon_identity(
+                    args, {str(args.codon): "cc"}
+                )
+                return reference_build(
+                    args, spec, source, source, work, None, work / "out"
+                )
+
+            failure = {"returncode": 1, "diagnostic": ["missing import"]}
+            for quick, mode in ((False, "-release"), (True, "-release-quick")):
+                with self.subTest(quick=quick):
+                    args.codon_quick = quick
+                    if quick:
+                        with self.assertRaisesRegex(ValueError, "stale"):
+                            probe()
+                        args.codon_builds = work / "quick"
+                    flags = [mode, "-numerics=py"]
+                    with patch("codon_compare.build", return_value=failure) as build:
+                        self.assertFalse(probe()["reused"])
+                        self.assertTrue(probe()["reused"])
+                        build.assert_called_once()
+                        self.assertEqual(build.call_args.args[0][2:4], flags)
+                        self.assertEqual(args.codon_identity["flags"], flags)
+
+                    with patch.object(
+                        latency.suite, "measure_latency", return_value={"cold_run": [1]}
+                    ) as measure:
+                        latency.run_round(
+                            args, object(), work, source, inputs, ["codon", "imre"]
+                        )
+                        self.assertEqual(measure.call_args_list[0].args[4], flags)
+                        self.assertEqual(
+                            measure.call_args_list[1].args[4],
+                            ["--quiet", "--opt-level", "3", "--runtime", "lib"],
+                        )
+
     def test_latency_restores_source_on_second_engine_failure(self):
         seen = []
 

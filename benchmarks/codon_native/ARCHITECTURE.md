@@ -257,6 +257,15 @@ read the original list at an offset if all aliases preserve the list's
 storage. Updating fields of a contained record is compatible with this
 proof. Appending to the list through a second parameter invalidates it.
 
+[Codon's list accessors](https://github.com/exaloop/codon/blob/e0cf82cc/stdlib/internal/types/collections/list.codon#L166-L176)
+normalize a negative index before checking bounds. Its [bounds check
+pass](https://github.com/exaloop/codon/commit/f71b3c5b) uses data flow to
+prove individual NumPy accesses safe. Imre still checks the current length
+when it knows only that an index is nonnegative. The [integer list
+runtime](../../crates/imre-runtime/src/lib.rs) builds exceptions off the
+successful path. Assignment acquires the new value before it releases the
+old one, including when the slot holds the only reference to a wide integer.
+
 The [borrow analysis](../../crates/imre-compiler/src/borrows.rs) separately
 tracks writes to integer lists and scalar dictionary entries. A scan can
 borrow a flat row from the caller while updating a separate array of
@@ -317,6 +326,15 @@ a list from a preceding assignment. The checker verifies the reaching
 binding, rejects rebinding and waits for the initializer's layout. Each
 inference round resolves its own module slot. An explicit argument still
 overrides the captured list, including after mutations through aliases.
+
+[Codon's integer conversion](https://github.com/exaloop/codon/blob/e0cf82cc/stdlib/internal/types/float.codon#L86-L88)
+uses a machine instruction. Its [mixed numeric operators](https://github.com/exaloop/codon/commit/56c00d36)
+also specialize on the operand types. Imre's [float runtime](../../crates/imre-runtime/src/floats.rs)
+truncates finite doubles directly when the result fits a tagged integer.
+For mixed comparisons it compares a tagged integer to the truncated double
+and uses the fractional sign to break ties. This preserves differences of
+one above 2⁵³. Wide conversions and comparisons with heap integers retain
+arbitrary precision. NaN and infinity keep their Python behavior.
 
 [Codon's binary64 power](https://github.com/exaloop/codon/blob/e0cf82cc/stdlib/internal/types/float.codon#L317-L320)
 uses the LLVM power intrinsic. A negative base and fractional exponent

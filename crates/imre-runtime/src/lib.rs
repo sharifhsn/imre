@@ -2379,12 +2379,8 @@ unsafe fn read_int_item(list: *const List, at: Word, read: impl FnOnce(&Int) -> 
 pub unsafe extern "C" fn imre_list_get_index(list: *const List, at: Word) -> Word {
     let at = usize_of(at);
     // SAFETY: the caller roots the list, and the owned clone cannot reenter.
-    let owned = unsafe {
-        (&*list)
-            .0
-            .with(|list| list.get(at).cloned().ok_or_else(Error::index))
-    };
-    finish(owned.map(Int::into_raw), 0)
+    let owned = unsafe { (&*list).0.with(|items| items.get(at).cloned()) };
+    owned.map_or_else(decoded_index_error, Int::into_raw)
 }
 
 /// Borrows an integer word without retaining it or exposing list storage.
@@ -2401,12 +2397,14 @@ pub unsafe extern "C" fn imre_list_borrow_index(list: *const List, at: Word) -> 
     let at = usize_of(at);
     // SAFETY: the caller roots the list and its element throughout consumption.
     // Only the word escapes this nonreentrant access, never a storage reference.
-    let result = unsafe {
-        (&*list)
-            .0
-            .with(|list| list.get(at).map(|value| value.0).ok_or_else(Error::index))
-    };
-    finish(result, 0)
+    let result = unsafe { (&*list).0.with(|items| items.get(at).map(|value| value.0)) };
+    result.unwrap_or_else(decoded_index_error)
+}
+
+// Already decoded, so this failure can only be an out-of-bounds read.
+#[cold]
+fn decoded_index_error() -> Word {
+    Error::index().returning(0)
 }
 
 /// Borrows a list element after the compiler has proved its current bounds.
@@ -2489,26 +2487,43 @@ pub unsafe extern "C" fn imre_list_update_view(list: *const List, length: *mut W
 /// The arguments must be live list and integer handles.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_set(list: *const List, at: Word, value: Word) -> u32 {
-    // SAFETY: the caller roots both integers; conversion and acquisition cannot reenter.
-    let (at, value) = unsafe { (Int::borrow(at), Int::borrow(value)) };
-    let at = match list_subscript_index(&at) {
-        Ok(at) => at,
-        Err(error) => return error.returning(0),
-    };
-    // SAFETY: no storage reference escapes this exclusive, nonreentrant access.
+    // Every valid positive or negative index fits a tagged word.
+    // SAFETY: the caller roots the index throughout the lookup.
+    if let Some(raw) = unsafe { Int::borrow(at) }
+        .as_small()
+        .and_then(|n| isize::try_from(n).ok())
+    {
+        // SAFETY: both handles are rooted and the lookup cannot reenter.
+        if unsafe {
+            replace_int_item(list, value, |items| {
+                let index = normalized_index(raw, items.len())?;
+                Some(&mut items[index])
+            })
+        } {
+            return 1;
+        }
+    }
+    // SAFETY: the rooted index distinguishes overflow from an invalid slot.
+    unsafe { imre_list_index_error(at, 1) };
+    0
+}
+
+/// The caller roots both handles and supplies a nonreentrant slot lookup.
+#[inline]
+unsafe fn replace_int_item(
+    list: *const List,
+    value: Word,
+    lookup: impl FnOnce(&mut [Int]) -> Option<&mut Int>,
+) -> bool {
+    // SAFETY: acquire the new owner before overwriting a possibly aliased
+    // slot. Release the displaced owner only after exclusive access ends.
     let old = unsafe {
-        (&*list).0.with_slots_mut(|list| {
-            let at = assignment_index(at, list.len())?;
-            Ok(std::mem::replace(&mut list[at], (*value).clone()))
+        let value = Int::borrow(value);
+        (&*list).0.with_slots_mut(|items| {
+            lookup(items).map(|slot| std::mem::replace(slot, (*value).clone()))
         })
     };
-    finish(
-        old.map(|old| {
-            drop(old);
-            1
-        }),
-        0,
-    )
+    old.is_some()
 }
 
 /// Add to one integer slot, reporting the same error as the initial read.
@@ -2564,22 +2579,17 @@ pub unsafe extern "C" fn imre_list_add_at(list: *const List, at: Word, addend: W
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_set_index(list: *const List, at: Word, value: Word) -> u32 {
     let at = usize_of(at);
-    // SAFETY: the caller roots both handles for the operation.
-    let value = unsafe { Int::borrow(value) };
-    // SAFETY: replacement cannot reenter and returns the displaced owner.
-    let old = unsafe {
-        (&*list).0.with_slots_mut(|list| {
-            let slot = list.get_mut(at).ok_or_else(Error::assignment_index)?;
-            Ok(std::mem::replace(slot, (*value).clone()))
-        })
-    };
-    finish(
-        old.map(|old| {
-            drop(old);
-            1
-        }),
-        0,
-    )
+    // SAFETY: both handles are rooted and the lookup cannot reenter.
+    if unsafe { replace_int_item(list, value, |items| items.get_mut(at)) } {
+        1
+    } else {
+        decoded_assignment_error()
+    }
+}
+
+#[cold]
+fn decoded_assignment_error() -> u32 {
+    Error::assignment_index().returning(0)
 }
 
 /// Copies an element within one list, acquiring the source before replacement.
@@ -4564,7 +4574,7 @@ mod tests {
     }
 
     #[test]
-    fn decoded_indices_acquire_before_replacing_the_only_stored_owner() {
+    fn indexed_stores_acquire_before_replacing_the_only_stored_owner() {
         let big = crate::wide_owner(BigInt::from(1_u128 << 100));
         let weak = Shared::downgrade(&big);
         let word = Shared::as_ptr(&big) as Word;
@@ -4581,6 +4591,14 @@ mod tests {
             assert_eq!(imre_list_set(list, huge.0, word), 0);
             clear_index_error();
             assert_eq!(weak.strong_count(), 1);
+            let before_start = Int::small(-2).unwrap();
+            assert_eq!(imre_list_set(list, before_start.0, word), 0);
+            clear_index_error();
+            assert_eq!(weak.strong_count(), 1);
+            let last = Int::small(-1).unwrap();
+            assert_eq!(imre_list_set(list, last.0, word), 1);
+            assert_eq!(weak.strong_count(), 1);
+            assert_eq!(imre_list_borrow_index(list, 0), word);
             assert_eq!(imre_list_set_index(list, 0, word), 1);
             let saved = Int(imre_list_get_index(list, 0));
             assert_eq!(imre_list_set_index(list, 0, Int::small(7).unwrap().0), 1);

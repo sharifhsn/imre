@@ -25,6 +25,7 @@ SPECIALIZATIONS = (
     "primitives/stable_suffix.py",
     "primitives/enumerated_selection.py",
     "primitives/monotonic_time.py",
+    "floats/evaluation.py",
     "floats/private_complex.py",
     "floats/nonnegative_power.py",
     "floats/row_sweeps.py",

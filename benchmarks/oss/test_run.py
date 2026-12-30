@@ -47,6 +47,49 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(run.call_count, 2)
 
     @patch("run.subprocess.run")
+    def test_maven_http_failure_retries_the_same_pin_on_the_mirror(self, run):
+        jar = "org/example/demo/1.0/demo-1.0.jar"
+        primary = "https://repo.maven.apache.org/maven2/" + jar
+        mirror = "https://maven-central.storage-download.googleapis.com/maven2/" + jar
+
+        def download(command, *, check):
+            self.assertTrue(check)
+            path = command[command.index("-o") + 1]
+            if command[-1] == primary:
+                path.write_bytes(b"partial")
+                raise subprocess.CalledProcessError(22, command)
+            self.assertEqual(command[-1], mirror)
+            self.assertFalse(path.exists())
+            path.write_bytes(self.data)
+
+        run.side_effect = download
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            self.cache.fetch(primary, "0" * 64)
+        self.assertEqual(list(self.cache.path.iterdir()), [])
+        path = self.cache.fetch(primary, self.digest)
+        self.assertEqual(path.read_bytes(), self.data)
+        self.assertEqual(self.cache.fetch(primary, self.digest), path)
+        self.assertEqual(run.call_count, 4)
+
+    @patch("run.subprocess.run")
+    def test_maven_checksum_or_certificate_failure_stops_immediately(self, run):
+        url = "https://repo.maven.apache.org/maven2/demo.jar"
+
+        def corrupt(command, *, check):
+            command[command.index("-o") + 1].write_bytes(b"corrupt")
+
+        run.side_effect = corrupt
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            self.cache.fetch(url, self.digest)
+        run.assert_called_once()
+        run.reset_mock()
+        run.side_effect = subprocess.CalledProcessError(60, ["curl"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.cache.fetch(url, self.digest)
+        run.assert_called_once()
+        self.assertEqual(list(self.cache.path.iterdir()), [])
+
+    @patch("run.subprocess.run")
     def test_failed_transfer_is_unavailable_offline(self, run):
         def interrupted(command, *, check):
             command[command.index("-o") + 1].write_bytes(self.data[:3])

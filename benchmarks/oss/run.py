@@ -31,6 +31,31 @@ USAGE = HERE.parent / "catalog_process_usage.c"
 LATENCY = {"binaryen", "cmake", "systemd", "verkko"}
 HIT = (b"imre cache hit",)
 MISS = (b"imre cache miss", b"imre cache store")
+MAVEN_CENTRAL = "https://repo.maven.apache.org/maven2/"
+MAVEN_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+
+def _download(url, path):
+    # A survey fetches many pins from a single host. Give curl time to
+    # honor Retry-After on transient 429s.
+    subprocess.run(
+        [
+            "curl",
+            "-qfsSL",
+            "--proto",
+            "=https",
+            "--retry",
+            "7",
+            "--retry-max-time",
+            "240",
+            "--max-time",
+            "90",
+            "-o",
+            path,
+            url,
+        ],
+        check=True,
+    )
 
 
 class Cache:
@@ -48,26 +73,15 @@ class Cache:
                 raise FileNotFoundError(f"Missing cached file {digest} for {url}")
             with tempfile.TemporaryDirectory(dir=self.path) as tmp:
                 path = Path(tmp) / "download"
-                subprocess.run(
-                    [
-                        "curl",
-                        "-qfsSL",
-                        "--proto",
-                        "=https",
-                        # A survey fetches many pins from a single host. Give
-                        # curl time to honor Retry-After on transient 429s.
-                        "--retry",
-                        "7",
-                        "--retry-max-time",
-                        "240",
-                        "--max-time",
-                        "90",
-                        "-o",
-                        path,
-                        url,
-                    ],
-                    check=True,
-                )
+                try:
+                    _download(url, path)
+                except subprocess.CalledProcessError as error:
+                    # Shared runners can exhaust Maven Central's HTTP quota.
+                    # Retry only a failed HTTP response for the same JAR.
+                    if error.returncode != 22 or not url.startswith(MAVEN_CENTRAL):
+                        raise
+                    path.unlink(missing_ok=True)
+                    _download(MAVEN_MIRROR + url.removeprefix(MAVEN_CENTRAL), path)
                 if sha256(path) != digest:
                     raise ValueError(f"Download checksum mismatch for {url}")
                 path.replace(dst)

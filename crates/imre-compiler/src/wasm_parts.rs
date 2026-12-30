@@ -19,11 +19,7 @@ use ruff_python_ast::{Expr, Stmt};
 
 /// `(part name, symbol, what needs it)`.
 pub(crate) const PARTS: &[(&str, &str, &str)] = &[
-    (
-        "names",
-        "IMRE_OPT_NAMES",
-        "unicodedata.name and the `namereplace` error handler",
-    ),
+    ("names", "IMRE_OPT_NAMES", "the `namereplace` error handler"),
     (
         "cjk",
         "IMRE_OPT_CJK",
@@ -113,11 +109,8 @@ impl Finder {
         if TRACEBACK_MODULES.contains(&top) {
             self.parts.insert("parser");
         }
-        if top == "unicodedata" {
-            self.parts.insert("names");
-        }
-        if module.starts_with("encodings.") {
-            self.literal(&module["encodings.".len()..]);
+        if let Some(name) = module.strip_prefix("encodings.") {
+            self.literal(name);
         }
     }
 
@@ -197,6 +190,18 @@ mod tests {
 
     #[test]
     fn link_args_name_symbols() {
+        let normalize = "from unicodedata import normalize as norm\nprint(norm('NFC', s))\n";
+        assert_eq!(
+            link_args([normalize]),
+            ["-Wl,--undefined=IMRE_OPT_NORMALIZATION"]
+        );
+        assert_eq!(
+            link_args([normalize, "print(s.encode('ascii', 'namereplace'))\n"]),
+            [
+                "-Wl,--undefined=IMRE_OPT_NAMES",
+                "-Wl,--undefined=IMRE_OPT_NORMALIZATION"
+            ]
+        );
         assert_eq!(
             link_args(["import traceback\n'sjis'\n"]),
             [

@@ -42,7 +42,8 @@ REJECTED = {
     "integer_args": "run([1], capture_output=True, encoding='utf-8')",
     "optional_args": "args: list[str] | None = None\nrun(args, capture_output=True, encoding='utf-8')",
     "expanded_args": "run(*[['command']], capture_output=True, encoding='utf-8')",
-    "expanded_kwargs": "run(['command'], capture_output=True, encoding='utf-8', **{'check': True})",
+    "expanded_kwargs": "options = {'check': True}\nrun(['command'], capture_output=True, encoding='utf-8', **options)",
+    "wrong_expanded_check": "run(['command'], capture_output=True, encoding='utf-8', **{'check': 1})",
     "dynamic_capture": "capture = True\nrun(['command'], capture_output=capture, encoding='utf-8')",
     "other_encoding": "run(['command'], capture_output=True, encoding='latin-1')",
     "dynamic_encoding": "encoding = 'utf-8'\nrun(['command'], capture_output=True, encoding=encoding)",
@@ -327,7 +328,9 @@ def main() -> None:
             if name == "expanded_args":
                 assert b"argument unpacking requires a source-defined function or method" in result.stderr, result.stderr
             if name == "expanded_kwargs":
-                assert b"no-matching-overload" in result.stderr, result.stderr
+                assert (
+                    b"subprocess launch keywords" in result.stderr or b"no-matching-overload" in result.stderr
+                ), result.stderr
             if name in {"boolean_timeout", "optional_integer_timeout"}:
                 assert b"integer literal or float | None" in result.stderr, (name, result.stderr)
             if name == "mixed_timeout_field":

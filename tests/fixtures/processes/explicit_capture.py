@@ -36,3 +36,20 @@ child(command, "/dev/null/child", False)
 child(["/dev/null/child"], "/", False)
 child(["/no-such-imre-program/absent"], "/", False)
 child(["/bin/sh", "-c", 'printf "%s" "$ITEM"; printf "second" >&2'], "/", True)
+
+
+def expanded_check(checked: bool) -> None:
+    try:
+        result = subprocess.run(  # noqa: PLW1510 - check is supplied by the display below
+            ["/bin/sh", "-c", "echo hello; exit 7"],
+            capture_output=True,
+            encoding="utf-8",
+            **{"check": checked},  # noqa: PIE804 - exercise static keyword expansion
+        )
+        print("returned", result.returncode, repr(result.stdout))
+    except subprocess.CalledProcessError as failure:
+        print("raised", failure.returncode, repr(failure.stdout))
+
+
+expanded_check(True)
+expanded_check(False)

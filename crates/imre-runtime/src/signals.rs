@@ -91,7 +91,7 @@ static ERROR_TAIL: AtomicUsize = AtomicUsize::new(0);
 static WAKEUP_ERRORS: [AtomicI32; 32] = [const { AtomicI32::new(0) }; 32];
 
 fn queue_wakeup_error(error: i32) {
-    let ticket = ERROR_TAIL.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |tail| {
+    let ticket = ERROR_TAIL.try_update(Ordering::Relaxed, Ordering::Relaxed, |tail| {
         // Another producer and the reader can both pass this tail snapshot.
         // In that case the CAS must retry, rather than dropping an error.
         let used = tail

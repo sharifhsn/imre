@@ -207,12 +207,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> Result<OwnedWord> {
     tuple_from_words(fields.into_iter())
 }
 
-unsafe fn execute(
-    db: &Connection,
-    sql: &str,
-    params: *const Word,
-    mode: Execute,
-) -> Result<Word> {
+unsafe fn execute(db: &Connection, sql: &str, params: *const Word, mode: Execute) -> Result<Word> {
     if sql.contains('\0') {
         return Err(programming("the query contains a null character"));
     }

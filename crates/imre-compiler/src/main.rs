@@ -1142,6 +1142,24 @@ fn file_identity(path: &Path) -> Result<FileIdentity, String> {
     identity(path).map(FileIdentity::Path)
 }
 
+/// Without a bundled lld, the C compiler's default linker (GNU ld.bfd on Debian) dominates native build
+/// time. Prefer a fast ELF linker found on PATH: wild, then mold, then ld.lld. `IMRE_LINKER=PATH`
+/// selects one explicitly; `IMRE_LINKER=system` keeps the compiler's default.
+fn fast_linker() -> Option<std::path::PathBuf> {
+    match std::env::var_os("IMRE_LINKER") {
+        Some(value) if value == "system" => return None,
+        Some(value) if !value.is_empty() => return Some(value.into()),
+        _ => {}
+    }
+    let path = std::env::var_os("PATH")?;
+    ["wild", "mold", "ld.lld"].iter().find_map(|name| {
+        std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1192,22 +1210,4 @@ mod tests {
             );
         }
     }
-}
-
-/// Without a bundled lld, the C compiler's default linker (GNU ld.bfd on Debian) dominates native build
-/// time. Prefer a fast ELF linker found on PATH: wild, then mold, then ld.lld. `IMRE_LINKER=PATH`
-/// selects one explicitly; `IMRE_LINKER=system` keeps the compiler's default.
-fn fast_linker() -> Option<std::path::PathBuf> {
-    match std::env::var_os("IMRE_LINKER") {
-        Some(value) if value == "system" => return None,
-        Some(value) if !value.is_empty() => return Some(value.into()),
-        _ => {}
-    }
-    let path = std::env::var_os("PATH")?;
-    ["wild", "mold", "ld.lld"].iter().find_map(|name| {
-        std::env::split_paths(&path)
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(name))
-            .find(|candidate| candidate.is_file())
-    })
 }

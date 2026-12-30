@@ -1775,7 +1775,10 @@ impl Assembly {
     /// Whether any referenced method has this name. Lets name-scoped passes skip a whole-tree walk
     /// when the assembly cannot contain their target (e.g. `transmute` in non-Rust frontends).
     pub(crate) fn has_method_ref_named(&self, name: Interned<IString>) -> bool {
-        self.method_refs.values().iter().any(|mref| mref.name() == name)
+        self.method_refs
+            .values()
+            .iter()
+            .any(|mref| mref.name() == name)
     }
     pub fn alloc_string(&mut self, string: impl Into<IString>) -> Interned<IString> {
         self.strings.alloc(string.into())

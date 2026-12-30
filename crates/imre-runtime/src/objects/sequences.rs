@@ -725,7 +725,7 @@ pub unsafe extern "C" fn imre_decode_scalars(start: *const u8, end: &mut *const 
     let len = text.chars().count();
     if len == bytes
         || LIVE_SCALARS
-            .fetch_update(Relaxed, Relaxed, |live| {
+            .try_update(Relaxed, Relaxed, |live| {
                 (live + len <= MAX_SCALARS).then_some(live + len)
             })
             .is_err()

@@ -103,8 +103,8 @@ pub unsafe extern "C" fn imre_tensor_from_bytes(
                 ),
             ));
         }
-        for (value, chunk) in tensor.data.iter_mut().zip(bytes.chunks_exact(4)) {
-            *value = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (value, &chunk) in tensor.data.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *value = f32::from_le_bytes(chunk);
         }
         handle(tensor)
     })();

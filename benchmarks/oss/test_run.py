@@ -1,14 +1,65 @@
 """Run with python3 -m unittest discover -s benchmarks/oss."""
 
+import hashlib
 import signal
 import subprocess
 import sys
+import tempfile
 import unittest
 from collections import Counter
 from itertools import pairwise, permutations, product
+from pathlib import Path
 from unittest.mock import patch
 
-from run import engine_order, run_timed
+from run import Cache, engine_order, run_timed
+
+
+class CacheTests(unittest.TestCase):
+    source = f"example/repo/{'a' * 40}/script.py"
+    data = b"print(42)\n"
+    digest = hashlib.sha256(data).hexdigest()
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cache = Cache(Path(directory.name), offline=False)
+
+    @patch("run.subprocess.run")
+    def test_transient_retries_still_require_the_pinned_digest(self, run):
+        def download(command, *, check):
+            self.assertTrue(check)
+            self.assertIn("--retry-max-time", command)
+            self.assertGreater(int(command[command.index("--retry") + 1]), 3)
+            command[command.index("-o") + 1].write_bytes(self.data)
+
+        run.side_effect = download
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            self.cache.raw(self.source, "0" * 64)
+        self.assertEqual(list(self.cache.path.iterdir()), [])
+
+        path = self.cache.raw(self.source, self.digest)
+        self.assertEqual(path.read_bytes(), self.data)
+        self.cache.offline = True
+        self.assertEqual(self.cache.raw(self.source, self.digest), path)
+        path.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "Corrupt cache entry"):
+            self.cache.raw(self.source, self.digest)
+        self.assertEqual(run.call_count, 2)
+
+    @patch("run.subprocess.run")
+    def test_failed_transfer_is_unavailable_offline(self, run):
+        def interrupted(command, *, check):
+            command[command.index("-o") + 1].write_bytes(self.data[:3])
+            raise subprocess.CalledProcessError(22, command)
+
+        run.side_effect = interrupted
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.cache.raw(self.source, self.digest)
+        self.assertEqual(list(self.cache.path.iterdir()), [])
+        self.cache.offline = True
+        with self.assertRaises(FileNotFoundError):
+            self.cache.raw(self.source, self.digest)
+        run.assert_called_once()
 
 
 class EngineOrderTests(unittest.TestCase):

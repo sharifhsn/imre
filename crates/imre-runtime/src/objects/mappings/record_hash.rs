@@ -22,7 +22,7 @@ fn try_integer(hash: i64) -> Result<Word, Error> {
 pub unsafe extern "C" fn imre_string_hash(value: *const Str) -> Word {
     // SAFETY: the caller keeps the string alive for the complete read.
     let owner = ManuallyDrop::new(unsafe { StrOwner::from_raw(value) });
-    integer(crate::string_cache::python_hash(&owner) as i64)
+    integer(crate::string_cache::python_hash(&owner))
 }
 
 /// # Safety

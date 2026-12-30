@@ -522,8 +522,8 @@ print(count([Value(0)], Other(1).shift))
         let with_cleanup = queries
             .replace("    return any(", "    try:\n        return any(")
             .replace(
-                "\n\ndef same",
-                "    finally:\n        print(len(a))\n\ndef same",
+                "def same(",
+                "    finally:\n        print(len(a))\n\ndef same(",
             );
         assert_eq!(changed(&with_cleanup), 1);
         assert_eq!(

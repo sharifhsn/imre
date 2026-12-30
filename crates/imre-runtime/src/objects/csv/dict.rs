@@ -3,9 +3,9 @@
 use std::fmt::{self, Write};
 
 use super::{Error, Input, Int, Object, Result, Storage, StorageCell, Str, Words, finish, object};
-use crate::{ObjectOwner, Word, usize_of};
 use crate::objects::words::{NULLABLE, WordKind};
 use crate::objects::{exceptions::write_string_repr, mappings, values};
+use crate::{ObjectOwner, Word, usize_of};
 
 #[derive(Default)]
 pub(super) struct Dict {
@@ -34,7 +34,11 @@ impl Dict {
                 // SAFETY: the parser owns each exact str. An index into its
                 // word buffer always fits a small tagged integer.
                 unsafe {
-                    mappings::dict_set(ObjectOwner::as_ptr(&columns), key, ((index as Word) << 1) | 1)?;
+                    mappings::dict_set(
+                        ObjectOwner::as_ptr(&columns),
+                        key,
+                        ((index as Word) << 1) | 1,
+                    )?;
                 }
             }
             self.width = header.values.len();
@@ -81,7 +85,11 @@ impl Dict {
 impl DictRow {
     /// The original input owns each cell. Missing cells use the nullable str ABI.
     fn cell(&self, position: Word) -> Word {
-        self.fields.values.get(usize_of(position >> 1)).copied().unwrap_or(0)
+        self.fields
+            .values
+            .get(usize_of(position >> 1))
+            .copied()
+            .unwrap_or(0)
     }
 
     pub(in crate::objects) fn write_repr(&self, out: &mut values::ReprWriter<'_>) -> fmt::Result {

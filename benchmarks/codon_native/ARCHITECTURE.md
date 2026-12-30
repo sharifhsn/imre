@@ -78,6 +78,24 @@ Use the hashes in `build.py` to distinguish them.
   can provide an integer layout hint. All writes still need normal
   type checks. A dictionary with dynamic keys retains its ordered layout.
 
+### Ordered floating-point extrema
+
+[Codon's builtins](https://github.com/exaloop/codon/blob/e0cf82cc/stdlib/internal/builtin.codon)
+distinguish fixed operands from an iterator. For a floating-point pair,
+the direction of the comparison also matters. For example, `a <= b`
+and `b < a` can both be false when either value is NaN. CPython updates
+the running minimum only if the next value is strictly smaller. It keeps
+the first signed zero on a tie, ignores a later NaN and retains an initial
+NaN.
+
+Imre evaluates positional arguments once in order, then emits an ordered
+comparison and a select per additional operand. The float operation has a
+separate type contract from integer extrema. Iterable reductions reuse
+the existing pull loop and empty-input behavior. The
+[differential fixture](../../tests/fixtures/iterator_pipelines/float_extrema.py)
+checks pairs and triples, argument side effects, exceptions and a default
+that mutates its input.
+
 ## Specialization and diagnostics
 
 [Codon #892](https://github.com/exaloop/codon/commit/2c7198e8)

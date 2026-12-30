@@ -3975,6 +3975,26 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// A later NaN cannot replace the winner. A first NaN cannot be replaced.
+    /// Strict comparisons also preserve the sign of the first zero.
+    fn float_extremum(&mut self, minimum: bool, args: &[Operand]) -> Value {
+        let order = if minimum {
+            Compare::Less
+        } else {
+            Compare::Greater
+        };
+        let mut best = args[0].value.clone();
+        for arg in &args[1..] {
+            let next = &arg.value;
+            let better = self.compare(order, next, &best);
+            best.operand = self.instruction(format!(
+                "select i1 {}, double {}, double {}",
+                better.operand, next.operand, best.operand
+            ));
+        }
+        best
+    }
+
     /// Select and retain the first winning operand, using the caller’s tag proof when available.
     fn select_integer_extremum(
         &mut self,
@@ -8082,6 +8102,7 @@ impl Emitter<'_, '_> {
                 _ => unreachable!("int conversion was checked"),
             },
             Builtin::IntExtremum { minimum } => self.integer_extremum(*minimum, &args),
+            Builtin::FloatExtremum { minimum } => self.float_extremum(*minimum, &args),
             Builtin::IntHash => self.call("imre_int_hash", Type::Int, &[&args[0].value]),
             Builtin::MathFactorial => self.factorial(&expressions[0], &args[0].value),
             Builtin::MathPerm | Builtin::MathComb => self

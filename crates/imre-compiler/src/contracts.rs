@@ -708,6 +708,7 @@ impl Builtin {
             | Self::SysContextAwareWarnings
             | Self::GeneratorFrameLeave
             | Self::IntExtremum { .. }
+            | Self::FloatExtremum { .. }
             | Self::IntBitCount
             | Self::IntBitLength
             | Self::IntHash
@@ -1165,6 +1166,11 @@ impl Builtin {
             }
             Self::IntExtremum { .. } => {
                 result == Type::Int && args.len() >= 2 && args.iter().all(|arg| arg.ty == Type::Int)
+            }
+            Self::FloatExtremum { .. } => {
+                result == Type::Float
+                    && args.len() >= 2
+                    && args.iter().all(|arg| arg.ty == Type::Float)
             }
             Self::IntFromBytes { .. } => signature(&[Type::Bytes], Type::Int),
             Self::MathComb | Self::MathPerm => signature(&[Type::Int, Type::Int], Type::Int),

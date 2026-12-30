@@ -38,8 +38,8 @@ pub(super) fn fixed_locals(f: &Function) -> Vec<bool> {
     ir::walk_statements(&f.body, &mut |s| {
         let receiver = match s {
             Statement::SetItem(_, receiver, _, _) => receiver,
-            Statement::AugmentItem(receiver, index, Binary::Add, delta)
-                if scalar(index) && scalar(delta) =>
+            Statement::AugmentItem(receiver, index, op, rhs)
+                if scalar_update(receiver, index, *op, rhs) =>
             {
                 receiver
             }
@@ -93,6 +93,26 @@ fn scalar(e: &Expr) -> bool {
     }
 }
 
+/// A checked integer load followed by a non-dispatching integer operation
+/// preserves the storage and any aliases, even for a heap-sized result.
+fn scalar_update(receiver: &Expr, index: &Expr, op: Binary, rhs: &Expr) -> bool {
+    receiver.ty == Type::ListInt
+        && matches!(receiver.kind, ExprKind::Local(_))
+        && index.ty == Type::Int
+        && rhs.ty == Type::Int
+        && matches!(
+            op,
+            Binary::Add
+                | Binary::Subtract
+                | Binary::Multiply
+                | Binary::BitAnd
+                | Binary::BitOr
+                | Binary::BitXor
+        )
+        && scalar(index)
+        && scalar(rhs)
+}
+
 fn updates(emit: &Emitter<'_, '_>, st: &Statement, targets: &mut BTreeSet<usize>) -> bool {
     match st {
         Statement::SetItem(_, receiver, index, item) => {
@@ -118,16 +138,11 @@ fn updates(emit: &Emitter<'_, '_>, st: &Statement, targets: &mut BTreeSet<usize>
             targets.insert(slot);
             true
         }
-        Statement::AugmentItem(receiver, index, Binary::Add, delta) => {
+        Statement::AugmentItem(receiver, index, op, rhs) => {
             let ExprKind::Local(slot) = receiver.kind else {
                 return false;
             };
-            if receiver.ty != Type::ListInt
-                || !emit.borrowed_params[slot]
-                || delta.ty != Type::Int
-                || !scalar(index)
-                || !scalar(delta)
-            {
+            if !emit.borrowed_params[slot] || !scalar_update(receiver, index, *op, rhs) {
                 return false;
             }
             targets.insert(slot);
@@ -222,6 +237,9 @@ impl Emitter<'_, '_> {
                         && receiver.ty == Type::ListInt
                         && scalar(index)
                         && scalar(value)
+                }
+                Statement::AugmentItem(receiver, index, op, rhs) => {
+                    scalar_update(receiver, index, *op, rhs)
                 }
                 Statement::If(test, yes, no) | Statement::While(test, yes, no) => {
                     scalar(test) && yes.iter().chain(no).all(|s| fixed_region(s, types))
@@ -382,24 +400,42 @@ impl Emitter<'_, '_> {
         self.replace_int_word(&address, &word);
     }
 
-    /// Both fixed_locals() and updates() require scalar indices and addends.
-    /// Neither expression can resize the list or replace the loaded slot.
-    pub(super) fn int_buffer_add(&mut self, slot: usize, index: &Expr, delta: &Expr) {
-        debug_assert!(scalar(index) && scalar(delta));
+    /// Check the target before evaluating the right-hand side. The list
+    /// still owns the old word if that evaluation raises.
+    pub(super) fn int_buffer_update(
+        &mut self,
+        receiver: &Expr,
+        index: &Expr,
+        op: Binary,
+        rhs: &Expr,
+    ) -> bool {
+        let ExprKind::Local(slot) = receiver.kind else {
+            return false;
+        };
+        if !self.int_buffers.contains_key(&slot) || !scalar_update(receiver, index, op, rhs) {
+            return false;
+        }
         let nonnegative = self.nonnegative_index(index);
         let index = self.integer_operand(index, None);
         let address = self.int_buffer_address(slot, &index.value, nonnegative, false);
-        let old = self.instruction(format!("load i64, ptr {address}"));
-        // The slot still owns the old word if evaluating the addend raises.
-        let delta = self.integer_operand(delta, None);
-        let sum = self
-            .body
-            .integer_arithmetic(Binary::Add, &old, &delta.value.operand, false);
-        // Transfer the owned sum directly and release the displaced word.
-        self.line(format!("store i64 {}, ptr {address}", sum.operand));
-        self.line(format!("call void @release_int_nonzero(i64 {old})"));
-        self.release_operand(&delta);
+        let old = Value {
+            ty: Type::Int,
+            operand: self.instruction(format!("load i64, ptr {address}")),
+            small_integer: false,
+        };
+        let right = self.integer_operand(rhs, None);
+        let value = self.binary(op, &old, &right.value);
+        // The operation produced an owner, including when both operands
+        // came from the same slot. Transfer it before dropping the old one.
+        self.forget(&value);
+        self.line(format!("store i64 {}, ptr {address}", value.operand));
+        self.line(format!(
+            "call void @release_int_nonzero(i64 {})",
+            old.operand
+        ));
+        self.release_operand(&right);
         self.release_operand(&index);
+        true
     }
 
     /// Acquiring first also covers shared heap integers and self-assignment.
@@ -584,6 +620,40 @@ impl Emitter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crate::{CompileOptions, compile};
+
+    #[test]
+    fn mixed_integer_updates_share_storage_until_an_operand_can_grow_it() {
+        let source = include_str!("../../../../tests/fixtures/primitives/augmented_words.py");
+        for plain_native in [false, true] {
+            let options = CompileOptions {
+                plain_native,
+                ..Default::default()
+            };
+            let llvm = compile(source, &options).unwrap();
+            let body = |id| {
+                let start = format!("define internal i8 @fn_{id}(");
+                llvm.split_once(&start)
+                    .unwrap()
+                    .1
+                    .split_once("\n}")
+                    .unwrap()
+                    .0
+            };
+            let view = "call ptr @imre_list_update_view(";
+            let combine = body(0);
+            assert_eq!(
+                combine.matches(view).count(),
+                if plain_native { 0 } else { 2 }
+            );
+            if !plain_native {
+                assert!(!combine.contains("call i64 @imre_list_get"));
+                assert!(!combine.contains("call i32 @imre_list_set"));
+                assert!(combine.contains("call i64 @int_xor("));
+            }
+            // grow(other) can invalidate a buffer borrowed through items.
+            assert!(!body(4).contains(view));
+        }
+    }
 
     #[test]
     fn a_field_capture_can_root_a_fixed_loop_but_not_a_resizing_one() {

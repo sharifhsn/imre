@@ -304,6 +304,7 @@ API_CASES = {
     "systemd",
     "uv-checksums",
     "verkko",
+    "wireshark-ignore",
 }
 
 
@@ -421,6 +422,14 @@ def native_apis(name, source):
         edit("import typing as T", "")
         edit("T.List[str]", "list[str]")
         source = path_walk(source)
+    elif name == "wireshark-ignore":
+        # Pinned ASCII names and patterns with no escapes or bracket
+        # expressions. Flags zero lets '*' match slashes and leading dots.
+        edit("import fnmatch", "from C import fnmatch(cobj, cobj, i32) -> i32")
+        edit(
+            "fnmatch.fnmatchcase(f, p)",
+            "fnmatch(p.c_str(), f.c_str(), i32(0)) == i32(0)",
+        )
     elif name == "libadwaita-palette":
         # Each match sees one line, including its optional terminal newline.
         # In CPython $ already matches just before that newline. Use raw

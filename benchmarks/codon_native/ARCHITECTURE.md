@@ -1178,6 +1178,19 @@ python3.14 benchmarks/oss/codon_latency.py --compiler target/release/imre \
   --cpu "$CPU" --samples 6 --output benchmarks/local/latency.json
 ```
 
+[Codon #886](https://github.com/exaloop/codon/commit/944f7e54)
+introduced a shorter release pipeline. Its
+[LLVM driver](https://github.com/exaloop/codon/blob/e0cf82cc/codon/cir/llvm/optimize.cpp#L1708-L1715)
+selects O2 for that mode and skips a second optimization pass.
+Imre can overlap [independent object builds](../../crates/imre-compiler/src/build_cache.rs)
+when more than one core is available. The latency comparison pins both
+tools to a single CPU. To check the cost of the two release pipelines,
+repeat the command above with `--codon-quick` and a fresh output such as
+`benchmarks/local/quick/latency.json`. Use a separate probe directory if
+caching. The probe, build, first invocation, repeated invocation and
+edit all use `-release-quick -numerics=py`. Keep the two sets of medians
+separate to show the effect of changing flags.
+
 ## Runtime and value-layout comparisons
 
 The [runtime comparison](../codon_runtime.py) uses the original six

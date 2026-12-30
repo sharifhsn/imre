@@ -84,7 +84,7 @@ impl SourceGraph {
             matches!(stmt, ast::Stmt::ImportFrom(import)
                 if !import.is_lazy && import.names.iter().any(|alias|
                     alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name.id.as_str()
-                        && self.session.has_import_binding(module,callee,alias.range(),&local.parsed)))
+                        && self.session.has_binding_at(module,callee,alias.range(),&local.parsed)))
         }) {
             return false;
         }

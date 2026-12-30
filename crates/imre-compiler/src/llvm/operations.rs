@@ -800,10 +800,10 @@ impl Emitter<'_, '_> {
         remainder: &Expr,
         overwritten: Option<usize>,
     ) -> Option<[Value; 2]> {
-        let ExprKind::Binary(Binary::FloorDivide, a, b) = &quotient.kind else {
+        let ExprKind::Binary(Binary::FloorDivide, a, b, ..) = &quotient.kind else {
             return None;
         };
-        let ExprKind::Binary(Binary::Modulo, x, y) = &remainder.kind else {
+        let ExprKind::Binary(Binary::Modulo, x, y, ..) = &remainder.kind else {
             return None;
         };
         let local = |expr: &Expr| match expr.kind {

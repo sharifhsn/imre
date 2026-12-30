@@ -2771,7 +2771,7 @@ pub unsafe extern "C" fn imre_list_append(list: *const List, value: Word) -> i32
         if value.as_small().is_some() && owner.0.flags.get() & !HINT_SLOTS == 0 {
             return owner.0.words.with_mut(|words| {
                 if words.len() == words.capacity() {
-                    return i32::from(append_after_growth(words, &value, &owner.0.flags));
+                    return i32::from(append_after_growth(words, &owner.0.flags, || Int(value.0)));
                 }
                 words.push(Int(value.0));
                 1
@@ -2787,7 +2787,7 @@ pub unsafe extern "C" fn imre_list_append(list: *const List, value: Word) -> i32
 /// Both operands are live. Nonzero status transfers the integer owner to the
 /// list. On error the caller still owns the integer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_list_append_owned(list: *const List, value: usize) -> i32 {
+pub unsafe extern "C" fn imre_list_append_owned(list: *const List, value: Word) -> i32 {
     // SAFETY: the caller roots the list. Growth and insertion cannot
     // reenter the runtime, and no reference to list storage escapes.
     unsafe {

@@ -68,7 +68,7 @@ impl Row {
         let text = unsafe { self.text.as_str() };
         let tail = &text[self.ends[self.ends.len() - 1] + 1..];
         let s = tail
-            .split(self.separator as u8 as char)
+            .split(self.separator as char)
             .nth(i - self.ends.len())
             .expect("validated column");
         StringPart {
@@ -87,10 +87,9 @@ pub unsafe extern "C" fn imre_row_part(row: *const Row, at: Word, out: *mut Stri
     unsafe {
         let row = &*row;
         // As in read_int_item, even negative indices within MAX_LIST_LEN fit a tag.
-        let Some(i) = Int::borrow(at)
-            .as_small()
-            .and_then(|i| crate::normalized_index(i as isize, row.count >> 1))
-        else {
+        let Some(i) = Int::borrow(at).as_small().and_then(|i| {
+            crate::normalized_index(isize::try_from(i).ok()?, usize_of(row.count >> 1))
+        }) else {
             crate::imre_list_index_error(at, 0);
             return 0;
         };
@@ -99,7 +98,7 @@ pub unsafe extern "C" fn imre_row_part(row: *const Row, at: Word, out: *mut Stri
             let start = if i == 0 { 0 } else { row.ends[i - 1] + 1 };
             StringPart {
                 data: row.text.data.add(start),
-                length: row.ends[i] - start,
+                length: (row.ends[i] - start) as Word,
             }
         } else {
             row.scan_column(i)

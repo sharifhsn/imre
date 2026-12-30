@@ -1008,20 +1008,23 @@ impl Session {
         // A stand-in .pyi in the project would hide the installed source.
         if extension_roots.is_empty() {
             for (path, stub) in [
-            (
-                provider_stub("tomli.pyi"),
-                "from tomllib import load as load, loads as loads\n",
-            ),
-            (
-                provider_stub("unidiff.pyi"),
-                include_str!("analysis/unidiff.pyi"),
-            ),
-            (
-                provider_stub("tomli_w.pyi"),
-                "from typing import Any, BinaryIO\ndef dumps(obj: dict[str, Any]) -> str: ...\ndef dump(obj: dict[str, Any], fp: BinaryIO) -> None: ...\n",
-            ),
+                (
+                    provider_stub("tomli.pyi"),
+                    "from tomllib import load as load, loads as loads\n",
+                ),
+                (
+                    provider_stub("unidiff.pyi"),
+                    include_str!("analysis/unidiff.pyi"),
+                ),
+                (
+                    provider_stub("tomli_w.pyi"),
+                    "from typing import Any, BinaryIO\ndef dumps(obj: dict[str, Any]) -> str: ...\ndef dump(obj: dict[str, Any], fp: BinaryIO) -> None: ...\n",
+                ),
             ] {
-                system.fs().write_file_all(path, stub).map_err(|error| error.to_string())?;
+                system
+                    .fs()
+                    .write_file_all(path, stub)
+                    .map_err(|error| error.to_string())?;
             }
         }
         system
@@ -1219,7 +1222,7 @@ impl Session {
         }
         if let Some(error) = parsed.errors().first() {
             return Err(render(
-                &syntax_error(file(), parsed.tokens(), error),
+                &syntax_error(file(), parsed.tokens(db), error),
                 &DummyFileResolver,
             ));
         }
@@ -5073,7 +5076,8 @@ impl Db for Database {
     fn project_root(&self, file: File) -> &SystemPath {
         let path = file.path(self).as_system_path();
         path.and_then(|path| {
-            self.settings
+            ProgramConfig::get(self)
+                .settings(self)
                 .search_paths
                 .first_party_roots()
                 .filter(|root| path.starts_with(*root))

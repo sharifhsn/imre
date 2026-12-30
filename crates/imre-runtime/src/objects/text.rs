@@ -1207,7 +1207,7 @@ pub unsafe extern "C" fn imre_str_partition(
 pub unsafe extern "C" fn imre_str_rpartition(
     value: *const Str,
     separator: *const Str,
-    output: *mut *const Str,
+    output: *mut Word,
 ) {
     // SAFETY: caller guarantees rooted inputs and fresh tuple storage.
     unsafe { partition_record(value, separator, output, true) }
@@ -1216,7 +1216,7 @@ pub unsafe extern "C" fn imre_str_rpartition(
 unsafe fn partition_record(
     value: *const Str,
     separator: *const Str,
-    output: *mut *const Str,
+    output: *mut Word,
     reverse: bool,
 ) {
     // SAFETY: immutable input strings remain rooted through every output write.

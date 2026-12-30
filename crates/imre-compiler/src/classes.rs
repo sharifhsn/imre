@@ -493,11 +493,9 @@ pub(crate) fn inert_slots(class: &ast::StmtClassDef, assign: &ast::StmtAssign) -
         ast::Stmt::Assign(other) => other.start() == assign.start(),
         ast::Stmt::AnnAssign(annotation) => annotation.value.is_none(),
         ast::Stmt::FunctionDef(method) => !names.contains(
-            ty_python_core::private_name::canonical_identifier(
-                Some(class.name.as_str()),
-                method.name.as_str(),
-            )
-            .as_ref(),
+            private_field(class.name.as_str(), method.name.as_str())
+                .as_deref()
+                .unwrap_or(method.name.as_str()),
         ),
         _ => false,
     })

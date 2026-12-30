@@ -703,7 +703,7 @@ fn checked_lower_with(
 fn checked_lower_observing(
     graph: &mut modules::SourceGraph,
     cache: Option<&mut IncrementalCompiler>,
-    report: impl FnOnce(&modules::SourceGraph, &frontend::phase::Diagnostic),
+    report: impl FnOnce(&modules::SourceGraph, &frontend::phase::Report),
 ) -> Result<FixedProgram, String> {
     let mut cache = cache;
     let lowered = if let Some(compiler) = cache.as_deref_mut() {

@@ -853,6 +853,10 @@ const RESERVED: &[&str] = &[
     "__file__",
 ];
 
+pub(crate) fn reserved_builtin_function(name: &str) -> bool {
+    RESERVED.contains(&name) && imre_ast::providers::BUILTIN_FUNCTIONS.contains(&name)
+}
+
 fn reserved(name: &str) -> bool {
     RESERVED.contains(&name) || exception_kind(name).is_some()
 }

@@ -163,7 +163,7 @@ impl<'a> ByteFold<'a> {
             return None;
         }
         let (input, reduction) = match &result.kind {
-            ExprKind::Binary(Binary::Modulo, input, divisor)
+            ExprKind::Binary(Binary::Modulo, input, divisor, ..)
                 if let ExprKind::Local(slot) = divisor.kind
                     && divisor.ty == Type::Int
                     && ![*item, *state, *cursor].contains(&slot) =>

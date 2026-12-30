@@ -636,7 +636,7 @@ fn source_bindings<'db>(
     scope: FileScopeId,
 ) -> impl Iterator<Item = (ScopedSymbolId, &'db DefinitionKind<'db>)> {
     index
-        .use_def_map(scope)
+        .use_def_map(db, scope)
         .definitions_with_usage()
         .filter_map(move |(_, def, _)| {
             let symbol = def.place(db).as_symbol()?;

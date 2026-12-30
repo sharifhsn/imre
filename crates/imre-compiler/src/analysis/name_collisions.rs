@@ -151,9 +151,29 @@ impl Session {
                         ),
                     ));
                 }
-                let Some(raw) = table.lexical_private_spelling(key) else {
+                // This ty revision indexes lexical spellings. Python
+                // transforms private identifiers using the innermost
+                // enclosing class, including in methods and closures.
+                let raw = key;
+                if !raw.starts_with("__") || raw.ends_with("__") {
+                    continue;
+                }
+                let Some(owner) =
+                    index
+                        .ancestor_scopes(scope)
+                        .find_map(|(_, frame)| match frame.node() {
+                            NodeWithScopeKind::Class(owner) => {
+                                Some(owner.node(parsed).name.as_str())
+                            }
+                            _ => None,
+                        })
+                else {
                     continue;
                 };
+                let Some(runtime) = crate::classes::private_field(owner, raw) else {
+                    continue;
+                };
+                let key = runtime.as_str();
                 let Some(at) = site(raw) else {
                     continue;
                 };

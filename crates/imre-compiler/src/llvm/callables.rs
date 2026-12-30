@@ -423,12 +423,16 @@ impl Emitter<'_, '_> {
         let later = &args.values[index + 1..];
         self.operand_preserving(&args.values[index], |slot| {
             later.len() <= ir::STACK_USE_GUIDELINE
-                && later.iter().all(|e| ir::expression_preserves_local(e, slot))
+                && later
+                    .iter()
+                    .all(|e| ir::expression_preserves_local(e, slot))
         })
     }
 
     fn native_arguments(&mut self, args: &CallArgs) -> Vec<Operand> {
-        (0..args.values.len()).map(|i| self.native_argument(args, i)).collect()
+        (0..args.values.len())
+            .map(|i| self.native_argument(args, i))
+            .collect()
     }
 
     /// A local record keeps its integer list alive until the call returns

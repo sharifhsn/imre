@@ -82,7 +82,7 @@ fn can_reuse_value(suite: &[Statement], entry: (usize, usize), locals: &[Type]) 
                     Builtin::Bool | Builtin::Str(_) | Builtin::Print | Builtin::FormatJoin,
                     args,
                 ) => args.iter().all(|arg| arg.ty.is_format_scalar()),
-                ExprKind::Binary(_, a, b) => a.ty.is_format_scalar() && b.ty.is_format_scalar(),
+                ExprKind::Binary(_, a, b, ..) => a.ty.is_format_scalar() && b.ty.is_format_scalar(),
                 // Appending to a list cannot replace an entry in a dictionary.
                 ExprKind::Builtin(Builtin::Append, _)
                 | ExprKind::Tuple(_)

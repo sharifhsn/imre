@@ -56,8 +56,11 @@ pub(super) fn resolve<'syntax>(
                     continue;
                 }
                 match graph.resolve(definition.module, argument) {
-                    Some(Binding::Intrinsic(Intrinsic::Named("io.TextIOWrapper")))
-                        if args.args.len() == 1 && args.keywords.is_empty() => {}
+                    // NodeVisitor introduces no instance storage. Reachable
+                    // calls still require a concrete visit method or handler.
+                    Some(Binding::Intrinsic(Intrinsic::Named(
+                        "io.TextIOWrapper" | "ast.NodeVisitor",
+                    ))) if args.args.len() == 1 && args.keywords.is_empty() => {}
                     Some(Binding::Intrinsic(
                         Intrinsic::StrEnum | Intrinsic::StandardEnum | Intrinsic::IntEnum,
                     )) if args.args.len() == 1 && args.keywords.is_empty() => {}

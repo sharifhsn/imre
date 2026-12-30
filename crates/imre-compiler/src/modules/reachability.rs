@@ -1081,10 +1081,8 @@ impl Reachable {
                                 // unrelated methods that have the same name.
                                 refs.found.instance_attributes.insert(name.to_owned());
                             }
-                            let runtime_name = ty_python_core::private_name::canonical_identifier(
-                                Some(class.name.as_str()),
-                                name,
-                            );
+                            let runtime_name =
+                                crate::classes::private_field(class.name.as_str(), name);
                             // These protocols have implicit call sites in the supported language.
                             // An unsupported operator still fails when checking its expression.
                             let property = accessors.contains(name) || (refs.found.properties.contains(name)
@@ -1138,7 +1136,7 @@ impl Reachable {
                                     matches!(item, ast::Stmt::FunctionDef(f) if f.name.as_str() == "__hash__")))
                                 || refs.found.reads_class_attribute(id, name)
                                 // A skipped private override would expose the base method.
-                                || (runtime_name != name && (refs.found.reads_class_attribute(id, &runtime_name) || refs.found.attributes.contains(runtime_name.as_ref())))
+                                || runtime_name.as_ref().is_some_and(|key| refs.found.reads_class_attribute(id, key) || refs.found.attributes.contains(key.as_str()))
                                 || unittest_method
                                 || assertion_helper
                                 || mock_dispatch
@@ -1856,7 +1854,7 @@ fn imported_default(graph: &SourceGraph, module: ModuleId, default: &ast::Expr) 
     source.parsed.suite().iter().take_while(|s| s.end() <= default.start()).any(|s|
         matches!(s, ast::Stmt::ImportFrom(import) if !import.is_lazy
             && import.names.iter().any(|a| a.asname.as_ref().unwrap_or(&a.name).as_str() == name.id.as_str()
-                && graph.session.has_import_binding(module, default, a.range(), &source.parsed))))
+                && graph.session.has_binding_at(module, default, a.range(), &source.parsed))))
 }
 
 fn literal_deprecation(graph: &SourceGraph, module: ModuleId, func: &ast::StmtFunctionDef) -> bool {

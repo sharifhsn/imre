@@ -90,7 +90,8 @@ impl Checker<'_> {
             && let Some(Binding::Definition(id)) = binding
             && id.module == self.module
             && let Some(signature) = self.functions.get(&id)
-            && self.classes.producer_items.get(&signature.id) == Some(&native_generators::Item::Known(element))
+            && self.classes.producer_items.get(&signature.id)
+                == Some(&native_generators::Item::Known(element))
             && let Some(ast::Stmt::FunctionDef(child)) = self.graph.modules[id.module]
                 .parsed
                 .suite()

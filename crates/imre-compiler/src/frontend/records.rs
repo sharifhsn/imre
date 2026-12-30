@@ -1924,6 +1924,91 @@ impl Checker<'_> {
         .map(Some)
     }
 
+    /// Specialize NodeVisitor.visit for one concrete, sealed node type.
+    /// Use Python's actual class name. The method is an implicit use, so
+    /// reachability must retain the override and its transitive callees.
+    fn visit_record(
+        &mut self,
+        call: &ast::ExprCall,
+        attribute: &ast::ExprAttribute,
+        class: usize,
+        receiver: Expr,
+    ) -> Result<Expr, String> {
+        let fail = |source: &phase::Source| {
+            error(
+                source,
+                call,
+                "ast.NodeVisitor.visit requires a concrete node and an ordinary visitor method",
+            )
+        };
+        let [argument] = call.arguments.args.as_ref() else {
+            return Err(fail(self.source));
+        };
+        if !call.arguments.keywords.is_empty() {
+            return Err(fail(self.source));
+        }
+        // Classify without lowering an argument twice or looking through
+        // a property. The ordinary call binder evaluates the argument.
+        let node = match argument {
+            ast::Expr::Name(name) => self.names.get(name.id.as_str()).and_then(|&slot| match self
+                .locals[slot]
+            {
+                Type::Class(id) if !self.classes.has_concrete_subclasses(id) => Some(id),
+                _ => None,
+            }),
+            ast::Expr::Call(constructor) => self.class_reference(&constructor.func),
+            _ => None,
+        }
+        .ok_or_else(|| fail(self.source))?;
+        let definitions = &self.classes.declarations.definitions;
+        let visited = &definitions[node];
+        let visitor = &definitions[class];
+        let shadowed = |record: &crate::classes::Class<'_>, key: &str| {
+            record.static_bindings.contains_key(key)
+                || record.fields.iter().any(|field| field.name == key)
+                || record.abstract_methods.contains(key)
+        };
+        if !self.graph.modules[visited.definition.module].is_python_source()
+            || self.types.is_value_struct(Type::Class(node))
+            || visitor.attribute_delegate.is_some()
+            || ["__class__", "__getattribute__", "__name__", "__new__"]
+                .iter()
+                .any(|&key| shadowed(visited, key) || visited.concrete_methods.contains(key))
+            || ["visit", "generic_visit", "__getattribute__", "__getattr__"]
+                .iter()
+                .any(|&key| shadowed(visitor, key))
+            || visitor.concrete_methods.contains("__getattr__")
+            || visitor.concrete_methods.contains("__getattribute__")
+        {
+            return Err(fail(self.source));
+        }
+        let target = format!("visit_{}", visited.name);
+        if shadowed(visitor, &target) {
+            return Err(fail(self.source));
+        }
+        let name = if self.classes.source_method(class, &target).is_some() {
+            target.as_str()
+        } else {
+            "generic_visit"
+        };
+        // A fallback needs a real implementation. Never silently swallow
+        // an unknown node or pretend that its children have been visited.
+        self.require_protocol(class, name, attribute)?;
+        if !self.classes.methods[class]
+            .get(name)
+            .is_some_and(|signature| {
+                signature.method.is_some_and(|method| {
+                    method.kind(self.classes.declarations) == MethodKind::Instance
+                })
+            })
+        {
+            return Err(fail(self.source));
+        }
+        let mut handler = attribute.clone();
+        handler.attr = ast::Identifier::new(name, attribute.attr.range());
+        self.direct_method_call(call, &handler, class, Some(receiver))
+    }
+
     fn direct_method_call(
         &mut self,
         call: &ast::ExprCall,
@@ -1944,6 +2029,25 @@ impl Checker<'_> {
                 attribute,
                 "private native mock operations cannot be accessed directly",
             ));
+        }
+        if attribute.attr.as_str() == "visit"
+            && let Some(value) = &receiver
+            && let declarations = &self.classes.declarations.definitions
+            && std::iter::once(&class)
+                .chain(&declarations[class].bases)
+                .any(|&id| {
+                    let record = &declarations[id];
+                    record.node.arguments.as_ref().is_some_and(|args| {
+                        matches!(args.args.as_ref(), [base]
+                        if self.graph.resolve(record.definition.module, base)
+                            == Some(Binding::Intrinsic(Intrinsic::Named("ast.NodeVisitor"))))
+                    })
+                })
+        {
+            self.require_protocol(class, "visit", attribute)?;
+            if self.classes.source_method(class, "visit").is_none() {
+                return self.visit_record(call, attribute, class, value.clone());
+            }
         }
         if attribute.attr.as_str() == "get"
             && self.classes.declarations.definitions[class].mapping
@@ -3264,5 +3368,28 @@ impl Checker<'_> {
                 clear,
             },
         }))
+    }
+}
+
+#[cfg(test)]
+mod node_visitor_tests {
+    use crate::{CompileOptions, compile};
+
+    #[test]
+    fn inherited_visit_is_reachable_without_naming_its_target() {
+        let demo = include_str!("../../../../tests/fixtures/classes/node_visitor.py");
+        for reachable_only in [true, false] {
+            let options = CompileOptions {
+                reachable_only,
+                ..Default::default()
+            };
+            compile(demo, &options).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_missing_handler_does_not_discard_the_visit() {
+        let source = "import ast\nclass Reader(ast.NodeVisitor):\n    def __init__(self) -> None:\n        self.n = 0\nclass Item:\n    def __init__(self) -> None:\n        self.value = 3\nReader().visit(Item())\n";
+        assert!(compile(source, &CompileOptions::default()).is_err());
     }
 }

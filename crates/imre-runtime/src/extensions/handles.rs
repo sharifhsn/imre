@@ -10,6 +10,7 @@ use crate::{
     Bytes, BytesOwner, Int, Kind, List, Str, imre_int_release, imre_int_retain, imre_list_release,
     imre_list_retain,
 };
+use num_bigint::BigInt;
 use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

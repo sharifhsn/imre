@@ -85,7 +85,7 @@ pub(super) fn profile_sites(
     definitions: &[FunctionDefinition<'_>],
 ) -> crate::ProfileSites {
     let sites = Types::default();
-    collect_all_sites(graph, &sites);
+    collect_sites(graph, &sites);
     definitions
         .iter()
         .filter_map(|(module, function, signature)| {

@@ -6,7 +6,7 @@
 //! charge of the selected body. No Python function object can escape.
 
 use super::*;
-use ruff_python_ast::comparable::{ComparableExpr, ComparableParameters};
+use ruff_python_ast::comparable::ComparableExpr;
 use ruff_python_ast::visitor::{walk_expr, walk_stmt};
 
 struct Body(bool);
@@ -36,6 +36,20 @@ impl<'a> Visitor<'a> for Body {
             _ => walk_expr(self, expr),
         }
     }
+}
+
+/// Both variants have explicit annotations, no defaults and no variadic
+/// parameters. Keep positional-only and keyword-only boundaries identical.
+fn same_parameters(left: &ast::Parameters, right: &ast::Parameters) -> bool {
+    fn signature(p: &ast::ParameterWithDefault) -> (&str, Option<ComparableExpr<'_>>) {
+        (p.name().as_str(), p.annotation().map(ComparableExpr::from))
+    }
+    left.posonlyargs.len() == right.posonlyargs.len()
+        && left.args.len() == right.args.len()
+        && left
+            .iter_non_variadic_params()
+            .map(signature)
+            .eq(right.iter_non_variadic_params().map(signature))
 }
 
 fn variant(suite: &[ast::Stmt]) -> Option<&ast::StmtFunctionDef> {
@@ -127,8 +141,7 @@ fn lower(outer: &ast::StmtFunctionDef, pos: usize, branch: &ast::StmtIf) -> Opti
     for clause in &branch.elif_else_clauses {
         let next = variant(&clause.body)?;
         if next.name.as_str() != name
-            || ComparableParameters::from(next.parameters.as_ref())
-                != ComparableParameters::from(first.parameters.as_ref())
+            || !same_parameters(&next.parameters, &first.parameters)
             || next.returns.as_deref().map(ComparableExpr::from)
                 != first.returns.as_deref().map(ComparableExpr::from)
         {

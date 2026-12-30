@@ -60,7 +60,7 @@ impl Guard<'_> {
                     alias.name.as_str() == symbol
                         && alias.asname.as_ref().unwrap_or(&alias.name).as_str()
                             == root_name.id.as_str()
-                        && self.session.has_import_binding(
+                        && self.session.has_binding_at(
                             self.id,
                             root,
                             alias.range(),
@@ -150,10 +150,15 @@ fn erase(text: &mut [u8]) {
 /// Promote just the first logical indentation level of the chosen block.
 /// Resetting columns with form feeds is the same operation used by
 /// imre_ast::indentation. Do not touch continuations or literal contents.
-fn promote(module: &SourceModule, bytes: &mut [u8], range: TextRange) -> Option<()> {
+fn promote(
+    session: &Session,
+    module: &SourceModule,
+    bytes: &mut [u8],
+    range: TextRange,
+) -> Option<()> {
     let mut depth = 0usize;
     let mut first = true;
-    for token in module.parsed.tokens().in_range(range) {
+    for token in session.tokens(&module.parsed).in_range(range) {
         match token.kind() {
             TokenKind::Newline => first = true,
             TokenKind::Indent => depth += 1,
@@ -208,7 +213,7 @@ pub(super) fn select(
                 let range = TextRange::new(first.start(), last.end());
                 erase(&mut bytes[begin..range.start().to_usize()]);
                 erase(&mut bytes[range.end().to_usize()..end]);
-                promote(module, bytes, range)?;
+                promote(session, module, bytes, range)?;
                 expected.extend(selected.iter().map(Ranged::range));
             } else {
                 erase(&mut bytes[begin..end]);

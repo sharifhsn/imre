@@ -668,7 +668,7 @@ impl Checker<'_> {
         let right = scope.hold(self, right);
         let concat = |bytes, rhs| Expr {
             ty: Type::Bytes,
-            kind: ExprKind::Binary(Binary::Add, Box::new(bytes), Box::new(rhs)),
+            kind: ExprKind::Binary(Binary::Add, Box::new(bytes), Box::new(rhs), None),
         };
         let extend = |checker: &Self, array: Expr, rhs: Expr| {
             let add = |item| Expr {

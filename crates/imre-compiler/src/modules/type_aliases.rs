@@ -149,7 +149,7 @@ impl SourceGraph {
                 matches!(s, ast::Stmt::ImportFrom(import) if !import.is_lazy
                     && import.names.iter().any(|alias| alias.name.as_str() == declared
                         && alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name.id.as_str()
-                        && self.session.has_import_binding(module, expr, alias.range(), &source.parsed)))
+                        && self.session.has_binding_at(module, expr, alias.range(), &source.parsed)))
             })
     }
 

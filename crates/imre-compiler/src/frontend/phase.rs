@@ -279,7 +279,7 @@ impl<M: fmt::Display> fmt::Display for Report<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(path) = &self.path
             && !matches!(&self.payload, Payload::Located(diagnostic)
-                if diagnostic.ruff_source_file().is_some_and(|file| !file.name().is_empty()))
+                if diagnostic.primary_span().is_some_and(|span| matches!(span.file(), ruff_db::diagnostic::UnifiedFile::Ruff(file) if !file.name().is_empty())))
         {
             write!(f, "{}:", path.display())?;
         }

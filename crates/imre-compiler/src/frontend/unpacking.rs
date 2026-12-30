@@ -85,7 +85,7 @@ fn available_from(length: Expr, start: i64) -> Expr {
     let empty = comparison(length.clone(), Compare::Less, start.clone());
     let remaining = Expr {
         ty: Type::Int,
-        kind: ExprKind::Binary(Binary::Subtract, Box::new(length), Box::new(start)),
+        kind: ExprKind::Binary(Binary::Subtract, Box::new(length), Box::new(start), None),
     };
     Expr {
         ty: Type::Int,

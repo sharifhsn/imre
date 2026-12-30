@@ -50,7 +50,7 @@ fn escaped_literal(pattern: &Expr) -> Option<(imre_regex::LiteralEdges, Expr)> {
             return None;
         }
         match &part.kind {
-            ExprKind::Binary(Binary::Add, left, right) => {
+            ExprKind::Binary(Binary::Add, left, right, ..) => {
                 split(left, pieces)?;
                 split(right, pieces)?;
             }

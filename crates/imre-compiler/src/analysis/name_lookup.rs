@@ -121,7 +121,7 @@ pub(super) fn stores_to<'db>(
     id: ScopedSymbolId,
 ) -> impl Iterator<Item = &'db DefinitionKind<'db>> {
     index
-        .use_def_map(scope)
+        .use_def_map(db, scope)
         .definitions_with_usage()
         .filter(move |(_, def, _)| def.place(db) == id.into())
         .map(move |(_, def, _)| def.kind(db))
@@ -189,7 +189,7 @@ impl Session {
         let (class, frame) = class_closure(index, scope, "__class__")?;
         match read.as_name_expr()?.id.as_str() {
             "__class__" => {}
-            "super" if index.class_definition_of_method(frame).is_some() => {}
+            "super" if index.class_definition_of_method(&self.db, frame).is_some() => {}
             _ => return None,
         }
         Some(index.scope(class).node().as_class()?.node(&parsed).range())
@@ -237,7 +237,7 @@ impl Session {
         }
         let index = ty_python_core::semantic_index(&self.db, file);
         let table = index.place_table(scope);
-        let id = table.source_symbol_id(name.id.as_str())?;
+        let id = table.symbol_id(name.id.as_str())?;
         let precedes_writes = |owner, deferred: bool, guards: &[usize]| {
             let stores = writes(&self.db, self.files[module], owner, name.id.clone());
             precedes_stores(name_use.range(), stores.as_deref(), deferred, guards)

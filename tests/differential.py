@@ -82,6 +82,7 @@ SPECIALIZATIONS = (
     "containers/row_keys.py",
     "callables/projected_calls.py",
     "classes/earlier_links.py",
+    "classes/node_visitor.py",
     "containers/sorted_pair_list.py",
     "containers/filtered_rows.py",
     "processes/explicit_capture.py",

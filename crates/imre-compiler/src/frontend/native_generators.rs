@@ -348,8 +348,14 @@ impl Checker<'_> {
             let [ast::Expr::Call(value)] = list.arguments.args.as_ref() else {
                 return None;
             };
-            let (_, Item::Known(item)) = self.generator_signature(self.resolve(&generator.func))?;
-            let (_, Item::Known(eager)) = self.generator_signature(self.resolve(&value.func))?;
+            let (_, Item::Known(item)) = self.generator_signature(self.resolve(&generator.func))?
+            else {
+                return None;
+            };
+            let (_, Item::Known(eager)) = self.generator_signature(self.resolve(&value.func))?
+            else {
+                return None;
+            };
             if eager != item {
                 return None;
             }

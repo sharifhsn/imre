@@ -421,7 +421,7 @@ unsafe extern "C" fn imre_extension_invoke(
     export: &Export,
     cell: *mut *const Binding,
     args: *const Py,
-) -> usize {
+) -> Word {
     // SAFETY: the compiler supplied a matching descriptor and TLS cell.
     let Some(binding) = (unsafe { acquire_binding(export, cell) }) else {
         return 0;

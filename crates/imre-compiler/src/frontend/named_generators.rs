@@ -202,7 +202,8 @@ impl Checker<'_> {
             ast::Expr::Call(call)
                 if self.generator_signature(self.resolve(&call.func)).is_some() =>
             {
-                let Some(Iteration::Prepared(input)) = self.pipeline_input(value, None, None)?
+                let Some(Iteration::Prepared(input)) =
+                    self.pipeline_input(value, None, None, None)?
                 else {
                     return Ok(false);
                 };

@@ -313,6 +313,39 @@ impl Emitter<'_, '_> {
         false
     }
 
+    /// Share the membership, insertion and read of an integer-keyed bucket.
+    /// Bare locals are bound and cannot mutate the table or raise between probes.
+    pub(super) fn insert_set_member(&mut self, guard: &Statement, update: &Statement) -> bool {
+        if let Statement::If(test, yes, no) = guard
+            && no.is_empty()
+            && let ExprKind::Unary(ruff_python_ast::UnaryOp::Not, test) = &test.kind
+            && let [Statement::SetItem(ItemOrder::Assignment, table, index, empty)] = yes.as_slice()
+            && let ExprKind::Set { element, values } = &empty.kind
+            && values.is_empty()
+            && matches!(element, Type::Int | Type::Str | Type::Bytes)
+            && let Statement::Expr(add) = update
+            && let ExprKind::Builtin(Builtin::SetAdd, args) = &add.kind
+            && let [bucket, item] = args.as_slice()
+            && let Some(v) = local(item)
+            && item.ty == *element
+            && empty.ty == bucket.ty
+            && let Some((d, k)) = self.guarded_set_slots(test, bucket)
+            && (local(table), local(index)) == (Some(d), Some(k))
+        {
+            let key = self.borrow_slot(k);
+            let dict = self.borrow_slot(d);
+            let item = self.borrow_slot(v);
+            let word = self.key_word(&item);
+            let kind = representation_kind(*element, &self.module.types);
+            self.checked_status(format!(
+                "call i32 @imre_dict_set_add(ptr {}, i64 {}, i32 {kind}, i64 {word})",
+                dict.operand, key.operand
+            ));
+            return true;
+        }
+        false
+    }
+
     /// Borrow the original bounds and destination. Every expression in the
     /// Python body still runs in its original order.
     pub(super) fn reserve_range_keys(&mut self, slot: usize, args: &[Value]) {

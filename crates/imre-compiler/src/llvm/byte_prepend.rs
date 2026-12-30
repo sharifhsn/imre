@@ -4,7 +4,7 @@ use super::Emitter;
 use crate::ir::{self, Binary, Builtin, Expr, ExprKind, Function, Statement, Type};
 
 pub(super) fn prefix(slot: usize, rhs: &Expr) -> Option<&Expr> {
-    if let ExprKind::Binary(Binary::Add, left, right) = &rhs.kind
+    if let ExprKind::Binary(Binary::Add, left, right, ..) = &rhs.kind
         && left.ty == Type::Bytes
         && matches!(right.kind, ExprKind::Local(i) if i == slot)
     {

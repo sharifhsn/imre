@@ -114,6 +114,11 @@ fn sealed_package_child(name: &str) -> bool {
 pub(crate) fn bundled_runtime_source(name: &str) -> Option<(&'static str, &'static str)> {
     match name {
         "http" => bundled_source!("http/__init__.py"),
+        // The bundled urlopen implementation uses the fixed-layout client.
+        "http.client" => Some((
+            "http/client.py",
+            include_str!("../stdlib/http/client_typed.py"),
+        )),
         // CPython 3.14.5 grammar tables are compiled like other native source modules.
         "keyword" => bundled_source!("keyword.py"),
         "colorsys" => bundled_source!("colorsys.py"),
@@ -2565,6 +2570,7 @@ impl SourceModule {
     pub(crate) fn closes_context(&self, class: &str) -> bool {
         (self.is_bundled("selectors") && class == "PollSelector")
             || (self.is_bundled(TEMPFILE_SPOOL) && class == "SpooledTemporaryFile")
+            || (self.is_bundled("http.client") && class == "HTTPResponse")
     }
 
     /// These annotation-only declarations receive immutable data from the checked resolver.

@@ -33,3 +33,6 @@ numbers = range(90_000)
 for k in numbers:
     sum = sum + k
 print(sum)
+
+divmod = 1
+print(divmod)

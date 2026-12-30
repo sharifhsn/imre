@@ -45,20 +45,84 @@ pub(super) fn ordered_indices(
     let mut indices = SmallVec::new();
     indices.try_reserve_exact(length).ok()?;
     indices.extend(0..length);
-    indices.sort_unstable_by(|&left, &right| {
+    let cmp = |&left: &usize, &right: &usize| {
         let order = compare(left, right);
         if reverse { order.reverse() } else { order }
-    });
-    // Restore encounter order within equal-key runs, including reverse sorts.
-    for equal in indices.chunk_by_mut(|&left, &right| compare(left, right).is_eq()) {
-        equal.sort_unstable();
+    };
+    if !insert_near_sorted(&mut indices, &cmp) {
+        indices.sort_unstable_by(cmp);
+        // Restore encounter order in ties even for reverse sorts.
+        for equal in indices.chunk_by_mut(|&left, &right| compare(left, right).is_eq()) {
+            equal.sort_unstable();
+        }
     }
     Some(indices)
+}
+
+fn insert_near_sorted(indices: &mut [usize], cmp: &impl Fn(&usize, &usize) -> Ordering) -> bool {
+    // Insert across short inversions without moving owners or comparing equal
+    // keys a second time. Spend at most one swap per element plus a small
+    // startup allowance. Restore the original range if the budget runs out
+    // so the general sort can still recognize descending runs.
+    let mut budget = 8_usize;
+    for end in 1..indices.len() {
+        budget += 1;
+        let mut i = end;
+        while i > 0 && cmp(&indices[i], &indices[i - 1]).is_lt() {
+            if budget == 0 {
+                for (index, slot) in indices[..=end].iter_mut().enumerate() {
+                    *slot = index;
+                }
+                return false;
+            }
+            indices.swap(i, i - 1);
+            i -= 1;
+            budget -= 1;
+        }
+    }
+    true
+}
+
+/// Pack lexicographic order for pairs of signed 32-bit integers. Flipping
+/// each sign bit maps signed order to unsigned order, including i32::MIN.
+/// Look at every field before sorting. A single wider or boxed value keeps
+/// the original arbitrary-precision comparator for the entire list.
+///
+/// # Safety
+/// All words root initialized tuples of the same ordered shape.
+unsafe fn integer_pairs(words: &[Word]) -> Option<Vec<u64>> {
+    // SAFETY: every key in the list uses the same compiler-provided layout.
+    let layout = unsafe { super::records::descriptor(*words.first()? as *const Word) };
+    if layout.len() != 2
+        // SAFETY: the descriptor has a kind for each of the two fields.
+        || unsafe { layout.kinds.cast::<[u32; 2]>().read() } != [2, 2]
+    {
+        return None;
+    }
+    let mut packed = Vec::new();
+    packed.try_reserve_exact(words.len()).ok()?;
+    for &word in words {
+        // SAFETY: both non-nullable integer fields use native word storage.
+        let [a, b] = unsafe { (word as *const [Word; 2]).read() };
+        if a & b & 1 == 0 {
+            return None;
+        }
+        let a = i32::try_from(a as i64 >> 1).ok()? as u32;
+        let b = i32::try_from(b as i64 >> 1).ok()? as u32;
+        packed.push(((u64::from(a) << 32) | u64::from(b)) ^ 0x8000_0000_8000_0000);
+    }
+    Some(packed)
 }
 
 /// Tuple comparison may run out of traversal space. Merge indices in scratch
 /// storage so an error can leave the caller's list and all its owners untouched.
 unsafe fn tuple_key_order(words: &[Word], reverse: bool) -> Option<SmallVec<[usize; 4]>> {
+    if words.len() >= 16
+        // SAFETY: the caller roots the exact tuple keys throughout the read.
+        && let Some(keys) = unsafe { integer_pairs(words) }
+    {
+        return ordered_indices(keys.len(), reverse, |a, b| keys[a].cmp(&keys[b]));
+    }
     let mut order = SmallVec::<[usize; 4]>::new();
     order.try_reserve_exact(words.len()).ok()?;
     order.extend(0..words.len());
@@ -248,13 +312,39 @@ pub(super) unsafe fn compare_int(left: Word, right: Word) -> Ordering {
 }
 
 /// # Safety
-/// Both words are rooted keys of the exact ordered scalar kind.
+/// Both words root exact lists of integers. No key callback or mutation
+/// overlaps the comparison. The two lists may be the same object.
+unsafe fn compare_rows(left: Word, right: Word) -> Ordering {
+    if left == right {
+        return Ordering::Equal;
+    }
+    // SAFETY: both owners remain live during this short read. The sort
+    // starts only after all key callbacks have finished mutating the rows.
+    unsafe {
+        let a = &*(left as *const List);
+        let b = &*(right as *const List);
+        a.0.with_pair(&b.0, |a, b| {
+            for (x, y) in a.iter().zip(b) {
+                let order = compare_int(x.0, y.0);
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            a.len().cmp(&b.len())
+        })
+    }
+}
+
+/// # Safety
+/// Both words are rooted keys of the exact ordered kind. No mutation
+/// or callback overlaps the comparison.
 pub(super) unsafe fn compare_key(kind: u32, left: Word, right: Word) -> Ordering {
     // SAFETY: the compiler proves the representation and the caller roots the operands.
     unsafe {
         match kind {
             1 => left.cmp(&right),
             2 => compare_int(left, right),
+            4 => compare_rows(left, right),
             5 => super::paths::compare(left, right),
             10 => super::string_enums::compare(left, right),
             3 => (&*(left as *const Str)).cmp(&*(right as *const Str)),
@@ -265,7 +355,7 @@ pub(super) unsafe fn compare_key(kind: u32, left: Word, right: Word) -> Ordering
 }
 
 /// # Safety
-/// `keys` is a rooted list with the exact nonnullable scalar element kind.
+/// `keys` is a rooted list with the exact nonnullable ordered element kind.
 /// No mutation or callback overlaps the short immutable storage access.
 unsafe fn key_order(keys: *const (), kind: u32, reverse: bool) -> Option<SmallVec<[usize; 4]>> {
     if kind == 2 {
@@ -517,8 +607,10 @@ pub unsafe extern "C" fn imre_sort_by_keys(
     key_kind: u32,
     reverse: u32,
 ) {
-    if values == keys && element_kind == WordKind::STR.raw() {
-        // SAFETY: the list keeps its native string owners live through the sort.
+    if values == keys && (element_kind == WordKind::STR.raw() || element_kind == 4) {
+        // SAFETY: the list roots the words through this permutation and
+        // these types compare without user code. Integer rows use separate
+        // list storage and cannot alias the outer sequence handle.
         unsafe {
             object(values.cast()).0.with_mut(|storage| {
                 let words = match storage.sequence_mut() {
@@ -526,12 +618,19 @@ pub unsafe extern "C" fn imre_sort_by_keys(
                     Err(error) => return error.raise(),
                 };
                 words.check_kind(key_kind);
-                sort_strings(
-                    &mut words.values,
-                    StringSort::Stable {
-                        reverse: reverse != 0,
-                    },
-                );
+                if element_kind == 4 {
+                    stable_sort(&mut words.values, |&a, &b| {
+                        let order = compare_rows(a, b);
+                        if reverse == 0 { order } else { order.reverse() }
+                    });
+                } else {
+                    sort_strings(
+                        &mut words.values,
+                        StringSort::Stable {
+                            reverse: reverse != 0,
+                        },
+                    );
+                }
             });
         }
         return;
@@ -1095,6 +1194,31 @@ mod tests {
             let actual =
                 ordered_indices(keys.len(), reverse, |a, b| keys[a].cmp(&keys[b])).unwrap();
             assert_eq!(actual.as_slice(), expected);
+        }
+    }
+
+    #[test]
+    fn near_sorted_and_disordered_suffixes_keep_stable_indices() {
+        for disorder in [1, 8, 64, 256] {
+            let mut keys: Vec<_> = (0..512).map(|i| i / 3).collect();
+            keys.swap(2, 6);
+            keys[512 - disorder..].reverse();
+            for reverse in [false, true] {
+                if reverse {
+                    keys.reverse();
+                }
+                let mut expected: Vec<_> = (0..keys.len()).collect();
+                expected.sort_by(|&a, &b| {
+                    if reverse {
+                        keys[b].cmp(&keys[a])
+                    } else {
+                        keys[a].cmp(&keys[b])
+                    }
+                });
+                let actual =
+                    ordered_indices(keys.len(), reverse, |a, b| keys[a].cmp(&keys[b])).unwrap();
+                assert_eq!(actual.as_slice(), expected);
+            }
         }
     }
 

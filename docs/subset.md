@@ -56,7 +56,7 @@ This callback has two parameters and does not accept a modulus.
 | Statements | Single-target and chained assignment; nested and starred unpacking of fixed tuples, lists, strings, and bytes, annotated assignment, numeric augmented assignment, local string/bytes `+=` and bytes `*=`, dictionary entry deletion, `if`/`elif`/`else`, structural `match`/`case`, `while`, `for` over ranges, strings, bytes, concrete containers, or supported iterator pipelines, loop `else`, `break`, `continue`, `return`, `pass`, `assert condition[, string_message]`, `raise`, `try`/`except`/`else`/`finally`, and builtin file/workspace `with` |
 | Conditions | Truth tests for every supported concrete type; operand-returning `and`/`or`, boolean `not`, and short-circuit evaluation; conditional expressions `yes if condition else no`; assignment expressions `(name := value)`; local optional narrowing |
 | Integers | Arbitrary precision; `+`, `-`, `*`, `//`, `%`, `&`, `\|`, `^`, `<<`, `>>`, and `divmod`; `/` returns a correctly rounded float; unary `+`/`-`/`~` and `abs`; all six value comparisons, including chains |
-| Floats | Binary64 literals and exact storage; `+`, `-`, `*`, `/`, `//`, `%`; integer powers, unary signs, `abs` and `round(x)`; all six comparisons; mixed integer arithmetic and exact mixed comparisons; explicit numeric/string conversions |
+| Floats | Binary64 literals and exact storage; `+`, `-`, `*`, `/`, `//`, `%`; integer powers and checked powers of nonnegative floats, unary signs, `abs` and `round(x)`; all six comparisons; mixed integer arithmetic and exact mixed comparisons; explicit numeric/string conversions |
 | Lists | One exact element type, including nested containers and classes; literals and starred displays, `list()` and `list(iterable)`, stable `sorted` and `list.sort` with scalar, record or fixed-tuple keys, shallow concatenation, repetition, and slicing, checked negative indexing, indexed assignment, iteration, `append(value)`, `extend(source)`, `pop()`, `len(...)`; alias-visible mutation |
 | Dictionaries | Exact `int`, `str`, string enum, `bytes`, `Path`, or immutable fixed-tuple keys and one concrete value type; literals and `**` displays, contextual `dict()`, lookup/write/delete, numeric augmented writes, `in`/`not in`, `get`, `setdefault(key[, value])`, `len`, and insertion-ordered key/items iteration |
 | Sets | Exact `int`, `str`, string enum, `bytes`, `Path`, or immutable fixed-tuple elements; literals and `*` displays, contextual `set()`, `add`, `discard`, `in`/`not in`, `len`, and iteration with unspecified order |
@@ -69,7 +69,7 @@ This callback has two parameters and does not accept a modulus.
 | Workspaces | Stored or direct `TemporaryDirectory` and `nullcontext` scopes with typed enter values and recursive cleanup |
 | Files and arguments | Explicit UTF-8 text and binary file modes, buffered line iteration, binary `read(n)`, read-only `gzip.open`, shared cursors, `with` cleanup, and one shared mutable `sys.argv` list |
 | Processes | Synchronous `subprocess.run` with string arguments, captured UTF-8 text, working directories, replacement environments, checked status, and `os.environ.copy()` snapshots |
-| Builtins | `print` for scalar arguments, a path, an exception, a set, or a record; `repr(value)` for supported data values; `input()` without a prompt; `bool()` or `bool(value)`; `int(int_or_float_or_bool_or_string)`; `float()` or `float(int_or_float_or_bool_or_string_or_bytes)`; `str()` or `str(int_or_float_or_bool_or_string_or_bytes_or_None_or_path_or_exception_or_record)`; `abs(int_or_float_or_bool)`; `len(string_or_bytes_or_container)`; `list([iterable])`; `sorted(iterable, key=callback_or_None, reverse=bool)`; integer `sum(iterable[, start])`; `min(integer_generator)` and `max(integer_generator)`; `any(iterable)` and `all(iterable)`; immediate `map(callback, iterable)`, `filter(predicate_or_None, iterable)`, `zip(iterable, ..., strict=condition)`, `reversed(sequence)`, and `enumerate(iterable[, start])`; contextual empty `dict()` and `set()`; `range` with one to three integer arguments at an iteration boundary |
+| Builtins | `print` for scalar arguments, a path, an exception, a set, or a record; `repr(value)` for supported data values; `input()` without a prompt; `bool()` or `bool(value)`; `int(int_or_float_or_bool_or_string)`; `float()` or `float(int_or_float_or_bool_or_string_or_bytes)`; `str()` or `str(int_or_float_or_bool_or_string_or_bytes_or_None_or_path_or_exception_or_record)`; `abs(int_or_float_or_bool)`; `len(string_or_bytes_or_container)`; `list([iterable])`; `sorted(iterable, key=callback_or_None, reverse=bool)`; integer `sum(iterable[, start])` and numeric list `sum(values)`; `min(integer_generator)` and `max(integer_generator)`; `any(iterable)` and `all(iterable)`; immediate `map(callback, iterable)`, `filter(predicate_or_None, iterable)`, `zip(iterable, ..., strict=condition)`, `reversed(sequence)`, and `enumerate(iterable[, start])`; contextual empty `dict()` and `set()`; `range` with one to three integer arguments at an iteration boundary |
 
 Booleans have a separate exact type: use `int(flag)` to store one in an integer list. A fresh local initialized with `rows = []` can take its element type from the first direct `rows.append(value)` statement later in the suite, including inside a loop or conditional. The same rule applies independently to each name in an assignment such as `names, sizes = [], []`. This inference supports scalar `int`, `bool`, `float`, `str`, and `bytes` operands. An empty list otherwise defaults to `list[int]` unless a typed storage, call, or return boundary supplies its element type. No annotation permits `Any`, an unrestricted union, an untyped object, or a foreign container to enter native storage. ty checks ordinary Python typing first; Imre additionally enforces exact types, definite assignment, fixed bindings, and every container write. Suppression comments cannot waive Imre's contract.
 
@@ -89,11 +89,11 @@ Block indentation compares tab stops of eight columns with the alternate one-col
 
 The compiler bounds syntax complexity before parsing each module. Deeply nested blocks, delimiters, or long chains of operators can exceed the limit. Splitting a long expression into intermediate assignments reduces its depth.
 
-Fixed layouts exclude arbitrary decorators, reflection, dynamic attributes, general generator functions, escaping iterator values, slice assignment and deletion, open-ended argument expansion, untyped variadic parameters, nonscalar defaults and arbitrary object identity comparisons. By default the compiler checks every function and branch. A closed entry profile can select particular branches of reachable functions. Recursive calls with resolved signatures count active Python frames against the current recursion limit. The compiler grows the native stack at entries on checked call cycles.
+Fixed layouts exclude arbitrary decorators, reflection, dynamic attributes, general generator functions, escaping iterator values, slice assignment and deletion, open-ended argument expansion, untyped variadic parameters and arbitrary object identity comparisons. Function defaults support scalar literals and certain module lists. By default the compiler checks every function and branch. A closed entry profile can select particular branches of reachable functions. Recursive calls with resolved signatures count active Python frames against the current recursion limit. The compiler grows the native stack at entries on checked call cycles.
 
 ## Inferred function signatures and iterable consumers
 
-Parameter and return annotations are optional when the closed source graph supplies enough concrete evidence. A missing parameter type comes from its scalar literal default or a known direct call. Once all parameters are concrete, the checker infers the return type from the body, including supported nullable returns and implicit `None` on a falling-through path. Known types propagate through imported functions, direct methods, constructors and comprehension bodies.
+Parameter and return annotations are optional when the closed source graph supplies enough concrete evidence. A missing parameter type can come from a scalar literal default, a captured module list or a known direct call. Once all parameters are concrete, the checker infers the return type from the body, including supported nullable returns and implicit `None` on a falling-through path. Known types propagate through imported functions, direct methods, constructors and comprehension bodies.
 
 ```python
 def checksum(text):
@@ -122,13 +122,21 @@ string is a build error. Mutable aliases must agree on element storage.
 It accepts one argument on lists of ordered scalars or fixed tuples of ordered scalars.
 A local function annotated with `-> tuple` must return one inferred fixed tuple layout.
 
-`sorted(source, key=callback, reverse=condition)` returns a fresh list. Both keywords are optional. `key=None` compares the elements themselves, and `reverse` defaults to false and requires an exact `bool`. Keys may be exact integers, booleans, strings, string enums, bytes, POSIX paths, or fixed tuples recursively containing those scalar types. A sealed record with a native `__lt__` returning `bool` may serve as a key. Tuples may also contain immutable ordered records and fields whose exact type is `None`. A flat tuple of ordered scalars may include float fields. NaN in any such field raises `ValueError` before reordering. Bare float keys, nested float tuples, nullable fields and mutable containers are unsupported. Every key has the same concrete shape, and tuples compare lexicographically. Input and keyword expressions evaluate in source order, then the source is fully materialized before any key callback runs. Each key is evaluated once in input order. Sorting is stable in both directions, so equal keys retain their input order even with `reverse=True`. A callback may mutate the original source or its elements and may raise. The copy already contains all input elements when the first callback runs.
+`sorted(source, key=callback, reverse=condition)` returns a fresh list. Both keywords are optional. `key=None` compares the elements themselves, and `reverse` defaults to false and requires an exact `bool`. Keys may be exact integers, booleans, strings, string enums, bytes, POSIX paths, or fixed tuples recursively containing those scalar types. A `list[int]` may also serve as a key. These lists compare lexicographically by their contents after all key calls, with a shorter common prefix first. A sealed record with a native `__lt__` returning `bool` may serve as a key. Tuples may also contain immutable ordered records and fields whose exact type is `None`. A flat tuple of ordered scalars may include float fields. NaN in any such field raises `ValueError` before reordering. Bare float keys, nested float tuples, nullable fields and mutable containers are unsupported. Every key has the same concrete shape, and tuples compare lexicographically. Input and keyword expressions evaluate in source order, then the source is fully materialized before any key callback runs. Each key is evaluated once in input order. Sorting is stable in both directions, so equal keys retain their input order even with `reverse=True`. A callback may mutate the original source or its elements and may raise. The copy already contains all input elements when the first callback runs.
 
 `values.sort(key=callback, reverse=condition)` accepts the same keys and updates the list in place. It returns `None`. Aliases observe the new order. During key evaluation the list appears empty until a callback adds elements. If a key raises, the list regains its original membership and order and the exception propagates. If keys succeed after a callback appends to the list, the sorted original elements are restored and the sort raises `ValueError`.
 
 `functools.reduce(function, iterable[, initial])` folds a native iterable from left to right. The optional seed can also be passed as `initial=`. Without it, the first item becomes the accumulator and an empty input raises `TypeError`. The binary callback can be an exact function, bound method, or noncapturing lambda. Its return value must fit the accumulator's layout on every step. Passing `operator.add` directly folds with native addition under the same constraint.
 
 `sum(source[, start])`, including `start=`, consumes exact integers and defaults to zero. Its source can be any supported concrete iterable whose yielded values are integers, including fixed tuples such as `divmod(...)`. A fixed tuple or immediate generator may also contain only booleans. Mixing integers and booleans in a fixed tuple requires explicit conversion. For example, `sum(file.passes for file in files)` counts the true values. The generator acquires its outer iterator before `start` runs, then evaluates each projection once. The start and the result are exact, arbitrary-precision integers, including for an empty generator.
+
+Without an explicit start, `sum` also accepts a materialized `list[float]`
+or a `list[object]` of native integers, booleans and floats. Integer totals
+remain exact until the first float. The float path follows Python 3.14
+compensated addition, including its rules for overflowing integer prefixes.
+An empty list returns the integer `0`. A nonempty float literal has a
+statically known float result. For a list whose length can be zero, keep the
+result as an object or narrow it before using a float-only operation.
 
 Scalar `math` calls accept concrete numbers. Use `int` or `bool` for integer-only operands.
 `gcd` and `lcm` take any number of positional operands. `isqrt`, integer
@@ -277,6 +285,12 @@ itself and retains it for the lifetime of the last bound group.
 
 ## Callable values and callbacks
 
+When a function passes an argument straight through to an unannotated
+callback, Imre can infer the callback parameter from a concrete sibling
+argument. This includes a one-clause list comprehension that passes an
+element, a range index or a tuple of such values. The callback body and
+all callers still have to agree on a single signature.
+
 `typing.Callable[[int, str], bool]` and `collections.abc.Callable[[int, str], bool]` describe the same exact parameter sequence and return type. Module functions, bound/unbound instance methods, class methods, and static methods can be assigned to local variables, passed as arguments, and returned. A bound method owns its receiver, so rebinding the original variable does not invalidate the method, while mutations of that same receiver remain visible. `Callable[[], R]` supports zero arguments. Optional callable locals and parameters require a successful `None` check before invocation.
 
 ```python
@@ -350,7 +364,9 @@ def total(path: str) -> int:
 
 A generator expression evaluates its leftmost iterable and acquires that iterator immediately. Its remaining iterables, filters, and element expression run only as the consumer requests values. Enclosing local bindings remain live between requests; generator targets have private scope. Assignment expressions write to the enclosing scope, but a delayed write does not prove the target initialized after a possibly empty or short-circuited consumer.
 
-A top-level `Iterator[T]` function can feed a loop, comprehension, or immediate consumer such as `sum`. Its final statement must be a `for` loop ending in one `yield value`. Nested `if` statements without `elif` or `else` may guard that yield. Arguments are evaluated at creation. The producer starts on the first pull, and stopping early releases its private state. Yielded values may not own finalizable resources. Escaping generators, other yield positions, `yield from`, and async clauses remain unsupported.
+A synchronous top-level generator function can feed a loop, comprehension, or immediate consumer such as `sum`. A standalone `yield value` can appear at multiple points, including branches and nested loops. Use `Iterator[T]` to declare the item type. Without an annotation, the checker needs one concrete type from a yield it can reach before checking a recursive consumer. Every yield must conform to that layout. Arguments are evaluated at creation. Execution starts on the first pull. Each pull resumes immediately after the previous yield.
+
+A producer call can also be assigned to a private name used once by a following consumer. Simple numeric initializations may separate creation from consumption. A saved reference can keep the suspended frame alive after a short circuit. A bare return ends the sequence. The producer cannot suspend in a `try` or `with` suite or yield an item owning a finalizable resource. Escaping generators, `send`, `yield from`, and asynchronous generators remain unsupported.
 
 For simple filters and projections over a text stream or `enumerate(stream)`, Imre can run the producer directly in the consumer's loop. More complex supported producers use a suspended native frame. Both paths wait until the first pull to acquire the file iterator and share its position with other readers.
 
@@ -629,17 +645,19 @@ A fixed-layout class can inherit from `collections.abc.Mapping[K, V]` or `typing
 
 `str.split(sep=None, maxsplit=-1)` and `str.rsplit(sep=None, maxsplit=-1)` accept both positional and named arguments. With no separator, they group Python whitespace and omit empty fields; an explicit string separator preserves empty fields and must be nonempty. The split limit follows Python's left or right scanning rules. `str.strip([chars])`, `str.lstrip([chars])`, and `str.rstrip([chars])` accept an optional positional string or `None`: omitted/`None` removes Python whitespace, while a string names a set of Unicode scalar values to remove.
 
-`str.index(sub[, start])` accepts the same arguments as `str.find`.
-It returns the first Unicode scalar offset or raises `ValueError`
-when the substring is absent.
+`str.find`, `rfind`, `index`, `rindex` and `count` accept a positional substring and optional positional `start` and `end` bounds. Both bounds accept integers or `None`. Searches return Unicode scalar positions in the original string. A missing substring gives `-1` for `find` and `rfind` and raises `ValueError` for `index` and `rindex`. Counts use non-overlapping matches. A start past the end of the string excludes even an empty match.
 
-`str.startswith(prefix)` and `str.endswith(suffix)` accept one positional string, without tuple alternatives or bounds. `str.find(sub[, start])` accepts a positional substring and an optional integer or `None` start, returning a Unicode scalar index or `-1`; an end bound and `rfind` are not yet supported. `str.partition(sep)` requires a nonempty positional string and returns a fixed `(before, separator, after)` tuple; a missing separator returns `(original, "", "")`. `str.isspace()` is false for an empty string and otherwise checks every character against Python's whitespace definition. These operations use native UTF-8 storage and do not import or call Python methods.
+`str.startswith` and `str.endswith` accept one string and the same optional bounds. With no bounds they also accept a fixed tuple of strings. `str.partition(sep)` requires a nonempty positional string and returns a fixed `(before, separator, after)` tuple. A missing separator returns `(original, "", "")`. `str.isspace()` is false for an empty string and otherwise checks every character against Python's whitespace definition. These operations use native UTF-8 storage.
 
 `urllib.parse.quote`, `quote_plus`, and `unquote` accept strings or bytes and the native text codecs. `urlencode` accepts concrete dictionaries and sequences of key/value tuples in insertion order. It supports `doseq`, `safe`, `encoding`, `errors`, and the built-in `quote` or `quote_plus` callback. `urlunsplit` reconstructs a URL from a `SplitResult` or a fixed tuple of five strings or five byte strings.
 
 `urllib.parse.parse_qsl` returns ordered name/value pairs from text or byte queries, including repeated names. It accepts blank-value and strict-parsing flags, native codec names and error policies, a field limit, and a string or bytes separator. `parse_qs` takes the same options and groups values under their decoded names in a dictionary of lists. Both the keys and each list retain input order. `urljoin` resolves relative text and byte references and preserves an explicitly empty query or fragment.
 
 ## Datetime and fixed UTC offsets
+
+`time.perf_counter()` and `time.monotonic()` use the same monotonic clock,
+including time spent asleep. Their `_ns` variants return integer nanoseconds
+from that clock. Use differences between readings for elapsed time.
 
 `datetime.datetime`, `timedelta`, `timezone` and the `UTC` singleton have native immutable
 values. A datetime can be naive or use a fixed offset. `datetime.now(tz)` reads the system
@@ -963,7 +981,26 @@ For a float `x` and an int `n`, `x ** n` and `pow(x, n)` return floats. The expo
 
 `round(x)` accepts a single positional float and returns the nearest arbitrary-precision integer, rounding ties to even. Infinity raises `OverflowError` and NaN raises `ValueError`. Calls with `ndigits` are rejected.
 
-`float | None` preserves every binary64 bit pattern by boxing only present optional payloads. None remains the nullable zero word; narrowing loads the double while the box is rooted. This costs an allocation when promoting an ordinary float to optional storage, without reserving a NaN payload or conflating absence with `0.0` or `-0.0`. Float dictionary keys, set elements, complex numbers, float exponents, and float-specific methods remain outside the contract.
+`float | None` preserves every binary64 bit pattern by boxing only present optional payloads. None remains the nullable zero word; narrowing loads the double while the box is rooted. This costs an allocation when promoting an ordinary float to optional storage, without reserving a NaN payload or conflating absence with `0.0` or `-0.0`. Float dictionary keys, set elements and float-specific methods remain outside the contract.
+
+A finite float literal can be the exponent of a proven nonnegative float
+base. This includes nonnegative literals, `abs(x)` on a float, a local
+multiplied by itself and sums or products of those expressions. For
+example, `(x*x + y*y) ** -1.5` has a real result or raises a checked
+numeric exception. A potentially negative base with a fractional
+exponent still falls outside the supported subset.
+
+### Private complex values
+
+A simple local assignment can bind an imaginary literal or a call to
+`complex` with zero, one or two positional real numeric arguments.
+Such locals support copying, unary signs, addition and subtraction
+between complex values, squaring with a literal integer exponent of two,
+`abs`, and reads of `.real` and `.imag`. The compiler checks definite
+assignment and keeps both parts as binary64 values. A failed assignment
+preserves both parts of the previous value. Passing complex values across
+a function boundary, storing them in a container, formatting them, and
+general complex arithmetic remain unsupported.
 
 ## Conditional expressions and sequence access
 
@@ -1055,7 +1092,19 @@ print(adjust(8))
 print(adjust(8, label="orders", offset=2))
 ```
 
-Defaults must be `int`, `float`, `bool`, `str`, `bytes`, or `None` literals. A number may have one unary `+` or `-`; integers include arbitrary-precision hexadecimal, octal, and binary literals. Ordinary string/bytes-literal rules also apply to defaults. Each default must fit its parameter's exact type: `True` is not an `int` default, and `None` requires `None` or an optional annotation. Mutable containers, tuples, names, calls, arithmetic expressions, and f-strings cannot be defaults, even in an unused function. Literal defaults do not require mutable module state or a general function-object representation.
+Scalar defaults accept `int`, `float`, `bool`, `str`, `bytes` and
+`None` literals. Numbers may have one unary sign. Each literal must
+fit its parameter’s exact type. A Boolean default requires a Boolean
+parameter. A `None` default requires `None` or an optional type.
+
+An unannotated parameter of a plain module function can also refer to a
+list created by an earlier assignment in that module. The name must
+have one binding and cannot be rebound. The list may be the result of
+an initializer call. Omitting the argument uses the same list on every
+call, so changes to its contents remain visible. Supplying a different
+list of the same type overrides the default for that call. List displays,
+other mutable literals, tuples, arbitrary names, calls, arithmetic
+expressions and f-strings in the default position remain unsupported.
 
 The receiver of an instance call evaluates first. Supplied arguments then evaluate once in source order, independently of parameter order; a failure prevents later arguments and the callee from running. The compiler applies each parameter's exact type context to its argument, including empty containers and optional values, and retains evaluated values across later mutations and failures. Named arguments lower to ordinary positional native calls.
 
@@ -1125,6 +1174,10 @@ F-strings also support `!a`, debug `=` fields and nested scalar specifications. 
 
 Raw prefixes apply only to their own literal text. Expressions inside a raw f-string still follow their ordinary string rules, and adjacent parts keep their individual prefixes. Surrogate escapes in non-raw literal text or field expressions are rejected consistently with ordinary strings; tabs and form feeds inside literal text remain data.
 
+The built-in `format(value)` and `format(value, spec)` accept the same
+scalar types as f-strings. Both arguments are positional. The specification
+may be a string computed at run time.
+
 A literal `str.format` template accepts automatic, numbered and named fields
 with scalar specifications, as in `"{0:02x} {label:>8s} {0}".format(n, label=s)`.
 Field values may be strings, bytes, integers, booleans or floats.
@@ -1132,8 +1185,10 @@ Conversions `!s`, `!r` and `!a` use the native f-string formatter. Arguments eva
 once in call order before formatting, including unused arguments. Fields render
 in template order. `{{` and `}}` produce literal braces. A missing positional
 argument raises `IndexError`, a missing name raises `KeyError`, and mixing
-automatic and manual numbering raises `ValueError`. Field traversal and nested
-specifications in these templates are rejected at compile time.
+automatic and manual numbering raises `ValueError`. A specification can include
+one level of nested fields, as in `"{:>{}}".format(label, width)`. These
+fields share the numbering sequence and the saved arguments. The compiler
+rejects field traversal and deeper nesting.
 
 Positional fields also work with a module global initialized once with a
 string literal. Computed templates such as `url.format(filename=file, line=42)` accept only
@@ -1177,7 +1232,7 @@ errors raise `struct.error`. Float overflow raises `OverflowError`.
 
 ## Immutable bytes
 
-`bytes.startswith(prefix)` and `bytes.endswith(suffix)` accept one bytes argument.
+`bytes.startswith` and `bytes.endswith` accept a bytes argument and optional positional integer or `None` bounds. `bytes.find`, `rfind`, `index`, `rindex` and `count` also accept a single byte as an integer from 0 to 255. They follow the string search rules with offsets measured in bytes.
 
 `data.split(sep=None, maxsplit=-1)` returns a `list[bytes]` without decoding the input. A bytes separator such as `b"\0"` preserves empty fields, including one after a trailing separator. An empty separator raises `ValueError`. Omitting `sep` or passing `None` splits on runs of ASCII whitespace. Both arguments may be passed by name. A nonnegative integer `maxsplit` limits the number of splits. A limit outside the signed index range raises `OverflowError`.
 
@@ -1453,6 +1508,8 @@ An unshadowed builtin class such as `object` or `int` can be a `store_const` val
 `logging.basicConfig` accepts `level`, `format`, `datefmt`, and `force`. A configured handler keeps its settings unless forced. Both configuration and `setLevel` resolve string levels in the native registry. `addLevelName` updates the integer label and the reverse name lookup; `getLevelNamesMapping()` returns a fresh dictionary. `getLevelName(number)` returns a string. For a string argument, use `isinstance(result, int)` to distinguish a registered name from the fallback text. The percent-style format accepts `name`, `levelname`, `levelno`, `message`, and local-time `asctime`. Custom handlers and filters are outside this surface.
 
 ## Synchronous subprocesses
+
+On Linux with glibc, a command with an explicit executable path, a supplied environment, inherited stdin and two captured pipes can use `posix_spawn` with directory and descriptor actions. The general launcher handles PATH searches, child hooks, passed descriptors, nondefault process settings and systems without the required actions. Both paths use the same pipe readers and report failed directories and executables separately.
 
 `subprocess.getstatusoutput(cmd, *, encoding=None, errors=None)` runs the command
 in the native shell and returns its signed exit status and combined stdout and

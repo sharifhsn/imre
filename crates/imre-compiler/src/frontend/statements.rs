@@ -131,9 +131,33 @@ impl Checker<'_> {
         }
         if let ast::Expr::Yield(yielded) = expr
             && let Some(element) = self.generator_item
-            && let Some(value) = &yielded.value
+            && let Some(value) = yielded.value.as_deref()
         {
-            let item = self.expr_expected(value, element)?;
+            let item = match element {
+                native_generators::Item::Known(ty) => self.expr_expected(value, ty)?,
+                native_generators::Item::Pending => {
+                    // Learn the first concrete item independently of the
+                    // producer's own (always None) return type. A second
+                    // pass checks every yield against that layout.
+                    let item = self.expr(value)?;
+                    if self.inference.is_none() || item.ty == Type::Unrepresented {
+                        return Err(error(
+                            self.source,
+                            value,
+                            "cannot infer generator item. Add an Iterator annotation",
+                        ));
+                    }
+                    if self.types.may_own_file(item.ty, &self.classes.fields, true) {
+                        return Err(error(
+                            self.source,
+                            value,
+                            "a yielded element cannot own a finalizable resource",
+                        ));
+                    }
+                    self.generator_item = Some(native_generators::Item::Known(item.ty));
+                    item
+                }
+            };
             let resume = contexts::op(ir::ProcessOperation::GeneratorYield, Type::Bool, vec![item]);
             return Ok((
                 Some(Statement::If(

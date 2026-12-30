@@ -66,7 +66,7 @@ unsafe fn gather<const N: usize>(
                 let Tables::Str(table) = &mapping.tables else {
                     fail("SystemError", "expected a string-key dictionary");
                 };
-                let extra = table.index.len().saturating_sub(rows.len());
+                let extra = table.len().saturating_sub(rows.len());
                 rows.try_reserve(extra).ok()?;
                 index.try_reserve(extra, |entry| entry.0).ok()?;
                 for entry in table.entries.iter().flatten() {

@@ -45,6 +45,7 @@ mod class_data;
 mod closed_calls;
 mod cmp_keys;
 mod codecs;
+mod complex;
 mod comprehensions;
 mod consuming_lists;
 mod contexts;
@@ -89,6 +90,7 @@ mod joined_lines;
 mod json;
 mod keyword_forwarding;
 mod linecache;
+mod list_fill;
 mod literals;
 mod local_classes;
 mod local_functions;
@@ -177,6 +179,8 @@ enum ParameterOrigin {
     Unspecified,
     /// A source parameter without a written annotation, stub or implicit receiver type.
     Inferred,
+    /// A list captured from an earlier, never rebound module assignment.
+    ModuleList(DefinitionId),
     /// The body writes an item of another type through this inferred list.
     ListWrite {
         prior: Type,
@@ -201,6 +205,16 @@ struct Signature {
 }
 
 impl Signature {
+    fn module_lists(&self) -> impl Iterator<Item = (usize, DefinitionId)> + '_ {
+        self.parameter_declarations
+            .iter()
+            .enumerate()
+            .filter_map(|(i, origin)| match origin {
+                ParameterOrigin::ModuleList(id) => Some((i, *id)),
+                _ => None,
+            })
+    }
+
     fn parameter_declaration(&self, index: usize) -> Option<TypeDeclaration> {
         match self.parameter_declarations.get(index)? {
             ParameterOrigin::Source {
@@ -238,7 +252,7 @@ struct ClassInfo<'a> {
     cached_properties: cached_properties::Slots,
     setup_fields: unittest_setup::Slots,
     generators: HashSet<usize>,
-    producer_items: HashMap<usize, Type>,
+    producer_items: HashMap<usize, native_generators::Item>,
     contexts: HashSet<usize>,
 }
 
@@ -769,7 +783,10 @@ fn lower_graph(
                                 "generator functions cannot be cached",
                             ));
                         }
-                        let range = function.returns.as_ref().unwrap().range();
+                        let range = function
+                            .returns
+                            .as_ref()
+                            .map_or_else(|| function.name.range(), |result| result.range());
                         function.to_mut().returns =
                             Some(Box::new(ast::Expr::NoneLiteral(ast::ExprNoneLiteral {
                                 range,
@@ -1126,6 +1143,17 @@ fn lower_graph(
         Initialization::lower(checker, &mut available, range, Some(&mut initializations))
             .map_err(|error| error.terminal_in(graph, module))?;
     }
+    for (module, function, signature) in &definitions {
+        for (i, owner) in signature.module_lists() {
+            let ty = signature.params[i].ty;
+            if types.element(ty).is_none() || globals.settled_type(owner) != Some(ty) {
+                return Err(graph.modules[*module].diagnostic(
+                    function.as_ref(),
+                    "a captured module default requires one stable list layout",
+                ));
+            }
+        }
+    }
     let checker_for = |module| {
         Checker::new(
             graph,
@@ -1208,6 +1236,8 @@ fn lower_graph(
     if let Some(primary) = reports.next() {
         return Err(primary.with_following(reports));
     }
+    let profile_sites =
+        std::env::var_os("IMRE_STAGES").map(|_| typing::profile_sites(graph, &definitions));
     let mut factories = Vec::with_capacity(record_factories.len());
     for class in record_factories {
         let module = classes.declarations.definitions[class].definition.module;
@@ -1219,6 +1249,7 @@ fn lower_graph(
     }
     let mut checker = checker_for(graph.entry);
     checker.module_scope = true;
+    checker.plan_named_generators(&entry_statements);
     checker.nonreturning_functions = &completed_calls;
     let mut body = Vec::new();
     let result = checker.lower_block(&entry_statements, Some(&mut body));
@@ -1478,7 +1509,7 @@ fn lower_graph(
     let mut globals = globals.into_types();
     types.reserve_constructor_globals(&mut globals, &callable_targets.constructors);
     callable_targets.keep_source_frames(python_frames);
-    let lowered = (
+    let mut lowered = (
         ir::Module {
             command_flags: graph
                 .command_startup
@@ -1496,8 +1527,10 @@ fn lower_graph(
         },
         owners,
     );
+    complex::finish(&mut lowered.0)?;
     Ok(Some(crate::FixedProgram {
         ir: lowered,
+        profile_sites,
         #[cfg(feature = "managed-dotnet")]
         declaration_ranges,
         callables: callable_targets,
@@ -1831,6 +1864,19 @@ fn signature(
             .as_ref()
             .and_then(|arguments| arguments.get(index))
             .copied();
+        let module_list = if method.is_none()
+            && parameter.annotation().is_none()
+            && stub.is_none()
+            && origin.is_none()
+            && function.decorator_list.is_empty()
+            && let Some(Binding::Value(id)) = binding
+            && let Some(value @ ast::Expr::Name(_)) = default
+            && calls::stable_default(graph, module, function, value, id)
+        {
+            Some(id)
+        } else {
+            None
+        };
         let ty = if index == 0
             && method.is_some_and(|m| m.kind(classes) == crate::classes::MethodKind::Class)
         {
@@ -1895,6 +1941,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
                 .or_else(|| parameter
                     .default
                     .as_deref()
+                    .filter(|_| module_list.is_none())
                     .filter(|value| !empty_sequence && !matches!(value, ast::Expr::Dict(dict) if dict.items.is_empty() && parameter.annotation().is_some()))
                     .map(|value| {
                         if sentinel {
@@ -1936,6 +1983,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
         let default = parameter
             .default
             .as_deref()
+            .filter(|_| module_list.is_none())
             .map(|value| {
                 if types.payload(ty).unwrap_or(ty) == Type::ReadOnlyObjectMapping
                     && matches!(value, ast::Expr::Dict(d) if d.items.is_empty())
@@ -1998,6 +2046,8 @@ annotation_in_class(value, graph,module,classes,types,owner)
                 None
             } else if stub.is_some() {
                 Some(ParameterOrigin::Stub)
+            } else if let Some(id) = module_list {
+                Some(ParameterOrigin::ModuleList(id))
             } else if graph.modules[module].is_program_source()
                 && (index != 0
                     || method.is_none_or(|m| m.kind(classes) == crate::classes::MethodKind::Static))
@@ -2935,10 +2985,11 @@ struct Checker<'a> {
     positional_pack: Option<(String, usize)>,
     context_method: bool,
     fixed_tuple: Option<fixed_tuples::Call>,
-    generator_item: Option<Type>,
+    generator_item: Option<native_generators::Item>,
     asynchronous: bool,
     /// Capture only the outer sum of an assignment with a neighboring sum.
     zip_sum_rhs: Option<TextRange>,
+    fill_target: Option<TextRange>,
     zip_sums: HashMap<usize, zip_sums::Sum>,
     source: &'a str,
     graph: &'a SourceGraph,
@@ -2989,6 +3040,7 @@ struct Checker<'a> {
     omitted_assert_locals: HashMap<String, unbound_locals::Binding>,
     omitted_assert_free: HashMap<String, unbound_locals::Binding>,
     names: HashMap<String, usize>,
+    complex_pairs: HashMap<usize, [usize; 2]>,
     local_functions: HashMap<String, local_functions::Binding>,
     local_classes: HashMap<String, local_classes::Binding>,
     locals: Vec<Type>,
@@ -3064,6 +3116,7 @@ impl<'a> Checker<'a> {
             interactive_names: false,
             positional_pack: None,
             zip_sum_rhs: None,
+            fill_target: None,
             asynchronous: false,
             context_method: false,
             fixed_tuple: None,
@@ -3109,6 +3162,7 @@ impl<'a> Checker<'a> {
             omitted_assert_locals: HashMap::new(),
             omitted_assert_free: HashMap::new(),
             names: HashMap::new(),
+            complex_pairs: HashMap::new(),
             local_functions: HashMap::new(),
             local_classes: HashMap::new(),
             locals: Vec::new(),
@@ -3282,6 +3336,23 @@ impl<'a> Checker<'a> {
         bound: bool,
         default: Option<&Expr>,
     ) -> Result<usize, String> {
+        if self.module_scope
+            && self.module == self.graph.entry
+            && self.block_depth == 1
+            && !bound
+            && reserved_builtin_function(name)
+            && matches!(
+                ty,
+                Type::Int | Type::Bool | Type::Float | Type::Str | Type::Bytes
+            )
+            && !self.graph.modules[self.module].bindings.contains_key(name)
+            && function_scope::script_value_only(
+                &self.graph.modules[self.module].parsed.syntax().body,
+                name,
+            )
+        {
+            self.shadowing_locals.insert(name.to_owned());
+        }
         let local = self.shadowing_locals.contains(name);
         let shadows = || {
             local
@@ -5258,6 +5329,25 @@ impl<'a> Checker<'a> {
         {
             return self.groupby_iteration(loop_, call);
         } else if !self.graph.plain_native
+            && let ast::Expr::Name(source) = loop_.iter.as_ref()
+            && let Some(&slot) = self.names.get(source.id.as_str())
+            && self.locals[slot] == Type::Range
+            && let ast::Expr::Name(name) = target
+            && self
+                .names
+                .get(name.id.as_str())
+                .is_none_or(|&id| self.locals[id] == Type::Int)
+        {
+            // Only a direct local can be read three times without evaluating
+            // the iterable again. The counted loop snapshots all three fields
+            // before the body, including when the body rebinds the range.
+            let value = self.expr(&loop_.iter)?;
+            if matches!(value.kind, ExprKind::Local(id) if id == slot) {
+                Iteration::Range((0..3).map(|i| self.range_field(slot, i)).collect())
+            } else {
+                self.iteration_value(value, false, loop_.iter.as_ref())?
+            }
+        } else if !self.graph.plain_native
             && let Some(fields) = self.prepared_split_iteration(&loop_.iter)?
         {
             fields
@@ -5320,7 +5410,13 @@ impl<'a> Checker<'a> {
         }
         // Only the function's own statements retain a cursor until its calling convention is chosen.
         let written = None::<TextRange>;
+        let integer_rows = if !self.graph.plain_native && index.is_none() {
+            literals::IntegerRows::from_input(target, &input)
+        } else {
+            None
+        };
         if written.is_none()
+            && integer_rows.is_none()
             && index.is_none()
             && matches!(&input, Iteration::Container { iterable, items: false }
             if matches!(iterable.ty, Type::Tuple(_)) || self.consumes_list(iterable.ty, loop_.iter.range()))
@@ -5339,6 +5435,9 @@ impl<'a> Checker<'a> {
             if let Some(slot) = self.names.get(&name) {
                 self.narrowed.remove_mut(slot);
             }
+        }
+        if let Some(rows) = integer_rows {
+            return self.integer_row_loop(loop_, rows, emit);
         }
         self.lower_iteration_after(
             (target, index),
@@ -5850,6 +5949,7 @@ impl<'a> Checker<'a> {
         // Slots allocated by the current run of plain stores cannot be
         // incoming loop values or bindings from a different branch.
         let mut first_store = self.locals.len();
+        let mut overwritten = None;
         for (index, statement) in statements.iter().enumerate() {
             let mut fresh = None;
             if let ast::Stmt::Assign(assignment) = statement
@@ -5881,6 +5981,12 @@ impl<'a> Checker<'a> {
             {
                 fresh = Some((name, &*assignment.value));
                 let later = &statements[index + 1..];
+                if assignment.value.is_none_literal_expr()
+                    && self.overwritten_placeholder(name.id.as_str(), later.first())
+                {
+                    overwritten = Some(name);
+                    continue;
+                }
                 let empty_list =
                     matches!(&*assignment.value, ast::Expr::List(list) if list.elts.is_empty());
                 let empty_dict = matches!(&*assignment.value, ast::Expr::Dict(dict) if dict.items.is_empty())
@@ -5910,6 +6016,11 @@ impl<'a> Checker<'a> {
                     self.inserted_nested_list(name.id.as_str(), default_list, later)
                 } else if empty_dict {
                     self.inserted_mapping(name.id.as_str(), later)
+                } else if !self.module_scope
+                    && let ast::Expr::ListComp(comp) = &*assignment.value
+                    && inference::returned_mixed_list(name.id.as_str(), comp, later)
+                {
+                    Some(self.types.list(Type::ObjectValue))
                 } else if empty_list || empty_set {
                     self.inserted_element(name.id.as_str(), empty_set, later)
                         .map(|ty| if empty_list { self.types.list(ty) } else { self.types.set(ty) })
@@ -5937,8 +6048,15 @@ impl<'a> Checker<'a> {
             let body = output.as_deref_mut().unwrap_or(&mut discarded);
 
             let ops = body.len();
-            let continues = if let Some((name, ast::Expr::Generator(generator))) = fresh
-                && self.name_generator(name, generator, body)?
+            let continues = if fresh.is_some()
+                && let Some((site, buffer)) = self.list_fill(statement, statements.get(index + 1))
+                && let ast::Stmt::Assign(init) = statement
+            {
+                self.fill_target = Some(site);
+                self.assign(&init.targets[0], buffer, Some(body))?;
+                true
+            } else if let Some((name, value)) = fresh
+                && self.name_generator(name, value, body)?
             {
                 true
             } else if let Some(stores) = self.convert_fresh_text(statement, first_store)? {
@@ -5968,6 +6086,19 @@ impl<'a> Checker<'a> {
                 self.present_fields.truncate(depth);
                 result?
             };
+            if let Some(name) = overwritten.take() {
+                // Every normal exit has performed the first store. Reset an
+                // older owner at the original None assignment on re-entry.
+                let slot = self
+                    .names
+                    .get(name.id.as_str())
+                    .copied()
+                    .ok_or_else(|| self.unsupported_builtin("loop assignment", name))?;
+                self.assigned.insert(slot);
+                if emitting {
+                    body.insert(ops, Statement::Clear(slot));
+                }
+            }
             if !statement.is_assign_stmt() {
                 first_store = self.locals.len();
             }
@@ -8401,6 +8532,12 @@ impl<'a> Checker<'a> {
     }
 
     fn lower_expression(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
+        if let ast::Expr::Attribute(attr) = expression
+            && matches!(attr.attr.as_str(), "real" | "imag")
+            && self.complex_source(&attr.value)
+        {
+            return self.complex_read(&attr.value, Some(usize::from(attr.attr.as_str() == "imag")));
+        }
         if matches!(
             expression,
             ast::Expr::ListComp(_) | ast::Expr::SetComp(_) | ast::Expr::DictComp(_)
@@ -8468,6 +8605,9 @@ impl<'a> Checker<'a> {
         name: &str,
         slot: usize,
     ) -> Result<Expr, String> {
+        if self.locals[slot] == Type::PrivateComplex {
+            return Err(self.unsupported_builtin("escaping a private complex value", expression));
+        }
         if self.reachable && !self.assigned.contains(&slot) {
             if let Some(&flag) = self.bound_flags.get(name) {
                 self.graph
@@ -12841,6 +12981,14 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(Builtin::WallTime, vec![]),
                 });
             }
+            Some(Binding::Intrinsic(Intrinsic::MonotonicTime { nanos }))
+                if call.arguments.is_empty() =>
+            {
+                return Ok(Expr {
+                    ty: if nanos { Type::Int } else { Type::Float },
+                    kind: ExprKind::Builtin(Builtin::MonotonicTime { nanos }, vec![]),
+                });
+            }
             Some(Binding::Intrinsic(Intrinsic::Ndiff)) => {
                 return Err(error(
                     self.source,
@@ -13602,6 +13750,11 @@ impl<'a> Checker<'a> {
             }
             if receiver.ty == Type::Logger {
                 return self.logger_method(receiver, attribute, call);
+            }
+            if matches!(receiver.ty, Type::Str | Type::StrLiteral(_) | Type::Bytes)
+                && let Some(op) = text::search_operation(receiver.ty, attribute.attr.as_str(), call)
+            {
+                return self.search_method(receiver, op, call);
             }
             if matches!(
                 attribute.attr.as_str(),
@@ -15029,6 +15182,35 @@ impl<'a> Checker<'a> {
             return Ok(length);
         }
         let (builtin, ty) = match name {
+            "format" if self.unshadowed_builtin(&call.func, name) => {
+                self.reject_builtin_keywords(call)?;
+                let operands: Vec<_> = args
+                    .into_iter()
+                    .map(|arg| match arg.ty {
+                        Type::StrLiteral(_) => Self::string_value(arg),
+                        _ => arg,
+                    })
+                    .collect();
+                if !matches!(operands.as_slice(),
+                    [value] | [value, Expr { ty: Type::Str, .. }] if value.ty.is_format_scalar())
+                {
+                    return Err(self.unsupported_builtin(name, call));
+                }
+                // With no specification the scalar conversion itself
+                // produces the string. The one-operand FormatField is a
+                // string identity operation, not a general conversion.
+                if operands.len() == 1 {
+                    return self.literal_format_value(
+                        operands.into_iter().next().unwrap(),
+                        "",
+                        call,
+                    );
+                }
+                return Ok(Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Builtin(Builtin::FormatField(Default::default()), operands),
+                });
+            }
             "bin" | "oct" if self.unshadowed_builtin(&call.func, name) => {
                 if args.len() != 1
                     || !matches!(args[0].ty, Type::Int | Type::Bool)
@@ -15706,8 +15888,8 @@ mod tests {
                 "Define",
             ),
             (
-                "print(sum([1.0, 2.0]))",
-                ":1:12:",
+                "print(sum([True, False]))",
+                ":1:7:",
                 "sum requires integers",
                 "Use a loop",
             ),
@@ -16007,6 +16189,23 @@ scan("a\nb", Path("lines.txt"), "4")
             .split_once("call ptr @imre_str_splitlines_iter(")
             .unwrap();
         assert!(after_cursor.contains("call i64 @imre_int_parse("));
+    }
+
+    #[test]
+    fn literal_integer_rows_do_not_allocate_the_table_or_tuples() {
+        let source = "def dot(x: int, y: int) -> int:\n    total = 0\n    for a, b in [(-1, 0), (1, 0), (0, -1), (0, 1)]:\n        total = total * 17 + a * x + b * y\n    return total\nprint(dot(5, 7))\n";
+        let llvm = crate::compile(source, &crate::CompileOptions::default()).unwrap();
+        assert!(!llvm.contains("call ptr @imre_seq_new("));
+        assert!(!llvm.contains("call ptr @imre_record_try_new"));
+        for input in [
+            "[(1, 0), (0, y)]",
+            "[(1, 0), (0, 123456789123456789123456789)]",
+            "[(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 7), (8, 8)]",
+        ] {
+            let other = source.replace("[(-1, 0), (1, 0), (0, -1), (0, 1)]", input);
+            let llvm = crate::compile(&other, &crate::CompileOptions::default()).unwrap();
+            assert!(llvm.contains("call ptr @imre_seq_new("), "{input}");
+        }
     }
 
     #[test]

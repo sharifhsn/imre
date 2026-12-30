@@ -61,7 +61,9 @@ type ObjectOwner = Shared<objects::Object>;
 type ListOwner = Shared<List>;
 type WeakObject = shared::Weak<objects::Object>;
 use string_owner::{StrOwner, WeakStr};
+mod indexed_add;
 mod integer_power;
+mod integer_reduction;
 mod integer_text;
 mod nominal_classes;
 mod objects;
@@ -394,9 +396,9 @@ const ALL_I32_LIST_VALUES: usize = 1 << (usize::BITS - 1);
 // element, even when a later pop or clear restores the empty contents.
 const SORTING_EMPTY: usize = ALL_I32_LIST_VALUES >> 1;
 const HINT_SLOTS: usize = SORTING_EMPTY - 1;
-// A 56-byte shared header fits three machine words without growing the
-// 64-byte glibc allocation used for a list with a separate buffer.
-const INLINE_INTS: usize = 3;
+// The list and its two reference counts fit in 64 bytes on 64-bit hosts.
+// Four-element rows need no separate allocation for their contents.
+const INLINE_INTS: usize = 4;
 type IntWords = smallvec::SmallVec<[Int; INLINE_INTS]>;
 
 struct IntListStorage {
@@ -1673,6 +1675,67 @@ pub unsafe extern "C" fn imre_span_split_int_list(
     finish(split_int_list(source, sep as u8, strip), std::ptr::null())
 }
 
+/// Unpacking a map pulls one extra item. A failed conversion of that item
+/// wins over the arity error. A later field must never be converted.
+fn unpack_mapped_ints(source: &str, out: &mut [MaybeUninit<Int>]) -> Result<Word> {
+    let mut fields = objects::whitespace_words(source);
+    let mut count = 0;
+    for field in fields.by_ref().take(out.len() + 1) {
+        let value = match decimal_value(field) {
+            Ok(value) => value,
+            Err(error) => {
+                for slot in out.iter_mut().take(count) {
+                    // SAFETY: one slot was initialized per preceding field.
+                    unsafe { slot.assume_init_drop() };
+                }
+                return Err(error);
+            }
+        };
+        if let Some(slot) = out.get_mut(count) {
+            slot.write(value);
+        }
+        count += 1;
+    }
+    for slot in out.iter_mut().skip(count) {
+        slot.write(Int::from(0));
+    }
+    Ok(Int::from_usize(count).into_raw())
+}
+
+/// # Safety
+/// The caller roots an immutable string and lends disjoint aligned scratch
+/// storage for up to eight integer words. Success transfers all slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_unpack_mapped_ints(
+    source: *const Str,
+    out: *mut Word,
+    count: Word,
+) -> Word {
+    // SAFETY: the immutable source and the exclusive scratch do not overlap.
+    let source = unsafe { &*source };
+    // SAFETY: the caller lends this many exclusive, aligned output words.
+    let out = unsafe { std::slice::from_raw_parts_mut(out.cast(), usize_of(count)) };
+    finish(unpack_mapped_ints(source, out), 0)
+}
+
+/// # Safety
+/// The caller roots a valid UTF-8 span and lends scratch storage as for
+/// `imre_str_unpack_mapped_ints`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_span_unpack_mapped_ints(
+    data: *const u8,
+    len: Word,
+    out: *mut Word,
+    count: Word,
+) -> Word {
+    // SAFETY: the line reader validated the span, disjoint from scratch.
+    let source =
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(data, usize_of(len))) };
+    // SAFETY: the caller lends this many exclusive, aligned output words.
+    let out = unsafe { std::slice::from_raw_parts_mut(out.cast(), usize_of(count)) };
+    finish(unpack_mapped_ints(source, out), 0)
+}
+
 /// Convert even surplus fields before reporting the length. Only the prefix
 /// is retained. On success the caller owns all scratch words, even for a short
 /// row; on conversion failure no references escape.
@@ -2565,14 +2628,14 @@ fn take_initial_list_buffer(hint: &Cell<usize>) -> Vec<Int> {
         .try_with(|used| {
             let other = used.get() - (hint.get() & HINT_SLOTS);
             let available = MAX_LIVE_RANGE_HINT_SLOTS - other;
-            // A normal first growth can already take a four- to eight-slot buffer.
+            // The spill needs a free slot beyond the inline elements.
             let buffer = take_cached_list_buffer(|buffers| {
                 buffers.iter().position(|buffer| {
                     let slots = buffer.capacity();
-                    slots >= 4 && (slots <= 8 || slots <= available)
+                    slots > INLINE_INTS && (slots <= 2 * INLINE_INTS || slots <= available)
                 })
             });
-            let charge = if buffer.capacity() > 8 {
+            let charge = if buffer.capacity() > 2 * INLINE_INTS {
                 buffer.capacity()
             } else {
                 0
@@ -2631,6 +2694,18 @@ pub unsafe extern "C" fn imre_list_append(list: *const List, value: Word) -> i32
     unsafe {
         let value = Int::borrow(value);
         let owner = &*list;
+        // An immediate integer owns no allocation. Ordinary appends do
+        // not need the post-mutation checks for a detached sort buffer
+        // or the invalidation of a cached width proof.
+        if value.as_small().is_some() && owner.0.flags.get() & !HINT_SLOTS == 0 {
+            return owner.0.words.with_mut(|words| {
+                if words.len() == words.capacity() {
+                    return i32::from(append_after_growth(words, &value, &owner.0.flags));
+                }
+                words.push(Int(value.0));
+                1
+            });
+        }
         owner
             .0
             .with_mut(|list| i32::from(try_append_int(list, &value, &owner.0.flags)))
@@ -3820,18 +3895,18 @@ mod tests {
     fn growing_a_list_reuses_storage_and_moves_its_bigint_owners() {
         let bigint = crate::wide_owner(BigInt::from(1_u128 << 100));
         let weak = Shared::downgrade(&bigint);
-        let mut values = Vec::with_capacity(4);
+        let mut values = Vec::with_capacity(8);
         values.push(Int(Shared::into_raw(bigint) as Word));
-        values.extend((1..4).map(|i| Int::small(i).unwrap()));
+        values.extend((1..8).map(|i| Int::small(i).unwrap()));
         let original = values.as_ptr();
-        let mut spare = Vec::with_capacity(8);
+        let mut spare = Vec::with_capacity(16);
         let allocation = spare.as_ptr();
         recycle_list_buffer(&mut spare);
 
         let mut values = IntWords::from_vec(values);
         assert!(try_append_int(
             &mut values,
-            &Int::small(4).unwrap(),
+            &Int::small(8).unwrap(),
             &Cell::new(0)
         ));
         assert_eq!(values.as_ptr(), allocation);
@@ -3840,15 +3915,33 @@ mod tests {
         assert!(
             values[1..]
                 .iter()
-                .zip(1..=4)
+                .zip(1..=8)
                 .all(|(v, i)| v.as_small() == Some(i))
         );
-        assert_eq!(values.len(), 5);
-        let displaced = take_list_buffer(4);
+        assert_eq!(values.len(), 9);
+        let displaced = take_list_buffer(8);
         assert!(displaced.is_empty());
         assert_eq!(displaced.as_ptr(), original);
         drop(values);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn first_spill_needs_space_for_the_new_element() {
+        recycle_list_buffer(&mut Vec::with_capacity(INLINE_INTS * 2));
+        recycle_list_buffer(&mut Vec::with_capacity(INLINE_INTS));
+        let hint = Cell::new(0);
+        let mut values = IntWords::new();
+        for i in 0..=INLINE_INTS {
+            assert!(try_append_int(
+                &mut values,
+                &Int::small(i as i64).unwrap(),
+                &hint
+            ));
+        }
+        assert_eq!(values.capacity(), INLINE_INTS * 2);
+        assert_eq!(take_list_buffer(INLINE_INTS).capacity(), INLINE_INTS);
+        assert_eq!(hint.get(), 0);
     }
 
     #[test]

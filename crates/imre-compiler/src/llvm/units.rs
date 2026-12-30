@@ -18,6 +18,7 @@ pub(super) struct Output<'units> {
     functions: Vec<(usize, usize)>,
     strings: Vec<(usize, usize)>,
     next_string: Vec<usize>,
+    next_worker: Vec<usize>,
     users: HashMap<String, HashSet<usize>>,
     local_helpers: HashSet<(usize, &'static str)>,
 }
@@ -57,6 +58,7 @@ impl<'units> Output<'units> {
             functions,
             strings: Vec::new(),
             next_string: vec![0; count],
+            next_worker: vec![0; count],
             users: HashMap::new(),
             local_helpers: HashSet::new(),
         }
@@ -78,6 +80,37 @@ impl<'units> Output<'units> {
         if self.local_helpers.insert((self.current, name)) {
             self.units[self.current].llvm_ir.push_str(definition);
         }
+    }
+
+    pub(super) fn integer_worker(&mut self, worker: body::FunctionBody) -> String {
+        self.reduction_worker(
+            worker,
+            "int_reduce",
+            "i64",
+            "i64 %first, i64 %end, i64 %initial, ptr readonly %inputs",
+        )
+    }
+
+    pub(super) fn reduction_worker(
+        &mut self,
+        worker: body::FunctionBody,
+        prefix: &str,
+        result: &str,
+        args: &str,
+    ) -> String {
+        let index = &mut self.next_worker[self.current];
+        let name = format!("{prefix}_{index}");
+        *index += 1;
+        body::write_definition(
+            &mut self.units[self.current].llvm_ir,
+            format_args!("internal {result} @{name}({args})"),
+            |out| {
+                out.push_str("entry:\n");
+                out.push_str(&worker.entry);
+                out.push_str(&worker.code);
+            },
+        );
+        name
     }
 
     pub fn entry_buffer(&mut self) -> &mut String {
@@ -121,6 +154,24 @@ impl<'units> Output<'units> {
         } else {
             name
         }
+    }
+
+    /// Look up the actual LLVM name after module partitioning. Source names
+    /// never enter symbol linkage, caches or generated machine code.
+    fn profile_symbols(&self, sites: &crate::ProfileSites) -> String {
+        let mut text = String::from("symbol\tmodule\tqualname\tline\n");
+        for (&id, site) in sites {
+            writeln!(
+                text,
+                "{}\t{}\t{}\t{}",
+                self.function_name(id),
+                site.module.escape_debug(),
+                site.qualname.escape_debug(),
+                site.line
+            )
+            .unwrap();
+        }
+        text
     }
 
     /// Finish the checked function in its owning unit as soon as its frame is complete.
@@ -396,6 +447,9 @@ impl crate::ProgramOutput {
             })
             .collect();
         let output = Output::new(owners.iter().copied(), &mut units, entry.0, split);
+        if let Some(sites) = &fixed.profile_sites {
+            crate::stage_dump("functions.tsv", &output.profile_symbols(sites));
+        }
         let ranges = if options.plain_native {
             RangeFacts::default()
         } else {

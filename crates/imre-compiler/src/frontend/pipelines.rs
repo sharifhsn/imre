@@ -1064,8 +1064,27 @@ impl<'s> Checker<'s> {
         if self.is_chain_from_iterable(call) {
             return Ok(Some(Iteration::Prepared(self.chain_from_iterable(call)?)));
         }
-        if let Some((signature, element)) = self.generator_signature(binding) {
+        if let Some((signature, item)) = self.generator_signature(binding) {
             let frame = self.source_call(call, &signature, None, 0)?;
+            // Argument binding above can resolve the producer inputs even
+            // when its first item still depends on another inference round.
+            let native_generators::Item::Known(element) = item else {
+                if self.inference.is_none() {
+                    return Err(error(
+                        self.source,
+                        call,
+                        "cannot infer generator item. Add an Iterator annotation",
+                    ));
+                }
+                return Err(Failure::Pending {
+                    dependency: super::phase::Dependency::Signature {
+                        id: signature.id,
+                        missing_callable_parameters: false,
+                    },
+                    module: self.module,
+                    range: call.range(),
+                });
+            };
             if let Some(input) = self.file_producer(binding, &signature, element, &frame) {
                 return Ok(Some(Iteration::Prepared(input)));
             }

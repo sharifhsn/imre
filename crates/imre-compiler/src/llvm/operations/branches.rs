@@ -151,7 +151,7 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn select_value(
+    pub(in crate::llvm) fn select_value(
         &mut self,
         branch: impl FnOnce(&mut Self, &str, &str),
         yes: impl FnOnce(&mut Self) -> Value,

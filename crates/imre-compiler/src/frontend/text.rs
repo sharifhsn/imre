@@ -3,7 +3,24 @@
 use super::calls::parameter;
 use super::*;
 use crate::ir::TextOperation;
+use imre_ast::strings::Search;
 use ruff_python_ast::CmpOp;
+
+/// Keep the specialized one-argument affix paths, including tuple
+/// alternatives, and the forward string cursor used by field scans.
+pub(super) fn search_operation(ty: Type, name: &str, call: &ast::ExprCall) -> Option<Search> {
+    let n = call.arguments.args.len();
+    Some(match name {
+        "startswith" if n > 1 => Search::StartsWith,
+        "endswith" if n > 1 => Search::EndsWith,
+        "find" if ty == Type::Bytes || n > 2 => Search::Find,
+        "index" if ty == Type::Bytes || n > 2 => Search::Index,
+        "rfind" => Search::RFind,
+        "rindex" => Search::RIndex,
+        "count" => Search::Count,
+        _ => return None,
+    })
+}
 
 pub(super) fn split_parameters(optional_sep: Type) -> Vec<Parameter> {
     vec![
@@ -658,6 +675,59 @@ impl Checker<'_> {
         Ok(Expr {
             ty: Type::Str,
             kind: ExprKind::Builtin(Builtin::RaiseException, values),
+        })
+    }
+
+    pub(super) fn search_method(
+        &mut self,
+        receiver: Expr,
+        op: Search,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        self.reject_builtin_keywords(call)?;
+        let [sub, bounds @ ..] = call.arguments.args.as_ref() else {
+            return Err(error(self.source, call, "search requires a substring"));
+        };
+        if bounds.len() > 2 {
+            return Err(error(
+                self.source,
+                call,
+                "search accepts at most two bounds",
+            ));
+        }
+        let bytes = receiver.ty == Type::Bytes;
+        let receiver = if bytes {
+            receiver
+        } else {
+            Self::string_value(receiver)
+        };
+        let needle = if bytes && !op.is_affix() {
+            let value = self.expr(sub)?;
+            match value.ty {
+                Type::Bytes | Type::Int => value,
+                Type::Bool => Expr {
+                    ty: Type::Int,
+                    kind: ExprKind::Builtin(Builtin::Int(None), vec![value]),
+                },
+                _ => {
+                    return Err(error(
+                        self.source,
+                        sub,
+                        "bytes search expects bytes or an integer",
+                    ));
+                }
+            }
+        } else {
+            self.expr_expected(sub, receiver.ty)?
+        };
+        let mut args = vec![receiver, needle];
+        let optional = self.types.optional(Type::Int);
+        for bound in bounds {
+            args.push(self.optional_scalar_argument(bound, optional)?);
+        }
+        Ok(Expr {
+            ty: if op.is_affix() { Type::Bool } else { Type::Int },
+            kind: ExprKind::Builtin(Builtin::Text(TextOperation::Search(op)), args),
         })
     }
 

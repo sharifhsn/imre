@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 #[cfg(target_arch = "x86_64")]
 mod ascii_gather;
 mod counters;
+mod labels;
 mod ranking;
 mod record_hash;
 mod sorted_rows;
@@ -342,6 +343,9 @@ impl TableKey for TupleKey {
 /// Only the table's exact immutable key representation implements this.
 trait ScalarKey: Clone + TableKey {
     const KIND: u32;
+    fn label(&self) -> Option<&str> {
+        None
+    }
     fn word(&self) -> Word;
     unsafe fn borrow(word: Word) -> ManuallyDrop<Self>;
     unsafe fn from_owned(word: Word) -> Self;
@@ -380,6 +384,9 @@ impl ScalarKey for IntKey {
 }
 impl ScalarKey for StrOwner {
     const KIND: u32 = 3;
+    fn label(&self) -> Option<&str> {
+        Some(self.as_str())
+    }
     fn word(&self) -> Word {
         StrOwner::as_ptr(self) as Word
     }
@@ -487,9 +494,32 @@ struct Table<K, V> {
     index: HashTable<usize>,
     entries: Vec<Option<Entry<K, V>>>,
     cursors: Cursors,
-    /// Exact immediate integer keys can be located by their ordered slot.
-    /// Slots here can be vacant. Only entries after this prefix are hashed.
+    /// Integer prefixes can contain vacancies. A sorted string batch has
+    /// no integer prefix and may defer its secondary index until a lookup.
     prefix: Prefix,
+}
+
+/// A strictly ordered batch needs no probes to establish uniqueness. Keep
+/// the reserved buckets with the entries, still empty, until a consumer
+/// needs key lookup. Filling the index cannot allocate, call Python or move
+/// an entry. Iteration and value-only updates need no bucket writes.
+struct DeferredIndex {
+    reserved: Cell<HashTable<usize>>,
+    ready: OnceCell<HashTable<usize>>,
+}
+
+impl DeferredIndex {
+    fn get<K, V>(&self, entries: &[Option<Entry<K, V>>]) -> &HashTable<usize> {
+        self.ready.get_or_init(|| {
+            let mut index = self.reserved.take();
+            debug_assert!(index.capacity() >= entries.len());
+            for (i, entry) in entries.iter().enumerate() {
+                let hash = entry.as_ref().expect("dense batch").hash;
+                index.insert_unique(hash, i, |_| unreachable!());
+            }
+            index
+        })
+    }
 }
 
 #[derive(Default)]
@@ -500,6 +530,8 @@ enum Locator {
     Stride(i64, i64),
     // Insertion positions for immediate integer residues. u32::MAX is vacant.
     Direct(Vec<u32>),
+    Ordered(allocator_api2::boxed::Box<DeferredIndex>),
+    Numbered(labels::Numbered),
 }
 
 #[derive(Default)]
@@ -513,6 +545,30 @@ struct Prefix {
 // A matching residue alone is never proof of membership.
 fn residue(word: Word, capacity: usize) -> usize {
     ((word >> 1) as usize) & (capacity - 1)
+}
+
+/// Generated labels often end with their insertion ordinal. A bounded
+/// decimal suffix gives a cheap candidate, never evidence of equality.
+/// Recheck every byte and fall back to the regular index on any miss,
+/// including a hole left by deletion or an entry moved by compaction.
+#[inline]
+fn numbered_position<V>(entries: &[Option<Entry<StrOwner, V>>], key: &str) -> Option<usize> {
+    if entries.len() < 128 || !key.as_bytes().last()?.is_ascii_digit() {
+        return None;
+    }
+    let mut index = 0u32;
+    let mut scale = 1;
+    for byte in key.bytes().rev().take(9) {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            break;
+        }
+        index += u32::from(digit) * scale;
+        scale *= 10;
+    }
+    let index = index as usize;
+    let candidate = entries.get(index)?.as_ref()?;
+    (candidate.key.as_str() == key).then_some(index)
 }
 
 impl Prefix {
@@ -545,8 +601,8 @@ impl Prefix {
         prefix
     }
 
-    /// Bound the index by both the key count and 8 MiB. Check the range
-    /// before allocating so scattered keys stay in the hash table cheaply.
+    /// Bound the index by both the key count and 8 MiB. A wide numeric
+    /// span may still be a permutation of a compact set of low bits.
     fn direct(keys: impl Iterator<Item = Word> + Clone, live: usize) -> Option<Self> {
         if !(16..=MAX_SPECULATIVE_ENTRIES).contains(&live) {
             return None;
@@ -561,12 +617,24 @@ impl Prefix {
             low = low.min(key);
             high = high.max(key);
             if high - low >= max_size as i64 {
-                return None;
+                break;
             }
         }
-        // Leave room for similarly spaced keys up to the next growth point.
-        let span = (high - low) as usize + 1;
-        let size = (2 * span).next_power_of_two().min(max_size);
+        let size = if high - low >= max_size as i64 {
+            // Quickly reject scattered keys and aligned addresses before
+            // allocating. append below still validates *every* residue.
+            let mut seen = [false; 256];
+            for word in keys.clone().take(32) {
+                if word & 1 == 0 || std::mem::replace(&mut seen[residue(word, 256)], true) {
+                    return None;
+                }
+            }
+            (2 * live).next_power_of_two().min(max_size)
+        } else {
+            // Leave room for similarly spaced keys up to the next growth point.
+            let span = (high - low) as usize + 1;
+            (2 * span).next_power_of_two().min(max_size)
+        };
         let mut positions = Vec::new();
         positions.try_reserve_exact(size).ok()?;
         positions.resize(size, u32::MAX);
@@ -597,7 +665,7 @@ impl Prefix {
             return None;
         }
         let locator = match &self.locator {
-            Locator::Disabled => return None,
+            Locator::Disabled | Locator::Ordered(_) | Locator::Numbered(_) => return None,
             Locator::Stride(first, step) => Locator::Stride(*first, *step),
             Locator::Direct(positions) => {
                 // popitem can shrink the live prefix without resizing its index.
@@ -640,7 +708,7 @@ impl Prefix {
                 }
                 positions[i] = self.end as u32;
             }
-            Locator::Disabled => return false,
+            Locator::Disabled | Locator::Ordered(_) | Locator::Numbered(_) => return false,
         }
         self.end += 1;
         self.live += 1;
@@ -663,7 +731,7 @@ impl Prefix {
                 }
             }
             Locator::Direct(positions) => positions[residue(word, positions.len())] as usize,
-            Locator::Disabled => return None,
+            Locator::Disabled | Locator::Ordered(_) | Locator::Numbered(_) => return None,
         };
         (position < self.end).then_some(position)
     }
@@ -691,7 +759,31 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
     }
 
     fn len(&self) -> usize {
+        if K::KIND == 3 && matches!(self.prefix.locator, Locator::Ordered(_)) {
+            return self.entries.len();
+        }
         self.index.len() + if K::KIND == 2 { self.prefix.live } else { 0 }
+    }
+
+    fn hash_index(&self) -> &HashTable<usize> {
+        if K::KIND == 3
+            && let Locator::Ordered(deferred) = &self.prefix.locator
+        {
+            return deferred.get(&self.entries);
+        }
+        &self.index
+    }
+
+    /// Structural changes end the dense batch. Move the populated index
+    /// back into the same storage used by ordinary dictionaries.
+    fn materialize_index(&mut self) {
+        if K::KIND == 3
+            && let Locator::Ordered(deferred) = &mut self.prefix.locator
+        {
+            deferred.get(&self.entries);
+            self.index = deferred.ready.take().unwrap();
+            self.prefix.locator = Locator::Disabled;
+        }
     }
 
     /// A deleted key may have been reinserted in the tail. Only return
@@ -729,7 +821,7 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
     where
         K: std::borrow::Borrow<Q>,
     {
-        self.index
+        self.hash_index()
             .find(hash, |&position| {
                 let entry = self.entries[position].as_ref().unwrap();
                 entry.hash == hash && entry.key.borrow() == key
@@ -756,11 +848,24 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
 
     fn key_position(&self, hash: u64, key: &K) -> Result<Option<usize>, K::Error> {
         let mut error = None;
-        let found = self.index.find(
+        let found = self.hash_index().find(
             hash,
             Self::key_matches(&self.entries, hash, key, &mut error),
         );
         error.map_or(Ok(found.copied()), Err)
+    }
+
+    #[inline]
+    fn label_position(&self, key: &K) -> Option<usize> {
+        if K::KIND == 3
+            && let Locator::Numbered(labels) = &self.prefix.locator
+            && labels.covers(self.entries.len())
+        {
+            let i = labels.position(key.label()?)?;
+            self.entries.get(i)?.as_ref()?;
+            return Some(i);
+        }
+        None
     }
 
     /// Reuse the hash on insertion. Prefix hits and misses with an empty
@@ -772,6 +877,8 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
             if position.is_some() || self.index.is_empty() {
                 return Ok((0, position));
             }
+        } else if let Some(i) = self.label_position(key) {
+            return Ok((0, Some(i)));
         }
         let hash = key.try_hash().map_err(TableKeyError::into_error)?;
         let position = self
@@ -781,6 +888,7 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
     }
 
     fn reserve(&mut self, additional: usize) -> Result<(), Error> {
+        self.materialize_index();
         let entries = &self.entries;
         let tail = entries.len() - self.prefix.end;
         if self.index.len() == tail
@@ -839,6 +947,7 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
         let entries = &self.entries;
         self.index
             .insert_unique(hash, position, |&i| entries[i].as_ref().unwrap().hash);
+        self.prefix.locator.observe_label(&key, position);
         self.entries.push(Some(Entry { hash, key, value }));
         if K::KIND == 2 && position == 2 && self.prefix.live == 2 {
             // Any pair looks regular. If the third key already breaks the
@@ -872,7 +981,10 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
         if self.extend_prefix(&key, value)? {
             return Ok((value, true));
         }
-        if let Some(position) = self.prefix_position(word) {
+        if let Some(position) = self
+            .prefix_position(word)
+            .or_else(|| self.label_position(&key))
+        {
             let slot = &mut self.entries[position].as_mut().unwrap().value;
             return Ok((
                 if REPLACE {
@@ -887,6 +999,7 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
     }
 
     fn store_hashed<const REPLACE: bool>(&mut self, key: &K, value: V) -> Result<(V, bool), Error> {
+        self.materialize_index();
         let hash = key.try_hash().map_err(TableKeyError::into_error)?;
         // Probe once when neither array needs to grow. HashTable::entry can
         // allocate, so a full table still uses the fallible insertion path.
@@ -908,6 +1021,7 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
                 hashbrown::hash_table::Entry::Vacant(slot) => {
                     let position = self.entries.len();
                     let key = key.clone();
+                    self.prefix.locator.observe_label(&key, position);
                     self.entries.push(Some(Entry { hash, key, value }));
                     slot.insert(position);
                     return Ok((value, true));
@@ -943,6 +1057,7 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
     }
 
     fn remove_hashed(&mut self, key: &K) -> Result<Option<Entry<K, V>>, K::Error> {
+        self.materialize_index();
         let hash = key.try_hash()?;
         let mut error = None;
         let found = self.index.find_entry(
@@ -963,10 +1078,12 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
 
     /// Transfer the most recently inserted resident pair without hashing its key again.
     fn pop_last(&mut self) -> Option<(OwnedWord, V)> {
+        self.materialize_index();
         // A failed pop must preserve vacant slots that active cursors can see after a refill.
         if self.len() == 0 {
             return None;
         }
+        self.prefix.locator.forget_labels();
         let entry = loop {
             if let Some(entry) = self.entries.pop()? {
                 break entry;
@@ -1002,6 +1119,8 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
 
     #[cold]
     fn compact_entries(&mut self) {
+        self.materialize_index();
+        self.prefix.locator.forget_labels();
         if K::KIND == 2
             && self.index.is_empty()
             && let Locator::Direct(positions) = &mut self.prefix.locator
@@ -1185,6 +1304,7 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
     /// Promote a cache hit without dropping or reacquiring its key and value.
     /// Reserve before moving the entry so allocation failure preserves its order.
     unsafe fn promote(&mut self, word: Word) -> Result<bool, Error> {
+        self.materialize_index();
         debug_assert_eq!(self.prefix.end, 0, "bounded caches use only the hash index");
         // SAFETY: the caller roots a word of this table's key kind.
         let key = unsafe { K::borrow(word) };
@@ -1201,6 +1321,7 @@ impl<K: ScalarKey, V: Copy> Table<K, V> {
             return Ok(false);
         };
         if *slot + 1 != self.entries.len() {
+            self.prefix.locator.forget_labels();
             self.entries
                 .try_reserve(1)
                 .map_err(|_| Error::allocation())?;
@@ -1394,6 +1515,16 @@ impl<V: Copy> Tables<V> {
         }
         // SAFETY: each table borrows its exact rooted key kind.
         unsafe {
+            if let Self::Str(table) = self
+                && let Locator::Numbered(labels) = &table.prefix.locator
+                && labels.covers(table.entries.len())
+            {
+                let key = StrOwner::borrow(word);
+                return Ok(labels
+                    .position(&key)
+                    .and_then(|i| table.entries.get(i)?.as_ref())
+                    .map(|entry| entry.value));
+            }
             if let Some(value) = self.recent_string(word) {
                 return Ok(Some(value));
             }
@@ -1401,13 +1532,16 @@ impl<V: Copy> Tables<V> {
         }
     }
 
-    /// Streamed records often refer back to the newest keys. Probe only live
-    /// entries, so no cached owners or mutation bookkeeping are needed.
+    /// Streamed records often refer back to numbered or recent keys. Probe
+    /// live entries so no cached owners or mutation bookkeeping are needed.
     #[inline]
     unsafe fn recent_string(&self, word: Word) -> Option<V> {
         if let Self::Str(table) = self {
             // SAFETY: this dispatch proves the rooted word is an exact string.
             let key = unsafe { StrOwner::borrow(word) };
+            if let Some(i) = numbered_position(&table.entries, &key) {
+                return Some(table.entries[i].as_ref().unwrap().value);
+            }
             if key.len() <= 16 {
                 for entry in table.entries.iter().rev().take(2).flatten() {
                     if entry.key.same_key(&key) {
@@ -2911,7 +3045,8 @@ pub(super) fn document_map(
 }
 
 /// Best-effort initial capacity for a loop inserting distinct range keys.
-/// Cap at 2^20 ordered entries (32 MiB). No hash buckets are allocated.
+/// Reserve at most 2^20 ordered entries plus 1/32 growth space (33 MiB
+/// on 64-bit targets). No hash buckets are allocated.
 ///
 /// # Safety
 /// The caller roots the dictionary (or passes null) and captured integer bounds.
@@ -2937,9 +3072,12 @@ pub unsafe extern "C" fn imre_dict_reserve_range(
             if let Tables::Int(table) = &mut s.dictionary_mut().tables
                 && table.entries.capacity() == 0
             {
-                let _ = table
-                    .entries
-                    .try_reserve(trips.min(MAX_SPECULATIVE_ENTRIES));
+                // A deletion leaves a hole in the insertion order. Even
+                // replacing a single key after a full range would otherwise
+                // double the buffer and copy the entire prefix. Leave a
+                // small uninitialized tail without extending the fill limit.
+                let entries = trips.min(MAX_SPECULATIVE_ENTRIES);
+                let _ = table.entries.try_reserve(entries + entries / 32);
             }
         });
     }
@@ -4032,7 +4170,7 @@ pub unsafe extern "C" fn imre_sorted_string_keys(
                 let table = strings(storage);
                 result
                     .values
-                    .try_reserve(table.index.len().saturating_sub(result.values.len()))
+                    .try_reserve(table.len().saturating_sub(result.values.len()))
                     .ok()?;
                 for entry in table.entries.iter().flatten() {
                     if !previous.iter().any(|&other| {
@@ -4920,6 +5058,17 @@ mod tests {
     }
 
     #[test]
+    fn wide_permutations_require_distinct_residues_even_beyond_the_sample() {
+        let keys = (0..512).map(|i| Int::from((i * 101_i64) ^ 61).0);
+        let prefix = Prefix::direct(keys.clone(), 512).unwrap();
+        for (i, word) in keys.clone().enumerate() {
+            assert_eq!(prefix.position(word), Some(i));
+        }
+        let conflict = keys.clone().next().unwrap() + (4096 << 1);
+        assert!(Prefix::direct(keys.chain([conflict]), 513).is_none());
+    }
+
+    #[test]
     fn compacted_permutation_reuses_slots_and_checks_full_keys() {
         let key = |i: i64| IntKey(Int::from((i ^ 7) - 300));
         let mut table = Table::new();
@@ -5049,6 +5198,73 @@ mod tests {
             assert_eq!(table.index.len(), 1);
             assert_eq!(cursor.get(), 8);
             assert_eq!(table.next(cursor.get()).unwrap().2, 9);
+        }
+    }
+
+    #[test]
+    fn fill_only_reserved_empty_ranges_without_touching_owners() {
+        use super::accumulate::imre_dict_fill_range;
+        for first in [-(1i64 << 62), -12, (1i64 << 62) - 33] {
+            for constant in [0, integer(-91)] {
+                let dictionary = imre_dict_new(2, 2);
+                // SAFETY: this dictionary and all immediate integers remain
+                // live and exclusive to this iteration.
+                unsafe {
+                    let fill = |start: i64, stop: i64| {
+                        imre_dict_fill_range(dictionary, integer(start), integer(stop), constant)
+                    };
+                    assert_eq!(fill(first, first + 32), 0);
+                    imre_dict_reserve_range(
+                        dictionary,
+                        integer(first),
+                        integer(first + 32),
+                        integer(1),
+                    );
+                    assert_eq!(fill(first + 32, first), 0);
+                    assert_eq!(fill(first, first + 32), integer(first + 32));
+                    assert_eq!(fill(first, first + 16), 0);
+                    for i in first..first + 32 {
+                        let expected = if constant == 0 { integer(i) } else { constant };
+                        assert_eq!(imre_dict_get(dictionary, integer(i)), expected);
+                    }
+                    imre_dict_set(dictionary, integer(first), integer(11));
+                    assert_eq!(imre_dict_get(dictionary, integer(first)), integer(11));
+                    imre_object_release(dictionary);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_range_keys_can_append_without_relocating_the_prefix() {
+        use super::accumulate::imre_dict_fill_range;
+        let dict = imre_dict_new(2, 2);
+        // SAFETY: all operands are tagged integers. The dictionary stays
+        // rooted across the fill, edits and capacity checks.
+        unsafe {
+            let capacity = || {
+                object(dict).0.with(|s| {
+                    let Tables::Int(table) = &s.dictionary().tables else {
+                        unreachable!()
+                    };
+                    table.entries.capacity()
+                })
+            };
+            imre_dict_reserve_range(dict, integer(0), integer(1024), integer(1));
+            let initial = capacity();
+            assert_eq!(
+                imre_dict_fill_range(dict, integer(0), integer(1024), 0),
+                integer(1024)
+            );
+            for key in 0..32 {
+                let value = imre_dict_pop(dict, integer(key), 0, 1);
+                assert_eq!(value, integer(key));
+                imre_dict_set(dict, integer(-key - 1), value);
+            }
+            assert_eq!(capacity(), initial);
+            assert_eq!(imre_dict_get(dict, integer(1023)), integer(1023));
+            assert_eq!(imre_dict_get(dict, integer(-32)), integer(31));
+            imre_object_release(dict);
         }
     }
 

@@ -92,9 +92,12 @@ pub(super) fn collect_sites(graph: &SourceGraph, types: &Types) {
         visitor.visit_body(&m.parsed.syntax().body);
         visitor.found
     });
-    if !used {
-        return;
+    if used {
+        collect_all_sites(graph, types);
     }
+}
+
+fn collect_all_sites(graph: &SourceGraph, types: &Types) {
     for (id, m) in graph.modules.iter().enumerate() {
         Sites {
             types,
@@ -111,6 +114,24 @@ pub(super) fn collect_sites(graph: &SourceGraph, types: &Types) {
         }
         .visit_body(&m.parsed.syntax().body);
     }
+}
+
+/// The overload registry affects lowering. Keep the optional symbol map
+/// separate, even when the program also uses typing.get_overloads.
+pub(super) fn profile_sites(
+    graph: &SourceGraph,
+    definitions: &[FunctionDefinition<'_>],
+) -> crate::ProfileSites {
+    let sites = Types::default();
+    collect_all_sites(graph, &sites);
+    definitions
+        .iter()
+        .filter_map(|(module, function, signature)| {
+            let id = signature.id;
+            sites.bind_function_site(*module, function.name.range().start().to_u32(), id);
+            Some((id, sites.function_site(id)?))
+        })
+        .collect()
 }
 
 /// An inert annotated stub evaluates to None if the original function itself

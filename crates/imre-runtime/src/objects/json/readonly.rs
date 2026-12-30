@@ -799,6 +799,9 @@ pub(super) fn loads(
     if let Some(hint) = deep::compact(text) {
         return deep::loads::<true>(text, owner, hint);
     }
+    if let Some(hint) = deep::records(text) {
+        return deep::loads::<false>(text, owner, hint);
+    }
     match check_depth(text) {
         // No lazy descendants. Build in postorder, scanning each field
         // once instead of reparsing a raw span at each nesting level.

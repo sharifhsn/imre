@@ -57,7 +57,16 @@ pub unsafe extern "C" fn imre_float_integer_pow(base: f64, exponent: Word) -> f6
 fn float_power(base: f64, exponent: &Int) -> Result<f64> {
     // Python converts even for trivial bases, and determines parity after
     // rounding the exponent to binary64. Odd integers above 2**53 round to even.
-    let exponent = floats::int_to_float(exponent)?;
+    finite_power(base, floats::int_to_float(exponent)?)
+}
+
+/// The frontend ruled out a complex result and an infinite exponent.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_nonnegative_pow(base: f64, exponent: f64) -> f64 {
+    finish(finite_power(base, exponent), 0.0)
+}
+
+fn finite_power(base: f64, exponent: f64) -> Result<f64> {
     if base.is_nan() && exponent != 0.0 {
         return Ok(base);
     }
@@ -71,7 +80,7 @@ fn float_power(base: f64, exponent: &Int) -> Result<f64> {
     if magnitude.is_infinite() && base.is_finite() {
         return Err(Error::range_overflow());
     }
-    Ok(if base.is_sign_negative() && exponent % 2.0 != 0.0 {
+    Ok(if base.is_sign_negative() && exponent.abs() % 2.0 == 1.0 {
         -magnitude
     } else {
         magnitude

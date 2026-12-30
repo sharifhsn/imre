@@ -302,6 +302,11 @@ impl Shared<crate::Str> {
         weak.set(weak.get() | ASCII);
     }
 
+    pub(crate) fn has_cached_metadata(&self) -> bool {
+        // SAFETY: the strong owner roots the allocation and its counters.
+        unsafe { self.0.as_ref() }.weak.get() & CACHED != 0
+    }
+
     pub(crate) fn mark_cached(&self) {
         // SAFETY: the strong owner roots the allocation and its counters.
         let weak = &unsafe { self.0.as_ref() }.weak;

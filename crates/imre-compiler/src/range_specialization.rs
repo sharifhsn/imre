@@ -16,9 +16,22 @@ const MAX_SMALL: i64 = (1_i64 << 62) - 1;
 /// small. Nested body/else loops are excluded to keep cloning linear in code size.
 pub(crate) fn specialize(module: &mut Module) {
     let small_cursors = ranges::analyze(module).into_small_cursors();
-    for function in module.functions.iter_mut().chain([&mut module.entry]) {
+    // A fill consumed by a scalar fold already guards its length. Cloning
+    // the loop here would split one private producer across two branches.
+    let preserve: Vec<_> = module
+        .functions
+        .iter()
+        .chain([&module.entry])
+        .map(|f| crate::reductions::float_records::Plan::analyze(module, f).is_some())
+        .collect();
+    for (function, preserve) in module
+        .functions
+        .iter_mut()
+        .chain([&mut module.entry])
+        .zip(preserve)
+    {
         // Range analysis skips functions with expression rebindings.
-        if function.has_expression_bindings() {
+        if preserve || function.has_expression_bindings() {
             continue;
         }
         ir::rewrite_statements(&mut function.body, &mut |statement| {
@@ -65,6 +78,11 @@ fn rewrite_loop(
         }
         _ => return,
     };
+    // A private list reduction checks both endpoints at entry. Duplicating
+    // these reads here prevents the worker from proving the list private.
+    if stride == 1 && crate::reductions::list_extremum(body).is_some() {
+        return;
+    }
     let captured = locals.len();
     locals.push(Type::Int);
     // Transfer the captured owner into range initialization before the body or

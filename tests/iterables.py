@@ -40,7 +40,11 @@ REJECTED = {
     "sum_missing": "print(sum())\n",
     "sum_extra": "print(sum([1], 2, 3))\n",
     "sum_strings": 'print(sum("12"))\n',
-    "sum_floats": "print(sum([1.0, 2.0]))\n",
+    "sum_unknown_length_unconditional_float_return": (
+        "def total(a: list[float]) -> float:\n"
+        "    return sum(a)\n"
+        "print(total([]))\n"
+    ),
     "sum_bools": "print(sum([True, False]))\n",
     "sum_float_generator": "print(sum(float(i) for i in [1]))\n",
     "sum_bool_generator_wrong_start": "print(sum((i > 0 for i in [1]), start=True))\n",

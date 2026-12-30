@@ -90,3 +90,14 @@ for count in [0, 1, 255, 256, 257, 258, 512, 513, 514, 515]:
 effects(0)
 effects(huge)
 below_zero(-huge)
+
+
+def shifted(x: int, n: int) -> tuple[int, int]:
+    i = -42
+    for i in range(-13, n - 13):
+        x = ((x << 3) - x + 17) & 0x3FFFFFFFFFFFFFFF
+    return x, i
+
+
+for count in [-1, 0, 1, 256, 257, 258, 513, 1025]:
+    print(shifted(-huge, count), remainder(-huge, count))

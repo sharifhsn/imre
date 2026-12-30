@@ -27,6 +27,8 @@ use super::{Bytes, Codec, Int, Object, Storage, Str, fail, object};
 
 mod argv;
 mod asynchronous;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod capture_spawn;
 mod environ_item;
 mod launch_error;
 mod pass_fds;
@@ -439,6 +441,7 @@ impl PathSearch {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct ChildAttributes {
     new_session: bool,
     group: libc::pid_t,

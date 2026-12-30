@@ -83,9 +83,27 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def link_options(parser: argparse.ArgumentParser) -> None:
+    """Allow the same explicit target and ThinLTO runtime as imre build."""
+    parser.add_argument("--target", help="Imre native target triple")
+    parser.add_argument("--lto-linker", type=Path, help="LLD for a bitcode runtime")
+
+
+def link_flags(args, parser: argparse.ArgumentParser) -> list[str]:
+    flags = ["--target", args.target] if args.target else []
+    if args.lto_linker:
+        if not args.target or not os.access(args.lto_linker, os.X_OK):
+            parser.error("--lto-linker requires an executable path and --target")
+        # LLD selects a driver by argv[0]. Keep the ld.lld symlink intact.
+        flags.extend(["--lto-linker", str(args.lto_linker.absolute())])
+    return flags
+
+
 def run(command: list[str], stdin: bytes, timeout: float) -> dict:
     start = time.perf_counter_ns()
-    result = subprocess.run(command, input=stdin, capture_output=True, timeout=timeout)
+    result = subprocess.run(
+        command, input=stdin, capture_output=True, timeout=timeout, check=False
+    )
     elapsed = time.perf_counter_ns() - start
     if result.returncode != 0 or result.stderr:
         raise RuntimeError(

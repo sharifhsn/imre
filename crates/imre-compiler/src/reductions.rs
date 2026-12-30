@@ -5,6 +5,10 @@
 //! addition per iteration. Its accumulator identity carries the resulting
 //! induction proof; ordinary interval widening is never treated as that proof.
 
+pub(crate) mod existence;
+pub(crate) mod float_records;
+pub(crate) mod repeated;
+
 use crate::ir::{Binary, Builtin, Expr, ExprKind, Module, Statement, Type, walk_expressions};
 use crate::list_bounds::block_readonly;
 use crate::ranges::{IntRange, IntegerFacts};
@@ -14,6 +18,53 @@ use ruff_python_ast::UnaryOp;
 const MIN_SMALL: i128 = -(1_i128 << 62);
 const MAX_SMALL: i128 = (1_i128 << 62) - 1;
 const MAX_LIST_LEN: i128 = (1_i128 << 60) - 1;
+
+/// A possible min/max over a fresh scratch list. This is only a structural
+/// match. The worker emitter must still establish non-escape, independence,
+/// the absence of side effects and successful integer guards.
+pub(crate) struct ListExtremum<'a> {
+    pub slot: usize,
+    pub list: &'a Expr,
+    pub work: &'a [Statement],
+    pub best: usize,
+    pub candidate: &'a Expr,
+    pub minimum: bool,
+}
+
+pub(crate) fn list_extremum(body: &[Statement]) -> Option<ListExtremum<'_>> {
+    let [
+        Statement::Assign(slot, list),
+        work @ ..,
+        Statement::Assign(best, result),
+    ] = body
+    else {
+        return None;
+    };
+    if list.ty != Type::ListInt {
+        return None;
+    }
+    let ExprKind::Builtin(Builtin::IntExtremum { minimum }, args) = &result.kind else {
+        return None;
+    };
+    let [left, right] = args.as_slice() else {
+        return None;
+    };
+    let candidate = if matches!(left.kind, ExprKind::Local(i) if i == *best) {
+        right
+    } else if matches!(right.kind, ExprKind::Local(i) if i == *best) {
+        left
+    } else {
+        return None;
+    };
+    Some(ListExtremum {
+        slot: *slot,
+        list,
+        work,
+        best: *best,
+        candidate,
+        minimum: *minimum,
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Initial {

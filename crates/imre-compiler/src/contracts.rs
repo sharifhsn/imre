@@ -196,6 +196,7 @@ impl Builtin {
             // Even a zero-argument call may mutate a retained native list or reenter Python.
             Self::ExtensionImport(_) | Self::ExtensionCall { .. } => Contract::new(true, Unknown),
             Self::SequenceTakeInBounds => Contract::new(false, Unknown),
+            Self::ListForFill => Contract::new(true, PreservesLists),
             Self::Text(operation) => Contract::new(
                 match operation {
                     TextOperation::SplitLineEnds
@@ -209,6 +210,7 @@ impl Builtin {
                     | TextOperation::Capitalize
                     | TextOperation::Split { .. }
                     | TextOperation::Index
+                    | TextOperation::Search(_)
                     | TextOperation::Partition
                     | TextOperation::Translate
                     | TextOperation::UrlQuote
@@ -350,7 +352,8 @@ impl Builtin {
             Self::TimeExtras | Self::TimeExtra(_) => Contract::new(false, PreservesLists),
             // Sleeping releases the interpreter lock to other threads.
             Self::TimeSleep => Contract::new(true, Unknown),
-            Self::Mktime
+            Self::MonotonicTime { .. }
+            | Self::Mktime
             | Self::MktimeOffset
             | Self::TimeComponent
             | Self::TimeSequenceLength
@@ -532,6 +535,7 @@ impl Builtin {
             | Self::ModularPower
             | Self::NegativeIntegerPower
             | Self::FloatIntegerPower
+            | Self::NonnegativePower
             | Self::Decode
             | Self::DecodeAscii
             | Self::DecodeLatin1
@@ -654,6 +658,7 @@ impl Builtin {
             | Self::StringIntList(_)
             | Self::ListAccumulate
             | Self::Sumprod
+            | Self::NumberListSum
             | Self::Fsum
             | Self::FsumNew
             | Self::FsumAdd
@@ -1084,6 +1089,11 @@ impl Builtin {
             Self::StructCyclePrefix => matches!(args, [list, period, limit]
                 if types.element(list.ty).is_some_and(|ty| types.is_value_struct(ty))
                     && period.ty == Type::Int && limit.ty == Type::Int && result == Type::Int),
+            Self::ListForFill => {
+                matches!(args, [count] if count.ty == Type::Int)
+                    && matches!(result, Type::List(_))
+                    && matches!(types.element(result), Some(ty @ Type::Class(_)) if !types.is_value_struct(ty))
+            }
             Self::ListReserveRange => {
                 signature(
                     &[Type::ListInt, Type::Int, Type::Int, Type::Int, Type::Int],
@@ -1136,6 +1146,14 @@ impl Builtin {
             Self::Hypot => {
                 result == Type::Float
                     && args.iter().all(|a| matches!(a.ty, Type::Float | Type::Int))
+            }
+            Self::NumberListSum => {
+                matches!(args, [list] if matches!(list.ty, Type::List(_)) && match types.element(list.ty) {
+                    Some(Type::Float) => result == Type::ObjectValue
+                        || result == Type::Float && list.is_nonempty_list_literal(),
+                    Some(Type::ObjectValue) => result == Type::ObjectValue,
+                    _ => false,
+                })
             }
             Self::Sumprod => {
                 matches!(args, [left, right] if left.ty == right.ty && match types.element(left.ty) {
@@ -1553,6 +1571,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_int_modpow"
                 | "imre_int_negative_pow"
                 | "imre_float_integer_pow"
+                | "imre_nonnegative_pow"
                 | "imre_patch_parse"
                 | "imre_json_index"
                 | "imre_json_key"
@@ -1621,6 +1640,8 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_log_file_should_roll"
                 | "imre_log_file_roll"
                 | "imre_time_sleep"
+                | "imre_monotonic_time"
+                | "imre_monotonic_time_ns"
                 | "imre_range_index"
                 | "imre_str_percent_float"
                 | "imre_str_percent_int"
@@ -1684,6 +1705,8 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_bytes_decode_splitlines"
                 | "imre_str_splitlines"
                 | "imre_str_list_concat"
+                | "imre_list_parts"
+                | "imre_seq_parts"
                 | "imre_splitlines_joined_tail"
                 | "imre_str_splitlines_options"
                 | "imre_str_translate"
@@ -1853,6 +1876,9 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_sumprod_int_lists"
                 | "imre_sumprod_float_lists"
                 | "imre_sumprod_number_lists"
+                | "imre_sum_number_list"
+                | "imre_sum_float_list"
+                | "imre_sliced_moment"
                 | "imre_fsum_new"
                 | "imre_fsum_add"
                 | "imre_fsum_finish"
@@ -1872,6 +1898,9 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_math_ldexp"
                 | "imre_math_next_steps"
                 | "imre_math_pow"
+                | "imre_complex_abs"
+                | "imre_complex_square_real"
+                | "imre_complex_square_imag"
                 | "imre_math_remainder"
                 | "imre_float_fmod"
                 | "imre_float_asin"

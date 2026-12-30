@@ -2,6 +2,7 @@
 //! scanning for bounded integers. Without a range, each fast read checks its
 //! own tagged word. Runtime identity guards exclude aliases of append targets.
 
+mod selection;
 mod window_ranges;
 pub(crate) use window_ranges::{is_window_range_guard, reserved_append_window};
 
@@ -13,9 +14,13 @@ use crate::ir::{Binary, Builtin, Expr, ExprKind, Module, Statement, Type, contai
 /// Versions leaf loops after tuple scalarization.
 /// Unknown calls and mutations retain the original arbitrary-precision path.
 pub(crate) fn specialize(module: &mut Module) {
+    let selections = module.source_frames.is_empty() && !module.has_threads();
     for function in module.functions.iter_mut().chain([&mut module.entry]) {
         if function.has_expression_bindings() {
             continue;
+        }
+        if selections {
+            selection::specialize(function, &module.types);
         }
         let private_cursors = crate::ir::private_string_cursors(function);
         crate::ir::rewrite_statements(&mut function.body, &mut |statement| {
@@ -770,7 +775,8 @@ print(windows([1, 2, 3, 4], 4))
         let bounds_step_two = |source| {
             let graph = crate::modules::SourceGraph::single(source).unwrap();
             let mut module = crate::frontend::lower(&graph).unwrap();
-            crate::specialize(&mut module).unwrap();
+            let targets = crate::callables::Targets::analyze(&module);
+            crate::specialize(&mut module, &targets).unwrap();
             let mut bounded = false;
             for function in &module.functions {
                 walk_expressions(&function.body, &mut |value| {

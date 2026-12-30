@@ -18,6 +18,34 @@ to select another build. Defaults are `target/release/imre`,
 `target/release/libimre_runtime.a` and `clang-18`. The runner builds once with
 Imre O3 and `rustc -O` from the active toolchain.
 
+Pass `--codon /path/to/codon` to compare the same Python source against a
+native Codon release build. Add `--applications` for road loading, two
+shortest-path queries, three terrain sizes, dependency and incremental
+planning, batches, the storage probes and a source tree search. This mode
+retains any failed batch diagnostics and separately labels a Codon port
+with explicit assertion messages as `batch_explicit`. The runner
+uses all six engine orders. It records elapsed time for every process
+and execution time for kernels that have an internal timer, along with
+compiler and runtime hashes. See the [reproduction notes](../codon_native/ARCHITECTURE.md).
+
+To isolate the effect of an allocator change, keep release builds from the
+base and current revisions and run the following from the repository root.
+
+```sh
+python3 benchmarks/kernels/revisions.py \
+  --base-compiler /base/imre --base-runtime /base/libimre_runtime.a \
+  --compiler target/release/imre --runtime target/release/libimre_runtime.a \
+  --alternate-runtime target/release/libimre_runtime_jemalloc.a \
+  --samples 6 --output revisions.json
+```
+
+Use the same allocator in both primary runtimes. `baseline` and `current`
+then measure the combined changes to the compiler and runtime. `alternate`
+uses the current compiler with the third archive. All three compile the same
+workload at O3. The runner checks each group against CPython outside the
+timed samples and uses the same warmup, kernel sizes and six orders as the
+three-engine comparison. Keep these measurements separate from Codon results.
+
 ## Baseline
 
 [Linux CI](../../.github/workflows/ci.yml) reports kernel and application

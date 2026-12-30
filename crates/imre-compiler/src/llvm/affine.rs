@@ -70,6 +70,15 @@ struct Cycle {
     count: i64,
 }
 
+/// When the optional leading arm is skipped, neither boolean can
+/// change. Both the induction slot and the sole output are integers.
+struct Conditional {
+    guard: Option<usize>,
+    flag: usize,
+    yes: i64,
+    no: i64,
+}
+
 /// The part of a scalar needed to evaluate this iteration's contributions.
 #[derive(Clone, Copy)]
 enum Scalar {
@@ -254,6 +263,32 @@ impl<'a> Reduction<'a> {
         Some(bonus)
     }
 
+    /// A successful first-iteration query often leaves just a boolean
+    /// controlling an integer update. Never execute or speculate the query
+    /// here. The scalar loop must still execute it whenever the guard is set.
+    fn conditional(&mut self, body: &[Statement]) -> Option<Conditional> {
+        let boolean = |e: &Expr| match e.kind {
+            ExprKind::Local(i) if e.ty == Type::Bool => Some(i),
+            _ => None,
+        };
+        let (guard, tail) = match body {
+            [one] => (None, one),
+            [Statement::If(test, _, other), last] if other.is_empty() => {
+                (Some(boolean(test)?), last)
+            }
+            _ => return None,
+        };
+        let Statement::If(test, yes, no) = tail else {
+            return None;
+        };
+        Some(Conditional {
+            guard,
+            flag: boolean(test)?,
+            yes: self.bonus(yes)?,
+            no: self.bonus(no)?,
+        })
+    }
+
     /// Accept only scalar temporaries, accumulator additions and bounded periodic tests.
     fn statement(&mut self, stmt: &Statement, locals: &[Type]) -> Option<()> {
         match stmt {
@@ -329,6 +364,7 @@ impl Emitter<'_, '_> {
         target: usize,
         cursor: usize,
         stop: usize,
+        dynamic_step: Option<usize>,
     ) {
         if !self.module.source_frames.is_empty() {
             return;
@@ -337,12 +373,20 @@ impl Emitter<'_, '_> {
             return;
         }
         let mut plan = Reduction::new(target, &self.affine_literal_lengths);
-        if !body
+        let conditional = if body
             .iter()
             .all(|s| plan.statement(s, &self.locals).is_some())
         {
-            return;
-        }
+            None
+        } else {
+            // The ordinary proof may already have accumulated a partial
+            // contribution. Discard it before trying the invariant case.
+            plan = Reduction::new(target, &self.affine_literal_lengths);
+            let Some(condition) = plan.conditional(body) else {
+                return;
+            };
+            Some(condition)
+        };
         let period = plan.cycle.period;
         let max_start = plan.max_ordinal - period;
         let scale = i64::from(plan.increment.scale) * period;
@@ -353,6 +397,9 @@ impl Emitter<'_, '_> {
         let Some(sum) = plan.sum else {
             return;
         };
+        if self.locals[sum] != Type::Int {
+            return;
+        }
         let at = self.borrow_slot(cursor);
         let end = self.borrow_slot(stop);
         let total = self.borrow_slot(sum);
@@ -373,6 +420,15 @@ impl Emitter<'_, '_> {
             .local_helper("imre_affine_checked_prefix", AFFINE_CHECKED_PREFIX);
         self.output.local_helper(helper, definition);
         let resume = self.label();
+        // A stored range can have either sign and an arbitrary-precision
+        // stride. Only the exact tagged +1 admits this prefix formula.
+        if let Some(step) = dynamic_step {
+            let step = self.borrow_slot(step);
+            let unit = self.instruction(format!("icmp eq i64 {}, 3", step.operand));
+            let check = self.label();
+            self.branch(&unit, &check, &resume);
+            self.start(&check);
+        }
         // Even the most negative tagged initial value has at most i64::MAX room.
         // Later periods only grow, so bypass the helper when one cannot fit.
         if let Some(limit) = (i64::MAX - offset).checked_div(scale)
@@ -384,6 +440,27 @@ impl Emitter<'_, '_> {
             self.branch(&in_range, &check, &resume);
             self.start(&check);
         }
+        let offset = if let Some(condition) = conditional {
+            if let Some(guard) = condition.guard {
+                let active = self.borrow_slot(guard);
+                let skip = self.label();
+                self.branch(&active.operand, &resume, &skip);
+                self.start(&skip);
+            }
+            // A skipped arm must leave a boxed integer untouched, including
+            // its identity. Keep that case on the original path.
+            let tagged = self.instruction(format!("trunc i64 {} to i1", total.operand));
+            let count = self.label();
+            self.branch(&tagged, &count, &resume);
+            self.start(&count);
+            let flag = self.borrow_slot(condition.flag);
+            self.instruction(format!(
+                "select i1 {}, i64 {}, i64 {}",
+                flag.operand, condition.yes, condition.no
+            ))
+        } else {
+            offset.to_string()
+        };
         let prefix = self.instruction(format!(
             "call {{i64,i64}} @{helper}(i64 {}, i64 {}, i64 {}, {extent}i64 {scale}, i64 {offset}, i64 {max_start})",
             at.operand, end.operand, total.operand
@@ -558,3 +635,43 @@ fallback:
   ret {i64,i64} zeroinitializer
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use crate::{CompileOptions, compile};
+
+    #[test]
+    fn conditional_counts_require_a_stable_test_and_one_integer_output() {
+        for (body, accepted) in [
+            ("if flag:\n            s += 3", true),
+            (
+                "if flag:\n            s += 2\n        else:\n            s += 5",
+                true,
+            ),
+            (
+                "if first:\n            first = False\n            flag = i < 2\n        if flag:\n            s += 1",
+                true,
+            ),
+            (
+                "if flag:\n            s += 3\n            flag = False",
+                false,
+            ),
+            ("if flag:\n            s += i", false),
+            (
+                "if flag:\n            s += 3\n        else:\n            n += 1",
+                false,
+            ),
+            ("if s < 8:\n            s += 1", false),
+        ] {
+            let source = format!(
+                "def count(s: int, n: int, flag: bool, first: bool) -> int:\n    for i in range(n):\n        {body}\n    return s\n"
+            );
+            let llvm = compile(&source, &CompileOptions::default()).unwrap();
+            assert_eq!(
+                llvm.contains("call {i64,i64} @imre_affine_fixed_prefix("),
+                accepted,
+                "{body}"
+            );
+        }
+    }
+}

@@ -37,6 +37,48 @@ pub(crate) fn dictionary_operands<'a>(
         .then_some((*op, default, delta))
 }
 
+/// Every read of an elided string must belong to an update immediately
+/// following its definition. Range specialization can duplicate the pair
+/// into both branches, with the same visible local in each. Read/write
+/// counts alone can't distinguish this from an unrelated use after a loop.
+pub(crate) fn private_update_keys(
+    function: &ir::Function,
+    reads: &[usize],
+    mut writes: Vec<usize>,
+) -> Vec<bool> {
+    let mut eligible: Vec<_> = function
+        .locals
+        .iter()
+        .enumerate()
+        .map(|(slot, &ty)| ty == Type::Str && writes[slot] != 0 && reads[slot] == 2 * writes[slot])
+        .collect();
+    if !eligible.iter().any(|&v| v) {
+        return eligible;
+    }
+    fn visit(body: &[Statement], eligible: &[bool], remaining: &mut [usize]) {
+        for pair in body.windows(2) {
+            if let [
+                Statement::Assign(slot, _),
+                Statement::SetItem(ItemOrder::Assignment, table, key, value),
+            ] = pair
+                && eligible[*slot]
+                && matches!(key.kind, ExprKind::Local(index) if index == *slot)
+                && dictionary_operands(table, key, value).is_some()
+            {
+                remaining[*slot] -= 1;
+            }
+        }
+        for statement in body {
+            statement.suites(|suite| visit(suite, eligible, remaining));
+        }
+    }
+    visit(&function.body, &eligible, &mut writes);
+    for (ok, remaining) in eligible.iter_mut().zip(writes) {
+        *ok &= remaining == 0;
+    }
+    eligible
+}
+
 pub(crate) fn specialize(module: &mut Module) {
     if !module.source_frames.is_empty() {
         return;

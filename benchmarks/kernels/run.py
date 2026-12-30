@@ -1,7 +1,8 @@
-"""Compare native kernels against CPython and optimized Rust on Linux."""
+"""Compare native kernels against CPython and optimized Rust or Codon on Linux."""
 
 import argparse
 import json
+import os
 import platform
 import runpy
 import subprocess
@@ -70,10 +71,11 @@ def measure_group(commands, group, samples, stdin=b"", expected=None, *, argv=No
         expected = str(size * (size - 1) // 2)
     elif kernels[0] == "sparse_edits":
         expected = str(size * (size - 1) // 2 + rounds)
+    orders = list(permutations(commands))
     # Where there is no independent oracle, use the first CPython warmup
     # for every spelling. Alternate directions to balance variant order.
     for n in range(-1, samples):
-        order = ORDERS[max(0, n) % len(ORDERS)]
+        order = orders[max(0, n) % len(orders)]
         for kernel in kernels if n < 0 or n % 2 == 0 else reversed(kernels):
             case = (kernel, size, rounds)
             args = (argv or []) if app else [kernel, str(size), str(rounds)]
@@ -145,10 +147,28 @@ def peak_rss(commands, case):
     return peaks
 
 
+def check_kernels(commands, cases, smoke):
+    for case in cases:
+        if (
+            not smoke
+            and "execution" in case
+            and min(case["execution"]["median_ns"].values()) <= 0
+        ):
+            raise ValueError(f"{case['kernel']} is below clock resolution")
+        if case.get("equivalent") == "populate" or case["kernel"] in (
+            "window",
+            "churn",
+            "mixed_mutation",
+            "sparse_edits",
+        ):
+            case["peak_rss_kib"] = peak_rss(commands, case)
+
+
 def planner(args):
     validator = HERE.parent / "dependency_validate.py"
     app = SimpleNamespace(**runpy.run_path(str(validator)))
-    imre, rust = (path.resolve(strict=True) for path in args.planner)
+    imre, other = (path.resolve(strict=True) for path in args.planner)
+    comparison = "codon" if args.codon else "rust"
     size = 32 if args.smoke else 8192
     tasks = app.make_workload(size, seed=42)
     lookup = tasks[size // 2].name
@@ -156,7 +176,7 @@ def planner(args):
     commands = {
         "cpython": app.python_command(sys.executable),
         "imre": [imre],
-        "rust": [rust],
+        comparison: [other],
     }
     case = measure(
         commands,
@@ -166,19 +186,19 @@ def planner(args):
         app.expected_output(tasks, lookup),
     )
     reference = HERE.parent / "reference/dependency_planner"
-    sources = [
-        validator,
-        *app.package_sources(),
-        reference / "src/main.rs",
-        reference / "Cargo.lock",
-        reference / "Cargo.toml",
-        reference / "build.py",
-    ]
+    sources = [validator, *app.package_sources()]
+    if not args.codon:
+        sources += [
+            reference / "src/main.rs",
+            reference / "Cargo.lock",
+            reference / "Cargo.toml",
+            reference / "build.py",
+        ]
     case["sources"] = {
         str(p.relative_to(shared.ROOT)): shared.sha256(p) for p in sources
     }
     case["input_sha256"] = sha256(stdin).hexdigest()
-    case["binaries"] = {"imre": shared.sha256(imre), "rust": shared.sha256(rust)}
+    case["binaries"] = {"imre": shared.sha256(imre), comparison: shared.sha256(other)}
     return case
 
 
@@ -193,17 +213,21 @@ def main():
         "--runtime", type=Path, default="target/release/libimre_runtime.a"
     )
     parser.add_argument("--clang", default="clang-18")
+    shared.link_options(parser)
+    parser.add_argument(
+        "--codon", help="compare identical kernel sources with Codon in the Rust slot"
+    )
     parser.add_argument(
         "--planner",
         type=Path,
         nargs=2,
-        metavar=("IMRE", "RUST_I64"),
-        help="also measure the prebuilt dependency planners",
+        metavar=("IMRE", "REFERENCE"),
+        help="also measure the prebuilt Imre and Rust i64 (or Codon) planners",
     )
     parser.add_argument(
         "--applications",
         action="store_true",
-        help="build and measure routing and source search",
+        help="measure routing and search, plus native planners with --codon",
     )
     parser.add_argument(
         "--cpu", type=int, help="Linux CPU to pin (default: first allowed)"
@@ -216,6 +240,7 @@ def main():
     )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    args.link_flags = shared.link_flags(args, parser)
     if args.samples % len(ORDERS):
         parser.error("--samples must be a multiple of six")
     if sys.implementation.name != "cpython":
@@ -223,6 +248,8 @@ def main():
     if args.output.exists():
         parser.error("--output must be a new file")
 
+    comparison = "codon" if args.codon else "rust"
+    orders = list(permutations(("cpython", "imre", comparison)))
     compiler = shared.executable(args.compiler)
     runtime = args.runtime.resolve(strict=True)
     clang = shared.executable(args.clang)
@@ -240,25 +267,26 @@ def main():
             "cpython": python,
             "imre": output(compiler, "--version"),
             "clang": output(clang, "--version").splitlines()[0],
-            "rustc": output("rustc", "-vV"),
         },
         "sha256": {
             "compiler": shared.sha256(Path(compiler)),
             "runtime": shared.sha256(runtime),
             "python_source": shared.sha256(PY),
-            "rust_source": shared.sha256(RS),
             "harness": shared.sha256(Path(__file__)),
             "timer": shared.sha256(HERE.parent / "benchmark.py"),
         },
         "smoke": args.smoke,
+        "imre_link_flags": args.link_flags,
         "timing": "Fresh-process wall time including startup, setup, output and shutdown",
         "execution": "Kernel dispatch through return, including setup (time.time and Rust Instant)",
-        "warmup_order": ORDERS[0],
-        "sample_orders": ORDERS * (args.samples // len(ORDERS)),
+        "warmup_order": orders[0],
+        "sample_orders": orders * (args.samples // len(orders)),
     }
+    if args.lto_linker:
+        report["sha256"]["lto_linker"] = shared.sha256(args.lto_linker)
     with tempfile.TemporaryDirectory() as tmp:
         native = str(Path(tmp) / "native")
-        rust = str(Path(tmp) / "rust")
+        reference = str(Path(tmp) / comparison)
         subprocess.run(
             [
                 compiler,
@@ -271,42 +299,57 @@ def main():
                 runtime,
                 "--clang",
                 clang,
+                *args.link_flags,
                 "-o",
                 native,
             ],
             check=True,
         )
-        subprocess.run(["rustc", "--edition=2024", "-O", RS, "-o", rust], check=True)
+        if args.codon:
+            codon = Path(shared.executable(args.codon))
+            args.codon = codon.resolve(strict=True)
+            flags = ["-release", "-numerics=py"]
+            args.codon_flags = flags
+            os.environ["CODON_PYTHON"] = "/nonexistent/imre-native-codon-libpython.so"
+            report["tools"]["codon"] = output(codon, "--version")
+            report["codon_flags"] = flags
+            report["sha256"]["codon"] = shared.sha256(codon)
+            for library in ("libcodonc.so", "libcodonrt.so"):
+                report["sha256"][library] = shared.sha256(
+                    codon.parent.parent / "lib/codon" / library
+                )
+            report["execution"] = (
+                "Kernel dispatch through return, including setup (time.time)"
+            )
+            subprocess.run([codon, "build", *flags, PY, "-o", reference], check=True)
+            report["sha256"]["codon_binary"] = shared.sha256(Path(reference))
+            report["sha256"]["imre_binary"] = shared.sha256(Path(native))
+        else:
+            report["tools"]["rustc"] = output("rustc", "-vV")
+            report["sha256"]["rust_source"] = shared.sha256(RS)
+            subprocess.run(
+                ["rustc", "--edition=2024", "-O", RS, "-o", reference], check=True
+            )
         commands = {
             "cpython": [sys.executable, "-I", str(PY)],
             "imre": [native],
-            "rust": [rust],
+            comparison: [reference],
         }
         report["cases"] = [
             row
             for group in groups(args.smoke)
             for row in measure_group(commands, group, args.samples)
         ]
-        for case in report["cases"]:
-            if case.get("equivalent") == "populate" or case["kernel"] in (
-                "window",
-                "churn",
-                "mixed_mutation",
-                "sparse_edits",
-            ):
-                case["peak_rss_kib"] = peak_rss(commands, case)
-    for case in report["cases"]:
-        if (
-            not args.smoke
-            and "execution" in case
-            and min(case["execution"]["median_ns"].values()) <= 0
-        ):
-            raise ValueError(f"{case['kernel']} is below clock resolution")
+        check_kernels(commands, report["cases"], args.smoke)
     if args.planner:
         report["cases"].append(planner(args))
     if args.applications:
         apps = runpy.run_path(str(HERE / "applications.py"))
-        report["cases"].extend(apps["applications"](args, measure, shared))
+        for result in apps["applications"](args, measure, shared):
+            if "excluded" in result:
+                report.setdefault("excluded", []).append(result)
+            else:
+                report["cases"].append(result)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as stream:
         json.dump(report, stream, indent=2)

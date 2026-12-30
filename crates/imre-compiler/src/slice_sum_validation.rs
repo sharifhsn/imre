@@ -58,7 +58,8 @@ fn compile_variant(source: &str, variant: Variant) -> String {
         changed, expected,
         "expected the fixture's typed slice-sum rewrite sites"
     );
-    specialize(&mut module).unwrap();
+    let targets = crate::callables::Targets::analyze(&module);
+    specialize(&mut module, &targets).unwrap();
     llvm::emit(&module, &ranges::analyze(&module), false).unwrap()
 }
 

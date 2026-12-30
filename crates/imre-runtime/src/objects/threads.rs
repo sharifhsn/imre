@@ -383,6 +383,8 @@ pub unsafe extern "C" fn imre_thread_name(handle: *const Object) -> *const Str {
 pub unsafe extern "C" fn imre_thread_set_name(handle: *const Object, name: *const Str) {
     // SAFETY: the compiler roots both operands.
     let thread = thread_of(unsafe { object(handle) });
+    // SAFETY: name is a live shared string. Acquire it before dropping the
+    // previous field, which can be the same string.
     unsafe { StrOwner::increment_strong_count(name) };
     // SAFETY: the reference acquired above transfers to the field.
     *thread.name.borrow_mut() = unsafe { StrOwner::from_raw(name) };

@@ -573,7 +573,9 @@ impl Analyzer {
                 items,
             } => {
                 self.expression(input, &mut state, record);
-                state.0[*length] = Interval::bounded(1, MAX_LIST_LEN);
+                // A default whitespace split can be empty.
+                let min = i128::from(!matches!(input.kind, ExprKind::Builtin(Builtin::Split, _)));
+                state.0[*length] = Interval::bounded(min, MAX_LIST_LEN);
                 for &slot in items {
                     state.0[slot] = Interval::UNKNOWN;
                 }

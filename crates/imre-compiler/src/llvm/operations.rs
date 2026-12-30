@@ -6,6 +6,7 @@ mod dictionaries;
 mod handlers;
 mod iteration;
 mod join;
+mod list_parts;
 mod modular;
 mod sequences;
 
@@ -86,9 +87,8 @@ impl Emitter<'_, '_> {
         let [target, item] = exprs else {
             unreachable!("checked collection operands")
         };
-        let container = if target.ty == Type::ListInt
-            && matches!(item.kind, ExprKind::Local(_) | ExprKind::Int(_))
-        {
+        let immediate = target.ty == Type::ListInt && Self::immediate_integer(item);
+        let container = if immediate {
             self.immediate_receiver(target)
         } else {
             self.operand(target)
@@ -100,7 +100,11 @@ impl Emitter<'_, '_> {
             self.release_operand(&container);
             return none();
         }
-        let value = self.operand(item);
+        let value = if immediate {
+            self.immediate_receiver(item)
+        } else {
+            self.operand(item)
+        };
         if matches!(op, Builtin::SetAdd) {
             self.set_member(&container.value, &value.value, true);
             self.release_operand(&container);
@@ -494,6 +498,9 @@ impl Emitter<'_, '_> {
 
     /// Install fixed list views after the last operation that can invalidate their backing storage.
     pub(crate) fn emit_function(&mut self, function: &crate::ir::Function) {
+        self.private_float_records(function);
+        self.float_row_sweeps(function);
+        self.enter_integer_fields(function);
         let mut statements = function.body.as_slice();
         let list_views = self.int_buffer_region(function);
         if let Some((start, slots)) = list_views {
@@ -700,12 +707,20 @@ impl Emitter<'_, '_> {
         right: &Expr,
         expression: &Expr,
     ) -> Option<Value> {
-        if let Some(result) = self.masked_integer(expression) {
+        if let Some(result) = self
+            .lowest_bit(expression)
+            .or_else(|| self.masked_integer(expression))
+        {
             return Some(result);
         }
         if expression.string_addends().is_some() {
             let parts = super::concat_leaves(self, expression);
             return Some(self.concat(parts));
+        }
+        if op == Binary::Add
+            && let Some(value) = self.join_list_parts(expression)
+        {
+            return Some(value);
         }
         if matches!(op, Binary::Add)
             && matches!(&left.kind, ExprKind::Builtin(Builtin::IntBounded { .. }, _))
@@ -731,6 +746,7 @@ impl Emitter<'_, '_> {
             && let [statement, next, ..] = remaining
             && (self.move_cleared_local(statement, next)
                 || self.append_pair(statement, next)
+                || self.accumulate_pair(statement, next)
                 || self.insert_set_member(statement, next))
         {
             2

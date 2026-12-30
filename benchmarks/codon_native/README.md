@@ -1,5 +1,7 @@
 # Native Codon comparison
 
+For the newer Linux CI build, use [the architecture and comparison notes](ARCHITECTURE.md). The `--codon-ci` flag selects its separate set of compiler and library hashes.
+
 `build.py` prepares the same application algorithms for the pinned official
 Codon 0.20.4 Linux release. It retains source and generated-source hashes and
 records every declaration, import, integer-conversion, and keyed-sort adaptation.

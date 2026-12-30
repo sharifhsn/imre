@@ -49,24 +49,38 @@ fn source(expr: &ast::Expr, iterable: bool) -> Option<&ast::ExprName> {
 struct Uses<'a>(HashMap<&'a str, (TextRange, TextRange)>);
 
 impl<'a> Uses<'a> {
-    fn collect(&mut self, body: &'a [ast::Stmt]) {
+    fn collect(&mut self, body: &'a [ast::Stmt], checker: &Checker<'_>) {
         for (index, stmt) in body.iter().enumerate() {
             let assign = match stmt {
                 ast::Stmt::With(w) => {
-                    self.collect(&w.body);
+                    self.collect(&w.body, checker);
                     continue;
                 }
                 ast::Stmt::Try(t) => {
-                    self.collect(&t.body);
+                    self.collect(&t.body, checker);
                     continue;
                 }
-                ast::Stmt::Assign(a) if a.value.is_generator_expr() => a,
+                ast::Stmt::Assign(a) if !checker.module_scope && a.value.is_generator_expr() => a,
+                ast::Stmt::Assign(a)
+                    if !checker.classes.producer_items.is_empty()
+                        && matches!(&*a.value, ast::Expr::Call(call)
+                            if checker.generator_signature(checker.resolve(&call.func)).is_some()) =>
+                {
+                    a
+                }
                 _ => continue,
             };
             let [ast::Expr::Name(name)] = assign.targets.as_slice() else {
                 continue;
             };
-            let reader = match body.get(index + 1) {
+            // Acquiring the generator remains at this assignment. Initializing
+            // scalar counters in between cannot observe the private handle.
+            let consumer = body[index + 1..].iter().find(|stmt| {
+                !matches!(stmt, ast::Stmt::Assign(a)
+                    if matches!(a.targets.as_slice(), [ast::Expr::Name(_)])
+                        && matches!(&*a.value, ast::Expr::NumberLiteral(_)))
+            });
+            let reader = match consumer {
                 Some(ast::Stmt::Assign(a)) => source(&a.value, false),
                 Some(ast::Stmt::Return(r)) => r.value.as_deref().and_then(|v| source(v, false)),
                 Some(ast::Stmt::Expr(e)) => source(&e.value, false),
@@ -132,7 +146,7 @@ impl<'ast> Visitor<'ast> for Uses<'_> {
 impl Checker<'_> {
     pub(super) fn plan_named_generators(&mut self, body: &[ast::Stmt]) {
         let mut uses = Uses::default();
-        uses.collect(body);
+        uses.collect(body, self);
         if !uses.0.is_empty() {
             uses.visit_body(body);
             self.named_generators.sites = uses.0.into_values().collect();
@@ -142,13 +156,25 @@ impl Checker<'_> {
     pub(super) fn name_generator(
         &mut self,
         target: &ast::ExprName,
-        generator: &ast::ExprGenerator,
+        value: &ast::Expr,
         body: &mut Vec<Statement>,
     ) -> Result<bool, String> {
         let Some(&site) = self.named_generators.sites.get(&target.range()) else {
             return Ok(false);
         };
-        let mut input = self.generator_input(generator, None, None, None)?;
+        let mut input = match value {
+            ast::Expr::Generator(generator) => self.generator_input(generator, None, None, None)?,
+            ast::Expr::Call(call)
+                if self.generator_signature(self.resolve(&call.func)).is_some() =>
+            {
+                let Some(Iteration::Prepared(input)) = self.pipeline_input(value, None, None)?
+                else {
+                    return Ok(false);
+                };
+                input
+            }
+            _ => return Ok(false),
+        };
         // Exhaustion already clears the frame. A failed acquisition or pull
         // closes it too. A short circuit leaves it alive until function exit.
         let roots = std::mem::take(&mut input.clear);

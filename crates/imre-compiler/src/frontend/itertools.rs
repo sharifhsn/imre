@@ -88,7 +88,7 @@ impl Checker<'_> {
         })
     }
 
-    fn range_field(&self, slot: usize, index: usize) -> Expr {
+    pub(super) fn range_field(&self, slot: usize, index: usize) -> Expr {
         Expr {
             ty: Type::Int,
             kind: ExprKind::Field(Box::new(self.local(slot)), index),

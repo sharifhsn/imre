@@ -26,18 +26,27 @@ pub(super) fn fixed_locals(f: &Function) -> Vec<bool> {
     }
     let changed = borrows::written_except(f, |value| starts.contains(&std::ptr::from_ref(value)));
     let mut uses = vec![0_isize; f.locals.len()];
+    // Returning the owner at the very end cannot invalidate any earlier
+    // view. Keep treating returns inside try/finally as escapes.
+    if let Some(Statement::Return(Expr {
+        kind: ExprKind::Local(slot),
+        ..
+    })) = f.body.last()
+    {
+        uses[*slot] -= 1;
+    }
     ir::walk_statements(&f.body, &mut |s| {
-        if let Statement::SetItem(
-            _,
-            Expr {
-                kind: ExprKind::Local(slot),
-                ..
-            },
-            _,
-            _,
-        ) = s
-        {
-            uses[*slot] -= 1;
+        let receiver = match s {
+            Statement::SetItem(_, receiver, _, _) => receiver,
+            Statement::AugmentItem(receiver, index, Binary::Add, delta)
+                if scalar(index) && scalar(delta) =>
+            {
+                receiver
+            }
+            _ => return,
+        };
+        if let ExprKind::Local(slot) = receiver.kind {
+            uses[slot] -= 1;
         }
     });
     ir::walk_expressions(&f.body, &mut |value| match &value.kind {
@@ -136,6 +145,69 @@ fn updates(emit: &Emitter<'_, '_>, st: &Statement, targets: &mut BTreeSet<usize>
 }
 
 impl Emitter<'_, '_> {
+    /// Hoist the length and storage of repeatedly indexed record fields.
+    /// Admit only straight-line, exact scalar calculations. In particular
+    /// no method call, store through an alias, handler or finalizer can resize
+    /// the array between accesses. Each subscript still checks its own index.
+    pub(super) fn enter_integer_fields(&mut self, f: &Function) {
+        if self.plain_native
+            || self.uses_threads
+            || !self.module.source_frames.is_empty()
+            || !f
+                .params
+                .iter()
+                .any(|&s| matches!(f.locals[s], Type::Class(_)))
+            || !f.body.iter().all(|s| {
+                let value = match s {
+                    Statement::Assign(slot, v)
+                        if matches!(f.locals[*slot], Type::Int | Type::Bool) =>
+                    {
+                        v
+                    }
+                    Statement::Return(v) => v,
+                    _ => return false,
+                };
+                matches!(value.ty, Type::Int | Type::Bool)
+                    && (scalar(value) || read_only_integer(value))
+            })
+        {
+            return;
+        }
+        let mut reads = BTreeMap::<_, usize>::new();
+        ir::walk_expressions(&f.body, &mut |e| {
+            if let ExprKind::Builtin(Builtin::ListGet(_), args) = &e.kind
+                && let [receiver, _] = args.as_slice()
+                && let Some((slot, field)) = integer_field(receiver)
+                && self.borrowed_params[slot]
+            {
+                *reads.entry((slot, field)).or_default() += 1;
+            }
+        });
+        for ((slot, field), count) in reads {
+            if count < 2 {
+                continue;
+            }
+            let record = self.borrow_slot(slot);
+            let address = self.field_pointer(&record, field);
+            let list = self.field_value(&address, Type::ListInt);
+            let length = self.container_length(&list);
+            let len = self.index_word(&length, true);
+            let data = self.instruction(format!(
+                "call ptr @imre_list_data_readonly(ptr {})",
+                list.operand
+            ));
+            self.int_field_buffers.insert((slot, field), (data, len));
+        }
+    }
+
+    pub(super) fn integer_view(&self, receiver: &Expr) -> Option<(String, String)> {
+        match receiver.kind {
+            ExprKind::Local(slot) => self.int_buffers.get(&slot),
+            _ => self.int_field_buffers.get(&integer_field(receiver)?),
+        }
+        .cloned()
+    }
+
     /// After the last resize or call, root each incoming list once for a
     /// scalar loop and its surrounding reads and writes. Parameters may alias:
     /// the view caches addresses and bounds, never element values.
@@ -212,9 +284,6 @@ impl Emitter<'_, '_> {
         self.int_buffers.insert(slot, (data, len));
     }
 
-    /// A valid list index necessarily fits a tagged integer: even the longest
-    /// Vec of words has fewer than 2^61 elements. Normalize negative indices
-    /// before the bounds check so every rejected word takes the error edge.
     fn int_buffer_address(
         &mut self,
         slot: usize,
@@ -222,7 +291,24 @@ impl Emitter<'_, '_> {
         nonnegative: bool,
         assignment: bool,
     ) -> String {
-        let (data, len) = self.int_buffers[&slot].clone();
+        self.int_view_address(
+            self.int_buffers[&slot].clone(),
+            index,
+            nonnegative,
+            assignment,
+        )
+    }
+
+    /// Even the longest Vec of words has fewer than 2^61 elements.
+    /// Normalize negative indices before the bounds check so every
+    /// rejected word takes the error edge.
+    fn int_view_address(
+        &mut self,
+        (data, len): (String, String),
+        index: &Value,
+        nonnegative: bool,
+        assignment: bool,
+    ) -> String {
         let word = self.word(index);
         let at = if nonnegative {
             self.index_word(index, true)
@@ -257,7 +343,16 @@ impl Emitter<'_, '_> {
         at: &Value,
         nonnegative: bool,
     ) -> Value {
-        let address = self.int_buffer_address(slot, at, nonnegative, false);
+        self.int_view_borrow(self.int_buffers[&slot].clone(), at, nonnegative)
+    }
+
+    pub(super) fn int_view_borrow(
+        &mut self,
+        view: (String, String),
+        at: &Value,
+        nonnegative: bool,
+    ) -> Value {
+        let address = self.int_view_address(view, at, nonnegative, false);
         let word = self.instruction(format!("load i64, ptr {address}"));
         self.decode_word(word, Type::Int)
     }
@@ -274,8 +369,8 @@ impl Emitter<'_, '_> {
         self.replace_int_word(&address, &word);
     }
 
-    /// Only updates() admits augmented writes while a view is live. The whole
-    /// loop excludes resizing, callbacks and mutation outside these views.
+    /// Both fixed_locals() and updates() require scalar indices and addends.
+    /// Neither expression can resize the list or replace the loaded slot.
     pub(super) fn int_buffer_add(&mut self, slot: usize, index: &Expr, delta: &Expr) {
         debug_assert!(scalar(index) && scalar(delta));
         let nonnegative = self.nonnegative_index(index);
@@ -374,5 +469,175 @@ impl Emitter<'_, '_> {
         self.jump(&done);
         self.start(&done);
         true
+    }
+}
+
+fn integer_field(receiver: &Expr) -> Option<(usize, usize)> {
+    if receiver.ty == Type::ListInt
+        && let ExprKind::Field(root, field) = &receiver.kind
+        && matches!(root.ty, Type::Class(_))
+        && let ExprKind::Local(slot) = root.kind
+    {
+        return Some((slot, *field));
+    }
+    None
+}
+
+/// Recognize a parallel assignment of two indexed integer elements. Both
+/// reads must precede both stores and only hidden unpacking slots may change.
+fn swap_slots(body: &[Statement], clear: &[usize]) -> Option<(usize, usize, usize)> {
+    let [a, b] = clear else { return None };
+    let [
+        Statement::Assign(x, first),
+        Statement::Assign(y, second),
+        left,
+        right,
+    ] = body
+    else {
+        return None;
+    };
+    if x != a || y != b || x == y {
+        return None;
+    }
+    let read = |value: &Expr| {
+        let ExprKind::Builtin(Builtin::ListGet(_), args) = &value.kind else {
+            return None;
+        };
+        let [list, index] = args.as_slice() else {
+            return None;
+        };
+        let (ExprKind::Local(slot), ExprKind::Local(at)) = (&list.kind, &index.kind) else {
+            return None;
+        };
+        (list.ty == Type::ListInt && index.ty == Type::Int && !clear.contains(at))
+            .then_some((*slot, *at))
+    };
+    let (list, j) = read(first)?;
+    let (other, i) = read(second)?;
+    let writes = |statement: &Statement, at: usize, temp: usize| {
+        let Statement::SetItem(ir::ItemOrder::Assignment, receiver, index, item) = statement else {
+            return false;
+        };
+        matches!(receiver.kind, ExprKind::Local(slot) if slot == list)
+            && matches!(index.kind, ExprKind::Local(slot) if slot == at)
+            && matches!(&item.kind, ExprKind::Scope { body, value, clear }
+                if body.is_empty() && clear == &[temp] && matches!(value.kind, ExprKind::Local(slot) if slot == temp))
+    };
+    (list == other && writes(left, i, *x) && writes(right, j, *y)).then_some((list, i, j))
+}
+
+impl Emitter<'_, '_> {
+    /// Move owners as a pair. No call or error edge can intervene between
+    /// the loads and stores. Nonstandard indices retain the original checks,
+    /// including the first failing source expression and its location.
+    pub(super) fn swap_int_items(&mut self, body: &[Statement], clear: &[usize]) -> Option<String> {
+        let (list, i, j) = swap_slots(body, clear)?;
+        let a = self.borrow_slot(i).operand;
+        let b = self.borrow_slot(j).operand;
+        let (data, len) = if let Some(view) = self.int_buffers.get(&list) {
+            view.clone()
+        } else {
+            let owner = self.borrow_slot(list);
+            self.remember_int_buffer(list, &owner);
+            self.int_buffers.remove(&list).unwrap()
+        };
+        let tags = self.instruction(format!("and i64 {a}, {b}"));
+        let small = self.instruction(format!("trunc i64 {tags} to i1"));
+        let first = self.instruction(format!("lshr i64 {a}, 1"));
+        let second = self.instruction(format!("lshr i64 {b}, 1"));
+        let left = self.instruction(format!("icmp ult i64 {first}, {len}"));
+        let right = self.instruction(format!("icmp ult i64 {second}, {len}"));
+        let valid = self.instruction(format!("and i1 {left}, {right}"));
+        let fast = self.instruction(format!("and i1 {small}, {valid}"));
+        let [swap, fallback, done] = std::array::from_fn(|_| self.label());
+        self.body.conditional(&fast, &swap, &fallback, Some(true));
+        self.start(&swap);
+        let x = self.instruction(format!(
+            "getelementptr inbounds i64, ptr {data}, i64 {first}"
+        ));
+        let y = self.instruction(format!(
+            "getelementptr inbounds i64, ptr {data}, i64 {second}"
+        ));
+        let lhs = self.instruction(format!("load i64, ptr {x}"));
+        let rhs = self.instruction(format!("load i64, ptr {y}"));
+        self.line(format!("store i64 {rhs}, ptr {x}"));
+        self.line(format!("store i64 {lhs}, ptr {y}"));
+        self.jump(&done);
+        self.start(&fallback);
+        Some(done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CompileOptions, compile};
+
+    #[test]
+    fn repeated_field_loads_require_read_only_scalar_code() {
+        for (between, fast) in [
+            ("", true),
+            ("self.data.append(2)\n        ", false),
+            ("alias = self.data\n        alias.clear()\n        ", false),
+            ("self.replace()\n        ", false),
+        ] {
+            let source = format!(
+                "class Row:
+    def __init__(self, data: list[int]) -> None:
+        self.data = data
+    def replace(self) -> None:
+        self.data = [17]
+    def gap(self, i: int, j: int) -> int:
+        a = self.data[i] + 1
+        {between}return a - self.data[j]
+
+print(Row([3, 4]).gap(0, -1))
+"
+            );
+            let llvm = compile(&source, &CompileOptions::default()).unwrap();
+            assert_eq!(
+                llvm.matches("call ptr @imre_list_data_readonly(").count(),
+                usize::from(fast),
+                "{between}"
+            );
+            if fast {
+                assert!(!llvm.contains("call i64 @imre_list_borrow("));
+                assert_eq!(llvm.matches("call void @imre_list_index_error(").count(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn swap_requires_both_reads_from_the_same_list_in_reverse_order() {
+        for (rhs, fast) in [
+            ("x[j], x[i]", true),
+            ("x[i], x[j]", false),
+            ("y[j], x[i]", false),
+            ("x[j + 1], x[i]", false),
+        ] {
+            let source = format!(
+                "def swap(x: list[int], y: list[int], i: int, j: int) -> None:\n    x[i], x[j] = {rhs}\n"
+            );
+            let llvm = compile(&source, &CompileOptions::default()).unwrap();
+            assert_eq!(
+                llvm.contains("call ptr @imre_list_update_view("),
+                fast,
+                "{rhs}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_final_return_allows_an_update_view_but_an_earlier_escape_does_not() {
+        for (before, fast) in [("", true), ("other = x\n    other.append(0)\n    ", false)] {
+            let source = format!(
+                "def build(n: int) -> list[int]:\n    x = [0] * n\n    {before}x[0] += 1\n    return x\n"
+            );
+            let llvm = compile(&source, &CompileOptions::default()).unwrap();
+            assert_eq!(
+                llvm.contains("call ptr @imre_list_update_view("),
+                fast,
+                "{before}"
+            );
+        }
     }
 }

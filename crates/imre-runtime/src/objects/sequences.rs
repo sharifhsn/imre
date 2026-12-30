@@ -146,7 +146,7 @@ impl ExactSizeIterator for SliceIndices {}
 
 /// # Safety
 /// Both bounds must be omitted (zero) or rooted canonical integers.
-pub(super) unsafe fn decimal_slice(data: &[u8], start: Word, stop: Word) -> &[u8] {
+pub(super) unsafe fn contiguous_slice<T>(data: &[T], start: Word, stop: Word) -> &[T] {
     if start == 0 && stop == 0 {
         return data;
     }
@@ -326,6 +326,143 @@ pub unsafe extern "C" fn imre_str_slice_equal(
         let b = region(&right, right_start, right_stop);
         u32::from(a == b)
     }
+}
+
+/// A null source contributes the single rooted word in `first`. Otherwise
+/// first and stop are optional integer bounds on a contiguous source slice.
+#[repr(C)]
+pub struct ListPart {
+    source: *const (),
+    first: Word,
+    stop: Word,
+}
+
+type Spans = smallvec::SmallVec<[std::ops::Range<usize>; 4]>;
+
+/// Size the result without materializing a slice or borrowing any storage
+/// across a call. The compiler has already evaluated and rooted all parts.
+///
+/// # Safety
+/// Every range has optional Int bounds, rooted until copying has finished.
+unsafe fn spans(
+    parts: &[ListPart],
+    length: impl Fn(*const ()) -> Result<usize>,
+) -> Result<(Spans, usize)> {
+    let mut spans = Spans::new();
+    spans
+        .try_reserve_exact(parts.len())
+        .map_err(|_| Error::allocation())?;
+    let mut total = 0;
+    // Even a join of empty inputs or only singleton elements is a safe
+    // point. Keep long copy loops responsive with the block checks below.
+    super::stdlib::check_interrupt()?;
+    for part in parts {
+        let span = if part.source.is_null() {
+            0..1
+        } else {
+            let size = length(part.source)?;
+            // SAFETY: the caller supplies canonical optional bounds. The
+            // omitted step always selects a forward contiguous interval.
+            let slice = unsafe { SliceIndices::new(size, part.first, part.stop, 0) }?;
+            slice.at..slice.at + slice.len()
+        };
+        if span.len() > crate::MAX_LIST_LEN - total {
+            return Err(Error::memory_error());
+        }
+        total += span.len();
+        spans.push(span);
+    }
+    Ok((spans, total))
+}
+
+/// # Safety
+/// `parts` describes `count` live ListPart records. Each contributes a rooted
+/// Int, or a rooted integer list with optional Int bounds. Lists can alias.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_parts(parts: *const ListPart, count: usize) -> *const List {
+    // SAFETY: sources and bounds outlive both passes. Allocation, interrupt
+    // checks and cloning Int owners cannot reenter a borrowed source.
+    let join = || unsafe {
+        let parts = std::slice::from_raw_parts(parts, count);
+        let list = |ptr: *const ()| &*ptr.cast::<List>();
+        let (spans, total) = spans(parts, |ptr| Ok(list(ptr).0.with(|v| v.len())))?;
+        let buffer = if total > crate::INLINE_INTS {
+            crate::take_list_buffer(total)
+        } else {
+            Vec::new()
+        };
+        let mut owner = crate::try_new_list(buffer).map_err(|_| Error::memory_error())?;
+        let target = crate::ListOwner::get_mut(&mut owner).expect("new list is private");
+        let values = target.0.words.0.get_mut();
+        values
+            .try_reserve_exact(total)
+            .map_err(|_| Error::allocation())?;
+        for (part, span) in parts.iter().zip(spans) {
+            if part.source.is_null() {
+                values.push((*Int::borrow(part.first)).clone());
+            } else {
+                list(part.source).0.with(|source| -> Result<()> {
+                    for block in source[span].chunks(4096) {
+                        super::stdlib::check_interrupt()?;
+                        values.extend(block.iter().cloned());
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        Ok(crate::ListOwner::into_raw(owner))
+    };
+    finish(join(), std::ptr::null())
+}
+
+/// # Safety
+/// `parts` describes `count` live ListPart records of the given concrete
+/// word kind. List operands are rooted, materialized, non-packed sequences
+/// with optional Int bounds. Singleton operands are rooted element words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_seq_parts(
+    parts: *const ListPart,
+    count: usize,
+    kind: u32,
+) -> *const Object {
+    // SAFETY: both passes run without mutation, callbacks or unrooting.
+    // Each copy borrows one source at a time, including for repeated lists.
+    let join = || unsafe {
+        let parts = std::slice::from_raw_parts(parts, count);
+        let (spans, total) = spans(parts, |ptr| {
+            object(ptr.cast()).0.with(|storage| {
+                let source = storage.sequence()?;
+                source.check_kind(kind);
+                Ok(source.values.len())
+            })
+        })?;
+        let mut result = Words::new(kind);
+        result
+            .values
+            .try_reserve_exact(total)
+            .map_err(|_| Error::allocation())?;
+        for (part, span) in parts.iter().zip(spans) {
+            if part.source.is_null() {
+                result
+                    .values
+                    .push(result.kind.acquire(part.first).into_word());
+            } else {
+                object(part.source.cast()).0.with(|storage| -> Result<()> {
+                    for block in storage.sequence()?.values[span].chunks(4096) {
+                        super::stdlib::check_interrupt()?;
+                        for &word in block {
+                            result.values.push(result.kind.acquire(word).into_word());
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        crate::ObjectOwner::try_new(Object(StorageCell::new(result.into_storage())))
+            .map(crate::ObjectOwner::into_raw)
+            .map_err(|_| Error::memory_error())
+    };
+    finish(join(), std::ptr::null())
 }
 
 /// Copies integer owners into a distinct list, including for a full slice.
@@ -692,6 +829,52 @@ pub unsafe extern "C" fn imre_scalar_prefix(
     Int::small(total as i64).unwrap().into_raw()
 }
 
+/// Reduce whole periods of an immutable repeated string, independent of
+/// cursor phase. One full rotation always has the same byte width, scalar
+/// count and sum (or match count). Leave the last scalar for the caller.
+///
+/// # Safety
+/// The cursor must satisfy imre_scalar_prefix's UTF-8 contract. The three
+/// period arguments describe the nonempty repeated literal proved by the
+/// compiler, in bytes, scalar count and contribution to the reduction.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_periodic_scalar_prefix(
+    next: &mut *const u8,
+    end: *const u8,
+    at: Option<&mut Word>,
+    stop: Word,
+    width: u64,
+    length: u64,
+    contribution: u64,
+    needle: i32,
+) -> Word {
+    // SAFETY: both UTF-8 pointers belong to the same rooted allocation.
+    let remaining = unsafe { end.offset_from_unsigned(*next) };
+    let mut cycles = (remaining.saturating_sub(1) as u64) / width;
+    if let Some(&position) = at.as_deref() {
+        if position & stop & 1 == 0 || position >= stop || stop > i64::MAX as Word {
+            return 1;
+        }
+        cycles = cycles.min(((stop - position) as u64 / 2 - 1) / length);
+    }
+    if cycles == 0 {
+        // The final partial rotation can still span thousands of scalars.
+        // SAFETY: a periodic cursor always holds the original UTF-8 bounds.
+        return unsafe { imre_scalar_prefix(next, end, std::ptr::null(), at, stop, needle) };
+    }
+    // A chunk is always a tagged value, even when the full sum needs a BigInt.
+    cycles = cycles.min(((1_u64 << 62) - 1) / contribution.max(1));
+    // SAFETY: complete rotations consume at most remaining - 1 bytes and
+    // the new cursor has the same UTF-8 phase as the old one.
+    *next = unsafe { next.add((cycles * width) as usize) };
+    if let Some(position) = at {
+        *position += (2 * cycles * length) as Word;
+    }
+    Int::small((cycles * contribution) as i64)
+        .unwrap()
+        .into_raw()
+}
+
 unsafe fn string_iter_next(
     cursor: *const Object,
     pull: impl FnOnce(&mut StringIterator) -> Option<Word>,
@@ -831,6 +1014,51 @@ mod tests {
         imre_list_append, imre_list_get_index, imre_list_len, imre_list_new, imre_list_set_index,
     };
     use num_bigint::BigInt;
+
+    #[test]
+    fn periodic_prefix_preserves_phase_and_leaves_the_last_pull() {
+        let unit = "a\0界a🙂";
+        let text = unit.repeat(8);
+        let bytes = text.as_bytes().as_ptr_range();
+        for (phase, _) in unit.char_indices() {
+            let rest = &text[phase..];
+            let remaining = rest.chars().count();
+            for limit in 0..=remaining + 3 {
+                for needle in [-1, 97, 0, 33] {
+                    let project = |ch: char| {
+                        if needle < 0 {
+                            u64::from(ch as u32)
+                        } else {
+                            u64::from(ch as i32 == needle)
+                        }
+                    };
+                    let mut next = rest.as_ptr();
+                    let mut at = 1;
+                    // SAFETY: `rest` starts on a scalar boundary in a sequence
+                    // of full rotations. The end and UTF-8 owner stay live.
+                    let sum = unsafe {
+                        imre_periodic_scalar_prefix(
+                            &mut next,
+                            bytes.end,
+                            Some(&mut at),
+                            2 * limit as Word + 1,
+                            unit.len() as u64,
+                            unit.chars().count() as u64,
+                            unit.chars().map(project).sum(),
+                            needle,
+                        )
+                    };
+                    let count = at / 2;
+                    assert!(count <= remaining.min(limit).saturating_sub(1));
+                    assert!(count != 0 || limit <= unit.chars().count());
+                    let tail = rest.chars().take(count).map(char::len_utf8).sum::<usize>();
+                    assert_eq!(next, rest[tail..].as_ptr());
+                    let total = rest.chars().take(count).map(project).sum::<u64>();
+                    assert_eq!(sum, 2 * total as Word + 1);
+                }
+            }
+        }
+    }
 
     #[test]
     fn scalar_storage_is_optional_bounded_and_preserves_every_code_point() {
@@ -1237,6 +1465,102 @@ mod tests {
             let empty =
                 StrOwner::from_raw(imre_str_slice(StrOwner::as_ptr(&text), 0, 0, integer(-1)));
             assert_eq!(empty.as_str(), "");
+        }
+        assert_eq!(imre_error_pending(), 0);
+    }
+
+    #[test]
+    fn concatenated_parts_keep_independent_wide_integer_owners() {
+        let big = crate::wide_owner(BigInt::from(1_u8) << 300_u32);
+        let weak = Shared::downgrade(&big);
+        // SAFETY: both source and big remain alive while constructing the
+        // result. Every selected integer must outlive both original owners.
+        unsafe {
+            let value = Shared::as_ptr(&big) as Word;
+            let source = crate::ListOwner::from_raw(imre_list_new());
+            let list = crate::ListOwner::as_ptr(&source);
+            imre_list_append(list, value);
+            imre_list_append(list, integer(5));
+            let parts = [
+                ListPart {
+                    source: list.cast(),
+                    first: 0,
+                    stop: integer(-1),
+                },
+                ListPart {
+                    source: std::ptr::null(),
+                    first: value,
+                    stop: 0,
+                },
+                ListPart {
+                    source: list.cast(),
+                    first: 0,
+                    stop: value,
+                },
+                ListPart {
+                    source: list.cast(),
+                    first: value,
+                    stop: 0,
+                },
+            ];
+            let joined = imre_list_parts(parts.as_ptr(), parts.len());
+            assert!(!joined.is_null() && joined != list);
+            let result = crate::ListOwner::from_raw(joined);
+            drop(source);
+            drop(big);
+            assert_eq!(Int(imre_list_len(joined)).as_small(), Some(4));
+            for i in 0..3 {
+                let item = Int(imre_list_get_index(joined, i));
+                assert_eq!(item.big().as_ref(), &(BigInt::from(1_u8) << 300_u32));
+            }
+            assert_eq!(Int(imre_list_get_index(joined, 3)).as_small(), Some(5));
+            drop(result);
+        }
+        assert!(weak.upgrade().is_none());
+        assert_eq!(imre_error_pending(), 0);
+    }
+
+    #[test]
+    fn concatenated_rows_share_their_inner_owner_after_source_release() {
+        // SAFETY: kind 4 denotes an integer list. Both passes see the rooted
+        // child and source. The destination takes ownership once per slot.
+        unsafe {
+            let child = crate::ListOwner::from_raw(imre_list_new());
+            let weak = crate::ListOwner::downgrade(&child);
+            let list = crate::ListOwner::as_ptr(&child);
+            let source = crate::ObjectOwner::from_raw(imre_seq_new(4));
+            let rows = crate::ObjectOwner::as_ptr(&source);
+            imre_seq_append(rows, list as Word, 4);
+            let parts = [
+                ListPart {
+                    source: rows.cast(),
+                    first: 0,
+                    stop: 0,
+                },
+                ListPart {
+                    source: std::ptr::null(),
+                    first: list as Word,
+                    stop: 0,
+                },
+                ListPart {
+                    source: rows.cast(),
+                    first: integer(-1),
+                    stop: 0,
+                },
+            ];
+            let joined = imre_seq_parts(parts.as_ptr(), parts.len(), 4);
+            assert!(!joined.is_null() && joined != rows);
+            let result = crate::ObjectOwner::from_raw(joined);
+            drop(source);
+            imre_list_append(list, integer(13));
+            drop(child);
+            for i in 0..3 {
+                let row = crate::ListOwner::from_raw(imre_seq_get_index(joined, i) as *const List);
+                assert_eq!(crate::ListOwner::as_ptr(&row), list);
+                assert_eq!(Int(imre_list_get_index(list, 0)).as_small(), Some(13));
+            }
+            drop(result);
+            assert!(weak.upgrade().is_none());
         }
         assert_eq!(imre_error_pending(), 0);
     }

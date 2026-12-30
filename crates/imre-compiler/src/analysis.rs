@@ -1726,16 +1726,16 @@ impl Session {
         assign.unpack().is_none().then(|| assign.value(parsed))
     }
 
-    /// Fold a local import only while that statement is the sole binding reaching this read.
-    pub(crate) fn has_import_binding(
+    /// The given target must be the sole binding reaching this read.
+    pub(crate) fn has_binding_at(
         &self,
         module: usize,
         expression: &Expr,
-        alias: TextRange,
+        target: TextRange,
         parsed: &ParsedModuleRef,
     ) -> bool {
         self.sole_binding(module, expression)
-            .is_some_and(|def| def.kind(&self.db).target_range(parsed) == alias)
+            .is_some_and(|def| def.kind(&self.db).target_range(parsed) == target)
     }
 
     /// Check the reaching declaration of the original callee. A forwarded call can

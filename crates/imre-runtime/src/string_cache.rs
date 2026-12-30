@@ -1,7 +1,7 @@
 //! Lazy metadata for single-threaded string handles. Each allocation has a
 //! stable address and removes its entries on mutation, unwrap or final drop.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use hashbrown::HashMap;
 
@@ -16,6 +16,63 @@ struct Cache {
 
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::default();
+}
+
+// A stream of distinct keys should not allocate a metadata table as large as
+// the dictionary itself. Keep a bounded, two-way cache for first probes of
+// medium strings. A repeated owner evicted from here graduates to the normal
+// hash map. Long keys retain their guaranteed single hash from the first use.
+#[derive(Clone, Copy)]
+struct Probe {
+    key: usize,
+    bytes: usize,
+    hash: u64,
+}
+
+const EMPTY: Probe = Probe {
+    key: 0,
+    bytes: 0,
+    hash: 0,
+};
+type Pair = Cell<[Probe; 2]>;
+thread_local! {
+    static RECENT: [Pair; 64] = const { [const { Cell::new([EMPTY; 2]) }; 64] };
+}
+
+fn recent_slot(address: usize) -> usize {
+    (address >> 4 ^ address >> 11) & 63
+}
+
+fn recent(text: &StrOwner, compute: impl FnOnce(&str) -> u64) -> u64 {
+    let key = StrOwner::as_ptr(text).addr();
+    let bytes = text.len();
+    RECENT.with(|slots| {
+        let pair = &slots[recent_slot(key)];
+        let mut probes = pair.get();
+        if text.has_cached_metadata() {
+            for probe in &mut probes {
+                if probe.key == key {
+                    if probe.bytes != bytes {
+                        // Only an append can preserve metadata across mutation.
+                        *probe = Probe {
+                            key,
+                            bytes,
+                            hash: compute(text),
+                        };
+                        let hash = probe.hash;
+                        pair.set(probes);
+                        return hash;
+                    }
+                    return probe.hash;
+                }
+            }
+            return hashed(text, |h| *h.table.get_or_insert_with(|| compute(text)));
+        }
+        let hash = compute(text);
+        text.mark_cached();
+        pair.set([Probe { key, bytes, hash }, probes[0]]);
+        hash
+    })
 }
 
 fn entry<'a, V: Default>(map: &'a mut HashMap<usize, V>, text: &StrOwner) -> &'a mut V {
@@ -59,6 +116,9 @@ pub(crate) fn table_hash(text: &StrOwner, compute: impl FnOnce(&str) -> u64) -> 
     if text.len() < MIN_HASH_BYTES {
         return compute(text);
     }
+    if text.len() < 512 {
+        return recent(text, compute);
+    }
     hashed(text, |h| *h.table.get_or_insert_with(|| compute(text)))
 }
 
@@ -79,6 +139,17 @@ fn remove<V>(map: &mut HashMap<usize, V>, key: usize) {
 }
 
 pub(crate) fn forget(key: usize) {
+    // Remove first-probe entries before a same-address allocation or a
+    // same-length edit can make their bytes ambiguous.
+    let _ = RECENT.try_with(|slots| {
+        let pair = &slots[recent_slot(key)];
+        let [a, b] = pair.get();
+        if a.key == key {
+            pair.set([b, EMPTY]);
+        } else if b.key == key {
+            pair.set([a, EMPTY]);
+        }
+    });
     // Other TLS destructors can release owners after this cache is gone.
     let _ = CACHE.try_with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -94,6 +165,32 @@ mod tests {
         Str,
         string_cursor::{MIN_BYTES, character, length},
     };
+
+    #[test]
+    fn first_probes_are_bounded_and_evicted_owners_can_be_reused() {
+        let mut strings: Vec<_> = (0..257)
+            .map(|n| {
+                let text = StrOwner::new(Str::from(format!("{n:080}")));
+                assert_eq!(table_hash(&text, |_| n), n);
+                text
+            })
+            .collect();
+        CACHE.with_borrow(|c| assert!(c.hashes.is_empty()));
+        for (i, text) in strings.iter().enumerate() {
+            assert_eq!(table_hash(text, |_| i as u64), i as u64);
+            assert_eq!(table_hash(text, |_| panic!("uncached")), i as u64);
+        }
+        CACHE.with_borrow(|c| assert!(c.hashes.len() >= 129));
+        for text in &mut strings {
+            *StrOwner::get_mut(text).unwrap() = Str::from("X".repeat(80));
+            assert_eq!(table_hash(text, |_| 1001), 1001);
+            StrOwner::get_mut_for_append(text).unwrap().push('Y');
+            assert_eq!(table_hash(text, |_| 1002), 1002);
+        }
+        drop(strings);
+        CACHE.with_borrow(|c| assert!(c.hashes.is_empty()));
+        RECENT.with(|slots| assert!(slots.iter().all(|s| s.get().iter().all(|p| p.key == 0))));
+    }
 
     #[test]
     fn both_hashes_survive_reads_but_neither_survives_edits() {

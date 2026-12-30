@@ -340,6 +340,8 @@ print(f"{abs(-0.125):.2%}")
         for source in [
             "print(f'{1.0:.1001f}')",
             "precision = 2\nprint(f'{1.0:.{precision}f}')",
+            "print(format(1.0, '.1001f'))",
+            "spec = '.2f'\nprint(format(1.0, spec))",
         ] {
             let llvm = crate::compile(source, &crate::CompileOptions::default()).unwrap();
             assert_eq!(
@@ -358,6 +360,24 @@ print(f"{abs(-0.125):.2%}")
     }
 
     #[test]
+    fn literal_format_can_bind_one_nested_width() {
+        crate::compile(
+            "print('{:{}}'.format(1, 2))",
+            &crate::CompileOptions::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn missing_spec_converts_every_supported_scalar_before_emission() {
+        crate::compile(
+            "print(format(1), format(True), format(-0.0), format(b'one'), format('two'))",
+            &crate::CompileOptions::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn sorting_and_formatting_reject_unproved_dynamic_operations() {
         for source in [
             "values = sorted([1.0, 2.0])\nprint(len(values))",
@@ -366,10 +386,13 @@ print(f"{abs(-0.125):.2%}")
             "print(','.join([1, 2]))",
             "def f(template: str) -> str:\n    return template.format(1)\nprint(f('{}'))",
             "print('{0.real}'.format(1))",
-            "print('{:{}}'.format(1, 2))",
+            "print('{:{:{}}}'.format(1, 2, 3))",
             "print(b'%s%s' % b'x')",
             "print(b'%b' % 'text')",
             "print(hex('12'))",
+            "print(format(12, 3))",
+            "print(format([1], ''))",
+            "print(format(12, format_spec='d'))",
             "print('{x}'.format(x=[1]))",
             "print('{x}'.format(x='first', x='second'))",
         ] {

@@ -4,6 +4,35 @@ use std::ops::ControlFlow;
 
 use super::*;
 
+/// Loading a default from module storage is valid only when the name
+/// still denotes the exact object captured at definition time. Mutations
+/// of that object are visible through the default on every later call.
+pub(super) fn stable_default(
+    graph: &SourceGraph,
+    module: ModuleId,
+    function: &ast::StmtFunctionDef,
+    value: &ast::Expr,
+    id: DefinitionId,
+) -> bool {
+    let unit = &graph.modules[module];
+    if id.module != module
+        || !unit.is_program_source()
+        || unit.rebound_values.contains(&id.statement)
+    {
+        return false;
+    }
+    let ast::Stmt::Assign(assign) = &unit.parsed.syntax().body[id.statement] else {
+        return false;
+    };
+    let [target @ ast::Expr::Name(_)] = assign.targets.as_slice() else {
+        return false;
+    };
+    assign.end() < function.start()
+        && graph
+            .session
+            .has_binding_at(module, value, target.range(), &unit.parsed)
+}
+
 /// Evaluate the supplied call operands in order, then raise the checked TypeError.
 pub(super) fn type_error(ty: Type, values: Vec<Expr>, message: String) -> Expr {
     type_error_message(ty, values, unpacking::string(message))
@@ -817,6 +846,30 @@ impl Checker<'_> {
             }
         };
         let default_owner = source_signature.map(|(sig, skip)| (sig.id, skip));
+        // Obtain this round's storage, including for calls made by a
+        // module initializer. A normal function without captures keeps
+        // the existing borrowed signature and allocates no arguments here.
+        let mut resolved = Cow::Borrowed(params);
+        if let Some((signature, skip)) = source_signature {
+            for (i, owner) in signature.module_lists() {
+                let Some(index) = i.checked_sub(skip) else {
+                    continue;
+                };
+                let value = self.read_module_value(owner, None, call.func.as_ref())?;
+                if self.types.element(value.ty).is_none() {
+                    return Err(error(
+                        self.source,
+                        call,
+                        "a captured module default must be a list",
+                    ));
+                }
+                if self.inference.is_none() {
+                    self.expect(params[index].ty, value.ty, call.func.as_ref())?;
+                }
+                resolved.to_mut()[index].default = Some(value);
+            }
+        }
+        let params = resolved.as_ref();
         let declaration = |index| {
             source_signature.and_then(|(sig, skip)| sig.parameter_declaration(index + skip))
         };

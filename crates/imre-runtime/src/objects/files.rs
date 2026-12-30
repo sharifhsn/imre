@@ -532,7 +532,9 @@ pub(super) fn decode_utf8_text(bytes: Vec<u8>) -> Result<Str> {
 /// Combine UTF-8 validation and the search for newlines to translate.
 /// Reducing fixed-size blocks lets the compiler vectorize both tests.
 fn ascii_without_cr(bytes: &[u8]) -> bool {
-    let valid = |b: &u8| b.is_ascii() && *b != b'\r';
+    // Neither comparison can fail. Short-circuiting here forces a branch
+    // for every byte and prevents vectorization of the outer reduction.
+    let valid = |b: &u8| b.is_ascii() & (*b != b'\r');
     let (blocks, tail) = bytes.as_chunks::<64>();
     blocks
         .iter()
@@ -1439,13 +1441,15 @@ mod tests {
 
     #[test]
     fn ascii_decode_requires_every_byte_to_be_ascii_and_none_to_be_cr() {
-        let mut bytes = [b'\n'; 131];
-        for at in 0..bytes.len() {
-            for byte in 0..=255 {
-                bytes[at] = byte;
-                assert_eq!(ascii_without_cr(&bytes), byte < 128 && byte != b'\r');
+        for size in [63, 64, 65, 131] {
+            let mut bytes = vec![b'\n'; size];
+            for at in 0..bytes.len() {
+                for byte in 0..=255 {
+                    bytes[at] = byte;
+                    assert_eq!(ascii_without_cr(&bytes), byte < 128 && byte != b'\r');
+                }
+                bytes[at] = b'\n';
             }
-            bytes[at] = b'\n';
         }
     }
 

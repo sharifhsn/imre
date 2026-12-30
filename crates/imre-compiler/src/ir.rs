@@ -102,6 +102,9 @@ pub(crate) enum Type {
     ObjectValue,
     /// Temporary inference marker. A module containing it cannot be emitted.
     Unrepresented,
+    /// A lexical name bound to two private float locals. The checker
+    /// removes this marker before publishing an executable module.
+    PrivateComplex,
     ReadOnlyObjectMapping,
     /// A builtin ImportError (including its ModuleNotFoundError and marker subclasses).
     ImportException,
@@ -436,6 +439,7 @@ impl std::fmt::Display for Type {
             Self::Exception | Self::NamedException(_) => "Exception",
             Self::ObjectValue => "object value",
             Self::Unrepresented => "unrepresented value",
+            Self::PrivateComplex => "complex",
             Self::WeakProxy(_) => "weakref.proxy",
             Self::ReadOnlyObjectMapping => "Mapping[str, object]",
             Self::ImportException => "ImportError",
@@ -574,6 +578,63 @@ pub(crate) struct Module {
     pub recursive_functions: std::collections::HashSet<usize>,
     pub functions: Vec<Function>,
     pub entry: Function,
+}
+
+impl Module {
+    /// Each formal parameter is stored once, without conversion or other work.
+    /// Keyword arguments are already evaluated before consulting the permutation.
+    pub(crate) fn field_initializer(
+        &self,
+        class: usize,
+        initializer: usize,
+        args: &CallArgs,
+    ) -> bool {
+        let function = &self.functions[initializer];
+        let Some((receiver, params)) = function.params.split_first() else {
+            return false;
+        };
+        let fields = &self.class_fields[class];
+        if fields.is_empty() || function.body.len() != fields.len() || params.len() != fields.len()
+        {
+            return false;
+        }
+        for (field, (statement, ty)) in function.body.iter().zip(fields).enumerate() {
+            let Statement::SetField(object, index, value) = statement else {
+                return false;
+            };
+            if *index != field
+                || value.ty != *ty
+                || args.values[args.order[field]].ty != *ty
+                || !matches!(object.kind, ExprKind::Local(slot) if slot == *receiver)
+                || !matches!(value.kind, ExprKind::Local(slot) if slot == params[field])
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Even a read-only computation can observe writes through another
+    /// thread. Reject transformations requiring stable inputs in that case.
+    pub(crate) fn has_threads(&self) -> bool {
+        self.functions.iter().chain([&self.entry]).any(|f| {
+            !all_nodes(&f.body, &mut |node, _| {
+                !matches!(
+                    node,
+                    Node::Expression(Expr {
+                        kind: ExprKind::Builtin(
+                            Builtin::Process(
+                                ProcessOperation::ThreadStart | ProcessOperation::PoolSubmit { .. },
+                                _
+                            ),
+                            _
+                        ),
+                        ..
+                    })
+                )
+            })
+        })
+    }
 }
 
 /// Fields initialized by the sealed enum constructors in the bundled http module.
@@ -1447,6 +1508,9 @@ pub(crate) enum SortKeys {
 #[derive(Clone, Copy)]
 pub(crate) enum ScalarMath {
     Atan2,
+    ComplexAbs,
+    SquareReal,
+    SquareImag,
     CopySign,
     Fma,
     Gcd,
@@ -1468,6 +1532,9 @@ impl ScalarMath {
         use Type::{Bool, Float, Int};
         match self {
             Self::Atan2 => ("atan2", &[Float, Float], Float),
+            Self::ComplexAbs => ("imre_complex_abs", &[Float, Float], Float),
+            Self::SquareReal => ("imre_complex_square_real", &[Float, Float], Float),
+            Self::SquareImag => ("imre_complex_square_imag", &[Float, Float], Float),
             Self::CopySign => ("llvm.copysign.f64", &[Float, Float], Float),
             Self::Fma => ("imre_math_fma", &[Float, Float, Float], Float),
             Self::Gcd => ("imre_math_gcd", &[Int, Int], Int),
@@ -1670,6 +1737,9 @@ pub(crate) enum Builtin {
     /// Evaluates and roots all arguments, then raises the last (an exception).
     RaiseException,
     WallTime,
+    MonotonicTime {
+        nanos: bool,
+    },
     ClockParts(bool),
     Mktime,
     MktimeOffset,
@@ -1709,6 +1779,8 @@ pub(crate) enum Builtin {
     ModularPower,
     NegativeIntegerPower,
     FloatIntegerPower,
+    /// Proven nonnegative float base and finite constant float exponent.
+    NonnegativePower,
     Int(Option<Box<FixedOrigin>>),
     Float(Option<Box<FixedOrigin>>),
     /// Represents an exact integer by its sign for a proved zero-comparison parameter.
@@ -1836,6 +1908,8 @@ pub(crate) enum Builtin {
     /// Reduces an exact integer list after evaluating its source and start.
     /// Integer addition cannot invoke callbacks or raise a recoverable error.
     ListSum,
+    /// A checked float or boxed scalar list. Empty lists return integer zero.
+    NumberListSum,
     /// Sums a private integer slice at the slice's original evaluation point.
     /// Nullable bounds and zero-step errors match ordinary slicing.
     ListSliceSum,
@@ -1844,6 +1918,8 @@ pub(crate) enum Builtin {
     ListAllI32,
     /// Best-effort bounded capacity hint for one empty loop output list.
     ListReserveRange,
+    /// Empty private object list with the checked capacity of [None] * count.
+    ListForFill,
     /// Extend a proven periodic packed prefix and return the ordinal where normal iteration resumes.
     StructCyclePrefix,
     /// The guarded loop proves all elements fit i32 and cannot be replaced.
@@ -2627,6 +2703,7 @@ pub(crate) enum TextOperation {
     EndsWith,
     Find,
     Index,
+    Search(imre_ast::strings::Search),
     Partition,
     Translate,
     Unquote,
@@ -3412,8 +3489,8 @@ pub(crate) struct RaisedException {
 #[derive(Clone)]
 pub(crate) enum Statement {
     Assign(usize, Expr),
-    /// Snapshot an eager split conversion in private integer slots. Unpack
-    /// guards check the actual length before any user target is bound.
+    /// Snapshot an eager split conversion or the observed prefix of a
+    /// whitespace split mapped through int. Check arity before binding.
     UnpackSplitInts {
         input: Expr,
         length: usize,

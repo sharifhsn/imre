@@ -225,9 +225,9 @@ impl Verifier<'_> {
                 require(
                     matches!(
                         input.kind,
-                        ExprKind::Builtin(Builtin::SplitIntList { .. }, _)
+                        ExprKind::Builtin(Builtin::SplitIntList { .. } | Builtin::Split, _)
                     ),
-                    "integer unpack requires an eager split conversion",
+                    "integer unpack requires an eager or mapped split conversion",
                 )?;
                 same(self.local(*length)?, Type::Int)?;
                 for &slot in items {

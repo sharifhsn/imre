@@ -203,6 +203,17 @@ pub(super) unsafe fn spawn(
     if redirects.oversized {
         return Err(popen::error_after_handles(pending, false, c_int_overflow()));
     }
+    // Preserve the Python launch decision above for all validation and error
+    // reporting. Only substitute a successful native launch with no hooks.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if fork_launch.is_none()
+        && allow_spawn
+        && let Some(fds) = redirects.capture
+        && let Some(pid) =
+            capture_spawn::try_spawn(&launch, cwd.as_deref(), streams, fds, &attributes)
+    {
+        return Ok(popen::LaunchedChild::Forked(pid));
+    }
     let failure_site = redirects.failure_site.take();
     let result = if let Some(fork_launch) = fork_launch {
         if modes[0] == 5

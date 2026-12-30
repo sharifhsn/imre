@@ -26,13 +26,18 @@ mod byte_outputs;
 mod calendar;
 mod callables;
 mod character_filters;
+mod complex;
 mod conditionals;
 mod contextvars;
 mod decimal_rows;
 mod disabled_logging;
 mod finally;
+mod float_arithmetic;
+mod float_records;
+mod float_rows;
 mod int_buffers;
 mod integer_regions;
+mod integer_workers;
 mod json;
 mod labels;
 mod line_views;
@@ -109,7 +114,7 @@ impl Type {
     /// Classifies the type once for LLVM values, retain/release calls, and field descriptors.
     fn word_kind(self) -> WordKind {
         match self {
-            Self::Unrepresented => {
+            Self::Unrepresented | Self::PrivateComplex => {
                 unreachable!("unrepresented type in executable IR")
             }
             Self::None => WordKind::None,
@@ -289,6 +294,7 @@ struct ForwardCursor {
     end: String,
     start: Option<String>,
     scalars: Option<ScalarCache>,
+    period: Option<Box<str>>,
 }
 
 #[derive(Clone)]
@@ -528,7 +534,10 @@ fn emit_program(
         struct_locals: Vec::new(),
         rooted_locals: Vec::new(),
         int_buffers: BTreeMap::new(),
+        int_field_buffers: BTreeMap::new(),
         fixed_int_lists: Vec::new(),
+        integer_loop_reads: Vec::new(),
+        private_update_keys: Vec::new(),
         line_slots: Vec::new(),
         line_read: line_views::Read::Bytes,
         affine_literal_lengths: Vec::new(),
@@ -817,7 +826,10 @@ struct Emitter<'a, 'units> {
     struct_locals: Vec<bool>,
     rooted_locals: Vec<bool>,
     int_buffers: BTreeMap<usize, (String, String)>,
+    int_field_buffers: BTreeMap<(usize, usize), (String, String)>,
     fixed_int_lists: Vec<bool>,
+    integer_loop_reads: Vec<usize>,
+    private_update_keys: Vec<bool>,
     line_slots: Vec<bool>,
     line_read: line_views::Read,
     affine_literal_lengths: Vec<(usize, i32)>,
@@ -1349,6 +1361,15 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// A successful None guard exposes the existing integer owner in an
+    /// optional local. Reading it cannot call Python or rebind the list.
+    fn immediate_integer(expression: &Expr) -> bool {
+        expression.ty == Type::Int
+            && (matches!(expression.kind, ExprKind::Local(_) | ExprKind::Int(_))
+                || matches!(&expression.kind, ExprKind::Unwrap(value)
+                    if matches!(value.kind, ExprKind::Local(_))))
+    }
+
     fn immediate_projection(&mut self, expression: &Expr) -> Option<Value> {
         if self.plain_native {
             return None;
@@ -1361,7 +1382,7 @@ impl Emitter<'_, '_> {
             // except when reading a packed value struct creates a new record.
             ExprKind::Builtin(op @ Builtin::ListGet(_), args)
                 if matches!(args[0].ty, Type::List(_))
-                    && matches!(args[1].kind, ExprKind::Local(_) | ExprKind::Int(_))
+                    && Self::immediate_integer(&args[1])
                     && matches!(
                         expression.ty,
                         Type::Str | Type::ListInt | Type::List(_) | Type::Class(_)
@@ -1369,7 +1390,7 @@ impl Emitter<'_, '_> {
                     && !self.module.types.is_value_struct(expression.ty) =>
             {
                 let list = self.immediate_projection(&args[0])?;
-                let index = self.operand(&args[1]);
+                let index = self.immediate_receiver(&args[1]);
                 let word = self.instruction(format!(
                     "call i64 @imre_seq_borrow(ptr {}, i64 {})",
                     list.operand, index.value.operand
@@ -2263,6 +2284,7 @@ impl Emitter<'_, '_> {
         let slots = function.locals.len();
         self.length_snapshots = vec![None; slots];
         self.int_buffers.clear();
+        self.int_field_buffers.clear();
         self.expression_rebound = function.expression_rebound();
         self.borrowed_params = vec![false; slots];
         let Some(borrows) = borrows else {
@@ -2295,6 +2317,27 @@ impl Emitter<'_, '_> {
         self.length_roots = borrows.length_roots.clone();
         (self.line_slots, self.line_read) = line_views::select(function, self);
         self.fixed_int_lists = int_buffers::fixed_locals(function);
+        self.integer_loop_reads.clear();
+        self.private_update_keys.clear();
+        let lists = function.locals.contains(&Type::ListInt);
+        let updates = self.unobserved_identity
+            && function.locals.contains(&Type::Str)
+            && function
+                .locals
+                .iter()
+                .any(|&ty| self.module.types.mapping(ty) == Some((Type::Str, Type::Int)));
+        if !self.uses_threads
+            && self.module.source_frames.is_empty()
+            && function.locals.len() <= integer_workers::LOCAL_LIMIT
+            && (lists || updates)
+        {
+            let (reads, writes) = function.local_uses();
+            if updates {
+                self.private_update_keys =
+                    crate::integer_updates::private_update_keys(function, &reads, writes);
+            }
+            self.integer_loop_reads = reads;
+        }
         self.small_locals = self.ranges.small_locals(function);
         let mut writes = vec![0u8; function.locals.len()];
         crate::ir::walk_writes(&function.body, |slot, _| {
@@ -2393,6 +2436,11 @@ impl Emitter<'_, '_> {
             ir::private_string_cursors(function)
         };
         let invariant = ir::invariant_string_cursors(function, &cursors);
+        let mut periods = if cursors.is_empty() {
+            BTreeMap::new()
+        } else {
+            scalar_scans::periods(function)
+        };
         let mut estimated = BTreeSet::new();
         let mut raw = BTreeSet::new();
         let mut pair_views = BTreeSet::new();
@@ -2438,14 +2486,18 @@ impl Emitter<'_, '_> {
             });
             let next = self.entry_alloca("ptr");
             let end = self.entry_alloca("ptr");
-            let scalars = (start.is_some() && !raw.contains(&slot) && !estimated.contains(&slot))
-                .then(|| {
-                    let first = self.entry_alloca("ptr");
-                    let tried = self.entry_alloca("i1");
-                    writeln!(self.body.entry, "  store ptr null, ptr {first}").unwrap();
-                    writeln!(self.body.entry, "  store i1 false, ptr {tried}").unwrap();
-                    ScalarCache { first, tried }
-                });
+            let period = periods.remove(&slot);
+            let scalars = (start.is_some()
+                && period.is_none()
+                && !raw.contains(&slot)
+                && !estimated.contains(&slot))
+            .then(|| {
+                let first = self.entry_alloca("ptr");
+                let tried = self.entry_alloca("i1");
+                writeln!(self.body.entry, "  store ptr null, ptr {first}").unwrap();
+                writeln!(self.body.entry, "  store i1 false, ptr {tried}").unwrap();
+                ScalarCache { first, tried }
+            });
             if estimated.contains(&slot) || scalars.is_some() {
                 writeln!(self.body.entry, "  store ptr null, ptr {next}").unwrap();
                 writeln!(self.body.entry, "  store ptr null, ptr {end}").unwrap();
@@ -2457,6 +2509,7 @@ impl Emitter<'_, '_> {
                     end,
                     start,
                     scalars,
+                    period,
                 },
             );
         }
@@ -2862,6 +2915,7 @@ impl Emitter<'_, '_> {
             end,
             start,
             scalars,
+            ..
         } = cursor;
         let restart = start.map(|cache| {
             let previous = self.instruction(format!("load ptr, ptr {cache}"));
@@ -3476,14 +3530,6 @@ impl Emitter<'_, '_> {
         self.release_operand(&receiver);
     }
 
-    fn promote_int_to_float(&mut self, value: &Value) -> Value {
-        if value.ty == Type::Int {
-            self.call("imre_int_float", Type::Float, &[value])
-        } else {
-            value.clone()
-        }
-    }
-
     fn binary(&mut self, op: Binary, left: &Value, right: &Value) -> Value {
         if op == Binary::Divide && left.ty.is_path() {
             let name = if right.ty.is_path() {
@@ -3500,6 +3546,9 @@ impl Emitter<'_, '_> {
                 Binary::Add | Binary::Subtract | Binary::Multiply => {
                     self.body
                         .float_arithmetic(op, &left.operand, &right.operand)
+                }
+                Binary::Divide if !self.plain_native => {
+                    self.float_divide(&left.operand, &right.operand)
                 }
                 Binary::Divide | Binary::FloorDivide | Binary::Modulo => {
                     let operation = match op {
@@ -3772,15 +3821,39 @@ impl Emitter<'_, '_> {
         self.tag_small(&bits)
     }
 
-    /// Look up a factorial when the operand and result are both proven tagged integers.
-    fn bounded_factorial(&mut self, expression: &Expr, value: &Value) -> Option<Value> {
-        let n = self.ranges.integer(expression)?;
-        if n.min < 0 || n.max > 20 {
-            return None;
+    /// The table holds tagged results for 0!..20!. For uncertain inputs,
+    /// test the tag and range before forming an inbounds pointer. The slow
+    /// branch keeps arbitrary precision and Python's exceptions.
+    fn factorial(&mut self, expression: &Expr, value: &Value) -> Value {
+        let range = self.ranges.integer(expression);
+        if let Some(n) = range {
+            if n.min >= 0 && n.max <= 20 {
+                if n.min == n.max {
+                    return small((2..=n.min).product());
+                }
+                return self.table_factorial(value);
+            }
+            if n.max < 0 || n.min > 20 {
+                return self.call("imre_math_factorial", Type::Int, &[value]);
+            }
         }
-        if n.min == n.max {
-            return Some(small((2..=n.min).product()));
+        if self.plain_native {
+            return self.call("imre_math_factorial", Type::Int, &[value]);
         }
+        let result = self.select_value(
+            |code, yes, no| {
+                let within = code.instruction(format!("icmp ule i64 {}, 41", value.operand));
+                let tagged = code.instruction(format!("trunc i64 {} to i1", value.operand));
+                let valid = code.instruction(format!("and i1 {within}, {tagged}"));
+                code.branch(&valid, yes, no);
+            },
+            |code| code.table_factorial(value),
+            |code| code.call("imre_math_factorial", Type::Int, &[value]),
+        );
+        self.owned(result)
+    }
+
+    fn table_factorial(&mut self, value: &Value) -> Value {
         self.output.local_helper(
             "imre_small_factorials",
             include_str!("llvm/small_factorials.ll"),
@@ -3789,11 +3862,11 @@ impl Emitter<'_, '_> {
         let slot = self.instruction(format!(
             "getelementptr inbounds [21 x i64], ptr @imre_small_factorials, i64 0, i64 {index}"
         ));
-        Some(Value {
+        Value {
             ty: Type::Int,
             operand: self.instruction(format!("load i64, ptr {slot}, align 8")),
             small_integer: true,
-        })
+        }
     }
 
     /// Lower a fixed-order selection when its product fits a word and its result fits a tagged integer.
@@ -3957,7 +4030,7 @@ impl Emitter<'_, '_> {
             self.instruction(format!("icmp {predicate} i32 {equal}, 0"))
         } else {
             match left.ty {
-                Type::Unrepresented => {
+                Type::Unrepresented | Type::PrivateComplex => {
                     unreachable!("unrepresented operand in executable IR")
                 }
                 Type::CmpKey(..) => unreachable!("comparator keys use their callback"),
@@ -4365,6 +4438,12 @@ impl Emitter<'_, '_> {
 
     /// Keeps a chain's middle operand rooted until its final comparison completes.
     fn specialized_comparison(&mut self, values: &[Expr], ops: &[CmpOp]) -> Option<Value> {
+        if let ([left, right], [op]) = (values, ops)
+            && let Some(op) = Compare::from_operator(*op)
+            && let Some(result) = self.complex_magnitude_test(left, right, op)
+        {
+            return Some(result);
+        }
         if let ([left, right], [op @ (CmpOp::Eq | CmpOp::NotEq)]) = (values, ops)
             && let Some(result) = self.split_field_equal(left, right, *op)
         {
@@ -4428,11 +4507,9 @@ impl Emitter<'_, '_> {
             let nonnegative = self.nonnegative_index(index);
             let index = self.operand(index);
             let borrowed = self.at_builtin_origin(op, |e| {
-                if let ExprKind::Local(slot) = receiver.kind
-                    && e.int_buffers.contains_key(&slot)
-                {
+                if let Some(view) = e.integer_view(receiver) {
                     Operand {
-                        value: e.int_buffer_borrow(slot, &index.value, nonnegative),
+                        value: e.int_view_borrow(view, &index.value, nonnegative),
                         ownership: Ownership::Borrowed,
                     }
                 } else {
@@ -4637,6 +4714,11 @@ impl Emitter<'_, '_> {
     }
 
     fn builtin(&mut self, builtin: &Builtin, expressions: &[Expr], returns: Type) -> Value {
+        if let (Builtin::Statistic(op), [slice]) = (builtin, expressions)
+            && let Some(value) = self.sliced_moment(*op, slice)
+        {
+            return value;
+        }
         // A singleton row with an empty decimal join may return the surrounding literal itself.
         if self.unobserved_identity
             && let (Builtin::JoinBufferAppend, [collector, row]) = (builtin, expressions)
@@ -5777,6 +5859,12 @@ impl Emitter<'_, '_> {
                 }
             }
             Builtin::WallTime => self.call("imre_wall_time", Type::Float, &[]),
+            Builtin::MonotonicTime { nanos: false } => {
+                self.call("imre_monotonic_time", Type::Float, &[])
+            }
+            Builtin::MonotonicTime { nanos: true } => {
+                self.call("imre_monotonic_time_ns", Type::Int, &[])
+            }
             Builtin::JsonEmptyObject => self.call("imre_json_empty_object", returns, &[]),
             Builtin::Document(operation) => {
                 let mut words = ["0".to_owned(), "0".to_owned(), "0".to_owned()];
@@ -6405,6 +6493,11 @@ impl Emitter<'_, '_> {
             }
             Builtin::FloatIntegerPower => self.call(
                 "imre_float_integer_pow",
+                Type::Float,
+                &[&args[0].value, &args[1].value],
+            ),
+            Builtin::NonnegativePower => self.call(
+                "imre_nonnegative_pow",
                 Type::Float,
                 &[&args[0].value, &args[1].value],
             ),
@@ -7966,9 +8059,7 @@ impl Emitter<'_, '_> {
             },
             Builtin::IntExtremum { minimum } => self.integer_extremum(*minimum, &args),
             Builtin::IntHash => self.call("imre_int_hash", Type::Int, &[&args[0].value]),
-            Builtin::MathFactorial => self
-                .bounded_factorial(&expressions[0], &args[0].value)
-                .unwrap_or_else(|| self.call("imre_math_factorial", Type::Int, &[&args[0].value])),
+            Builtin::MathFactorial => self.factorial(&expressions[0], &args[0].value),
             Builtin::MathPerm | Builtin::MathComb => self
                 .bounded_selection(builtin, expressions, &args)
                 .unwrap_or_else(|| {
@@ -8086,7 +8177,12 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 }
             }
-            Builtin::FloatUnary(symbol) => self.call(symbol, Type::Float, &[&args[0].value]),
+            Builtin::FloatUnary(symbol) => self.float_unary(symbol, &args[0].value),
+            Builtin::ScalarMath(op @ (ir::ScalarMath::SquareReal | ir::ScalarMath::SquareImag))
+                if !self.plain_native =>
+            {
+                self.complex_square_part(*op, &args[0].value, &args[1].value)
+            }
             Builtin::ScalarMath(op) => {
                 let operands: Vec<_> = args.iter().map(|arg| &arg.value).collect();
                 self.call(op.signature().0, returns, &operands)
@@ -8144,7 +8240,7 @@ impl Emitter<'_, '_> {
             }
             Builtin::Float(_) => match args[0].value.ty {
                 Type::Float => return self.own_operand(args.into_iter().next().unwrap()),
-                Type::Int => self.call("imre_int_float", Type::Float, &[&args[0].value]),
+                Type::Int => self.promote_int_to_float(&args[0].value),
                 Type::Str => self.call("imre_float_parse", Type::Float, &[&args[0].value]),
                 Type::Bytes => self.call("imre_bytes_float", Type::Float, &[&args[0].value]),
                 Type::Bool => Value {
@@ -8258,6 +8354,15 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 }
             }
+            Builtin::NumberListSum => self.call(
+                if returns == Type::Float {
+                    "imre_sum_float_list"
+                } else {
+                    "imre_sum_number_list"
+                },
+                returns,
+                &[&args[0].value],
+            ),
             Builtin::ListSum => self.call(
                 "imre_list_sum",
                 Type::Int,
@@ -8435,6 +8540,19 @@ impl Emitter<'_, '_> {
                 Type::Int,
                 &[&args[0].value, &args[1].value, &args[2].value],
             ),
+            Builtin::ListForFill => {
+                let element = self.module.types.element(returns).unwrap();
+                let kind = representation_kind(element, &self.module.types);
+                let operand = self.checked_pointer(format!(
+                    "call ptr @imre_seq_for_fill(i32 {kind}, i64 {})",
+                    args[0].value.operand
+                ));
+                self.owned(Value {
+                    ty: returns,
+                    operand,
+                    small_integer: false,
+                })
+            }
             Builtin::ListReserveRange => {
                 let count = self.index_word(&args[4].value, true);
                 let (name, cursor) = if let Some(window) = self.byte_output_window(&expressions[0])
@@ -10263,7 +10381,7 @@ impl Emitter<'_, '_> {
         let object = self.record(ty);
         if !self.plain_native
             && let Type::Class(class) = ty
-            && records::field_initializer(self.module, class, initializer, args)
+            && self.module.field_initializer(class, initializer, args)
         {
             for (field, &source) in args.order.iter().enumerate() {
                 self.initialize_field(&object, field, &values[source]);
@@ -10647,7 +10765,8 @@ impl Emitter<'_, '_> {
         let Some(operation) = self.int_item_operation(table.ty, key.ty, op) else {
             return false;
         };
-        let pure_rhs = matches!(rhs.kind, ExprKind::Local(_))
+        let pure_rhs = self.inert_integer_arithmetic(rhs)
+            || matches!(rhs.kind, ExprKind::Local(_))
             || rhs.tagged_integer_literal().is_some()
             || matches!(&rhs.kind, ExprKind::Field(parent, _) if matches!(parent.kind, ExprKind::Local(_)) && matches!(parent.ty, Type::Class(_)));
         if rhs.ty != Type::Int || !pure_rhs {
@@ -11283,6 +11402,8 @@ declare i64 @imre_time_component(i64)
 declare void @imre_time_extras(ptr, i64, i64)
 declare i64 @imre_time_extra(ptr, i1)
 declare double @imre_wall_time()
+declare double @imre_monotonic_time()
+declare i64 @imre_monotonic_time_ns()
 declare void @imre_warning_filter(ptr, ptr, ptr, ptr, ptr, i64, i32, i32, i32)
 declare void @imre_warning_reset()
 declare void @imre_warning_scope_enter()
@@ -11554,8 +11675,11 @@ declare ptr @imre_fsum_new()
 declare void @imre_fsum_add(ptr, double)
 declare double @imre_fsum_finish(ptr)
 declare i64 @imre_statistic(i32, ptr, i32, i64)
+declare i64 @imre_sliced_moment(i32, ptr, i64, i64)
 declare double @imre_sumprod_float_lists(ptr, ptr)
 declare ptr @imre_sumprod_number_lists(ptr, ptr)
+declare double @imre_sum_float_list(ptr)
+declare ptr @imre_sum_number_list(ptr)
 declare double @imre_float_fmod(double, double)
 declare double @imre_float_acos(double)
 declare double @imre_float_acosh(double)
@@ -11581,6 +11705,9 @@ declare i1 @imre_math_isclose(double, double, double, double)
 declare double @imre_math_ldexp(double, i64)
 declare double @imre_math_next_steps(double, double, i64)
 declare double @imre_math_pow(double, double)
+declare double @imre_complex_abs(double, double)
+declare double @imre_complex_square_real(double, double)
+declare double @imre_complex_square_imag(double, double)
 declare double @imre_math_remainder(double, double)
 declare double @llvm.floor.f64(double)
 declare double @llvm.roundeven.f64(double)
@@ -11844,6 +11971,8 @@ declare i64 @imre_binary_write(ptr, ptr)
 
 @imre_signal_tripped = external global i8
 declare i1 @imre_typed_interrupt()
+declare i64 @imre_range_extremum(i64, i64, i64, i1 zeroext, ptr, i64, ptr)
+declare i64 @imre_list_repeat_add(ptr, ptr, i64, i64, i64)
 declare i32 @imre_error_pending()
 declare ptr @imre_error_take()
 declare i32 @imre_error_matches(i32)
@@ -12009,7 +12138,10 @@ declare ptr @imre_struct_row_checked(ptr, i64)
 declare i32 @imre_struct_append(ptr, ptr, ptr)
 declare i32 @imre_struct_list_contains(ptr, ptr) nounwind
 declare ptr @imre_seq_new(i32)
+declare ptr @imre_seq_for_fill(i32, i64)
 declare ptr @imre_str_list_concat(ptr, ptr)
+declare ptr @imre_list_parts(ptr, i64)
+declare ptr @imre_seq_parts(ptr, i64, i32)
 declare i1 @imre_seq_mock_call_list(ptr, i1) nounwind
 declare i64 @imre_seq_borrow(ptr, i64)
 declare i64 @imre_seq_get(ptr, i64)
@@ -12017,6 +12149,7 @@ declare void @imre_seq_set(ptr, i64, i64, i32)
 declare i64 @imre_seq_get_index(ptr, i64)
 declare i64 @imre_seq_take_index_proven(ptr, i64) nounwind
 declare ptr @imre_seq_data_readonly(ptr) nounwind
+declare ptr @imre_float_window(ptr, ptr, ptr, i64, i64, i1) nounwind
 declare void @imre_seq_set_index(ptr, i64, i64, i32)
 declare void @imre_seq_insert(ptr, i64, i64, i32)
 declare void @imre_list_insert(ptr, i64, i64)
@@ -12041,6 +12174,7 @@ declare i32 @imre_seq_resolve_header(ptr) nounwind
 declare ptr @imre_seq_repeat(ptr, i64)
 declare ptr @imre_dict_new(i32, i32)
 declare void @imre_dict_reserve_range(ptr, i64, i64, i64)
+declare i64 @imre_dict_fill_range(ptr, i64, i64, i64)
 declare ptr @imre_namespace_wrap(ptr)
 declare ptr @imre_namespace_dict(ptr)
 declare i64 @imre_namespace_get(ptr, ptr)
@@ -12112,9 +12246,12 @@ declare i32 @imre_defaultdict_has_factory(ptr)
 declare void @imre_defaultdict_set_factory(ptr, i32, i32)
 declare i32 @imre_dict_set(ptr, i64, i64)
 declare i32 @imre_dict_set_add(ptr, i64, i32, i64)
+declare i1 @imre_dict_move_add(ptr, i64, i64)
 declare void @imre_dict_accumulate_int(ptr, i64, i64, i32)
 declare i64 @imre_dict_count_strings(ptr, ptr, i64, i64, i64)
+declare i64 @imre_dict_split_prefix(ptr, ptr, i64, i64, ptr)
 declare void @imre_dict_accumulate_default(ptr, i64, i64, i64, i32)
+declare void @imre_dict_accumulate_pair(ptr, ptr, i64, i64, i32)
 declare i32 @imre_dict_delete(ptr, i64)
 declare void @imre_dict_clear(ptr)
 declare ptr @imre_dict_iter(ptr, i32)
@@ -12135,6 +12272,7 @@ declare i64 @imre_str_iter_next_codepoint(ptr)
 declare ptr @imre_str_bounds(ptr, ptr)
 declare ptr @imre_decode_scalars(ptr, ptr)
 declare i64 @imre_scalar_prefix(ptr, ptr, ptr, ptr, i64, i32)
+declare i64 @imre_periodic_scalar_prefix(ptr, ptr, ptr, i64, i64, i64, i64, i32)
 declare void @imre_release_scalars(ptr, ptr)
 declare i32 @imre_mapping_iter_next(ptr, ptr, ptr)
 declare i64 @imre_split_field_next(ptr)
@@ -12162,6 +12300,8 @@ declare i64 @imre_str_split_int_field(ptr, i32)
 declare ptr @imre_str_split_int_list(ptr, i32, i32)
 declare ptr @imre_span_split_int_list(ptr, i64, i32, i32)
 declare i64 @imre_str_unpack_split_ints(ptr, i32, i32, ptr, i64)
+declare i64 @imre_str_unpack_mapped_ints(ptr, ptr, i64)
+declare i64 @imre_span_unpack_mapped_ints(ptr, i64, ptr, i64)
 declare i64 @imre_span_unpack_split_ints(ptr, i64, i32, i32, ptr, i64)
 declare void @imre_str_prepare_int_fields(ptr, ptr, i32) nounwind
 declare ptr @imre_str_split(ptr, ptr, i64, i32)
@@ -12188,6 +12328,9 @@ declare i32 @imre_str_affix(ptr, ptr, i32)
 declare i32 @imre_str_affix_ascii(ptr, i64, i64, i32)
 declare i32 @imre_str_excludes_ascii_prefix3(ptr, i64)
 declare i64 @imre_str_find(ptr, ptr, i64)
+declare i64 @imre_str_search(i32, ptr, ptr, i64, i64)
+declare i64 @imre_bytes_search(i32, ptr, ptr, i64, i64)
+declare i64 @imre_bytes_search_int(i32, ptr, i64, i64, i64)
 declare i64 @imre_str_index(ptr, ptr, i64)
 declare void @imre_str_partition(ptr, ptr, ptr)
 declare ptr @imre_str_translate(ptr, ptr)
@@ -12250,6 +12393,9 @@ declare void @imre_popen_set_selector(ptr)
 declare ptr @imre_float_format(double, i32, i32)
 declare ptr @imre_int_hex_format(i64, i32, i32)
 declare double @llvm.fabs.f64(double)
+declare double @llvm.sqrt.f64(double)
+declare double @llvm.sin.f64(double)
+declare double @llvm.cos.f64(double)
 declare double @llvm.copysign.f64(double, double)
 declare double @llvm.trunc.f64(double)
 declare ptr @imre_int_str(i64)
@@ -12602,6 +12748,8 @@ declare i64 @imre_ord(i64, i32)
 declare i64 @imre_int_pow(i64, i64)
 declare double @imre_int_negative_pow(i64, i64)
 declare double @imre_float_integer_pow(double, i64)
+declare double @imre_nonnegative_pow(double, double)
+declare double @pow(double, double)
 declare i64 @imre_int_modpow(i64, i64, i64)
 declare nonnull ptr @imre_list_new()
 declare ptr @imre_list_accumulate(ptr, i64)
@@ -12959,6 +13107,20 @@ mod tests {
             &CompileOptions::default(),
         ).unwrap();
         assert_eq!(llvm.matches("call i64 @imre_str_get_codepoint(").count(), 3);
+    }
+
+    #[test]
+    fn repeated_scatter_add_requires_an_invariant_delta() {
+        let source = include_str!("../../../tests/fixtures/primitives/indexed_add.py");
+        for plain_native in [false, true] {
+            let options = CompileOptions {
+                plain_native,
+                ..Default::default()
+            };
+            let llvm = compile(source, &options).unwrap();
+            let count = llvm.matches("call i64 @imre_list_repeat_add(").count();
+            assert_eq!(count, usize::from(!plain_native));
+        }
     }
 
     #[test]
@@ -13376,10 +13538,27 @@ print(show("x"))
     }
 
     #[test]
-    fn list_addition_polls_while_copying_into_a_fresh_list() {
+    fn list_addition_plans_only_unobservable_copies() {
         let body = function_body(
             "def joined(left: list[int], right: list[int]) -> list[int]:\n    return left + right\nprint(joined([1], [2]))",
         );
+        assert_eq!(body.matches("call ptr @imre_list_parts(").count(), 1);
+        assert!(!body.contains("call i32 @imre_list_append("));
+        let slices = function_body(
+            "def replace(rows: list[list[int]], i: int, cell: list[int]) -> list[list[int]]:\n    return rows[:i] + [cell] + rows[i+1:]\nprint(replace([[1]], 0, [2]))",
+        );
+        assert_eq!(slices.matches("call ptr @imre_seq_parts(").count(), 1);
+        assert!(!slices.contains("call ptr @imre_seq_slice("));
+    }
+
+    #[test]
+    fn effectful_list_addition_keeps_the_snapshot_and_polled_copy() {
+        let body = function_body(
+            "def joined(left: list[int]) -> list[int]:\n    return left[:] + later(left)\ndef later(row: list[int]) -> list[int]:\n    row.clear()\n    return row\nprint(joined([1]))",
+        );
+        let (before, _) = body.split_once("call ptr @fn_1(").unwrap();
+        assert!(before.contains("call ptr @imre_list_slice("));
+        assert!(!body.contains("call ptr @imre_list_parts("));
         assert_eq!(body.matches("call ptr @imre_list_new(").count(), 1);
         assert_eq!(body.matches("call i1 @imre_typed_interrupt(").count(), 2);
         assert_eq!(body.matches("call i32 @imre_list_append(").count(), 2);
@@ -13541,7 +13720,7 @@ print(show("x"))
     }
 
     #[test]
-    fn factorials_use_a_word_table_only_for_proven_inputs() {
+    fn factorials_guard_unknown_inputs_and_fold_proven_ones() {
         let body = |arg| {
             function_body(&format!(
                 "from math import factorial\ndef score(n: int) -> int:\n    return factorial({arg})\n"
@@ -13552,8 +13731,13 @@ print(show("x"))
         assert!(!bounded.contains("@imre_math_factorial("), "{bounded}");
         let constant = body("6");
         assert!(constant.contains("i64 1441"), "{constant}");
-        for arg in ["n", "n & 31", "-1"] {
+        let negative = body("-1");
+        assert!(!negative.contains("@imre_small_factorials"));
+        assert!(negative.contains("@imre_math_factorial("));
+        for arg in ["n", "n & 31"] {
             let wide = body(arg);
+            assert!(wide.contains("@imre_small_factorials"), "{wide}");
+            assert!(wide.contains("icmp ule i64"), "{wide}");
             assert!(wide.contains("@imre_math_factorial("), "{wide}");
         }
     }
@@ -14366,6 +14550,11 @@ def handler(a: defaultdict[str, list[int]], b: defaultdict[str, list[int]]) -> l
             "def append(rows: list[list[int]], i: int) -> None:\n    rows[i].append(i)\n",
         );
         assert!(append.contains("@imre_seq_borrow("));
+        let guarded = function_body(
+            "def add(rows: list[list[int]], i: int, found: int | None) -> None:\n    if found is not None:\n        rows[i].append(found)\n        rows[found].append(i)\n",
+        );
+        assert_eq!(guarded.matches("call i64 @imre_seq_borrow(").count(), 2);
+        assert!(!guarded.contains("call i64 @imre_seq_get("));
         let mutation = function_body(
             "def mutate(rows: list[list[int]]) -> None:\n    rows[0].append(len(rows.pop()))\n",
         );

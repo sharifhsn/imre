@@ -82,9 +82,22 @@ impl Checker<'_> {
             values.push(scope.hold(self, value));
         }
         scope.clear.reverse();
+        let result = self.literal_fields(template, call, &values, &mut Some(0), false)?;
+        Ok(scope.finish(result))
+    }
+
+    /// A nested width or precision shares the outer call's saved arguments
+    /// and numbering cursor. Render the converted value before its spec.
+    fn literal_fields(
+        &mut self,
+        template: &str,
+        call: &ast::ExprCall,
+        values: &[Expr],
+        next: &mut Option<usize>,
+        nested: bool,
+    ) -> Result<Expr, String> {
         let mut parts = Parts::default();
         let mut pos = 0;
-        let mut next = Some(0);
         loop {
             let row = match format_grammar::markup(template, &mut pos) {
                 Ok(Some(row)) => row,
@@ -105,7 +118,7 @@ impl Checker<'_> {
                     "str.format does not support attribute or item access in fields",
                 ));
             }
-            let index = match argument(name, &mut next, args) {
+            let index = match argument(name, next, &call.arguments) {
                 Ok(i) => i,
                 Err((kind, message)) => {
                     parts.values.push(raise(kind, message));
@@ -138,17 +151,28 @@ impl Checker<'_> {
             }
             let spec = row.spec.map_or("", |span| &template[span]);
             if spec.contains(['{', '}']) {
-                return Err(error(
-                    self.source,
-                    call,
-                    "str.format requires literal format specifications",
-                ));
+                if nested {
+                    return Err(error(
+                        self.source,
+                        call,
+                        "str.format supports one level of nested fields",
+                    ));
+                }
+                let spec = self.literal_fields(spec, call, values, next, true)?;
+                parts.values.push(Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Builtin(
+                        Builtin::FormatField(Default::default()),
+                        vec![value, spec],
+                    ),
+                });
+            } else {
+                parts
+                    .values
+                    .push(self.literal_format_value(value, spec, call)?);
             }
-            parts
-                .values
-                .push(self.literal_format_value(value, spec, call)?);
         }
-        Ok(scope.finish(parts.finish()))
+        Ok(parts.finish())
     }
 }
 
@@ -158,12 +182,16 @@ mod tests {
     fn literal_templates_need_no_runtime_parser() {
         let source =
             "def label(word: str, n: int) -> str:\n    return '{0} {1:02x} {0}'.format(word, n)\n";
-        let llvm = crate::compile(source, &crate::CompileOptions::default()).unwrap();
-        assert!(!llvm.contains("call ptr @imre_str_format"));
+        for template in ["'{0} {1:02x} {0}'", "'{0:{1}}'", "'{:{}}'"] {
+            let changed = source.replace("'{0} {1:02x} {0}'", template);
+            let llvm = crate::compile(&changed, &crate::CompileOptions::default()).unwrap();
+            assert!(!llvm.contains("call ptr @imre_str_format"));
+        }
         for (template, message) in [
             ("word", "requires a literal template"),
             ("'{0[1]}'", "attribute or item access"),
-            ("'{0:{1}}'", "literal format specifications"),
+            ("'{0:{1[2]}}'", "attribute or item access"),
+            ("'{0:{1:{0}}}'", "one level of nested fields"),
         ] {
             let changed = source.replace("'{0} {1:02x} {0}'", template);
             let error = crate::check(&changed).unwrap_err();

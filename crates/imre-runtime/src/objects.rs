@@ -3,7 +3,7 @@
 //! Records have separate compact native allocations. Object handles cover sequences,
 //! mappings, iterators, exceptions, and resources. All calls follow the parent's
 //! single-threaded, nonreentrant ownership contract. Growable buffers stay private
-//! except for compiler-proven readonly loop views; displaced owners are dropped
+//! except for compiler-proven fixed-storage views. Displaced owners are dropped
 //! only after mutable storage access ends.
 use crate::{Word, usize_of};
 
@@ -84,6 +84,7 @@ use sorted_split_fields::SortedSplitFields;
 mod stdlib;
 pub(crate) use stdlib::format_fixed_float;
 mod math_reductions;
+mod number_sum;
 mod sqlite;
 mod statistics;
 mod string_enums;
@@ -522,6 +523,69 @@ pub unsafe extern "C" fn imre_seq_data_readonly(value: *const Object) -> *const 
     }
 }
 
+/// One entry for each distinct list in a fixed-storage floating-point loop.
+/// The compiler supplies a bounded, initially empty table on its stack.
+#[repr(C)]
+pub struct FloatWindow {
+    owner: *const Object,
+    data: *mut Word,
+    length: Word,
+}
+
+/// Return a writable view of an ordinary list of unboxed doubles. A null
+/// result declines specialization without changing the list or raising.
+///
+/// # Safety
+/// Keep every owner rooted and prohibit resizing, concurrent access,
+/// callbacks and all storage borrows except through the returned pointers.
+/// Pass a single table with `capacity` slots and a live count initialized
+/// to zero for the whole region. Only access the checked prefix of each
+/// view. All pointers expire together before returning to ordinary code.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_float_window(
+    value: *const Object,
+    windows: *mut FloatWindow,
+    count: *mut Word,
+    capacity: Word,
+    required: Word,
+    exact: bool,
+) -> *mut Word {
+    let fits = |length| length >= required && (!exact || length == required);
+    // SAFETY: the compiler initializes count, then this function publishes
+    // each complete entry before increasing it. An alias must reuse the
+    // first pointer instead of reborrowing the list's inline storage.
+    unsafe {
+        for i in 0..usize_of(*count) {
+            let view = &*windows.add(i);
+            if view.owner == value {
+                return if fits(view.length) {
+                    view.data
+                } else {
+                    std::ptr::null_mut()
+                };
+            }
+        }
+        if *count >= capacity {
+            return std::ptr::null_mut();
+        }
+        let Storage::Sequence(rows) = &mut *(*value).0.0.get() else {
+            return std::ptr::null_mut();
+        };
+        let length = rows.values.len() as Word;
+        if rows.kind.raw() != 7 || !fits(length) {
+            return std::ptr::null_mut();
+        }
+        let data = rows.values.as_mut_ptr();
+        windows.add(usize_of(*count)).write(FloatWindow {
+            owner: value,
+            data,
+            length,
+        });
+        *count += 1;
+        data
+    }
+}
+
 /// Acquires the replacement before any existing container owner can be displaced.
 unsafe fn replacement(value: *const Object, word: Word, kind: u32) -> Result<OwnedWord, Error> {
     // SAFETY: only copied descriptor metadata escapes this rooted storage read.
@@ -788,6 +852,41 @@ pub unsafe extern "C" fn imre_seq_len(value: *const Object) -> Word {
     ((length as Word) << 1) | 1
 }
 
+/// Check the repeat count even when no placeholder is stored. Convert to
+/// a machine index before clipping negative lengths, just like list repeat.
+fn list_repeat_count(count: &Int) -> Result<usize, Error> {
+    let count = count
+        .as_small()
+        .and_then(|value| isize::try_from(value).ok())
+        .or_else(|| count.big().to_isize())
+        .ok_or_else(|| Error::new(Kind::OverflowError, "list repeat count is too large"))?;
+    Ok(usize::try_from(count).unwrap_or(0))
+}
+
+/// Reserve the storage of a fresh singleton repetition whose placeholders
+/// are all overwritten in order. Only completed appends own references.
+///
+/// # Safety
+/// `count` must be a rooted integer. `kind` describes the non-null words
+/// the compiler will append before the list can be observed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_seq_for_fill(kind: u32, count: Word) -> *const Object {
+    // SAFETY: the caller roots the integer until the allocation completes.
+    let count = unsafe { Int::borrow(count) };
+    let result = list_repeat_count(&count).and_then(|length| {
+        if length > MAX_LIST_LEN {
+            return Err(Error::new(Kind::MemoryError, "list is too large"));
+        }
+        let mut words = Words::new(kind);
+        words
+            .values
+            .try_reserve_exact(length)
+            .map_err(|_| Error::allocation())?;
+        Ok(crate::ObjectOwner::into_raw(words.into_object()))
+    });
+    finish(result, std::ptr::null())
+}
+
 /// Repetition preserves the element representation and shares referenced objects.
 ///
 /// # Safety
@@ -796,18 +895,13 @@ pub unsafe extern "C" fn imre_seq_len(value: *const Object) -> Word {
 pub unsafe extern "C" fn imre_seq_repeat(value: *const Object, count: Word) -> *const Object {
     // SAFETY: the caller roots the integer count.
     let count = unsafe { Int::borrow(count) };
-    let count = count
-        .as_small()
-        .and_then(|value| isize::try_from(value).ok())
-        .or_else(|| count.big().to_isize());
-    let Some(count) = count else {
-        return Error::new(Kind::OverflowError, "list repeat count is too large")
-            .returning(std::ptr::null());
+    let count = match list_repeat_count(&count) {
+        Ok(n) => n,
+        Err(error) => return error.returning(std::ptr::null()),
     };
     // SAFETY: only independent owned words escape; acquisition cannot reenter.
     let result = unsafe {
         object(value).0.with(|storage| {
-            let count = usize::try_from(count).unwrap_or(0);
             if let Some(rows) = storage.sequence_storage().rows() {
                 return rows.repeat(count);
             }
@@ -1462,7 +1556,7 @@ pub unsafe extern "C" fn imre_str_rstrip(value: *const Str, chars: *const Str) -
 
 /// Borrow nonempty fields of a default split. Python counts the four ASCII
 /// information separators and vertical tab as whitespace too.
-fn whitespace_words(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn whitespace_words(text: &str) -> impl Iterator<Item = &str> {
     let ascii = text.is_ascii();
     let mut bytes = text
         .as_bytes()
@@ -2805,6 +2899,43 @@ mod tests {
         assert_eq!(concatenated_length(isize::MAX as usize, [1]), None);
         assert_eq!(concatenated_length(0, [isize::MAX as usize, 1]), None);
         assert_eq!(concatenated_length(usize::MAX, [1]), None);
+    }
+
+    #[test]
+    fn writable_float_windows_share_aliases_and_check_every_length() {
+        use std::mem::MaybeUninit;
+        let mut entry = MaybeUninit::<FloatWindow>::uninit();
+        // SAFETY: one slot is kept alive across each region. The test
+        // uses only the returned pointer until resuming list operations.
+        unsafe {
+            for n in [2, 7] {
+                let values = imre_seq_new(7);
+                let other = imre_seq_new(7);
+                for _ in 0..n {
+                    imre_seq_append(values, 0, 7);
+                }
+                let mut count = 0;
+                let mut open = |owner, size, exact| {
+                    imre_float_window(owner, entry.as_mut_ptr(), &mut count, 1, size, exact)
+                };
+                assert!(open(values, n + 1, false).is_null());
+                assert!(open(values, n - 1, true).is_null());
+                let data = open(values, n, true);
+                assert!(!data.is_null());
+                assert!(open(other, 0, true).is_null());
+                assert_eq!(open(values, 1, false), data);
+                assert!(open(values, n + 1, false).is_null());
+                let end = usize_of(n - 1);
+                data.add(end).write((-3.5_f64).to_bits() as Word);
+                assert_eq!(count, 1);
+                assert_eq!(
+                    imre_seq_get_index(values, n - 1),
+                    (-3.5_f64).to_bits() as Word
+                );
+                imre_object_release(values);
+                imre_object_release(other);
+            }
+        }
     }
 
     #[test]

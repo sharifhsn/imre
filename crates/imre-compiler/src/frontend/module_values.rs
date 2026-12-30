@@ -185,6 +185,12 @@ impl ModuleValues {
             .map(|slot| slot.index)
     }
 
+    pub(super) fn settled_type(&self, definition: DefinitionId) -> Option<Type> {
+        let slots = self.definitions.borrow();
+        let slot = slots.get(&(definition, 0))?;
+        (!slot.provisional_return).then(|| self.types.borrow()[slot.index])
+    }
+
     fn insert(&self, definition: DefinitionId, ty: Type) -> usize {
         self.insert_member(definition, 0, ty)
     }

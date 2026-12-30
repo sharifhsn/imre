@@ -1,7 +1,34 @@
-//! Native power with integer exponents and statically known result types.
+//! Native power with statically known result types.
 
 use super::*;
 use ruff_python_ast::UnaryOp;
+
+/// A negative finite base can produce a complex value. A sum of
+/// squares cannot. Only accept two reads of the same scalar local,
+/// never two independent calls or loads from a mutable field.
+fn nonnegative(value: &Expr) -> bool {
+    if value.ty != Type::Float {
+        return false;
+    }
+    match &value.kind {
+        ExprKind::Float(x) => *x >= 0.0,
+        ExprKind::Builtin(Builtin::Abs, _) => true,
+        ExprKind::Binary(Binary::Add, a, b, _) => nonnegative(a) && nonnegative(b),
+        ExprKind::Binary(Binary::Multiply, a, b, _) => {
+            matches!((&a.kind, &b.kind), (ExprKind::Local(i), ExprKind::Local(j)) if i == j)
+                || (nonnegative(a) && nonnegative(b))
+        }
+        _ => false,
+    }
+}
+
+fn finite_constant(value: &Expr) -> bool {
+    let atom = match &value.kind {
+        ExprKind::Unary(UnaryOp::USub | UnaryOp::UAdd, inner) => &inner.kind,
+        other => other,
+    };
+    matches!(atom, ExprKind::Float(x) if x.is_finite())
+}
 
 /// Python bools participate in arithmetic as zero and one.
 pub(super) fn integer(value: Expr) -> Expr {
@@ -74,6 +101,9 @@ impl Checker<'_> {
     ) -> Result<(Builtin, Type), String> {
         if !modular && base.ty == Type::Float && exponent.ty == Type::Int {
             return Ok((Builtin::FloatIntegerPower, Type::Float));
+        }
+        if !modular && nonnegative(base) && finite_constant(exponent) {
+            return Ok((Builtin::NonnegativePower, Type::Float));
         }
         if !matches!(base.ty, Type::Int | Type::Bool)
             || !matches!(exponent.ty, Type::Int | Type::Bool)

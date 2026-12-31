@@ -7,6 +7,7 @@ use crate::callables::Targets;
 use crate::ir::{self, Binary, Builtin, Expr, ExprKind, Function, Module, Node, Statement, Type};
 use crate::types::Types;
 
+mod additive;
 mod queries;
 
 #[derive(Clone, Copy)]
@@ -29,6 +30,7 @@ pub(crate) fn specialize(module: &mut Module, targets: &Targets) {
     if !module.source_frames.is_empty() {
         return;
     }
+    additive::specialize(module);
     let mut proofs = Proofs {
         module,
         targets,

@@ -326,16 +326,19 @@ fn class_data_mixin(graph: &SourceGraph, left: &Class, right: &Class) -> bool {
     node.body.iter().all(|stmt| match stmt {
         ast::Stmt::FunctionDef(method) => {
             available(method.name.as_str())
-                && (method.decorator_list.is_empty()
-                    || (method.decorator_list.len() == 1
-                        && right
-                            .methods
-                            .iter()
-                            .zip(&right.method_kinds)
-                            .any(|(f, kind)| {
-                                f.name.as_str() == method.name.as_str()
-                                    && *kind == MethodKind::Static
-                            })))
+                // Reachability can remove the method from the lowering table.
+                // Its decorator still ran when Python built the class.
+                && match method.decorator_list.as_slice() {
+                    [] => true,
+                    [d] => {
+                        graph.reads_builtin(right.definition.module, &d.expression, "staticmethod")
+                            && !right.static_bindings.contains_key("staticmethod")
+                            && !node.body.iter().any(|stmt| {
+                                matches!(stmt, ast::Stmt::FunctionDef(f) if f.name == "staticmethod")
+                            })
+                    }
+                    _ => false,
+                }
         }
         // ClassVar annotations have already been normalized into assignments.
         ast::Stmt::Assign(assign) => matches!(assign.targets.as_slice(), [ast::Expr::Name(n)]

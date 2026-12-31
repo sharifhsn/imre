@@ -322,7 +322,13 @@ impl Emitter<'_, '_> {
         let access = |stmt: &Statement| {
             let (receiver, index, write) = match stmt {
                 Statement::Assign(_, value) => {
-                    let ExprKind::Builtin(Builtin::ListGet(_), args) = &value.kind else {
+                    // A whole-program value bound narrows the result, not
+                    // the legal indices or the lifetime of the backing store.
+                    let ExprKind::Builtin(
+                        Builtin::ListGet(_) | Builtin::ListGetBounded { .. },
+                        args,
+                    ) = &value.kind
+                    else {
                         return None;
                     };
                     let [receiver, index] = args.as_slice() else {
@@ -856,7 +862,9 @@ print(update(a, a, 0, 1))
             assert_eq!(body.matches(view).count(), if plain_native { 0 } else { 2 });
             if !plain_native {
                 assert!(!body.contains("call i32 @imre_list_set("));
-                let (_, after) = body.rsplit_once(view).unwrap();
+                assert!(!body.contains("call i32 @imre_list_set_index("));
+                assert!(!body.contains("call i64 @imre_list_borrow("));
+                let (_, after) = body.split_once("call i32 @imre_list_append(").unwrap();
                 assert!(after.contains("call i64 @imre_list_get("));
             }
         }

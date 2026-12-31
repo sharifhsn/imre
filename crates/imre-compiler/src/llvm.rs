@@ -9093,6 +9093,18 @@ impl Emitter<'_, '_> {
                     } else {
                         self.proven_list_word(slot, &args[0].value, &index)
                     }
+                } else if matches!(builtin, Builtin::ListGetBounded { .. })
+                    && let Some(slot) = self.fixed_int_buffer_slot(&expressions[0])
+                {
+                    // The checked index can still be negative or too large.
+                    // Preserve the existing small-integer proof below.
+                    self.int_view_borrow(
+                        self.int_buffers[&slot].clone(),
+                        &args[1].value,
+                        0,
+                        self.nonnegative_index(&expressions[1]),
+                    )
+                    .operand
                 } else if matches!(builtin, Builtin::ListGetI32(_))
                     && self.nonnegative_index(&expressions[1])
                     && let Some(word) =

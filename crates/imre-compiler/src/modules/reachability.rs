@@ -2541,6 +2541,33 @@ mod tests {
     }
 
     #[test]
+    fn class_data_mixin_retains_the_kind_of_an_unused_static_helper() {
+        let source = r#"
+from collections import defaultdict
+from typing import ClassVar
+
+class Source:
+    def __init__(self, n: int) -> None:
+        self.offset = n
+
+class Cache:
+    entries: ClassVar[dict[tuple[int, str], tuple[int, ...]]] = defaultdict(tuple)
+
+    @staticmethod
+    def key(n: int) -> tuple[int, str]:
+        return n, "source"
+
+class Reader(Source, Cache):
+    pass
+
+print(Reader(1).offset)
+"#;
+        reachable(source).unwrap();
+        let other = source.replace("@staticmethod", "@classmethod");
+        assert!(reachable(&other).is_err());
+    }
+
+    #[test]
     fn implementation_guards_require_the_resolved_sys_module() {
         let source = r#"
 import sys as runtime

@@ -19255,7 +19255,7 @@ impl<'a> Checker<'a> {
             };
             return Ok(python_ast::operation(op, ty, args));
         }
-        if name == "repr" && args.len() == 1 && args[0].ty == python_ast::FIELD {
+        if name == "repr" && args.len() == 1 && matches!(args[0].ty, Type::PythonAst(_)) {
             return Ok(python_ast::operation(
                 imre_ast::python_ast::AstOp::Repr,
                 Type::Str,

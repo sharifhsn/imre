@@ -1139,7 +1139,8 @@ impl Builtin {
                     | Op::IsBool
                     | Op::IsFloat
                     | Op::IsBytes => receiver(&[]) && result == Type::Bool,
-                    Op::AsText | Op::Repr => signature(&[field], Type::Str),
+                    Op::AsText => signature(&[field], Type::Str),
+                    Op::Repr => receiver(&[]) && result == Type::Str,
                     Op::AsInt => signature(&[field], Type::Int),
                     Op::Elements => {
                         signature(&[field], result) && types.element(result) == Some(field)

@@ -185,6 +185,10 @@ impl View {
         }
     }
 
+    pub(super) fn representation(&self) -> Result<Str> {
+        repr(self.resolve(&self.file.borrow()))
+    }
+
     fn elements(&self, value: Value<'_>) -> Result<Word> {
         let (Slot::Field(field), Value::List(values)) = (&self.slot, value) else {
             return Err(wrong("expected a list field"));
@@ -216,6 +220,12 @@ fn class_name(value: Value<'_>) -> &'static str {
 }
 
 fn repr(value: Value<'_>) -> Result<Str> {
+    render(value, 3, false)
+}
+
+// CPython 3.14 bounds AST.__repr__ at three node levels and shows the
+// endpoints of long sequence fields. A list on its own shows every item.
+fn render(value: Value<'_>, depth: u8, abbreviate: bool) -> Result<Str> {
     Ok(match value {
         Value::None | Value::Literal(Literal::None) => Str::new("None"),
         Value::Text(s) => super::exceptions::string_repr(s),
@@ -231,7 +241,38 @@ fn repr(value: Value<'_>) -> Result<Str> {
             Literal::Ellipsis => Str::new("Ellipsis"),
             Literal::None => unreachable!(),
         },
-        Value::Node(_) | Value::List(_) => return Err(wrong("expected scalar field")),
+        Value::Node(node) => {
+            let mut result = String::from(node.kind().schema().name);
+            if depth == 0 {
+                result.push_str("(...)");
+            } else {
+                result.push('(');
+                for (i, (name, field)) in node.fields().enumerate() {
+                    if i != 0 {
+                        result.push_str(", ");
+                    }
+                    result.push_str(name);
+                    result.push('=');
+                    result.push_str(render(field, depth - 1, true)?.as_str());
+                }
+                result.push(')');
+            }
+            Str::from(result)
+        }
+        Value::List(items) => {
+            let mut result = String::from("[");
+            let short = abbreviate && items.len() > 2;
+            for i in 0..if short { 2 } else { items.len() } {
+                if i != 0 {
+                    result.push_str(if short { ", ..., " } else { ", " });
+                }
+                let index = if short && i == 1 { items.len() - 1 } else { i };
+                let item = items.get(index).expect("checked sequence index");
+                result.push_str(render(item, depth, false)?.as_str());
+            }
+            result.push(']');
+            Str::from(result)
+        }
     })
 }
 

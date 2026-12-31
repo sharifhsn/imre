@@ -963,6 +963,11 @@ unsafe fn write_repr_with(
                             value.try_write_repr(output).map_err(|error| {error.raise(); std::fmt::Error})?;
                             Ok(None)
                         }
+                    Storage::Syntax(view) => {
+                            let shown = view.representation().map_err(|error| {error.raise(); std::fmt::Error})?;
+                            output.write_str(shown.as_str())?;
+                            Ok(None)
+                        }
                         Storage::Document(value) => {
                             match value.view() {
                                 Ok(view) => view.try_write_repr(output).map_err(|error| {error.raise(); std::fmt::Error})?,

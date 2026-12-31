@@ -20008,6 +20008,14 @@ print(choose("x"))
     }
 
     #[test]
+    fn type_guard_is_a_checked_declaration_in_full_module_mode() {
+        crate::check(include_str!(
+            "../../../tests/fixtures/calls/guard_return.py"
+        ))
+        .unwrap();
+    }
+
+    #[test]
     fn annotations_do_not_create_literal_or_guard_evidence() {
         for src in [
             "from typing import TypeGuard\ndef guard(n: int) -> TypeGuard[int]:\n    return 7\nprint(guard(0))\n",

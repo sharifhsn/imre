@@ -3535,7 +3535,9 @@ fn annotation_with_aliases(
         // Factory signatures and aliases can refer to declarations in a
         // different module. Quoted annotations use an independent buffer.
         let origin = &graph.modules[module].source;
-        if alias_depth != 0 && std::ptr::eq(source, &**origin) {
+        // A direct annotation needs the original path too. Signature probes
+        // can propagate the report before a caller supplies module context.
+        if std::ptr::eq(source, &**origin) {
             Report::at(origin, site, message)
         } else {
             Report::unnamed(source, site, message)
@@ -19941,6 +19943,37 @@ fn fixed_arguments(args: &ast::Arguments, expanded: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn direct_annotation_errors_retain_the_original_source() {
+        use super::{Classes, SourceGraph, Types};
+
+        let graph = SourceGraph::single("def f(cls: type[print]):\n    pass\n").unwrap();
+        let classes = Classes::collect(&graph).unwrap();
+        let function = graph.modules[graph.entry].parsed.syntax().body[0]
+            .as_function_def_stmt()
+            .unwrap();
+        let parameter = function
+            .parameters
+            .iter_non_variadic_params()
+            .next()
+            .unwrap();
+        let report = super::annotation_in_class(
+            parameter.annotation().unwrap(),
+            &graph,
+            graph.entry,
+            &classes,
+            &Types::default(),
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        let path = crate::modules::MEMORY_SOURCE_PATH;
+        assert!(
+            report.starts_with(&format!("{path}:1:17: Imre: ")),
+            "{report}"
+        );
+    }
 
     #[test]
     fn list_copy_rejects_arguments() {

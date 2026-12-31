@@ -15,8 +15,8 @@ pub(super) unsafe fn concrete(kind: WordKind, word: Word) -> (WordKind, Word) {
     if kind.raw() & crate::objects::words::NULLABLE == 0 {
         if kind.raw() == 9 {
             let (mut word, member) = super::unions::member(word);
-            if member.raw() == 2 {
-                // A union gives small integers aligned storage for its tag.
+            if member.raw() == 2 && word & 1 == 0 {
+                // Some immediate integers need aligned union storage.
                 // SAFETY: the union roots the untagged integer until acquisition.
                 if let Some(small) = unsafe { Int::borrow(word) }
                     .big()

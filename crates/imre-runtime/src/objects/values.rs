@@ -68,7 +68,7 @@ impl Priority {
 
     /// Both operands are borrowed from rooted keys checked for NaN.
     unsafe fn compare(self, other: Self) -> Option<Ordering> {
-        // SAFETY: integer arms carry the live aligned Int allocation.
+        // SAFETY: integer arms carry a live Int word.
         unsafe {
             match (self, other) {
                 (Self::Integer(a), Self::Integer(b)) => Some(crate::imre_int_compare(a, b).cmp(&0)),

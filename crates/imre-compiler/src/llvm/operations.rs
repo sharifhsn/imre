@@ -12,6 +12,7 @@ mod modular;
 mod nested_walk;
 mod sequences;
 mod sift;
+mod string_dispatch;
 
 pub(super) use iteration::LoopEdges;
 use join::ValueJoin;

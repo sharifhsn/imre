@@ -529,6 +529,9 @@ impl Emitter<'_, '_> {
         yes: &[Statement],
         no: &[Statement],
     ) {
+        if !self.plain_native && self.string_dispatch(stmt) {
+            return;
+        }
         // Select the offset instead of branching on an unpredictable comparison.
         // Only the taken edge needs an immediate old and new value. Adding zero
         // on the other edge preserves even a heap integer's word and ownership.

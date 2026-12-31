@@ -1190,6 +1190,20 @@ def total(rows: list[Row], fail: bool) -> int:
         assert!(!result[0].rooted.iter().any(|&x| x));
         assert!(!result[0].preserves_list_fields);
         assert!(result[0].stable_record_buffers);
+        for ty in [Type::Int, rows] {
+            let optional = module.types.optional(ty);
+            module.class_fields[0].push(optional);
+            module.functions[1].body.push(Statement::SetField(
+                Expr::local(0, record),
+                3,
+                Expr::absent(optional),
+            ));
+            let cleared = analyze(&module);
+            assert_eq!(cleared[0].stable_record_buffers, ty == Type::Int);
+            assert_eq!(cleared[0].locals[2], ty == Type::Int);
+            module.functions[1].body.pop();
+            module.class_fields[0].pop();
+        }
         module.functions[1].body.push(Statement::Expr(Expr {
             ty: Type::None,
             kind: ExprKind::Builtin(

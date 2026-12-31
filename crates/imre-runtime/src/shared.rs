@@ -502,7 +502,10 @@ mod tests {
             std::mem::size_of::<Shared<crate::Str>>(),
             std::mem::size_of::<usize>()
         );
-        for (original, size) in [(STRING_SLOT, 40), (LIST_SLOT, 56), (OBJECT_SLOT, 64)] {
+        // The integer-list allocation includes four inline words. Tag
+        // alignment must not grow its 64-byte allocation.
+        assert_eq!(crate::INLINE_INTS, 4);
+        for (original, size) in [(STRING_SLOT, 40), (LIST_SLOT, 64), (OBJECT_SLOT, 64)] {
             let tagged = slot_layout(original);
             assert_eq!(tagged.size(), original.size());
             assert_eq!((tagged.size(), tagged.align()), (size, 16));

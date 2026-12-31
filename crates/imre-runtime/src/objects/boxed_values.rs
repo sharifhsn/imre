@@ -318,6 +318,7 @@ pub unsafe extern "C" fn imre_object_class(value: *const Object) -> *const Str {
                         "pathlib.PurePosixPath"
                     }),
                     Storage::ModuleMember(member) => Some(member.type_name()),
+                    Storage::Syntax(view) => Some(view.class_name()),
                     _ => storage.mapping_or_set_class(),
                 }
                 .map(std::borrow::Cow::Borrowed)

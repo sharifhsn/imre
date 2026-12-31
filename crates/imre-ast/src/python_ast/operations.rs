@@ -17,7 +17,7 @@ macro_rules! python_ast_operations {
             Parse, Version, AsNode, ClassName, Fields, Get, Has, ClearText, Position,
             ReadNode, ReadNodes, ReadText, ReadTexts, ReadInt, ReadOptionalText,
             IsNode, IsList, IsNone, IsStr, IsInt, IsBool, IsFloat, IsBytes,
-            AsText, AsInt, Elements, Repr, Same,
+            AsText, AsInt, Elements, Repr, Same, AsObject,
         );
     };
     (@names $consumer:ident; $($op:ident,)*) => {

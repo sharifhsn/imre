@@ -37,6 +37,7 @@ pub(super) fn coerce(value: &Expr, expected: Type) -> Option<Expr> {
     }
     let op = match (from, expected) {
         (Shape::Node(kind), Type::PythonAst(Shape::Node(base))) if kind.is_a(base) => Op::AsNode,
+        (_, Type::ObjectValue) => Op::AsObject,
         (Shape::Field, Type::Str) => Op::AsText,
         (Shape::Field, Type::Int) => Op::AsInt,
         _ => return None,

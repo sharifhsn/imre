@@ -189,6 +189,39 @@ impl View {
         repr(self.resolve(&self.file.borrow()))
     }
 
+    pub(super) fn class_name(&self) -> &'static str {
+        class_name(self.resolve(&self.file.borrow()))
+    }
+
+    // Cross an explicit object boundary using the same closed scalar tags
+    // as native expressions. The syntax arena stores no per-field objects.
+    fn materialize(&self, value: Value<'_>) -> Result<Word> {
+        let (tag, word) = match value {
+            Value::None | Value::Literal(Literal::None) => (0, 0),
+            Value::Integer(n) => (2, Int::from(i64::from(n)).into_raw()),
+            Value::Text(s) => (3, text(s)?),
+            Value::Literal(Literal::Text(s)) => (3, text(s.as_ref())?),
+            Value::Literal(Literal::Integer(n)) => (2, Int::new((*n).into()).into_raw()),
+            Value::Literal(Literal::BigInteger(n)) => (2, Int::new((**n).clone()).into_raw()),
+            Value::Literal(Literal::Boolean(v)) => (1, Word::from(*v)),
+            Value::Literal(Literal::Float(f)) => (7, f.to_bits() as Word),
+            Value::Literal(Literal::Bytes(b)) => (
+                8,
+                crate::BytesOwner::into_raw(super::bytes::try_copied_bytes(b)?) as Word,
+            ),
+            Value::List(_) => (5, self.elements(value)?),
+            // Nodes keep their arena identity. These literals have no
+            // independent machine word in the scalar ABI.
+            Value::Node(_) | Value::Literal(Literal::Imaginary(_) | Literal::Ellipsis) => {
+                return self.clone().word();
+            }
+        };
+        // SAFETY: each arm transfers one fresh owned word of the stated
+        // representation, or a non-owning scalar with that representation.
+        let owned = unsafe { OwnedWord::from_owned(word, WordKind::new(tag)) };
+        object_word(Storage::ObjectValue(owned))
+    }
+
     fn elements(&self, value: Value<'_>) -> Result<Word> {
         let (Slot::Field(field), Value::List(values)) = (&self.slot, value) else {
             return Err(wrong("expected a list field"));
@@ -440,6 +473,7 @@ unsafe fn execute(op: Op, a: Word, b: Word, c: Word, d: Word, e: Word) -> Result
             }
             .into_raw()),
             Op::Elements => view.elements(value),
+            Op::AsObject => view.materialize(value),
             Op::Repr => text(repr(value)?),
             Op::Parse | Op::Version | Op::AsNode | Op::Same | Op::ClearText => unreachable!(),
         }

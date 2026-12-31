@@ -229,29 +229,86 @@ impl Emitter<'_, '_> {
         unreachable!("checked comparisons end with a result")
     }
 
-    /// Tagged words preserve signed integer order. Heap values use the runtime comparison.
+    /// A canonical heap integer is outside the tagged range, so equality
+    /// needs a numeric comparison only when both operands can be heap words.
+    /// Ordering by the signed word is valid only with two tagged operands.
     pub(in crate::llvm) fn integer_relation(
         &mut self,
         order: Compare,
-        x: &str,
-        y: &str,
+        left: &Value,
+        right: &Value,
         fallback: impl FnOnce(&mut Self) -> Value,
     ) -> Value {
-        let both = self.body().instruction(format!("and i64 {x}, {y}"));
-        let tagged = self.body().instruction(format!("trunc i64 {both} to i1"));
+        let (x, y) = (&left.operand, &right.operand);
+        let direct = |code: &mut Self| {
+            let predicate = order.signed_predicate();
+            let bit = code
+                .body()
+                .instruction(format!("icmp {predicate} i64 {x}, {y}"));
+            Value::condition(bit)
+        };
+        let equality = !self.plain_native && matches!(order, Compare::Equal | Compare::NotEqual);
+        let (known, combine) = if equality {
+            (left.small_integer || right.small_integer, "or")
+        } else {
+            (left.small_integer && right.small_integer, "and")
+        };
+        if known {
+            return direct(self);
+        }
+        let tags = self.body().instruction(format!("{combine} i64 {x}, {y}"));
+        let tagged = self.body().instruction(format!("trunc i64 {tags} to i1"));
         ValueJoin::select(
             self,
             Self::body,
             |code, yes, no| code.body().conditional(&tagged, yes, no, Some(true)),
-            |code| {
-                let predicate = order.signed_predicate();
-                let bit = code
-                    .body()
-                    .instruction(format!("icmp {predicate} i64 {x}, {y}"));
-                Value::condition(bit)
-            },
+            direct,
             fallback,
         )
         .expect("a comparison has a normal edge")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CompileOptions, compile};
+
+    #[test]
+    fn equality_needs_two_heap_candidates_for_the_slow_path() {
+        let source = r#"def is_zero(x: int) -> bool:
+    return x == 0
+
+def different(x: int) -> bool:
+    return 17 != x
+
+def equal(x: int, y: int) -> bool:
+    return x == y
+
+def below(x: int, y: int) -> bool:
+    return x < y
+
+def above(x: int) -> bool:
+    return x > 1
+"#;
+        let output = compile(source, &CompileOptions::default()).unwrap();
+        let body = |id: usize| {
+            output
+                .split_once(&format!("define internal i1 @fn_{id}("))
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0
+        };
+        for (id, predicate) in [(0, "eq"), (1, "ne")] {
+            let ir = body(id);
+            assert!(ir.contains(&format!("icmp {predicate} i64 ")), "{ir}");
+            assert!(!ir.contains("call i32 @imre_int_compare("), "{ir}");
+        }
+        for (id, guard) in [(2, "or"), (3, "and"), (4, "and")] {
+            let ir = body(id);
+            assert!(ir.contains(&format!(" = {guard} i64 ")), "{ir}");
+            assert!(ir.contains("call i32 @imre_int_compare("), "{ir}");
+        }
     }
 }

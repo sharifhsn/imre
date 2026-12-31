@@ -182,6 +182,7 @@ impl<'units> Output<'units> {
         attrs: &str,
         code: &str,
         stack_layout: Option<&str>,
+        views: &[(usize, usize)],
     ) {
         let name = self.function_name(id);
         let owner = self.function_owner(id);
@@ -194,7 +195,28 @@ impl<'units> Output<'units> {
             .join(", ");
         self.units[owner].llvm_ir.push('\n');
         let returns = function.returns.llvm();
-        if let Some(layout) = stack_layout {
+        if !views.is_empty() {
+            debug_assert!(stack_layout.is_none());
+            // The ordinary entry is still available for adapters, foreign
+            // units and calls with a mutable or otherwise unproven list.
+            let mut extended = params.clone();
+            let mut wrapper = String::from("entry:\n");
+            for &(arg, slot) in views {
+                write!(extended, ", ptr %view_data{slot}, i64 %view_len{slot}").unwrap();
+                writeln!(wrapper, "  %count{slot} = alloca i64").unwrap();
+                writeln!(wrapper,"  %view_data{slot} = call ptr @imre_list_update_view(ptr %arg{arg}, ptr %count{slot})").unwrap();
+                writeln!(wrapper, "  %view_len{slot} = load i64, ptr %count{slot}").unwrap();
+            }
+            let body_name = format!("{name}.views");
+            self.define_function(owner, &name, returns, &params, attrs, |out| {
+                out.push_str(&wrapper);
+                writeln!(out, "  %result = call {returns} @{body_name}({extended})").unwrap();
+                writeln!(out, "  ret {returns} %result").unwrap();
+            });
+            self.define_function(owner, &body_name, returns, &extended, attrs, |out| {
+                out.push_str(code)
+            });
+        } else if let Some(layout) = stack_layout {
             let body_name = format!("{name}.frame");
             self.define_function(owner, &name, returns, &params, attrs, |out| {
                 writeln!(out, "entry:\n  %frame = alloca {layout}").unwrap();

@@ -10,6 +10,7 @@ mod join;
 mod list_parts;
 mod modular;
 mod sequences;
+mod sift;
 
 pub(super) use iteration::LoopEdges;
 use join::ValueJoin;

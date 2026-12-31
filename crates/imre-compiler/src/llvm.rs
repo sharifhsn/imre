@@ -582,6 +582,7 @@ fn emit_program(
         int_buffers: BTreeMap::new(),
         int_field_buffers: BTreeMap::new(),
         fixed_int_lists: Vec::new(),
+        list_call_plans: Default::default(),
         integer_loop_reads: Vec::new(),
         private_update_keys: Vec::new(),
         line_slots: Vec::new(),
@@ -633,6 +634,13 @@ fn emit_program(
     if emitter.unobserved_identity && !emitter.uses_threads && !emitter.has_extensions {
         emitter.projected_calls = projections::candidates(module);
     }
+    if !plain_native
+        && !emitter.uses_threads
+        && !emitter.has_extensions
+        && module.source_frames.is_empty()
+    {
+        emitter.list_call_plans = int_buffers::calls::analyze(module);
+    }
     let label_parsers = if emitter.unobserved_identity {
         labels::parsers(
             module,
@@ -670,11 +678,11 @@ fn emit_program(
         });
         emitter.function(
             function,
-            entry,
             frame,
             borrows.as_ref().map(|facts| &facts[id]),
             stack_layout.as_deref(),
             label_parsers.contains(&id).then_some(id),
+            id,
         );
         emitter
             .output
@@ -686,6 +694,11 @@ fn emit_program(
                 attrs,
                 &emitter.body.code,
                 stack_layout.as_deref(),
+                emitter
+                    .list_call_plans
+                    .get(&id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
             );
             emitter.body.code.clear();
         }
@@ -905,6 +918,7 @@ struct Emitter<'a, 'units> {
     int_buffers: BTreeMap<usize, (String, String)>,
     int_field_buffers: BTreeMap<(usize, usize), (String, String)>,
     fixed_int_lists: Vec<bool>,
+    list_call_plans: int_buffers::calls::Plans,
     integer_loop_reads: Vec<usize>,
     private_update_keys: Vec<bool>,
     line_slots: Vec<bool>,
@@ -2479,7 +2493,7 @@ impl Emitter<'_, '_> {
         }
         self.length_roots = borrows.length_roots.clone();
         (self.line_slots, self.line_read) = line_views::select(function, self);
-        self.fixed_int_lists = int_buffers::fixed_locals(function);
+        self.fixed_int_lists = int_buffers::fixed_locals(function, &self.list_call_plans);
         self.integer_loop_reads.clear();
         self.private_update_keys.clear();
         let lists = function.locals.contains(&Type::ListInt);
@@ -2519,13 +2533,14 @@ impl Emitter<'_, '_> {
     fn function(
         &mut self,
         function: &Function,
-        entry: bool,
         frame: Option<&ir::SourceFrame>,
         borrows: Option<&FunctionBorrows>,
         stack_layout: Option<&str>,
         label_parser: Option<usize>,
+        function_id: usize,
     ) {
         self.source_body = frame.is_some();
+        let entry = function_id == self.module.functions.len();
         self.uses_regex_positions = self.module_reads_regex_positions
             && (self.plain_native || regex_positions_may_escape(self.module, function));
         self.body.entry.clear();
@@ -2831,6 +2846,15 @@ impl Emitter<'_, '_> {
             Some(ir::SourceFrame::Depth) => Some(self.enter_frame(None)),
             None => None,
         };
+        if let Some(views) = self.list_call_plans.get(&function_id) {
+            for &(_, slot) in views {
+                self.fixed_int_lists[slot] = true;
+                self.int_buffers.insert(
+                    slot,
+                    (format!("%view_data{slot}"), format!("%view_len{slot}")),
+                );
+            }
+        }
         self.emit_function(function);
         if !self.body.terminated {
             self.jump(&self.return_exit.clone());
@@ -4278,15 +4302,9 @@ impl Emitter<'_, '_> {
                     };
                     self.instruction(format!("icmp {pred} i32 {equal}, 0"))
                 }
-                Type::Int | Type::IntLiteral(_) if left.small_integer && right.small_integer => {
-                    self.instruction(format!(
-                        "icmp {predicate} i64 {}, {}",
-                        left.operand, right.operand
-                    ))
-                }
                 Type::Int | Type::IntLiteral(_) => {
                     let (a, b) = (&left.operand, &right.operand);
-                    self.integer_relation(op, a, b, |code| {
+                    self.integer_relation(op, left, right, |code| {
                         let rank = code.instruction(format!(
                             "call i32 @imre_int_compare(i64 {a}, i64 {b}) cold"
                         ));

@@ -303,6 +303,25 @@ it can distinguish a missing slot from an index too large for the
 platform. [Larger displacements](../../tests/fixtures/primitives/index_offsets.py)
 use arbitrary precision from the start because the terms can cancel.
 
+[Codon's heap implementation](https://github.com/exaloop/codon/blob/e0cf82cc/stdlib/heapq.codon#L28-L50)
+reloads list storage after comparisons that can call user code. For
+[downward heap moves](../../crates/imre-compiler/src/llvm/operations/sift.rs),
+Imre requires a stable view and primitive comparisons throughout.
+The compiler checks the child formula, comparison direction and every
+store, including copies in an optional parallel array. The two arrays
+must have separate storage and both must cover the entire interval.
+
+The [native loop](../../crates/imre-compiler/src/llvm/operations/int_sift_prefix.ll)
+checks both children, the displaced key and any payload words before
+committing either store. It selects the left child on ties and checks
+for an interrupt at each level. After a move both cursor locals refer
+to the selected child. On a break, a heap-sized integer or a failed
+guard, the ordinary loop resumes at the first uncommitted iteration.
+This preserves Python's order of exceptions and the final values of
+the locals even if the loop has an `else` clause. The
+[fixture](../../tests/fixtures/primitives/heap_moves.py) exercises
+aliases, min and max heaps, short arrays and mid-loop fallback.
+
 The [borrow analysis](../../crates/imre-compiler/src/borrows.rs) separately
 tracks writes to integer lists and scalar dictionary entries. A scan can
 borrow a flat row from the caller while updating a separate array of
@@ -594,6 +613,42 @@ stable sort preserves ties. If either component needs a wider representation,
 compare the owned integers directly. [Tests](../../tests/fixtures/containers/sorted_pair_list.py)
 check ties, sign and representation boundaries, empty lists, exceptions
 and values that survive another sort.
+
+## Canonical integer equality
+
+The [comparison emitter](../../crates/imre-compiler/src/llvm/operations/comparisons.rs)
+can use a single machine comparison for exact integer equality when either
+operand is known to fit the tagged range. Every tagged integer has an odd
+word. A canonical heap integer has an even word and lies outside that range.
+If the compiler knows neither tag, checking the low bit of the bitwise OR
+covers both mixed cases and the two-tagged case. Two heap handles can
+represent the same number at different addresses. They still need numeric
+comparison. Ordering requires both tags before comparing machine words.
+
+The [regression](../../tests/fixtures/primitives/tagged_equality.py) covers both
+ends of the tagged interval, independently allocated equal numbers, cancellation
+back into the interval, and short-circuiting across mixed comparisons.
+
+## Passing integer-list storage through helper calls
+
+Codon's [capture analysis](https://github.com/exaloop/codon/commit/01840deb)
+distinguishes changing a value from keeping it alive after a call. In
+Imre a local integer list can survive many calls to a scalar helper
+without ever moving. The [call analysis](../../crates/imre-compiler/src/llvm/int_buffers/calls.rs)
+counts uses of each written parameter and allows only indexed reads
+and replacements. A helper may finish by calling another function if
+that call gets none of the selected parameters and no path reads the
+views afterwards.
+
+For an eligible direct call, forward the current storage pointer and
+length beside each ordinary list argument. The caller still owns the
+list. Load each element where the source reads it, even when two
+arguments refer to one list. The original entry remains callable and
+obtains current views when the caller cannot supply them. Check indices
+at each access and acquire replacement owners before releasing old ones.
+The [differential case](../../tests/fixtures/primitives/fixed_list_calls.py)
+covers aliases, reordered arguments, partial stores on failure, inline
+and spilled storage, and integers beyond the immediate range.
 
 ## Integer scans and exact division
 

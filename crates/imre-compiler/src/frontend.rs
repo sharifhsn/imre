@@ -1051,7 +1051,7 @@ fn lower_graph(
     graph.check_name_collisions()?;
     namedtuples::typed_layouts(graph, &mut declarations, &types)?;
     let (mut classes, mut initializer_defaults) = ClassInfo::new(graph, &types, &mut declarations)?;
-    dataclass_values::validate(&classes, graph, &types)?;
+    let deferred_equality = dataclass_values::validate(&classes, graph, &types)?;
     let mut signatures = HashMap::new();
     let mut definitions = Vec::new();
     let mut callable_definitions = Vec::new();
@@ -1974,6 +1974,7 @@ fn lower_graph(
         )?;
         Ok(())
     };
+    dataclass_values::validate_uses(&deferred_equality, &classes, graph, functions, &entry)?;
     validate_calls(functions)?;
     let functions = &mut completed;
     python_frames.push(true); // The program entry runs a Python module body.

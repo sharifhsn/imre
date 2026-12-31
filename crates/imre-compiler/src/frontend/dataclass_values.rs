@@ -3,6 +3,10 @@
 use super::*;
 use std::result::Result;
 
+mod passive;
+
+pub(super) use passive::validate_uses;
+
 impl Checker<'_> {
     /// An erased record keeps its concrete descriptor and owner. Admit only
     /// closed classes with generated value operations and supported slot types.
@@ -265,7 +269,8 @@ pub(super) fn validate(
     classes: &ClassInfo,
     graph: &SourceGraph,
     types: &Types,
-) -> Result<(), String> {
+) -> Result<Vec<(usize, usize)>, String> {
+    let mut deferred = Vec::new();
     for (class, declaration) in classes.declarations.definitions.iter().enumerate() {
         let Some(options) = &declaration.dataclass else {
             continue;
@@ -278,7 +283,12 @@ pub(super) fn validate(
                 "unsupported __eq__ on a fixed-layout class: expected generated dataclass equality",
             ));
         }
-        for (field, &ty) in declaration.fields.iter().zip(&classes.fields[class]) {
+        for (index, (field, &ty)) in declaration
+            .fields
+            .iter()
+            .zip(&classes.fields[class])
+            .enumerate()
+        {
             let module = &graph.modules[field.module];
             if options.eq && field.compare && types.contains_module_spec(ty) {
                 return Err(module.error(
@@ -287,10 +297,20 @@ pub(super) fn validate(
                 ));
             }
             if options.eq && field.compare && has_container_float(ty, false, types) {
-                return Err(module.error(
-                    &field.ty,
-                    "generated dataclass equality cannot compare float-containing containers; use field(compare=False) or dataclass(eq=False)",
-                ));
+                if graph.reachable_only()
+                    && !options.value_struct
+                    && declaration.custom_eq.is_none()
+                    && declaration.bases.is_empty()
+                    && !classes.has_concrete_subclasses(class)
+                    && !classes
+                        .declarations
+                        .exceptions
+                        .contains_key(&declaration.definition)
+                {
+                    deferred.push((class, index));
+                } else {
+                    return Err(module.error(&field.ty, passive::FLOAT_EQUALITY));
+                }
             }
             if options.eq && field.compare && contains_opaque(ty, types) {
                 return Err(module.error(
@@ -314,7 +334,7 @@ pub(super) fn validate(
             }
         }
     }
-    Ok(())
+    Ok(deferred)
 }
 
 /// A sealed dataclass can spell out the generated comparison. Require the same

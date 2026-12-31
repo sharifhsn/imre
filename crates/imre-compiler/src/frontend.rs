@@ -2960,6 +2960,19 @@ annotation_in_class(value, graph,module,classes,types,owner)
             {
                 Ok(Type::None)
             } else if let ast::Expr::Subscript(subscript) = value
+                && graph.resolve_type(module, &subscript.value)
+                    == Some(Binding::Intrinsic(Intrinsic::Declaration(
+                        "typing.TypeGuard",
+                    )))
+                && function.parameters.args.len() + function.parameters.posonlyargs.len()
+                    > usize::from(receiver.is_some())
+                && !imre_ast::code_flags::is_generator(&function.body)
+            {
+                // A source guard must return an ordinary bool. Its assertion
+                // alone never proves the runtime representation of an argument.
+                annotation_in_class(&subscript.slice, graph, module, classes, types, owner)
+                    .map(|_| Type::Bool)
+            } else if let ast::Expr::Subscript(subscript) = value
                 && graph.resolve(module, &subscript.value)
                     == Some(Binding::Intrinsic(Intrinsic::Iterator))
                 && !imre_ast::code_flags::is_generator(method.map_or(&function.body, |context| {
@@ -5431,6 +5444,26 @@ impl<'a> Checker<'a> {
         }
         let source = self.types.payload(value.ty);
         let target = self.types.payload(expected);
+        // Literal domains refine values without changing their physical
+        // words or ownership. A plain, immutable tuple can forget these
+        // refinements in place. Preserve the nullable owner's null bit.
+        if source.is_some() == target.is_some()
+            && value.ty != expected
+            && self.types.is_plain_tuple(source.unwrap_or(value.ty))
+            && self.types.is_plain_tuple(target.unwrap_or(expected))
+            && let Some(inputs) = self.types.fields(source.unwrap_or(value.ty))
+            && let Some(outputs) = self.types.fields(target.unwrap_or(expected))
+            && inputs.len() == outputs.len()
+            && inputs
+                .iter()
+                .zip(&outputs)
+                .all(|(&a, &b)| a == b || literals::domain_fits(self.types, a, b))
+        {
+            return Ok(Expr {
+                ty: expected,
+                kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
+            });
+        }
         // Keep optional promotion separate. A walrus must yield its
         // non-null RHS even when its slot also admits absence.
         if source.is_some() == target.is_some()
@@ -19902,6 +19935,17 @@ print(choose("x"))
                 && error.contains("separate variable for the new value of `prefix`"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn annotations_do_not_create_literal_or_guard_evidence() {
+        for src in [
+            "from typing import TypeGuard\ndef guard(n: int) -> TypeGuard[int]:\n    return 7\nprint(guard(0))\n",
+            "from typing import Literal\ndef takes(x: tuple[Literal['x'], int]) -> int:\n    return x[1]\ndef use(x: tuple[str, int]) -> int:\n    return takes(x)\nprint(use(('other', 7)))\n",
+            "from typing import Literal\ndef takes(x: tuple[str, int]) -> int:\n    return x[1]\ndef use(x: tuple[Literal['x'], int] | None) -> int:\n    return takes(x)\nprint(use(None))\n",
+        ] {
+            assert!(crate::check(src).is_err());
+        }
     }
 
     #[test]

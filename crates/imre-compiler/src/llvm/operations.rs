@@ -522,24 +522,31 @@ impl Emitter<'_, '_> {
     }
 
     /// Install fixed list views after the last operation that can invalidate their backing storage.
-    pub(crate) fn emit_function(&mut self, function: &crate::ir::Function) {
+    /// Report whether a specialized walk was emitted so the caller can
+    /// join its immediate returns after ordinary local cleanup.
+    pub(crate) fn emit_function(
+        &mut self,
+        function: &crate::ir::Function,
+        walk_exit: Option<&str>,
+    ) -> bool {
         self.private_float_records(function);
         self.float_row_sweeps(function);
         self.enter_integer_fields(function);
-        if self.nested_integer_walk(function) {
-            return;
+        if self.nested_integer_walk(function, walk_exit) {
+            return true;
         }
         let mut statements = function.body.as_slice();
         let list_views = self.int_buffer_region(function, statements);
         if let Some((start, slots)) = list_views {
             self.emit_block(&statements[..start]);
             if self.body.terminated {
-                return;
+                return false;
             }
             self.enter_int_buffer_region(slots);
             statements = &statements[start..];
         }
         self.emit_block(statements);
+        false
     }
 
     pub(crate) fn emit_block(&mut self, mut remaining: &[Statement]) {

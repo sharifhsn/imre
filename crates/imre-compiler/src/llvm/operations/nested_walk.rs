@@ -111,7 +111,11 @@ impl Emitter<'_, '_> {
     /// Enter only at function start, before a non-parameter local can own
     /// anything other than its initial zero. Restrict duplication to loops
     /// with both nested traversals and writes through stable views.
-    pub(super) fn nested_integer_walk(&mut self, f: &Function) -> bool {
+    pub(super) fn nested_integer_walk(
+        &mut self,
+        f: &Function,
+        immediate_exit: Option<&str>,
+    ) -> bool {
         if self.plain_native
             || self.uses_threads
             || self.has_extensions
@@ -133,10 +137,18 @@ impl Emitter<'_, '_> {
         else {
             return false;
         };
-        let (prefix, tail) = f.body.split_at(last + 1);
-        let Some((0, slots)) = self.int_buffer_region(f, prefix) else {
+        // Include the scalar epilogue when the same storage proof holds
+        // through return. End before any resize, callback or complex result.
+        let mut end = last + 1;
+        let slots = if let Some((0, slots)) = self.int_buffer_region(f, &f.body) {
+            end = f.body.len();
+            slots
+        } else if let Some((0, slots)) = self.int_buffer_region(f, &f.body[..end]) {
+            slots
+        } else {
             return false;
         };
+        let (prefix, tail) = f.body.split_at(end);
         let mut plan = Plan {
             steps: vec![Step::Done],
             nested: false,
@@ -184,11 +196,17 @@ impl Emitter<'_, '_> {
             match step {
                 Step::Done => self.jump(resume),
                 Step::Operation(stmt, next) => {
-                    if self.word_step(stmt, resume).is_some() {
+                    if let Statement::Return(result) = stmt
+                        && let Some(exit) = immediate_exit
+                        && let Some(word) = self.walk_word(result, resume)
+                    {
+                        // Every input and every successful local assignment
+                        // on this path has been checked for the integer tag.
+                        self.line(format!("store i64 {word}, ptr %function_return"));
+                        self.jump(exit);
+                    } else if self.word_step(stmt, resume).is_some() {
                         self.jump(&fast[next]);
                     } else {
-                        // This includes returns, so both paths use the
-                        // original transfer and cleanup machinery.
                         self.jump(resume);
                     }
                 }
@@ -207,11 +225,7 @@ impl Emitter<'_, '_> {
                         let clear = self.instruction(format!("icmp eq i8 {signal}, 0"));
                         self.walk_guard(&clear, resume);
                     }
-                    if let Some(bit) = self.word_predicate(condition, resume) {
-                        self.branch(&bit, &fast[yes], &fast[no]);
-                    } else {
-                        self.jump(resume);
-                    }
+                    self.word_branch(condition, &fast[yes], &fast[no], resume);
                 }
             }
         }
@@ -351,6 +365,29 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// Short-circuit boolean terms. A guard miss may restart the entire
+    /// condition because the checked terms only read stable scalar storage.
+    fn word_branch(&mut self, expr: &Expr, yes: &str, no: &str, resume: &str) {
+        if let ExprKind::Boolean(and, values) = &expr.kind
+            && let Some((last, prefix)) = values.split_last()
+        {
+            for term in prefix {
+                let next = self.label();
+                if *and {
+                    self.word_branch(term, &next, no, resume);
+                } else {
+                    self.word_branch(term, yes, &next, resume);
+                }
+                self.start(&next);
+            }
+            self.word_branch(last, yes, no, resume);
+        } else if let Some(bit) = self.word_predicate(expr, resume) {
+            self.branch(&bit, yes, no);
+        } else {
+            self.jump(resume);
+        }
+    }
+
     fn word_predicate(&mut self, expr: &Expr, resume: &str) -> Option<String> {
         match &expr.kind {
             ExprKind::Bool(value) => Some(value.to_string()),
@@ -391,6 +428,37 @@ mod tests {
         )
         .unwrap();
         assert!(!plain.contains("label %walk."));
+    }
+
+    #[test]
+    fn final_stores_share_the_walk_view_and_fast_return_rejoins_frame_exit() {
+        let source = r#"
+def write(xs: list[int], size: int) -> int:
+    i = 0
+    while i < size:
+        j = 0
+        while j < size:
+            xs[j] = xs[j] + i
+            j += 1
+        i += 1
+    xs[0] = i
+    if i == size or xs[size] != 0:
+        return xs[0]
+    return i - 1
+
+print(write([2, 4], 2))
+"#;
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        let body = llvm
+            .split_once("define internal i64 @fn_0(")
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        assert!(body.contains("walk.return:"));
+        assert!(!body.contains("call i32 @imre_list_set("));
+        assert_eq!(body.matches("call void @imre_recursion_leave()").count(), 1);
     }
 
     #[test]

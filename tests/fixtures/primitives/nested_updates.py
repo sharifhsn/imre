@@ -90,3 +90,32 @@ def exercise() -> None:
 
 
 exercise()
+
+
+def finish_updates(xs: list[int], rows: int, end: int) -> int:
+    i = 0
+    while i < rows:
+        j = 0
+        while j < rows:
+            xs[j] = xs[j] + i
+            j += 1
+        i += 1
+    xs[0] = xs[0] + 1
+    if end == rows or (xs[end] > 0 and xs[end] != xs[0]):
+        return xs[0]
+    return xs[0] - 2
+
+
+def check_final_stores() -> None:
+    for end in [2, 1, -1, 20, 1 << 100]:
+        data = [7, 5]
+        try:
+            print(finish_updates(data, 2, end))
+        except IndexError:
+            print("invalid index")
+        print(data)
+    data = [(1 << 62) - 2, 5]
+    print(finish_updates(data, 2, 2), data)
+
+
+check_final_stores()

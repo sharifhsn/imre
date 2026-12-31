@@ -2855,7 +2855,14 @@ impl Emitter<'_, '_> {
                 );
             }
         }
-        self.emit_function(function);
+        // A successful tagged walk has no heap integers to release. It
+        // may skip local cleanup only if every owned slot is an integer.
+        // Keep the common frame, result cache and return ABI below.
+        let walk_exit = (!separate_exits
+            && function.returns == Type::Int
+            && cleanup_slots.iter().all(|&i| self.locals[i] == Type::Int))
+        .then_some("walk.return");
+        let walked = self.emit_function(function, walk_exit);
         if !self.body.terminated {
             self.jump(&self.return_exit.clone());
         }
@@ -2906,6 +2913,10 @@ impl Emitter<'_, '_> {
         for slot in cleanup_slots {
             let value = self.stored_slot(slot);
             self.reference(&value, "release");
+        }
+        if walked && let Some(exit) = walk_exit {
+            self.jump(exit);
+            self.start(exit);
         }
         if let Some(leave) = leave_frame {
             self.line(leave);

@@ -2006,7 +2006,13 @@ impl Checker<'_> {
         }
         let mut handler = attribute.clone();
         handler.attr = ast::Identifier::new(name, attribute.attr.range());
-        self.direct_method_call(call, &handler, class, Some(receiver))
+        let result = self.direct_method_call(call, &handler, class, Some(receiver))?;
+        // The typeshed stub accepts AST. CPython also dispatches on record
+        // class names. Use the selected handler's checked parameter type for
+        // this argument only, after the ordinary binder has accepted it.
+        self.graph
+            .checked_argument_type(self.module, argument.range());
+        Ok(result)
     }
 
     fn direct_method_call(
@@ -3384,6 +3390,24 @@ mod node_visitor_tests {
                 ..Default::default()
             };
             compile(demo, &options).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_selected_visitor_still_checks_its_node_parameter() {
+        let source = include_str!("../../../../tests/fixtures/classes/node_visitor.py")
+            .replace(
+                "def visit_Count(self, node: Count)",
+                "def visit_Count(self, node: Other)",
+            )
+            .replace("self.bias + node.value", "self.bias + len(node.label)")
+            .replace("self.bias - node.value", "self.bias - len(node.label)");
+        for reachable_only in [true, false] {
+            let options = CompileOptions {
+                reachable_only,
+                ..Default::default()
+            };
+            assert!(compile(&source, &options).is_err());
         }
     }
 

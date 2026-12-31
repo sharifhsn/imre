@@ -437,9 +437,7 @@ fn run() -> Result<ExitCode, String> {
     };
     let cache = native
         .as_ref()
-        .filter(|_| {
-            !no_cache && !options.reachable_only && (split || options.entry_profile.is_none())
-        })
+        .filter(|_| !no_cache && (split || options.entry_profile.is_none()))
         .filter(|_| std::env::var_os("IMRE_STAGES").is_none())
         .and_then(|native| {
             build_cache::Cache::open(

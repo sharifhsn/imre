@@ -496,9 +496,9 @@ impl Cache {
         // IR can share an object within the same mode and native toolchain.
         // Pre-policy objects and executables may contain registered code.
         // Version 3: record descriptors gained a class id that type tests read inline.
-        // Version 4: the integration branch combines several layout and lowering changes.
+        // Version 4: record, list and exception layouts changed together.
         let object_inputs = serde_json::to_vec(&(
-            3,
+            4,
             (env::consts::ARCH, env::consts::OS),
             opt.to_str()?,
             options.plain_native,

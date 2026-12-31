@@ -95,12 +95,18 @@ impl ClassInfo<'_> {
     }
 
     pub(super) fn has_record_store_candidates(&self) -> bool {
-        self.fields.iter().enumerate().any(|(class, slots)| {
-            (0..slots.len()).any(|field| {
-                self.record_store_candidate(class, field)
-                    || self.stream_store_candidate(class, field)
+        // Only a declared field can be widened. The physical layout may
+        // also contain cached getter results or unittest setup state.
+        self.declarations
+            .definitions
+            .iter()
+            .enumerate()
+            .any(|(class, record)| {
+                (0..record.fields.len()).any(|field| {
+                    self.record_store_candidate(class, field)
+                        || self.stream_store_candidate(class, field)
+                })
             })
-        })
     }
 
     // A storage parent contains the common prefix. An ABC registration,
@@ -469,4 +475,19 @@ fn native_field(types: &Types, root: Type) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hidden_slots_do_not_participate_in_field_widening() {
+        let source = include_str!("../../../../../tests/fixtures/dataclasses/cached_properties.py");
+        for reachable_only in [false, true] {
+            let options = crate::CompileOptions {
+                reachable_only,
+                ..Default::default()
+            };
+            crate::compile(source, &options).unwrap();
+        }
+    }
 }

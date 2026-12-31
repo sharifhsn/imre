@@ -2357,6 +2357,94 @@ impl Checker<'_> {
         Ok(self.evaluated_receiver(discarded, value))
     }
 
+    /// Expose a concrete class through a positional Callable. Its call ABI
+    /// can be narrower than the constructor's full signature. Supply only
+    /// immutable scalar defaults, never references to a caller's locals.
+    pub(super) fn positional_factory(
+        &self,
+        class: usize,
+        base: usize,
+        ty: Type,
+        params: Vec<Type>,
+        at: &ast::Expr,
+    ) -> Result<Expr, String> {
+        let declared = &self.classes.declarations.definitions[class];
+        let invalid = || {
+            error(
+                self.source,
+                at,
+                "class initializer does not implement this positional factory",
+            )
+        };
+        if self.fraction_class(class)
+            || (class != base && !declared.bases.contains(&base))
+            || !declared.can_instantiate()
+            || declared.enum_members.is_some()
+            || declared.deprecated_forwards.contains_key("__init__")
+        {
+            return Err(invalid());
+        }
+        let init = self.classes.methods[class]
+            .get("__init__")
+            .ok_or_else(invalid)?;
+        let Some((receiver, formals)) = init.params.split_first() else {
+            return Err(invalid());
+        };
+        if !receiver.kind.accepts_positional()
+            || params.len() > formals.len()
+            || formals[..params.len()]
+                .iter()
+                .any(|p| !p.kind.accepts_positional())
+        {
+            return Err(invalid());
+        }
+        let result = Type::Class(base);
+        let id = self.call_result_adapter(params, init.id, result, at, |args| {
+            let mut supplied = args.values.into_iter();
+            let mut values = Vec::with_capacity(formals.len());
+            for p in formals {
+                let value = if let Some(arg) = supplied.next() {
+                    self.coerce(arg, p.ty, at)?
+                } else if (p.kind.accepts_positional() || p.kind == ParameterKind::KeywordOnly)
+                    && let Some(default) = &p.default
+                    && matches!(
+                        default.kind,
+                        ExprKind::None
+                            | ExprKind::Int(_)
+                            | ExprKind::Bool(_)
+                            | ExprKind::Float(_)
+                            | ExprKind::Str(_)
+                            | ExprKind::Bytes(_)
+                    )
+                    && default.ty == p.ty
+                {
+                    default.clone()
+                } else {
+                    return Err(invalid());
+                };
+                values.push(value);
+            }
+            Ok(self.register_logging_handler(
+                class,
+                Expr {
+                    ty: Type::Class(class),
+                    kind: ExprKind::Construct {
+                        initializer: init.id,
+                        args: ir::CallArgs::positional(values),
+                    },
+                },
+            ))
+        })?;
+        self.types.register_factory_view(id, ty, class);
+        Ok(Expr {
+            ty,
+            kind: ExprKind::Callable {
+                function: id,
+                receiver: None,
+            },
+        })
+    }
+
     /// Build a capture-free constructor. Each call allocates the concrete subclass
     /// and runs its initializer; storing the class never retains a handler instance.
     pub(super) fn record_constructor_value(

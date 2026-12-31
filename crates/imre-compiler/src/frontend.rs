@@ -1675,6 +1675,9 @@ fn lower_graph(
         || graph.modules[graph.entry].parsed.syntax().body.iter().any(|stmt| {
             matches!(stmt, ast::Stmt::FunctionDef(def) if inspect::marks_function(graph, graph.entry, def))
         });
+    // Inference reserves provisional helper IDs. Only the final pass may
+    // associate a structural callback with a particular class identity.
+    types.clear_factory_views();
     let helpers = Helpers::new(inference.len() + graph.initializer_helpers(entry_declarations));
     let globals = ModuleValues::default();
     let mut initializations = Vec::new();
@@ -3437,6 +3440,20 @@ fn record_constructor_type(
 /// redundant direct arms before asking for disjoint runtime tags. Keep
 /// None and unrelated arms, and leave value inference unchanged.
 fn annotation_union(types: &Types, classes: &Classes, mut members: Vec<Type>) -> Option<Type> {
+    // A class and a function can meet at a positional factory interface.
+    // Check the concrete constructor when a value enters that interface,
+    // since a subclass may have different parameters from its parent.
+    if let [first, second] = members.as_slice() {
+        for (callback, factory) in [(*first, *second), (*second, *first)] {
+            if let Some(base) = types.constructor_base(factory)
+                && let Some((params, result)) = types.signature(callback)
+                && result == Type::Class(base)
+                && types.callable(params, result) == callback
+            {
+                return Some(callback);
+            }
+        }
+    }
     let bases: HashSet<_> = members
         .iter()
         .filter_map(|ty| match ty {
@@ -6221,6 +6238,13 @@ impl<'a> Checker<'a> {
                         "expected a compatible record class constructor",
                     ));
                 }
+                return coerce(self, value, expected, expression);
+            }
+            if let Some(class) = self.class_reference(expression)
+                && let Some((params, result @ Type::Class(base))) = self.types.signature(concrete)
+                && self.types.callable(params, result) == concrete
+            {
+                let value = self.positional_factory(class, base, concrete, params, expression)?;
                 return coerce(self, value, expected, expression);
             }
             let binding = self.resolve(expression);
@@ -18642,6 +18666,17 @@ impl<'a> Checker<'a> {
                 ty: self.types.tuple(fields),
                 kind: ExprKind::Tuple(items),
             }));
+        }
+        if name == "callable"
+            && let [value] = args.as_slice()
+            && matches!(value.ty, Type::Callable(_))
+        {
+            // Preserve effects and errors even when the type proves the result.
+            return Ok(Expr::scope(
+                vec![Statement::Expr(value.clone())],
+                Expr::boolean(true),
+                vec![],
+            ));
         }
         if name == "callable"
             && let [value] = args.as_slice()

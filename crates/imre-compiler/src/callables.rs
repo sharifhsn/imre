@@ -52,7 +52,7 @@ pub(crate) struct TargetCollector {
     open: HashSet<Type>,
     wrapper_owners: Vec<(usize, Type)>,
     source_frames: Vec<bool>,
-    pub(crate) constructors: BTreeMap<usize, Type>,
+    pub(crate) constructors: BTreeMap<(usize, Option<usize>), Type>,
 }
 
 impl TargetCollector {
@@ -112,7 +112,7 @@ impl TargetCollector {
                 self.constructed.entry(ty).or_default().push(target);
             }
             if !target.bound
-                && let Some(class) = types.constructor_class(*function, value.ty)
+                && let Some(class) = types.constructor_key(*function, value.ty)
             {
                 self.constructors.entry(class).or_insert(value.ty);
             }

@@ -2,6 +2,7 @@
 use crate::Word;
 
 mod assignment;
+mod joins;
 
 use crate::{StrOwner, string_cursor};
 use num_traits::{Signed, ToPrimitive};
@@ -414,6 +415,9 @@ pub unsafe extern "C" fn imre_list_parts(parts: *const ListPart, count: usize) -
     // checks and cloning Int owners cannot reenter a borrowed source.
     let join = || unsafe {
         let parts = std::slice::from_raw_parts(parts, count);
+        if let Some(result) = joins::prepend_int(parts) {
+            return result;
+        }
         let list = |ptr: *const ()| &*ptr.cast::<List>();
         let (spans, total) = spans(parts, |ptr| Ok(list(ptr).0.with(|v| v.len())))?;
         let buffer = if total > crate::INLINE_INTS {
@@ -461,6 +465,11 @@ pub unsafe extern "C" fn imre_seq_parts(
     // Each copy borrows one source at a time, including for repeated lists.
     let join = || unsafe {
         let parts = std::slice::from_raw_parts(parts, count);
+        if kind == 4
+            && let Some(result) = joins::insert_row(parts)
+        {
+            return result;
+        }
         let (spans, total) = spans(parts, |ptr| {
             object(ptr.cast()).0.with(|storage| {
                 let source = storage.sequence()?;

@@ -13805,6 +13805,8 @@ declare void @imre_list_release(ptr)
 declare i64 @imre_list_borrow_index_proven(ptr, i64) nounwind memory(argmem: read)
 declare ptr @imre_list_data_readonly(ptr) nounwind memory(argmem: read)
 declare ptr @imre_list_update_view(ptr, ptr)
+declare ptr @imre_list_walk_view(ptr, ptr)
+declare void @imre_list_end_walk(ptr)
 declare void @imre_list_index_error(i64, i32) nounwind
 {LIST_COPY_INDEX}
 {LIST_APPEND}

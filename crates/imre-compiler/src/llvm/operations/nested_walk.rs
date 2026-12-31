@@ -165,7 +165,27 @@ impl Emitter<'_, '_> {
                 .iter()
                 .all(|&slot| self.borrowed_params[slot] && !self.fixed_int_lists[slot])
         );
-        self.enter_int_buffer_region(slots.clone());
+        // The sign bit signals a buffer containing a heap integer, or
+        // one for which a scan would be too costly. Mask it off before
+        // either path uses the length. The owner caches only the tag
+        // proof, never an address or length across calls.
+        let mut status = None;
+        for &slot in &slots {
+            let list = self.borrow_slot(slot);
+            let count = self.entry_alloca("i64");
+            let data = self.instruction(format!(
+                "call ptr @imre_list_walk_view(ptr {}, ptr {count})",
+                list.operand
+            ));
+            let result = self.instruction(format!("load i64, ptr {count}"));
+            let len = self.instruction(format!("and i64 {result}, {}", i64::MAX));
+            self.int_buffers.insert(slot, (data, len));
+            self.fixed_int_lists[slot] = true;
+            status = Some(match status {
+                Some(prev) => self.instruction(format!("or i64 {prev}, {result}")),
+                None => result,
+            });
+        }
         let fast: Vec<_> = plan
             .steps
             .iter()
@@ -176,6 +196,9 @@ impl Emitter<'_, '_> {
             .iter()
             .map(|_| format!("resume.{}", self.label()))
             .collect();
+        let status = status.expect("a walk requires a fixed list");
+        let valid = self.instruction(format!("icmp sge i64 {status}, 0"));
+        self.walk_guard(&valid, &slow[first]);
         let mut tags = None;
         for &slot in &f.params {
             if self.locals[slot] == Type::Int {
@@ -236,6 +259,18 @@ impl Emitter<'_, '_> {
                 // join here with the same locals and cleanup obligations.
                 Step::Done => debug_assert_eq!(index, 0),
                 Step::Operation(stmt, next) => {
+                    // The ordinary path can store BigInts directly into
+                    // the borrowed buffer. Invalidate the owner before
+                    // every such write, even through an aliased formal.
+                    if let Statement::SetItem(_, list, ..) = stmt
+                        && let Some(slot) = self.fixed_int_buffer_slot(list)
+                    {
+                        let owner = self.borrow_slot(slot);
+                        self.line(format!(
+                            "call void @imre_list_end_walk(ptr {})",
+                            owner.operand
+                        ));
+                    }
                     self.emit_statement(stmt);
                     self.jump_open(&slow[next]);
                 }
@@ -282,12 +317,10 @@ impl Emitter<'_, '_> {
                 self.line(format!("store i1 {value}, ptr %local{slot}"));
             }
             Statement::SetItem(_, list, index, rhs) => {
-                // The addresses are stable, not the contents. Reload the
-                // previous word even when two parameters have the same owner.
+                // The entry proof covers every displaced word. Only
+                // immediate writes can stay on this path, even via aliases.
                 let value = self.walk_word(rhs, resume)?;
                 let ptr = self.walk_pointer(list, index, resume)?;
-                let old = self.instruction(format!("load i64, ptr {ptr}"));
-                self.require_immediate(&old, resume);
                 self.line(format!("store i64 {value}, ptr {ptr}"));
             }
             _ => return None,
@@ -330,9 +363,7 @@ impl Emitter<'_, '_> {
                     return None;
                 };
                 let ptr = self.walk_pointer(list, index, resume)?;
-                let word = self.instruction(format!("load i64, ptr {ptr}"));
-                self.require_immediate(&word, resume);
-                Some(word)
+                Some(self.instruction(format!("load i64, ptr {ptr}")))
             }
             ExprKind::Binary(op, left, right, _) => {
                 let left = self.walk_word(left, resume)?;
@@ -418,6 +449,8 @@ mod tests {
         let llvm = compile(source, &CompileOptions::default()).unwrap();
         assert!(llvm.contains("label %walk."));
         assert!(llvm.contains("label %resume."));
+        assert!(llvm.contains("call ptr @imre_list_walk_view("));
+        assert!(llvm.contains("call void @imre_list_end_walk("));
         assert!(llvm.contains("call { i64, i1 } @llvm.ssub.with.overflow.i64"));
         let plain = compile(
             source,

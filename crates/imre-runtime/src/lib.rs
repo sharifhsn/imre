@@ -406,7 +406,11 @@ const ALL_I32_LIST_VALUES: usize = 1 << (usize::BITS - 1);
 // A detached list stays observably empty until a callback adds an
 // element, even when a later pop or clear restores the empty contents.
 const SORTING_EMPTY: usize = ALL_I32_LIST_VALUES >> 1;
-const HINT_SLOTS: usize = SORTING_EMPTY - 1;
+// Every slot has the immediate tag, but it can span the entire tagged
+// range. A checked walk preserves this weaker proof across in-place edits.
+const ALL_IMMEDIATE: usize = SORTING_EMPTY >> 1;
+const WIDTH_PROOFS: usize = ALL_I32_LIST_VALUES | ALL_IMMEDIATE;
+const HINT_SLOTS: usize = ALL_IMMEDIATE - 1;
 // The list and its two reference counts fit in 64 bytes on 64-bit hosts.
 // Four-element rows need no separate allocation for their contents.
 const INLINE_INTS: usize = 4;
@@ -434,8 +438,8 @@ impl IntListStorage {
     #[inline(always)]
     unsafe fn with_slots_mut<R>(&self, write: impl FnOnce(&mut [Int]) -> R) -> R {
         let flags = self.flags.get();
-        if flags & ALL_I32_LIST_VALUES != 0 {
-            self.flags.set(flags & !ALL_I32_LIST_VALUES);
+        if flags & WIDTH_PROOFS != 0 {
+            self.flags.set(flags & !WIDTH_PROOFS);
         }
         // SAFETY: the caller supplies the exclusive nonreentrant borrow.
         unsafe { self.words.with_mut(|values| write(values.as_mut_slice())) }
@@ -449,7 +453,7 @@ impl IntListStorage {
             // SAFETY: the caller supplies the exclusive nonreentrant borrow.
             return unsafe { self.words.with_mut(write) };
         }
-        self.flags.set(flags & !ALL_I32_LIST_VALUES);
+        self.flags.set(flags & !WIDTH_PROOFS);
         // SAFETY: the caller supplies the exclusive nonreentrant borrow.
         unsafe {
             self.words.with_mut(|values| {
@@ -615,7 +619,7 @@ impl Drop for List {
     fn drop(&mut self) {
         self.release_range_hint();
         let values = self.0.words.0.get_mut();
-        if self.0.flags.get() & ALL_I32_LIST_VALUES != 0
+        if self.0.flags.get() & WIDTH_PROOFS != 0
             || values.iter().fold(1, |tags: Word, value| tags & value.0) & 1 != 0
         {
             // SAFETY: a low one bit proves each Int owns no allocation, so its
@@ -2520,9 +2524,7 @@ pub unsafe extern "C" fn imre_list_update_view(list: *const List, length: *mut W
         let storage = &(*list).0;
         let base = storage.words.0.get();
         if !(*base).spilled() {
-            storage
-                .flags
-                .set(storage.flags.get() & !ALL_I32_LIST_VALUES);
+            storage.flags.set(storage.flags.get() & !WIDTH_PROOFS);
             length.write((*base).len() as Word);
             return base.with_addr((*base).as_ptr().addr()).cast();
         }
@@ -2531,6 +2533,50 @@ pub unsafe extern "C" fn imre_list_update_view(list: *const List, length: *mut W
             values.as_mut_ptr().cast()
         })
     }
+}
+
+// The size bound on a list of words leaves its top bit free.
+const UNCHECKED_WALK: Word = 1 << (Word::BITS - 1);
+
+/// Borrow a fixed-size list for an integer-only walk. The sign bit of
+/// the returned length requests the ordinary ownership-aware path.
+/// Never sweep an arbitrarily large list for a short traversal.
+///
+/// # Safety
+/// The same rules as imre_list_update_view apply. A fast store must
+/// preserve the immediate tag. Before writing an arbitrary owner through
+/// the pointer the caller must call imre_list_end_walk on its list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_walk_view(list: *const List, length: *mut Word) -> *mut Word {
+    // SAFETY: the rooted buffer is fixed and no access may reenter.
+    unsafe {
+        let storage = &(*list).0;
+        let flags = storage.flags.get();
+        let valid = flags & WIDTH_PROOFS != 0
+            || storage.with(|words| {
+                words.len() <= MAX_REUSED_LIST_CAPACITY
+                    && words.iter().fold(1, |tags: Word, word| tags & word.0) & 1 != 0
+            });
+        let data = imre_list_update_view(list, length);
+        if valid {
+            // Opening a mutable view always ends the narrower i32 proof.
+            storage.flags.set(storage.flags.get() | ALL_IMMEDIATE);
+        } else {
+            *length |= UNCHECKED_WALK;
+        }
+        data
+    }
+}
+
+/// Revoke the cached proof before an ownership-aware write through a view.
+///
+/// # Safety
+/// The caller keeps the list alive through the operation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_end_walk(list: *const List) {
+    // SAFETY: the caller roots this list and only the flags are accessed.
+    let flags = unsafe { &(*list).0.flags };
+    flags.set(flags.get() & !WIDTH_PROOFS);
 }
 
 /// Returns one after replacement, or zero with a pending error and no mutation.
@@ -4544,6 +4590,42 @@ mod tests {
                 assert_eq!(imre_list_all_i32(list, 1, 2049, 3), 1);
             }
             imre_list_release(list);
+        }
+    }
+
+    #[test]
+    fn immediate_walk_proof_follows_the_owner_and_expires_before_promotion() {
+        for size in [1, 40] {
+            let list = new_list((0..size).map(|_| Int::from(1)).collect());
+            let zero = Int::from(0);
+            let one = Int::from(1);
+            let stop = Int::from(128);
+            let large = Int::new(BigInt::from(1_u128 << 100));
+            let mut len = 0;
+            // SAFETY: only immediate slots are overwritten without the
+            // ordinary owner protocol. Each raw view ends before mutation
+            // through another handle, and the owner stays rooted.
+            unsafe {
+                assert_eq!(imre_list_all_i32(list, zero.0, stop.0, one.0), 1);
+                let data = imre_list_walk_view(list, &mut len);
+                assert_eq!(len, size);
+                data.write(Int::from(MAX_SMALL).0);
+                assert_eq!(imre_list_all_i32(list, zero.0, stop.0, one.0), 0);
+                imre_list_walk_view(list, &mut len);
+                assert_eq!(len, size);
+                assert_eq!(imre_list_set(list, zero.0, large.0), 1);
+                imre_list_walk_view(list, &mut len);
+                assert_eq!(len, size | UNCHECKED_WALK);
+                assert_eq!(imre_list_set(list, zero.0, one.0), 1);
+                imre_list_walk_view(list, &mut len);
+                assert_eq!(len, size);
+                imre_list_end_walk(list);
+                assert_eq!((*list).0.flags.get() & WIDTH_PROOFS, 0);
+                imre_list_walk_view(list, &mut len);
+                imre_list_update_view(list, &mut len);
+                assert_eq!((*list).0.flags.get() & WIDTH_PROOFS, 0);
+                imre_list_release(list);
+            }
         }
     }
 

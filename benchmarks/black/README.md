@@ -237,6 +237,50 @@ ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "${visitors[@]}" \
 cmp visitors.json "$work/visitors.json"
 ```
 
+## Check the tokenizer used by Black
+
+[Imre `120a756d`](https://github.com/sharifhsn/imre/commit/120a756d0d4bd369553f655676959d0e1a8a6731)
+compiled the unmodified `pytokens` 0.4.1 iterator. The optimized and
+AddressSanitizer runs produced [the same report](iterator.json).
+The verifier compares the kind, absolute start and end indices, and both
+line and column pairs for every token against CPython's call to the
+package's public `tokenize` function. It checks stdout byte for byte
+and rejects diagnostics. The source is decoded with `tokenize.open`.
+
+| Project | Files | Matching tokens |
+| --- | ---: | ---: |
+| Black | 43 | 155,422 |
+| Ruff | 29 | 54,038 |
+| uv | 33 | 56,556 |
+| CPython | 61 | 209,903 |
+| Total | 166 | 475,919 |
+
+The constructor check uses the default issue-handling setting and
+keeps f-string tokens separate. It exercises the dependency independently
+of Black's token translation, parsing and formatting. The report hashes
+each file's token stream, then hashes those digests in sorted path order.
+
+```bash
+tok=(python3.14 -BS verify_tokens.py --wheels "$work/wheels" --iterator)
+"${tok[@]}" --prepare "$work/iter"
+for mode in optimized sanitized
+do
+    flags=()
+    if [ "$mode" = sanitized ]; then flags=(--sanitize); fi
+    ../../target/release/imre build "$work/iter/driver.py" --no-cache --opt-level 3 \
+        --site-packages "$work/iter/site" --stdlib-dir "$work/stdlib" --reachable-only \
+        --runtime ../../target/release/libimre_runtime.a --clang "$(command -v clang-18)" \
+        "${flags[@]}" -o "$work/iter/$mode"
+    ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "${tok[@]}" --inputs "$work/inputs" \
+        --program "$work/iter/$mode" --output "$work/iter/$mode.json"
+    cmp iterator.json "$work/iter/$mode.json"
+done
+```
+
+Omit `--iterator` at both preparation and verification to exercise
+`pytokens.tokenize` in the compiled program as well. That driver has
+its own source digest and entry name.
+
 ## Measure formatter performance
 
 After the native correctness check, use an otherwise idle CPU and a pinned

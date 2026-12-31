@@ -799,6 +799,16 @@ impl Checker<'_> {
                 ast::Expr::Attribute(read) => &read.value,
                 ast::Expr::Subscript(subscript) => &subscript.value,
                 ast::Expr::BinOp(binary) => &binary.left,
+                ast::Expr::Compare(compare) => match compare.operands.first()? {
+                    // Only a literal can be skipped. Neither its evaluation
+                    // nor an earlier comparison can invoke a callback.
+                    ast::Expr::StringLiteral(_)
+                    | ast::Expr::BytesLiteral(_)
+                    | ast::Expr::NumberLiteral(_)
+                    | ast::Expr::BooleanLiteral(_)
+                    | ast::Expr::NoneLiteral(_) => compare.operands.get(1)?,
+                    first => first,
+                },
                 ast::Expr::List(display) => display.elts.first()?,
                 ast::Expr::Tuple(display) => display.elts.first()?,
                 ast::Expr::Call(call) => {
@@ -885,15 +895,7 @@ impl Checker<'_> {
                     ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::Not => op.operand.as_ref(),
                     other => other,
                 };
-                let call = test.as_call_expr()?;
-                if self.unshadowed_builtin(&call.func, "isinstance")
-                    && call.arguments.args.len() == 2
-                    && call.arguments.keywords.is_empty()
-                {
-                    Some(test)
-                } else {
-                    None
-                }
+                Some(test)
             }
             _ => None,
         }

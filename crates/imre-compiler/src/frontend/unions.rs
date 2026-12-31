@@ -2091,6 +2091,20 @@ impl Checker<'_> {
             ExprKind::Boolean(and, items) if *and == truth => items
                 .iter()
                 .fold(prior, |fact, item| self.record_edge(item, truth, fact)),
+            ExprKind::Builtin(Builtin::IsNone, args)
+                if !truth
+                    && let [field] = args.as_slice()
+                    && let Some(member) = self.types.payload(field.ty)
+                    && let ExprKind::Field(owner, index) = &field.kind
+                    && let ExprKind::Local(slot) = owner.kind =>
+            {
+                Some(RecordField {
+                    owner: (slot, *index),
+                    receiver: owner.ty,
+                    storage: field.ty,
+                    member,
+                })
+            }
             ExprKind::Builtin(Builtin::IsInstance(classes), args)
                 if truth
                     && let [field] = args.as_slice()
@@ -2178,16 +2192,12 @@ impl Checker<'_> {
         field: RecordField,
         operand: &ast::Expr,
     ) -> Option<records::PresentField> {
-        let first = match operand {
-            ast::Expr::Compare(compare) => compare.operands.first()?,
-            _ => operand,
-        };
         Some(records::PresentField::Projection {
             owner: field.owner,
             receiver: field.receiver,
             storage: field.storage,
             member: field.member,
-            read: self.first_field_read(first)?.range(),
+            read: self.first_field_read(operand)?.range(),
         })
     }
 

@@ -8289,9 +8289,11 @@ impl<'a> Checker<'a> {
                 // A loop joins its own exits. A later statement can inspect an if for narrowing.
                 let scratch = match statement {
                     ast::Stmt::For(_) => false,
-                    ast::Stmt::If(_) | ast::Stmt::Assert(_) => statements
-                        .get(index + 1)
-                        .is_some_and(|next| next.is_return_stmt() || length_guard.is_some()),
+                    ast::Stmt::If(_) | ast::Stmt::Assert(_) => {
+                        statements.get(index + 1).is_some_and(|next| {
+                            next.is_return_stmt() || next.is_if_stmt() || length_guard.is_some()
+                        })
+                    }
                     _ => true,
                 };
                 let output = (emitting || scratch).then_some(&mut *body);

@@ -15523,6 +15523,12 @@ impl<'a> Checker<'a> {
             }
         }
         if let ast::Expr::Attribute(method) = &*call.func
+            && method.attr.as_str() == "intersection"
+            && self.unshadowed_builtin(&method.value, "set")
+        {
+            return self.unbound_intersection(call);
+        }
+        if let ast::Expr::Attribute(method) = &*call.func
             && method.attr.as_str() == "popitem"
             && self.unshadowed_builtin(&method.value, "dict")
         {

@@ -360,6 +360,11 @@ impl Checker<'_> {
             "suffix" => (PathOperation::Suffix, Type::Str),
             "suffixes" => (PathOperation::Suffixes, self.types.list(Type::Str)),
             "parts" => (PathOperation::Parts, self.types.var_tuple(Type::Str)),
+            // Do not expose the immutable tuple as pathlib's view. This
+            // projection is valid only when iteration consumes it directly.
+            "parents" if self.iterator_source == Some(attribute.range()) => {
+                (PathOperation::Parents, self.types.var_tuple(receiver.ty))
+            }
             "parent" => (PathOperation::Parent, receiver.ty),
             "drive" => (PathOperation::Drive, Type::Str),
             "root" => (PathOperation::Root, Type::Str),

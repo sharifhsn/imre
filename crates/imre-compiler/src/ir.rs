@@ -3132,6 +3132,7 @@ pub(crate) enum PathOperation {
     Root,
     Anchor,
     Parts,
+    Parents,
     CountPart,
     AsPosix,
     Match {

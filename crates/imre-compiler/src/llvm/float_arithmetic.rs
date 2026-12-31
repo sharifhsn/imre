@@ -47,6 +47,34 @@ impl Emitter<'_, '_> {
         Some(self.decode_word(bits, Type::Float))
     }
 
+    /// Only the ordered interval [-2^62, 2^62) fits a tagged integer.
+    /// A conversion outside the i64 range (including NaN) would be poison.
+    /// Keep the checked runtime call on the other edge for wide values,
+    /// ValueError and OverflowError, at the original conversion site.
+    pub(super) fn truncate_float(&mut self, value: &Value) -> Value {
+        let fallback = |e: &mut Self| e.call("imre_float_int", Type::Int, &[value]);
+        if self.plain_native {
+            return fallback(self);
+        }
+        let x = &value.operand;
+        let lower = self.instruction(format!("fcmp oge double {x}, 0xC3D0000000000000"));
+        let upper = self.instruction(format!("fcmp olt double {x}, 0x43D0000000000000"));
+        let fits = self.instruction(format!("and i1 {lower}, {upper}"));
+        self.select_value(
+            |e, yes, no| e.body.conditional(&fits, yes, no, Some(true)),
+            |e| {
+                let payload = e.instruction(format!("fptosi double {x} to i64"));
+                let bits = e.instruction(format!("shl nsw i64 {payload}, 1"));
+                Value {
+                    operand: e.instruction(format!("or i64 {bits}, 1")),
+                    ty: Type::Int,
+                    small_integer: true,
+                }
+            },
+            fallback,
+        )
+    }
+
     pub(super) fn promote_int_to_float(&mut self, value: &Value) -> Value {
         if value.ty != Type::Int {
             return value.clone();
@@ -144,6 +172,22 @@ mod tests {
                 llvm.matches("call ptr @imre_seq_slice(").count(),
                 if plain_native { 10 } else { 3 }
             );
+        }
+    }
+
+    #[test]
+    fn float_conversion_keeps_the_runtime_exception_path() {
+        let source = "def truncate(x: float) -> int:\n    return int(x)\nprint(truncate(-2.8))\n";
+        for plain_native in [true, false] {
+            let options = CompileOptions {
+                plain_native,
+                ..Default::default()
+            };
+            let llvm = compile(source, &options).unwrap();
+            assert!(llvm.contains("call i64 @imre_float_int("));
+            assert_eq!(llvm.contains("fptosi double"), !plain_native);
+            assert_eq!(llvm.contains("0xC3D0000000000000"), !plain_native);
+            assert_eq!(llvm.contains("0x43D0000000000000"), !plain_native);
         }
     }
 

@@ -8748,7 +8748,7 @@ impl Emitter<'_, '_> {
                     };
                     self.call(parser, Type::Int, &[&args[0].value])
                 }
-                Type::Float => self.call("imre_float_int", Type::Int, &[&args[0].value]),
+                Type::Float => self.truncate_float(&args[0].value),
                 _ => unreachable!("int conversion was checked"),
             },
             Builtin::IntExtremum { minimum } => self.integer_extremum(*minimum, &args),

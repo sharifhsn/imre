@@ -39,6 +39,9 @@ pub(super) fn trace_component(info: &ClassInfo<'_>, cycle: &[Type]) -> Option<Ve
             work.extend(reverse.remove(&ty).unwrap_or_default());
         }
     }
+    if let Some(slots) = traced_adjacency(info, &component) {
+        return Some(slots);
+    }
     if let Some(slots) = traced_children(info, &component) {
         return Some(slots);
     }
@@ -64,6 +67,90 @@ pub(super) fn trace_component(info: &ClassInfo<'_>, cycle: &[Type]) -> Option<Ve
         }
     }
     (!traced.is_empty()).then_some(traced)
+}
+
+/// A closed record can own a mutable adjacency list or a table. Each
+/// entry points back to this same layout, directly or through an immutable
+/// tuple of labels and destinations. Require a fresh empty container in
+/// the initializer. Unrelated back edges must not be erased by this proof.
+fn traced_adjacency(
+    info: &ClassInfo<'_>,
+    component: &HashSet<Type>,
+) -> Option<Vec<(usize, usize)>> {
+    let owner = component.iter().find_map(|ty| match *ty {
+        Type::Class(id) => Some(id),
+        _ => None,
+    })?;
+    let class = &info.declarations.definitions[owner];
+    if !class.bases.is_empty()
+        || !info.types.concrete_subclasses(owner).is_empty()
+        || class.generated_initializer
+        || class.dataclass.is_some()
+        || class.forwarder.is_some()
+        || !class.callback_fields.is_empty()
+        || info.types.is_value_struct(Type::Class(owner))
+    {
+        return None;
+    }
+    let init = &class.methods[class.initializer?];
+    let this = init
+        .parameters
+        .iter_non_variadic_params()
+        .next()?
+        .name()
+        .as_str();
+    let mut slots = Vec::new();
+    for (slot, &field) in info.fields[owner].iter().enumerate() {
+        if !component.contains(&field) {
+            continue;
+        }
+        let decl = class.fields.get(slot)?;
+        if decl.weak_proxy || !matches!(decl.ty, crate::classes::FieldType::Annotation(_)) {
+            return None;
+        }
+        let value = init.body.iter().find_map(|stmt| {
+            let ([target], value) = crate::classes::initializer_assignment(init, stmt)? else {
+                return None;
+            };
+            (crate::classes::receiver_field(target, this)? == decl.name).then_some(value)
+        })?;
+        match value {
+            ast::Expr::List(list) if list.elts.is_empty() => {
+                let element = info.types.element(field)?;
+                if element != Type::Class(owner) {
+                    if !info.types.is_plain_tuple(element) {
+                        return None;
+                    }
+                    let fields = info.types.fields(element)?;
+                    if !fields.contains(&Type::Class(owner))
+                        || !fields.iter().all(|&ty| {
+                            ty == Type::Class(owner)
+                                || matches!(
+                                    info.types.payload(ty).unwrap_or(ty),
+                                    Type::None
+                                        | Type::Int
+                                        | Type::Bool
+                                        | Type::Float
+                                        | Type::Str
+                                        | Type::Bytes
+                                )
+                        })
+                    {
+                        return None;
+                    }
+                }
+            }
+            ast::Expr::Dict(dict) if dict.items.is_empty() => {
+                let (key, target) = info.types.plain_dict(field)?;
+                if !matches!(key, Type::Int | Type::Str) || target != Type::Class(owner) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        slots.push((owner, slot));
+    }
+    (!slots.is_empty()).then_some(slots)
 }
 
 /// Trace an inferred parent/list/child component only when its two physical

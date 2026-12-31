@@ -100,13 +100,19 @@ pub(super) fn semantics(
                 | display
                 | (u32::from(metadata.async_str) << 11)
                 | (u32::from(metadata.fields.iter().any(|field| field.traced)) << 13)
-                | (u32::from(
-                    metadata
-                        .fields
-                        .iter()
-                        .zip(&module.class_fields[class])
-                        .any(|(field, ty)| field.traced && matches!(ty, Type::Callable(_))),
-                ) << 14);
+                | (u32::from(metadata.fields.iter().zip(&module.class_fields[class]).any(
+                    |(field, &ty)| {
+                        // A tuple in an adjacency list can be retained
+                        // independently of its list, like a capture frame.
+                        // Walk its actual owner count before cutting edges.
+                        field.traced
+                            && (matches!(ty, Type::Callable(_))
+                                || module
+                                    .types
+                                    .element(ty)
+                                    .is_some_and(|item| matches!(item, Type::Tuple(_))))
+                    },
+                )) << 14);
             // The runtime walks the physical layout. Hidden cache and shadow fields
             // own their payloads, but have no public name, equality, or repr role.
             let layout = (0..module.class_fields[class].len()).map(|index| {

@@ -37,3 +37,23 @@ def run() -> None:
 
 
 run()
+
+
+def combine(a: int, b: int) -> None:
+    print(a & b, a | b, a ^ b)
+
+
+def pairs() -> None:
+    # Generate the same positive values through a computed scalar and a
+    # parsed value, and cross both sides of the signed-immediate range.
+    h = 1 << 62
+    values = [0, 1, -1, -h, -h - 1, h - 1, h, h + 1, 2 * h - 1, 2 * h, 1 << 130]
+    for low in [0, 1, 2, (1 << 61) - 1, 1 << 61, h - 1]:
+        n = (h | low) ^ 0
+        for other in values:
+            combine(n, other)
+            combine(other, n)
+            combine(n, other ^ 0)
+
+
+pairs()

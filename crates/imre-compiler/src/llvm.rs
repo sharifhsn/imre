@@ -14192,7 +14192,10 @@ slow:
     )
 }
 
-/// Tagged bitwise results remain small. Shifts guard LLVM's count and signed
+/// Two short inputs stay short. For nonnegative inline operands, the
+/// extended tag is bit 62 and the lower 62 bits have a common encoding
+/// after a one-bit adjustment. Signed mixed inputs use the general path.
+/// Shifts guard LLVM's count and signed
 /// overflow constraints before falling back to arbitrary-precision arithmetic.
 fn bitwise_helpers() -> String {
     let mut output = String::new();
@@ -14205,11 +14208,37 @@ entry:
   %both = and i64 %a, %b
   %tag = and i64 %both, 1
   %small = icmp eq i64 %tag, 1
-  br i1 %small, label %fast, label %slow
+  br i1 %small, label %fast, label %extended
 fast:
   %result = {op} i64 %a, %b
   %encoded = or i64 %result, 1
   ret i64 %encoded
+extended:
+  %at = and i64 %a, 3
+  %bt = and i64 %b, 3
+  %ax = icmp eq i64 %at, 2
+  %bx = icmp eq i64 %bt, 2
+  %ao = trunc i64 %a to i1
+  %bo = trunc i64 %b to i1
+  %ap = icmp sgt i64 %a, 0
+  %bp = icmp sgt i64 %b, 0
+  %alow = and i1 %ap, %ao
+  %blow = and i1 %bp, %bo
+  %aok = or i1 %ax, %alow
+  %bok = or i1 %bx, %blow
+  %both_inline = and i1 %aok, %bok
+  br i1 %both_inline, label %scalar, label %slow
+scalar:
+  %ahalf = lshr i64 %a, 1
+  %bhalf = lshr i64 %b, 1
+  %av = select i1 %ax, i64 %ahalf, i64 %a
+  %bv = select i1 %bx, i64 %bhalf, i64 %b
+  %combined = {op} i64 %av, %bv
+  %short = or i64 %combined, 1
+  %long = shl i64 %short, 1
+  %wide = {op} i1 %ax, %bx
+  %word = select i1 %wide, i64 %long, i64 %short
+  ret i64 %word
 slow:
   %fallback = call i64 @imre_int_binary(i64 %a, i64 %b, i32 {number})
   ret i64 %fallback

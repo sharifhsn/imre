@@ -1286,49 +1286,73 @@ impl Checker<'_> {
         if !members.contains(&target) || !members.into_iter().all(scalar) {
             return None;
         }
+        Some(self.compare_member(std::mem::take(values), index, target, *op))
+    }
+
+    /// Compare a concrete operand with one arm of a (possibly optional)
+    /// owner. Bind both operands in source order, including when the arm
+    /// is absent. Optional bool alone needs only the presence guard.
+    pub(super) fn compare_member(
+        &mut self,
+        values: Vec<Expr>,
+        index: usize,
+        target: Type,
+        op: CmpOp,
+    ) -> Expr {
         let mut scope = calls::ArgumentScope::default();
         let mut pair: Vec<_> = values
-            .drain(..)
+            .into_iter()
             .map(|value| scope.hold(self, value))
             .collect();
         let stored = pair[index].clone();
-        let present = if source == union {
-            stored.clone()
-        } else {
-            Expr {
-                ty: union,
+        let payload = self.types.payload(stored.ty);
+        let present = match payload {
+            None => stored.clone(),
+            Some(ty) => Expr {
+                ty,
                 kind: ExprKind::Unwrap(Box::new(stored.clone())),
-            }
+            },
         };
-        let matches = Expr {
-            ty: Type::Bool,
-            kind: ExprKind::Builtin(
-                Builtin::IsInstance(vec![InstanceType::Exact(target)]),
-                vec![present.clone()],
-            ),
+        let guard = if target == present.ty {
+            pair[index] = present;
+            None
+        } else {
+            let test = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(
+                    Builtin::IsInstance(vec![InstanceType::Exact(target)]),
+                    vec![present.clone()],
+                ),
+            };
+            pair[index] = Expr {
+                ty: target,
+                kind: ExprKind::Builtin(Builtin::UnionProject, vec![present]),
+            };
+            Some(test)
         };
-        pair[index] = Expr {
-            ty: target,
-            kind: ExprKind::Builtin(Builtin::UnionProject, vec![present]),
+        let mut result = match op {
+            CmpOp::Is | CmpOp::IsNot => Self::identity_result(pair, op == CmpOp::IsNot),
+            _ => Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Compare(pair, vec![op]),
+            },
         };
-        let same = Expr {
-            ty: Type::Bool,
-            kind: ExprKind::Compare(pair, vec![*op]),
-        };
-        let other = Expr::boolean(*op == CmpOp::NotEq);
+        let other = Expr::boolean(matches!(op, CmpOp::NotEq | CmpOp::IsNot));
         let select = |test: Expr, yes: Expr, no: Expr| Expr {
             ty: Type::Bool,
             kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
         };
-        let mut result = select(matches, same, other.clone());
-        if source != union {
+        if let Some(matches) = guard {
+            result = select(matches, result, other.clone());
+        }
+        if payload.is_some() {
             let absent = Expr {
                 ty: Type::Bool,
                 kind: ExprKind::Builtin(Builtin::IsNone, vec![stored]),
             };
             result = select(absent, other, result);
         }
-        Some(scope.finish(result))
+        scope.finish(result)
     }
 
     /// Compare numeric values without changing the stored member used by repr or identity.

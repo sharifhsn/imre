@@ -23,5 +23,27 @@ def nullable(flag: Literal[False] | None) -> bool:
     return flag
 
 
+def status(value: Literal[False] | None) -> bool:
+    return False is value
+
+
+def guard(value: str | Literal[False] | None) -> bool:
+    return value is not False
+
+
+def observe(value: bool | None, order: list[int]) -> bool | None:
+    order.append(1)
+    return value
+
+
+def mark(order: list[int]) -> bool:
+    order.append(2)
+    return False
+
+
 print(display(), display(False), display("user"))
 print(choose(True), choose(True, False), nullable(False), nullable(None))
+print(status(None), status(False), guard(None), guard(False), guard("hello"))
+order: list[int] = []
+print(observe(None, order) is mark(order))
+print(mark(order) is observe(False, order), order)

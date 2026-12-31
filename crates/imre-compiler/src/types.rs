@@ -1107,6 +1107,54 @@ impl Types {
         self.canonical_union(values, false)
     }
 
+    /// The common fields of two differently sized fixed tuples must
+    /// have identical layouts. Descriptor length then identifies the
+    /// exact arm without adding a tag or allocating a wrapper.
+    fn prefix_pair(&self, a: Type, b: Type) -> Option<[Type; 2]> {
+        if !self.is_plain_tuple(a) || !self.is_plain_tuple(b) {
+            return None;
+        }
+        let left = self.fields(a)?;
+        let right = self.fields(b)?;
+        if left.len() == right.len() || !left.iter().zip(&right).all(|(x, y)| x == y) {
+            return None;
+        }
+        Some(if left.len() < right.len() {
+            [a, b]
+        } else {
+            [b, a]
+        })
+    }
+
+    pub(crate) fn tuple_pair(&self, ty: Type) -> Option<[Type; 2]> {
+        let members = self.members(ty)?;
+        let [a, b] = members.as_slice() else {
+            return None;
+        };
+        self.prefix_pair(*a, *b)
+    }
+
+    /// Unlike a general sort key, a comparison can consume a variable
+    /// length tuple in a shared position, checking both lengths recursively.
+    pub(crate) fn ordered_tuple_pair(&self, ty: Type) -> bool {
+        fn ordered(types: &Types, ty: Type) -> bool {
+            match ty {
+                Type::Tuple(_) if types.is_plain_tuple(ty) => types
+                    .fields(ty)
+                    .unwrap()
+                    .into_iter()
+                    .all(|t| ordered(types, t)),
+                Type::VarTuple(_) => types
+                    .var_tuple_element(ty)
+                    .is_some_and(|t| ordered(types, t)),
+                Type::Int | Type::Str | Type::Bytes | Type::Bool | Type::None => true,
+                _ => false,
+            }
+        }
+        self.tuple_pair(ty)
+            .is_some_and(|[_, long]| ordered(self, long))
+    }
+
     /// Explicit annotations and their narrowed subsets can use the tagged
     /// integer, string and fixed tuple layouts. Do not infer a new union
     /// solely from unrelated unannotated return paths.
@@ -1277,6 +1325,10 @@ impl Types {
                     _ => 2,
                 });
                 Type::Union(self.intern(Shape::Union(ordered)))
+            }
+            [a @ Type::Tuple(_), b @ Type::Tuple(_)] if declared => {
+                let pair = self.prefix_pair(*a, *b)?;
+                Type::Union(self.intern(Shape::Union(pair.to_vec())))
             }
             [a, b] if a.is_bool() && b.is_bool() => Type::Bool,
             [Type::Bool, Type::Int] | [Type::Int, Type::Bool] => {

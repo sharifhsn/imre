@@ -3,6 +3,8 @@
 use super::*;
 use crate::classes::FieldType;
 
+mod sparse;
+
 type Slot = (usize, usize);
 
 impl ClassInfo<'_> {
@@ -366,6 +368,11 @@ impl Checker<'_> {
         rhs: &ast::Expr,
     ) -> Option<Type> {
         let attr = target.as_attribute_expr()?;
+        if rhs.is_none_literal_expr()
+            || matches!(rhs, ast::Expr::ListComp(c) if c.elt.is_none_literal_expr())
+        {
+            return self.sparse_context(attr, rhs);
+        }
         let list = rhs
             .as_list_expr()
             .is_some_and(|items| items.elts.is_empty());

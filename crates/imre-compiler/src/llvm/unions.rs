@@ -490,6 +490,7 @@ impl Emitter<'_, '_> {
                                         | Type::FunctionValue
                                 )
                             });
+                    let sized_tuples = self.module.types.tuple_pair(value.ty).is_some();
                     for selected in members.into_iter().filter(|&ty| accepts_tag(ty)) {
                         let found = if selected.is_bool() {
                             // Exclude zero (None) and every tagged integer owner.
@@ -500,7 +501,7 @@ impl Emitter<'_, '_> {
                         };
                         // Tuples, callable records and fixed classes share a
                         // tag. Test the descriptor before treating one as a class.
-                        let inspect_tuple = shared_records
+                        let inspect_tuple = (shared_records || sized_tuples)
                             && matches!(selected, Type::Tuple(_) | Type::VarTuple(_));
                         let current = if inspect_tuple
                             || matches!(
@@ -516,7 +517,17 @@ impl Emitter<'_, '_> {
                             self.start(&inspect);
                             let word = self.instruction(format!("and i64 {}, -8", value.operand));
                             let payload = self.decode_word(word, selected);
-                            let matches = if inspect_tuple {
+                            let matches = if sized_tuples {
+                                let count = self.module.types.fields(selected).unwrap().len();
+                                let length = self.instruction(format!(
+                                    "call i64 @imre_tuple_len(ptr {})",
+                                    payload.operand
+                                ));
+                                self.instruction(format!(
+                                    "icmp eq i64 {length}, {}",
+                                    (count << 1) | 1
+                                ))
+                            } else if inspect_tuple {
                                 self.instruction(format!(
                                     "call zeroext i1 @imre_record_is_exact_tuple(ptr {})",
                                     payload.operand

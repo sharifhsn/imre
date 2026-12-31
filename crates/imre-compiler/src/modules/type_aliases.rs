@@ -1297,6 +1297,42 @@ fn builtin_union(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) 
     true
 }
 
+/// Evaluate neither user subscriptions nor user hashing during analysis.
+/// A pair of builtin tuple aliases can be created eagerly when the
+/// complete argument tree contains only earlier tuples and builtin types.
+fn eager_tuple_pair(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) -> bool {
+    fn safe(m: &SourceModule, id: ModuleId, node: &ast::Expr, depth: u8) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let nested = |item: &ast::Expr| safe(m, id, item, depth - 1);
+        match node {
+            ast::Expr::Name(n) => match m.bindings.get(n.id.as_str()) {
+                Some(&Binding::TypeAlias(origin, index)) if origin == id => {
+                    matches!(m.aliases.get(index), Some(TypeAlias::Expression(expr))
+                        if expr.end() <= node.start() && nested(expr))
+                }
+                None => matches!(n.id.as_str(), "int" | "bool" | "str" | "bytes"),
+                _ => false,
+            },
+            ast::Expr::Subscript(s)
+                if s.value
+                    .as_name_expr()
+                    .is_some_and(|n| n.id == "tuple" && !m.bindings.contains_key("tuple")) =>
+            {
+                nested(&s.slice)
+            }
+            ast::Expr::Tuple(t) => t.elts.iter().all(nested),
+            ast::Expr::EllipsisLiteral(_) => true,
+            _ => false,
+        }
+    }
+    matches!(value, ast::Expr::BinOp(op) if op.op == ast::Operator::BitOr
+        && op.left.is_subscript_expr() && op.right.is_subscript_expr()
+        && safe(&modules[module], module, &op.left, 24)
+        && safe(&modules[module], module, &op.right, 24))
+}
+
 /// A union evaluates and hashes its arguments immediately. Follow a single
 /// ordinary class chain to the root. A custom metaclass on any ancestor can
 /// intercept hashing and must remain on the executable path.
@@ -1680,6 +1716,9 @@ impl Loader<'_> {
                 }
                 TypeAlias::NewType(value.clone())
             }
+            value @ ast::Expr::BinOp(_) if eager_tuple_pair(&self.modules, module, value) => {
+                TypeAlias::Expression(value.clone())
+            }
             value @ ast::Expr::Subscript(_)
                 if static_argument(&self.modules, module, value, true) =>
             {
@@ -1705,6 +1744,15 @@ mod tests {
             graph.modules[graph.entry].bindings.get("Choice"),
             Some(Binding::TypeAlias(..))
         )
+    }
+
+    #[test]
+    fn eager_tuple_arms_do_not_run_arbitrary_subscriptions() {
+        let s = "Key = tuple[int, ...]\nChoice = tuple[int, Key] | tuple[int, Key, str]\n";
+        assert!(collected(s));
+        assert!(!collected(&s.replace("Key, str", "Key, missing")));
+        assert!(!collected(&s.replace("Key, str", "Key, func()")));
+        assert!(!collected(&s.replace("Key, str", "Key, foreign[int]")));
     }
 
     #[test]

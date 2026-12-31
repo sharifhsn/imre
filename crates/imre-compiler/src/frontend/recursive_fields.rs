@@ -159,12 +159,14 @@ fn traced_adjacency(
         .name()
         .as_str();
     let mut slots = Vec::new();
+    let mut sparse = false;
+    let mut direct = false;
     for (slot, &field) in info.fields[owner].iter().enumerate() {
         if !component.contains(&field) {
             continue;
         }
         let decl = class.fields.get(slot)?;
-        if decl.weak_proxy || !matches!(decl.ty, crate::classes::FieldType::Annotation(_)) {
+        if decl.weak_proxy || decl.default.is_some() {
             return None;
         }
         let value = init.body.iter().find_map(|stmt| {
@@ -174,6 +176,23 @@ fn traced_adjacency(
             (crate::classes::receiver_field(target, this)? == decl.name).then_some(value)
         })?;
         match value {
+            // An initially empty child slot and a direct optional link
+            // both use zero for None. Their live owners must be the same
+            // concrete class, with all intermediate list aliases traced.
+            ast::Expr::ListComp(c)
+                if c.elt.is_none_literal_expr()
+                    && info
+                        .types
+                        .element(field)
+                        .and_then(|t| info.types.payload(t))
+                        == Some(Type::Class(owner)) =>
+            {
+                sparse = true;
+            }
+            ast::Expr::NoneLiteral(_) if info.types.payload(field) == Some(Type::Class(owner)) => {
+                direct = true;
+            }
+            _ if !matches!(decl.ty, crate::classes::FieldType::Annotation(_)) => return None,
             ast::Expr::List(list) if list.elts.is_empty() => {
                 let element = info.types.element(field)?;
                 if element != Type::Class(owner) {
@@ -209,7 +228,7 @@ fn traced_adjacency(
         }
         slots.push((owner, slot));
     }
-    (!slots.is_empty()).then_some(slots)
+    (!slots.is_empty() && (!direct || sparse)).then_some(slots)
 }
 
 /// Trace an inferred parent/list/child component only when its two physical

@@ -12604,6 +12604,19 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Compare(values, ops),
                     });
                 }
+                if let Some(first) = values.first()
+                    && self.types.ordered_tuple_pair(first.ty)
+                    && values.iter().all(|v| v.ty == first.ty)
+                    && compare
+                        .ops
+                        .iter()
+                        .all(|&op| Compare::from_operator(op).is_some())
+                {
+                    return Ok(Expr {
+                        ty: Type::Bool,
+                        kind: ExprKind::Compare(values, compare.ops.to_vec()),
+                    });
+                }
                 let mut values = self.numeric_union_comparison(values);
                 if let Some(result) = self.number_equality(&values, &compare.ops) {
                     return Ok(result);

@@ -4297,6 +4297,15 @@ impl Emitter<'_, '_> {
             self.instruction(format!("icmp {predicate} i32 {equal}, 0"))
         } else {
             match left.ty {
+                Type::Union(_) if self.module.types.ordered_tuple_pair(left.ty) => {
+                    debug_assert_eq!(left.ty, right.ty);
+                    let order = self.instruction(format!(
+                        "call i32 @imre_tuple_prefix_compare(i64 {}, i64 {})",
+                        left.operand, right.operand
+                    ));
+                    self.check_error();
+                    self.instruction(format!("icmp {predicate} i32 {order}, 0"))
+                }
                 Type::Unrepresented | Type::PrivateComplex => {
                     unreachable!("unrepresented operand in executable IR")
                 }
@@ -13093,6 +13102,7 @@ declare ptr @imre_annotation_ref(ptr, ptr)
 declare i32 @imre_builtin_issubclass(ptr, ptr) nounwind
 declare i32 @imre_sequence_equal(ptr, ptr) nounwind
 declare i32 @imre_tuple_compare(ptr, ptr) nounwind
+declare i32 @imre_tuple_prefix_compare(i64, i64) nounwind
 declare ptr @imre_value_repr(i64, i32)
 declare ptr @imre_scalar_str(i64, i32)
 declare ptr @imre_object_base_repr(ptr, ptr, i64)

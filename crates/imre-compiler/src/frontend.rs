@@ -8529,6 +8529,26 @@ impl<'a> Checker<'a> {
                             true,
                         ));
                     }
+                    if let Some(field) = self.setup_field(receiver.ty, target.attr.as_str())
+                        && matches!(field.ty, Type::Int | Type::Float | Type::Str | Type::Bytes)
+                    {
+                        // Bind the receiver once. Missing attributes fail before
+                        // evaluating the right operand. Its effects may replace
+                        // or even delete the field before the final store.
+                        let slot = self.hidden(receiver.ty);
+                        let old = self.read_setup_field(self.local(slot), target, field)?;
+                        let rhs = self.expr(&assign.value)?;
+                        let combined = self.binary_expr(assign.op, old, rhs, statement)?;
+                        let put =
+                            self.store_setup_field(self.local(slot), combined, target, field)?;
+                        return Ok((
+                            vec![Statement::Scope {
+                                body: vec![Statement::Assign(slot, receiver), put],
+                                clear: vec![slot],
+                            }],
+                            true,
+                        ));
+                    }
                     let (receiver, field, ty) = self.writable_field_value(target, receiver)?;
                     // The AST marks an augmented assignment as a store, but
                     // the old value is read before the right side is evaluated.

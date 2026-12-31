@@ -460,6 +460,13 @@ impl Type {
         })
     }
 
+    pub(crate) fn is_attribute_payload(self) -> bool {
+        matches!(
+            self,
+            Self::Int | Self::Str | Self::Bool | Self::Float | Self::Bytes
+        )
+    }
+
     pub(crate) fn is_format_scalar(self) -> bool {
         self.builtin_scalar_name().is_some()
     }
@@ -775,9 +782,9 @@ pub(crate) struct ClassMetadata {
     /// Field index for each parameter of a generated, field-only initializer.
     pub initializer_fields: Option<Vec<usize>>,
     pub fields: Vec<ClassFieldMetadata>,
-    /// Integer declarations followed by one readiness word per declaration
-    /// and a nullable dictionary for undeclared integer names.
-    pub integer_attributes: bool,
+    /// Homogeneous declared values, their readiness words, then a private
+    /// nullable dict[str, payload] for undeclared names.
+    pub attribute_type: Option<Type>,
     /// Physical owner slots include method-initialized attributes that
     /// are absent from the constructor and generated dataclass fields.
     pub traced_slots: Vec<usize>,
@@ -2492,11 +2499,11 @@ pub(crate) enum Builtin {
         split: bool,
     },
     ExactRecord(usize),
-    /// Read a typed attribute, returning the optional integer's zero word
+    /// Read a typed attribute, returning the optional payload's zero word
     /// for absence. No universal value or boxed attribute dictionary.
-    FindIntAttribute,
-    SetIntAttribute,
-    DeleteIntAttribute,
+    FindTypedAttribute,
+    SetTypedAttribute,
+    DeleteTypedAttribute,
     CsvWriter {
         delimiter: char,
         quote: char,

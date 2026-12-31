@@ -143,7 +143,7 @@ pub(super) fn infer(module: &Module, local: &RangeFacts<'_>) -> Bounds {
         .excluded
         .extend(module.json_records.iter().map(|schema| schema.class));
     for (index, meta) in module.class_metadata.iter().enumerate() {
-        if meta.integer_attributes || meta.value_struct {
+        if meta.attribute_type.is_some() || meta.value_struct {
             proof.excluded.insert(index);
         }
         proof.escaped.extend(meta.repr_method);

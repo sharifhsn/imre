@@ -3134,7 +3134,7 @@ Cell(1).copy({"unknown": 2})
     "field_default": CELL.replace("    value: int\n", "    value: int = 0\n", 1),
     "duplicate_field": CELL.replace("    value: int\n", "    value: int\n    value: int\n", 1),
     "field_method_collision": CELL.replace("def add(", "def value("),
-    "missing_initializer": "class Cell:\n    value: int\n",
+    "implicit_initializer_bad_assignment": "class Cell:\n    value: int\nx = Cell()\nx.value = 'text'\n",
     "missing_field": CELL.replace("self.value = value", "pass"),
     "duplicate_initialization": CELL.replace("self.value = value", "self.value = value\n        self.value = value"),
     "undeclared_initialization": CELL.replace("self.value = value", "self.other = value"),

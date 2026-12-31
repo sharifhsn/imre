@@ -182,7 +182,7 @@ impl Builtin {
             | Self::ObjectEnumName
             | Self::ObjectProviderProject
             | Self::ObjectBufferProject
-            | Self::FindIntAttribute
+            | Self::FindTypedAttribute
             | Self::RecordFromFields => Contract::new(true, PreservesOwners),
             Self::BoxValue
             | Self::ObjectRecordProject(_)
@@ -884,8 +884,8 @@ impl Builtin {
             | Self::WeakProbeNext
             | Self::WeakProbeGet
             | Self::WeakProbeSet
-            | Self::SetIntAttribute
-            | Self::DeleteIntAttribute
+            | Self::SetTypedAttribute
+            | Self::DeleteTypedAttribute
             | Self::WeakDictNew
             | Self::WeakDictSet
             | Self::WeakDictContains
@@ -1602,12 +1602,12 @@ impl Builtin {
             Self::RequiredCursorNext => {
                 matches!(args, [cursor] if types.cursor_element(cursor.ty) == Some(result))
             }
-            Self::FindIntAttribute | Self::SetIntAttribute | Self::DeleteIntAttribute => {
+            Self::FindTypedAttribute | Self::SetTypedAttribute | Self::DeleteTypedAttribute => {
                 matches!(args, [receiver, name, tail @ ..]
                 if matches!(receiver.ty, Type::Class(_)) && name.ty == Type::Str
                 && match self {
-                    Self::FindIntAttribute => tail.is_empty() && types.payload(result) == Some(Type::Int),
-                    Self::SetIntAttribute => matches!(tail, [v] if v.ty == Type::Int) && result == Type::None,
+                    Self::FindTypedAttribute => tail.is_empty() && types.payload(result).is_some_and(Type::is_attribute_payload),
+                    Self::SetTypedAttribute => matches!(tail, [v] if v.ty.is_attribute_payload()) && result == Type::None,
                     _ => tail.is_empty() && result == Type::None,
                 })
             }
@@ -2254,8 +2254,8 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_tuple_slice"
                 | "imre_str_list_copy"
                 | "imre_record_shallow_copy"
-                | "imre_record_set_int_attribute"
-                | "imre_record_delete_int_attribute"
+                | "imre_record_set_typed_attribute"
+                | "imre_record_delete_typed_attribute"
                 | "imre_cursor_next_required"
                 | "imre_dict_copy"
                 | "imre_dict_fromkeys_target"

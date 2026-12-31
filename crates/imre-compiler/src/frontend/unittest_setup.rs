@@ -191,10 +191,8 @@ fn value_type(
     })
 }
 
-mod integer_attributes;
 mod method_fields;
-
-pub(super) use integer_attributes::integer_attribute_layouts;
+mod typed_attributes;
 
 /// Reserve the same private offsets on related cases: a base helper can read a
 /// field first written by a subclass. Existing fields and descriptors keep their
@@ -535,6 +533,38 @@ impl Checker<'_> {
         })
     }
 
+    /// Both fixed and extra names evaluate the default before testing
+    /// presence. Keep its actual type when a tagged alternative is needed.
+    fn attribute_default(
+        &mut self,
+        ready: Expr,
+        value: Expr,
+        fallback: Expr,
+        call: &ast::ExprCall,
+    ) -> Result<Option<Expr>, String> {
+        let ty = if value.ty == fallback.ty
+            || matches!(
+                (value.ty, fallback.ty),
+                (Type::Str, Type::StrLiteral(_))
+                    | (Type::Bool, Type::BoolLiteral(_))
+                    | (Type::Int, Type::IntLiteral(_))
+            ) {
+            value.ty
+        } else if fallback.ty == Type::None {
+            self.types.optional(value.ty)
+        } else if let Some(ty) = self.types.union(&[value.ty, fallback.ty]) {
+            ty
+        } else {
+            return Ok(None);
+        };
+        let yes = self.coerce(value, ty, call)?;
+        let no = self.coerce(fallback, ty, call)?;
+        Ok(Some(Expr {
+            ty,
+            kind: ExprKind::Conditional(Box::new(ready), Box::new(yes), Box::new(no)),
+        }))
+    }
+
     /// The optional default may itself change the selected attribute.
     /// Keep all operands alive until the call has performed its lookup.
     pub(super) fn late_attribute_builtin(
@@ -583,21 +613,10 @@ impl Checker<'_> {
                 let value = field.read(self.types, object);
                 if let [default] = rest {
                     let fallback = scope.hold(self, default.clone());
-                    let ty = if field.ty == fallback.ty {
-                        field.ty
-                    } else if fallback.ty == Type::None {
-                        self.types.optional(field.ty)
-                    } else if let Some(ty) = self.types.union(&[field.ty, fallback.ty]) {
-                        ty
-                    } else {
+                    let Some(result) = self.attribute_default(ready, value, fallback, call)? else {
                         return Ok(None);
                     };
-                    let yes = self.coerce(value, ty, call)?;
-                    let no = self.coerce(fallback, ty, call)?;
-                    Expr {
-                        ty,
-                        kind: ExprKind::Conditional(Box::new(ready), Box::new(yes), Box::new(no)),
-                    }
+                    result
                 } else {
                     scope.body.push(Statement::If(
                         Expr::not(ready),

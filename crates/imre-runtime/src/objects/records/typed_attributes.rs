@@ -8,7 +8,26 @@ use crate::objects::{
     mappings,
 };
 
-const INT: u32 = 2;
+/// Convert a retained concrete scalar to the compiler's Optional ABI.
+/// In particular, zero bits are valid for both False and 0.0.
+fn present(value: super::super::words::OwnedWord) -> Word {
+    match value.kind.raw() {
+        1 => value.into_word() + 1,
+        7 => crate::floats::imre_float_box(f64::from_bits(value.into_word() as u64)),
+        _ => value.into_word(),
+    }
+}
+
+fn scalar_name(kind: WordKind) -> &'static str {
+    match kind.raw() {
+        1 => "bool",
+        2 => "int",
+        3 => "str",
+        7 => "float",
+        8 => "bytes",
+        _ => unreachable!("invalid typed attribute descriptor"),
+    }
+}
 
 enum Location {
     Declared { value: *mut Word, ready: *mut Word },
@@ -16,13 +35,14 @@ enum Location {
 }
 
 /// # Safety
-/// Both inputs stay rooted. The compiler proved the integer layout for
+/// Both inputs stay rooted. The compiler proved the homogeneous layout for
 /// every possible receiver class, including an inherited initializer.
-unsafe fn locate(record: *mut Word, name: &str) -> Location {
+unsafe fn locate(record: *mut Word, name: &str) -> (WordKind, Location) {
     // SAFETY: record is a live payload with immutable compiler metadata.
     let layout = unsafe { descriptor(record) };
     let info = layout.class_semantics().expect("class descriptor");
-    assert_ne!(info.flags & (1 << 16), 0, "integer attribute layout");
+    let kind = WordKind::new(info.flags >> 16);
+    debug_assert!(matches!(kind.raw(), 1..=3 | 7 | 8));
     let count = layout.len() / 2;
     debug_assert_eq!(layout.len(), 2 * count + 1);
     for i in 0..count {
@@ -33,16 +53,16 @@ unsafe fn locate(record: *mut Word, name: &str) -> Location {
             && unsafe { std::slice::from_raw_parts(field.name, name.len()) } == name.as_bytes()
         {
             // SAFETY: the declaration and presence indices are in bounds.
-            return unsafe {
+            return (kind, unsafe {
                 Location::Declared {
                     value: record.add(i),
                     ready: record.add(count + i),
                 }
-            };
+            });
         }
     }
     // SAFETY: the trailing dictionary owner is initially zero.
-    Location::Extra(unsafe { record.add(2 * count) })
+    (kind, Location::Extra(unsafe { record.add(2 * count) }))
 }
 
 /// # Safety
@@ -59,56 +79,65 @@ unsafe fn class_name(record: *const Word) -> &'static str {
 }
 
 /// # Safety
-/// Root the typed receiver and exact string. The returned optional integer
-/// is owned. Zero means absent, never the integer zero.
+/// Root the typed receiver and exact string. The returned optional payload
+/// is owned. Zero means absent, never a present scalar.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_record_find_int_attribute(
+pub unsafe extern "C" fn imre_record_find_typed_attribute(
     record: *mut Word,
     key: *const Str,
 ) -> Word {
     // SAFETY: the caller keeps all inputs rooted during the lookup.
     unsafe {
-        match locate(record, (*key).as_str()) {
+        let (kind, location) = locate(record, (*key).as_str());
+        match location {
             Location::Declared { value, ready } => {
                 if ready.read() == 0 {
                     return 0;
                 }
-                WordKind::new(INT).acquire(value.read()).into_word()
+                present(kind.acquire(kind.read_record_field(value)))
             }
             Location::Extra(slot) => {
-                let dict = slot.read() as *const Object;
+                let dict = slot.cast::<*const Object>().read();
                 if dict.is_null() {
                     return 0;
                 }
-                mappings::lookup(dict, key as Word).map_or(0, |v| v.into_word())
+                mappings::lookup(dict, key as Word).map_or(0, present)
             }
         }
     }
 }
 
 /// # Safety
-/// Root the typed receiver, exact string and encoded integer. No Python
-/// callback or suspension is possible while replacing an integer.
+/// Root the typed receiver, exact string and concrete scalar. No Python
+/// callback or suspension is possible while replacing a scalar.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_record_set_int_attribute(
+pub unsafe extern "C" fn imre_record_set_typed_attribute(
     record: *mut Word,
     key: *const Str,
     word: Word,
 ) -> u8 {
     // SAFETY: the caller guarantees a rooted native string.
     let name = unsafe { (*key).as_str() };
+    // SAFETY: the receiver is rooted and carries a checked descriptor.
+    let (kind, location) = unsafe { locate(record, name) };
     match name {
         "__class__" => {
             return Error::new(
                 Kind::TypeError,
-                "__class__ must be set to a class, not 'int' object",
+                format!(
+                    "__class__ must be set to a class, not '{}' object",
+                    scalar_name(kind)
+                ),
             )
             .returning(0);
         }
         "__dict__" => {
             return Error::new(
                 Kind::TypeError,
-                "__dict__ must be set to a dictionary, not a 'int'",
+                format!(
+                    "__dict__ must be set to a dictionary, not a '{}'",
+                    scalar_name(kind)
+                ),
             )
             .returning(0);
         }
@@ -123,22 +152,22 @@ pub unsafe extern "C" fn imre_record_set_int_attribute(
         }
         _ => {}
     }
-    // SAFETY: both integer locations and the typed mapping own their
+    // SAFETY: both scalar locations and the typed mapping own their
     // contents. Acquire before replacing in case of a self-assignment.
     unsafe {
-        match locate(record, name) {
+        match location {
             Location::Declared { value, ready } => {
-                let kind = WordKind::new(INT);
-                kind.retain(word);
-                let old = value.replace(word);
+                let incoming = kind.acquire(word);
+                let old = kind.read_record_field(value);
+                incoming.initialize_record_field(value);
                 ready.write(1);
                 kind.release(old);
             }
             Location::Extra(slot) => {
-                let mut dict = slot.read() as *const Object;
+                let mut dict = slot.cast::<*const Object>().read();
                 if dict.is_null() {
-                    dict = mappings::imre_dict_new(WordKind::STR.raw(), INT);
-                    slot.write(dict as Word);
+                    dict = mappings::imre_dict_new(WordKind::STR.raw(), kind.raw());
+                    slot.cast::<*const Object>().write(dict);
                 }
                 if let Err(error) = mappings::dict_set(dict, key as Word, word) {
                     return error.returning(0);
@@ -152,22 +181,59 @@ pub unsafe extern "C" fn imre_record_set_int_attribute(
 /// # Safety
 /// The receiver has the selected layout. Root both inputs through deletion.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_record_delete_int_attribute(
+pub unsafe extern "C" fn imre_record_delete_typed_attribute(
     record: *mut Word,
     key: *const Str,
 ) -> u8 {
-    // SAFETY: exact strings and integers do not invoke user code. No owner
+    // SAFETY: exact strings and scalars do not invoke user code. No owner
     // can disappear between the presence test and removal.
     unsafe {
         let name = (*key).as_str();
-        match locate(record, name) {
+        let (kind, location) = locate(record, name);
+        match name {
+            "__class__" => {
+                return Error::new(Kind::TypeError, "can't delete __class__ attribute")
+                    .returning(0);
+            }
+            "__dict__" => {
+                // A mutable instance dictionary cannot be exported by these
+                // layouts. All declared values and extras become absent.
+                let count = descriptor(record).len() / 2;
+                for i in 0..count {
+                    let field = record.add(i);
+                    let old = kind.read_record_field(field);
+                    field.write(0);
+                    record.add(i + count).write(0);
+                    kind.release(old);
+                }
+                let dict = record
+                    .add(count * 2)
+                    .cast::<*const Object>()
+                    .replace(std::ptr::null());
+                WordKind::OBJECT.release(dict as Word);
+                return 0;
+            }
+            "__weakref__" => {
+                // SAFETY: the class and its descriptor are rooted.
+                let owner = class_name(record);
+                return Error::new(
+                    Kind::AttributeError,
+                    format!("attribute '__weakref__' of '{owner}' objects is not writable"),
+                )
+                .returning(0);
+            }
+            _ => {}
+        }
+        match location {
             Location::Declared { value, ready } if ready.read() != 0 => {
                 ready.write(0);
-                WordKind::new(INT).release(value.replace(0));
+                let old = kind.read_record_field(value);
+                value.write(0);
+                kind.release(old);
                 return 0;
             }
             Location::Extra(slot) => {
-                let dict = slot.read() as *const Object;
+                let dict = slot.cast::<*const Object>().read();
                 if !dict.is_null() {
                     match mappings::contains_key(dict, key as Word) {
                         Ok(true) => {

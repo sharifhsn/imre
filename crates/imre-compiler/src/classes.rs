@@ -2830,6 +2830,28 @@ fn collect_class<'syntax>(
     // An annotation in a plain subclass does not create an attribute
     // and cannot prevent an inherited __init__ from running. New names
     // need checked presence even after the constructor returns normally.
+    // Plain annotations do not initialize instance data. With object.__init__
+    // the default constructor creates an instance with every field absent.
+    let implicit_annotations = initializer.is_none()
+        && !fields.is_empty()
+        && base.is_none()
+        && parents[1].is_none()
+        && constructor_fields
+        && !abc
+        && !exception_layout
+        && !value_struct
+        && stream_base.is_none()
+        && fixed_slots.is_none()
+        && attribute_delegate.is_none()
+        && allocation_guard.is_none()
+        && forwarder.is_none()
+        && node.decorator_list.is_empty()
+        && fields.iter().all(|field| {
+            matches!(field.ty, FieldType::Annotation(_))
+                && field.default.is_none()
+                && !field.weak_proxy
+                && !field.name.starts_with("__")
+        });
     let inherited_annotations = initializer.is_none()
         && base.is_some_and(|(_, parent)| {
             parent.initializer.is_some()
@@ -2887,7 +2909,7 @@ fn collect_class<'syntax>(
             method_kinds.push(MethodKind::Instance);
             method_origins.push(base.method_origins[init]);
             Some(index)
-        } else if fields.is_empty() {
+        } else if fields.is_empty() || implicit_annotations {
             let index = methods.len();
             methods.push(dataclasses::initializer(module, node, &[])?.into());
             method_kinds.push(MethodKind::Instance);
@@ -3138,7 +3160,7 @@ fn collect_class<'syntax>(
         ));
     }
     let mut pending_slots = HashSet::new();
-    if inherited_annotations {
+    if implicit_annotations || inherited_annotations {
         pending_slots.extend(
             fields[inherited_fields.len()..]
                 .iter()
@@ -3149,7 +3171,8 @@ fn collect_class<'syntax>(
     // truly unwritten attributes behind a presence bit. Any store in the
     // class (even inside a helper, branch, or comprehension) keeps the
     // ordinary proof obligation. Never infer absence from one call graph.
-    if constructor_fields
+    if !implicit_annotations
+        && constructor_fields
         && initializer.is_some()
         && base.is_none()
         && parents[1].is_none()

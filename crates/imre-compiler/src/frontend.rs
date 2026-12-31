@@ -303,8 +303,8 @@ struct ClassInfo<'a> {
     cached: HashMap<usize, function_caches::Policy>,
     cached_properties: cached_properties::Slots,
     setup_fields: unittest_setup::Slots,
-    /// Layouts with a variable-name store into integer attributes.
-    integer_attributes: HashSet<usize>,
+    /// The common payload of each class reached by checked reflective operations.
+    attribute_types: Vec<std::cell::Cell<Option<Type>>>,
     generators: HashSet<usize>,
     // Original signature and a separately checked specialization for this call site.
     delegated_rows: HashMap<(ModuleId, TextRange), (usize, Signature)>,
@@ -534,13 +534,6 @@ impl<'a> ClassInfo<'a> {
         }
         let cached_properties = cached_properties::slots(graph, types, declarations, &mut fields)?;
         let setup_fields = unittest_setup::slots(graph, types, declarations, &mut fields)?;
-        let integer_attributes = unittest_setup::integer_attribute_layouts(
-            graph,
-            types,
-            declarations,
-            &setup_fields,
-            &mut fields,
-        );
         loop {
             let before = hashable.len();
             hashable.retain(|&id| {
@@ -638,7 +631,7 @@ impl<'a> ClassInfo<'a> {
             cached: HashMap::new(),
             cached_properties,
             setup_fields,
-            integer_attributes,
+            attribute_types: vec![std::cell::Cell::new(None); declarations.definitions.len()],
             generators: HashSet::new(),
             delegated_rows: HashMap::new(),
             buffer_calls: HashMap::new(),
@@ -2206,6 +2199,7 @@ fn lower_graph(
     } else {
         Vec::new()
     };
+    classes.finish_attribute_layouts(&types);
     globals
         .class_data
         .borrow_mut()
@@ -19370,11 +19364,6 @@ impl<'a> Checker<'a> {
         {
             return Ok(value);
         }
-        if matches!(name, "setattr" | "getattr" | "hasattr" | "delattr")
-            && let Some(value) = self.integer_attribute_builtin(name, &args, call)?
-        {
-            return Ok(value);
-        }
         if name == "hasattr"
             && let [receiver, key] = args.as_slice()
             && let Type::Class(id) = receiver.ty
@@ -19386,6 +19375,11 @@ impl<'a> Checker<'a> {
         {
             self.reject_builtin_keywords(call)?;
             return Ok(slot.present(self.types, receiver.clone()));
+        }
+        if matches!(name, "setattr" | "getattr" | "hasattr" | "delattr")
+            && let Some(value) = self.typed_attribute_builtin(name, &args, call)?
+        {
+            return Ok(value);
         }
         if name == "hasattr"
             && let [receiver, key] = args.as_slice()

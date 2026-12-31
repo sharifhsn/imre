@@ -6777,9 +6777,12 @@ impl Emitter<'_, '_> {
                 let value = self.own_operand(args.into_iter().next().unwrap());
                 return self.union_inject(value, returns);
             }
-            Builtin::FindIntAttribute => self.call("imre_record_find_int_attribute", returns, &[&args[0].value, &args[1].value]),
-            Builtin::SetIntAttribute => self.call("imre_record_set_int_attribute", returns, &[&args[0].value, &args[1].value, &args[2].value]),
-            Builtin::DeleteIntAttribute => self.call("imre_record_delete_int_attribute", returns, &[&args[0].value, &args[1].value]),
+            Builtin::FindTypedAttribute => self.call("imre_record_find_typed_attribute", returns, &[&args[0].value, &args[1].value]),
+            Builtin::SetTypedAttribute => {
+                let word = Value { ty: Type::Int, operand: self.word(&args[2].value), small_integer: false };
+                self.call("imre_record_set_typed_attribute", returns, &[&args[0].value, &args[1].value, &word])
+            }
+            Builtin::DeleteTypedAttribute => self.call("imre_record_delete_typed_attribute", returns, &[&args[0].value, &args[1].value]),
             Builtin::ExactRecord(class) => Value {
                 ty: Type::Bool,
                 operand: self.exact_record_test(&args[0].value, *class),
@@ -13322,9 +13325,9 @@ declare void @imre_function_set_wrapped(ptr, ptr) nounwind
 declare ptr @imre_function_get_wrapped(ptr)
 declare void @imre_record_release(ptr)
 declare i32 @imre_record_equal(ptr, ptr) nounwind
-declare i64 @imre_record_find_int_attribute(ptr, ptr) nounwind
-declare i8 @imre_record_set_int_attribute(ptr, ptr, i64) nounwind
-declare i8 @imre_record_delete_int_attribute(ptr, ptr) nounwind
+declare i64 @imre_record_find_typed_attribute(ptr, ptr) nounwind
+declare i8 @imre_record_set_typed_attribute(ptr, ptr, i64) nounwind
+declare i8 @imre_record_delete_typed_attribute(ptr, ptr) nounwind
 declare i32 @imre_forward_ref_equal(ptr, ptr) nounwind
 declare i32 @imre_annotation_kind(ptr) nounwind
 declare i32 @imre_annotation_equal(ptr, ptr) nounwind

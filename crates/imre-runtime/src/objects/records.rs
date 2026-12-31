@@ -9,9 +9,9 @@ use std::rc::Rc;
 use super::{Object, fail, words::WordKind};
 
 mod cycles;
-mod integer_attributes;
 pub(super) mod strings;
 pub(super) mod tuples;
+mod typed_attributes;
 pub(super) mod weak;
 mod wrappers;
 

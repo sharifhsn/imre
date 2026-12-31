@@ -386,8 +386,7 @@ impl Checker<'_> {
         };
         Some(
             self.globals
-                .slot_value(self.globals.slot(definition, 0)?)
-                .ty,
+                .declared_type(self.globals.slot(definition, 0)?),
         )
     }
 

@@ -23,6 +23,9 @@ pub(super) struct ModuleValues {
     /// The current body or initializer used a return that can still change this round.
     pub(super) provisional_return: Cell<bool>,
     definitions: RefCell<HashMap<(DefinitionId, usize), ModuleSlot>>,
+    /// A bare annotation creates no Python binding. A writable, non-null
+    /// declaration can use an optional physical slot until the first store.
+    deferred: RefCell<HashMap<usize, Type>>,
     value_origins: RefCell<HashMap<usize, ValueSource>>,
     class_slots: RefCell<HashMap<(DefinitionId, usize), usize>>,
     /// A type stored directly in an immutable class slot has no descriptor
@@ -208,10 +211,18 @@ impl ModuleValues {
             .map(|slot| slot.index)
     }
 
+    pub(super) fn declared_type(&self, slot: usize) -> Type {
+        self.deferred
+            .borrow()
+            .get(&slot)
+            .copied()
+            .unwrap_or_else(|| self.types.borrow()[slot])
+    }
+
     pub(super) fn settled_type(&self, definition: DefinitionId) -> Option<Type> {
         let slots = self.definitions.borrow();
         let slot = slots.get(&(definition, 0))?;
-        (!slot.provisional_return).then(|| self.types.borrow()[slot.index])
+        (!slot.provisional_return).then(|| self.declared_type(slot.index))
     }
 
     fn insert_fixed(&self, definition: DefinitionId, member: usize, ty: Type) -> usize {
@@ -454,6 +465,16 @@ impl Checker<'_> {
         member: Option<usize>,
         at: &impl Ranged,
     ) -> Result<Expr, String> {
+        self.read_binding(definition, member, at, false)
+    }
+
+    fn read_binding(
+        &self,
+        definition: DefinitionId,
+        member: Option<usize>,
+        at: &impl Ranged,
+        importing: bool,
+    ) -> Result<Expr, String> {
         let value = self
             .globals
             .read(definition, member.unwrap_or(0))?
@@ -471,7 +492,11 @@ impl Checker<'_> {
                     "module value is not initialized on this path",
                 )
             })?;
-        let value = if let ExprKind::Builtin(Builtin::GlobalGet(slot), _) = value.kind
+        let value = if let ExprKind::Builtin(Builtin::MutableGlobalGet(slot), _) = value.kind
+            && let Some(&ty) = self.globals.deferred.borrow().get(&slot)
+        {
+            self.checked_global(definition, value, ty, importing)
+        } else if let ExprKind::Builtin(Builtin::GlobalGet(slot), _) = value.kind
             && self.present_globals.contains(&slot)
             && let Some(payload) = self.types.payload(value.ty)
         {
@@ -483,6 +508,56 @@ impl Checker<'_> {
             value
         };
         self.container_read(value, at)
+    }
+
+    /// Test presence separately from truth. No Python code runs between
+    /// this test and the load, and a rebind cannot clear the presence bit.
+    fn checked_global(&self, id: DefinitionId, value: Expr, ty: Type, importing: bool) -> Expr {
+        let module = &self.graph.modules[id.module];
+        let name = module.value_name_at(id).expect("declared global");
+        let missing = if !importing && self.module == id.module {
+            unbound_locals::module_name_failure(name)
+        } else {
+            let origin = if id.module == self.graph.entry {
+                "__main__"
+            } else {
+                &module.name
+            };
+            let (kind, message) = if importing {
+                let filename = self.graph.module_filename(id.module).display();
+                (
+                    "ImportError",
+                    format!("cannot import name '{name}' from '{origin}' ({filename})"),
+                )
+            } else {
+                (
+                    "AttributeError",
+                    format!("module '{origin}' has no attribute '{name}'"),
+                )
+            };
+            Statement::raise(Expr {
+                ty: Type::Exception,
+                kind: ExprKind::Exception {
+                    kind: exception_kind(kind).unwrap(),
+                    message: Some(Box::new(unpacking::string(message))),
+                },
+            })
+        };
+        let absent = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(Builtin::IsNone, vec![value.clone()]),
+        };
+        Expr {
+            ty,
+            kind: ExprKind::Scope {
+                body: vec![Statement::If(absent, vec![missing], vec![])],
+                value: Box::new(Expr {
+                    ty,
+                    kind: ExprKind::Unwrap(Box::new(value)),
+                }),
+                clear: vec![],
+            },
+        }
     }
 
     /// Execute assignments in the class namespace at the definition's source position.
@@ -766,7 +841,7 @@ impl Checker<'_> {
                 "module value is not initialized on this path",
             )
         })?;
-        let ty = self.globals.types.borrow()[slot];
+        let ty = self.globals.declared_type(slot);
         let value = match statement {
             ast::Stmt::Assign(assign) => {
                 self.assignment_rhs(&assign.targets[0], &assign.value, (ty, None))?
@@ -795,6 +870,14 @@ impl Checker<'_> {
             return Err(self.classified_error(Kind::UnsupportedRepresentation,statement,
                 "module variables need a consistent type across assignments. Use separate variables for different types"));
         }
+        let value = if self.globals.deferred.borrow().contains_key(&slot) {
+            Expr {
+                ty: self.types.optional(ty),
+                kind: ExprKind::Present(Box::new(value)),
+            }
+        } else {
+            value
+        };
         Ok(Statement::Expr(Expr {
             ty: Type::None,
             kind: ExprKind::Builtin(Builtin::MutableGlobalSet(slot), vec![value]),
@@ -961,7 +1044,7 @@ impl Checker<'_> {
             let values = sources
                 .iter()
                 .map(|&source| {
-                    let value = self.read_module_value(source, None, statement)?;
+                    let value = self.read_binding(source, None, statement, true)?;
                     Ok((value, self.globals.provisional_return.take()))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -988,6 +1071,36 @@ impl Checker<'_> {
                 body.push(store);
             }
             return Ok(());
+        }
+        if rebindable
+            && let ast::Stmt::AnnAssign(decl) = statement
+            && decl.value.is_none()
+            && decl.simple
+            && let Some(name) = module.value_name_at(definition)
+            && !name.starts_with("__")
+            && !crate::analysis::is_builtin_name(name)
+        {
+            let ty = annotation(
+                &decl.annotation,
+                self.graph,
+                self.module,
+                self.classes.declarations,
+                self.types,
+            )?;
+            // None must remain distinct from an unbound name. Keep the
+            // annotation contract on logical reads and all later writes.
+            if matches!(
+                ty,
+                Type::Class(_) | Type::Bool | Type::Int | Type::Float | Type::Str | Type::Bytes
+            ) {
+                let physical = self.types.optional(ty);
+                let slot = self.globals.insert(definition, 0, physical, true);
+                self.globals.deferred.borrow_mut().insert(slot, ty);
+                if let Some(body) = body {
+                    body.push(Statement::store_global(slot, Expr::absent(physical)));
+                }
+                return Ok(());
+            }
         }
         let parser = if rebindable {
             None

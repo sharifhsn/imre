@@ -119,6 +119,12 @@ REJECTED = {
     },
     "entry_import_after_computation": {"main.py": "VALUE = 1 + 2\nimport os\ndef last() -> None:\n    pass\n"},
     "uninitialized_rebinding": {"library.py": "VALUE: int = VALUE + 1\nVALUE = 2\n"},
+    "wrong_deferred_value": {
+        "library.py": "size: int\ndef change() -> None:\n    global size\n    size = None\n"
+    },
+    "wrong_deferred_type": {
+        "library.py": "size: int\ndef change() -> None:\n    global size\n    size = 'bad'\n"
+    },
     "annotation_without_initializer": {"library.py": "VALUE: int\n"},
     "direct_early_read": {"library.py": "FIRST = SECOND\nSECOND = 2\n"},
     "early_function_read": {

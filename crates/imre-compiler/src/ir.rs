@@ -1740,6 +1740,15 @@ impl ScalarMath {
     }
 }
 
+/// Empty displays used directly as parsed-table defaults have no external
+/// owner. Materialize a fresh native container only on a miss.
+#[derive(Clone, Copy)]
+pub(crate) enum JsonFallback {
+    Argument,
+    EmptyList,
+    EmptyObject,
+}
+
 #[derive(Clone)]
 pub(crate) enum Builtin {
     /// An indeterminate operand during source checking. Its containing body retains
@@ -2538,7 +2547,7 @@ pub(crate) enum Builtin {
     /// For a nonliteral key the second operand is its string owner.
     JsonGet {
         key: Option<String>,
-        empty_list: bool,
+        fallback: JsonFallback,
     },
     JsonAdd,
     /// Compare two parsed values, observing mutations to an original root list.

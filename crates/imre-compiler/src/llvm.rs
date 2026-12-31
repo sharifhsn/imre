@@ -6621,8 +6621,8 @@ impl Emitter<'_, '_> {
                 self.call(function, returns, &[&args[0].value])
             }
             Builtin::JsonLen => self.call("imre_json_len", returns, &[&args[0].value]),
-            Builtin::JsonGet { key, empty_list } => {
-                self.json_get(key.as_deref(), *empty_list, returns, &args)
+            Builtin::JsonGet { key, fallback } => {
+                self.json_get(key.as_deref(), *fallback, returns, &args)
             }
             Builtin::JsonAdd => {
                 self.call("imre_json_add", returns, &[&args[0].value, &args[1].value])

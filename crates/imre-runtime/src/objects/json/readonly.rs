@@ -1193,6 +1193,7 @@ pub unsafe extern "C" fn imre_json_get(
                 }
                 4 => Node::Bool(word != 0),
                 5 => Node::Float(f64::from_bits(word as u64)),
+                6 => empty_object()?,
                 _ => unreachable!("checked JSON fallback type"),
             };
             View::single(fallback).project(0, mode, None)
@@ -1234,14 +1235,18 @@ pub unsafe extern "C" fn imre_json_add_fields(
     finish(result.map(View::into_handle), std::ptr::null())
 }
 
+fn empty_object() -> Result<Node, Error> {
+    KeyMemo::default()
+        .fields(Vec::new())
+        .map(Node::Object)
+        .map_err(|_| Error::allocation())
+}
+
 /// Creates one separate read-only dictionary for a dataclass default factory.
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_json_empty_object() -> *const Object {
     finish(
-        KeyMemo::default()
-            .fields(Vec::new())
-            .map(|fields| View::single(Node::Object(fields)).into_handle())
-            .map_err(|_| Error::allocation()),
+        empty_object().map(|node| View::single(node).into_handle()),
         std::ptr::null(),
     )
 }

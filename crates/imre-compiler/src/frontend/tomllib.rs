@@ -202,6 +202,16 @@ impl Checker<'_> {
             }
             _ => None,
         };
+        // A dict[str, Any] root uses the same immutable parsed table as an
+        // unannotated heterogeneous document. Do not infer a homogeneous
+        // layout even if this particular text happens to be a literal.
+        if path.is_empty() && hint == Some(Type::JsonObject) {
+            return Ok(documents::op(
+                ir::DocumentOp::ParseTomllib,
+                Type::JsonObject,
+                vec![text],
+            ));
+        }
         let ty = match literal {
             Some(s) => literal_type(self.types, &s, &path, hint)
                 .map_err(|msg| error(self.source, call, msg))?,

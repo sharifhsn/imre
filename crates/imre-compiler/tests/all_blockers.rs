@@ -224,13 +224,14 @@ fn inert_package_statements_do_not_turn_following_imports_into_blockers() {
         String::from_utf8_lossy(&clean.stderr)
     );
     let missing = run("from .data import Missing");
-    let message = String::from_utf8(missing.stderr).unwrap();
+    let message = String::from_utf8(missing.stdout).unwrap();
     assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("1 blocker, 0 cascades"));
     assert!(message.contains("Missing"), "{message}");
     assert!(!message.contains("imports must precede"), "{message}");
     assert!(!message.contains("pkg.A"), "{message}");
     // An actual side effect still requires runtime import ordering.
     let active = run("print('initializing')");
     assert!(!active.status.success());
-    assert!(String::from_utf8_lossy(&active.stderr).contains("imports must precede"));
+    assert!(String::from_utf8_lossy(&active.stdout).contains("imports must precede"));
 }

@@ -277,9 +277,13 @@ do
 done
 ```
 
-Omit `--iterator` at both preparation and verification to exercise
-`pytokens.tokenize` in the compiled program as well. That driver has
-its own source digest and entry name.
+[Imre `feee24d0`](https://github.com/sharifhsn/imre/commit/feee24d05355f7615add752eebfd4119710ba829)
+compiled the public `pytokens.tokenize` entry point as well. Both builds
+matched [the public entry point report](tokens.json). The per-project
+counts and digests match the constructor check. The driver digest and
+entry name differ. To reproduce, repeat the commands above with
+`--iterator` removed, replace `$work/iter` with a fresh `$work/public`
+directory throughout, and compare each report with `tokens.json`.
 
 ## Measure formatter performance
 

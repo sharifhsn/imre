@@ -12,7 +12,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct Field {
     pub(super) ready: usize,
-    value: usize,
+    pub(super) value: usize,
     pub(super) ty: Type,
     pub(super) shared: Option<class_data::Shadow>,
 }
@@ -22,6 +22,7 @@ pub(super) type Slots = Vec<HashMap<String, Field>>;
 struct Writes<'a> {
     receiver: &'a str,
     assignments: Vec<(&'a str, &'a ast::Expr)>,
+    appends: Vec<(&'a str, &'a ast::Expr)>,
 }
 
 impl<'a> Visitor<'a> for Writes<'a> {
@@ -40,6 +41,16 @@ impl<'a> Visitor<'a> for Writes<'a> {
                     self.assignments.push((attr.attr.as_str(), &assign.value));
                 }
             }
+        }
+        if let ast::Stmt::Expr(statement) = stmt
+            && let Some(call) = statement.value.as_call_expr()
+            && let Some(method) = call.func.as_attribute_expr()
+            && method.attr == "append"
+            && call.arguments.keywords.is_empty()
+            && let [item] = call.arguments.args.as_ref()
+            && let Some(field) = crate::classes::receiver_field(&method.value, self.receiver)
+        {
+            self.appends.push((field, item));
         }
         walk_stmt(self, stmt);
     }
@@ -107,149 +118,7 @@ fn value_type(
     })
 }
 
-/// A literal stored after construction can establish the type of an
-/// instance field, never its presence. Do not evaluate global initializers
-/// or follow aliases. Every actual store still goes through coercion.
-fn scalar_hint(graph: &SourceGraph, module: usize, value: &ast::Expr) -> Option<Type> {
-    let value = if value.is_name_expr() {
-        let (def, index) = match graph.resolve(module, value)? {
-            Binding::Value(def) => (def, None),
-            Binding::MemberValue(def, member) => (def, Some(member)),
-            _ => return None,
-        };
-        let source = &graph.modules[def.module];
-        if source.rebound_values.contains(&def.statement) {
-            return None;
-        }
-        let store = &source.parsed.syntax().body[def.statement];
-        if let Some(index) = index {
-            crate::modules::literal_members(store)?.1.get(index)?
-        } else {
-            let ast::Stmt::Assign(assign) = store else {
-                return None;
-            };
-            if !matches!(assign.targets.as_slice(), [ast::Expr::Name(_)]) {
-                return None;
-            }
-            &*assign.value
-        }
-    } else {
-        value
-    };
-    match value {
-        ast::Expr::BooleanLiteral(_) => Some(Type::Bool),
-        ast::Expr::StringLiteral(_) => Some(Type::Str),
-        ast::Expr::BytesLiteral(_) => Some(Type::Bytes),
-        ast::Expr::NumberLiteral(n) => match n.value {
-            ast::Number::Int(_) => Some(Type::Int),
-            ast::Number::Float(_) => Some(Type::Float),
-            _ => None,
-        },
-        _ => literals::signed_number(value, |ty| matches!(ty, Type::Int | Type::Float))
-            .map(|expression| expression.ty),
-    }
-}
-
-/// Ordinary classes often initialize a group of attributes in a reset
-/// method. Limit these private offsets to a single concrete dictionary
-/// layout with no descriptor, inherited or class-level fallback.
-fn method_fields(
-    graph: &SourceGraph,
-    types: &Types,
-    classes: &mut Classes,
-    fields: &mut [Vec<Type>],
-    slots: &mut Slots,
-) {
-    for (id, class) in classes.definitions.iter_mut().enumerate() {
-        let module = class.definition.module;
-        if graph.modules[module].bundled
-            || !class.can_instantiate()
-            || class.initializer.is_none()
-            || class.fixed_slots
-            || class.dataclass.is_some()
-            || class.enum_members.is_some()
-            || class.attribute_delegate.is_some()
-            || class.forwarder.is_some()
-            || !class.bases.is_empty()
-            || !types.concrete_subclasses(id).is_empty()
-            || !class.node.decorator_list.is_empty()
-            || class.node.arguments.as_ref().is_some_and(|a| !a.is_empty())
-            || [
-                "__getattr__",
-                "__setattr__",
-                "__delattr__",
-                "__getattribute__",
-            ]
-            .iter()
-            .any(|&key| class.concrete_methods.contains(key))
-        {
-            continue;
-        }
-        let mut names = BTreeMap::new();
-        for statement in &class.node.body {
-            let ast::Stmt::FunctionDef(method) = statement else {
-                continue;
-            };
-            if method.name.as_str() == "__init__" || !method.decorator_list.is_empty() {
-                continue;
-            }
-            let Some(first) = method
-                .parameters
-                .posonlyargs
-                .iter()
-                .chain(&method.parameters.args)
-                .next()
-            else {
-                continue;
-            };
-            let mut writes = Writes {
-                receiver: first.parameter.name.as_str(),
-                assignments: Vec::new(),
-            };
-            for stmt in &method.body {
-                writes.visit_stmt(stmt);
-            }
-            for (name, value) in writes.assignments {
-                if name.starts_with("__")
-                    || class.static_bindings.contains_key(name)
-                    || class.concrete_methods.contains(name)
-                    || class.fields.iter().any(|field| field.name == name)
-                    || class
-                        .methods
-                        .iter()
-                        .any(|method| method.name.as_str() == name)
-                {
-                    continue;
-                }
-                if let Some(ty) = scalar_hint(graph, module, value) {
-                    names
-                        .entry(name)
-                        .and_modify(|old| {
-                            if *old != Some(ty) {
-                                *old = None;
-                            }
-                        })
-                        .or_insert(Some(ty));
-                }
-            }
-        }
-        for (name, ty) in names {
-            let Some(ty) = ty else { continue };
-            let ready = fields[id].len();
-            fields[id].extend([Type::Bool, ty]);
-            class.pending_slots.insert(name.to_owned());
-            slots[id].insert(
-                name.to_owned(),
-                Field {
-                    ready,
-                    value: ready + 1,
-                    ty,
-                    shared: None,
-                },
-            );
-        }
-    }
-}
+mod method_fields;
 
 /// Reserve the same private offsets on related cases: a base helper can read a
 /// field first written by a subclass. Existing fields and descriptors keep their
@@ -318,7 +187,7 @@ pub(super) fn slots(
             );
         }
     }
-    method_fields(graph, types, classes, fields, &mut slots);
+    method_fields::collect(graph, types, classes, fields, &mut slots);
     let Some(case) = classes.definitions.iter().position(|c| {
         let m = &graph.modules[c.definition.module];
         m.bundled && m.name == "unittest" && c.name == "TestCase"
@@ -364,6 +233,7 @@ pub(super) fn slots(
             let mut writes = Writes {
                 receiver: arg.parameter.name.as_str(),
                 assignments: vec![],
+                appends: Vec::new(),
             };
             for stmt in &setup.body {
                 writes.visit_stmt(stmt);

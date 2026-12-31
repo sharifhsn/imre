@@ -540,13 +540,14 @@ pub(super) fn metadata(classes: &ClassInfo, graph: &SourceGraph) -> Vec<ir::Clas
                     .map(|(index, _)| index)
                     .collect()
             }),
+            traced_slots: (0..classes.fields[id].len())
+                .filter(|&slot| classes.traced.contains(&(id, slot)))
+                .collect(),
             fields: class
                 .fields
                 .iter()
-                .enumerate()
-                .map(|(slot, field)| ir::ClassFieldMetadata {
+                .map(|field| ir::ClassFieldMetadata {
                     name: field.name.clone(),
-                    traced: classes.traced.contains(&(id, slot)),
                     compare: field.compare,
                     repr: field.repr,
                 })

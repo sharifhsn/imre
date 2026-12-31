@@ -771,12 +771,13 @@ pub(crate) struct ClassMetadata {
     /// Field index for each parameter of a generated, field-only initializer.
     pub initializer_fields: Option<Vec<usize>>,
     pub fields: Vec<ClassFieldMetadata>,
+    /// Physical owner slots include method-initialized attributes that
+    /// are absent from the constructor and generated dataclass fields.
+    pub traced_slots: Vec<usize>,
 }
 
 pub(crate) struct ClassFieldMetadata {
     pub name: String,
-    /// Strong record, list or mapping link participating in a checked cycle.
-    pub traced: bool,
     pub compare: bool,
     pub repr: bool,
 }

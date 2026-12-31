@@ -42,6 +42,9 @@ pub(super) fn trace_component(info: &ClassInfo<'_>, cycle: &[Type]) -> Option<Ve
     if let Some(slots) = traced_adjacency(info, &component) {
         return Some(slots);
     }
+    if let Some(slots) = method_component(info, &component) {
+        return Some(slots);
+    }
     if let Some(slots) = traced_children(info, &component) {
         return Some(slots);
     }
@@ -67,6 +70,57 @@ pub(super) fn trace_component(info: &ClassInfo<'_>, cycle: &[Type]) -> Option<Ve
         }
     }
     (!traced.is_empty()).then_some(traced)
+}
+
+/// An attribute first set in an ordinary method can retain the receiver
+/// or another instance. Its hidden value is a real strong edge once
+/// present. Zeroed words before the first store do not own anything.
+/// Check every internal edge of the component, including constructor
+/// fields. Other hidden storage, inherited layouts and weak edges are
+/// outside this proof.
+fn method_component(
+    info: &ClassInfo<'_>,
+    component: &HashSet<Type>,
+) -> Option<Vec<(usize, usize)>> {
+    let mut edges = Vec::new();
+    let mut has_method_edge = false;
+    for &member in component {
+        let Type::Class(id) = member else { continue };
+        let class = &info.declarations.definitions[id];
+        if !class.bases.is_empty()
+            || !info.types.concrete_subclasses(id).is_empty()
+            || class.dataclass.is_some()
+            || class.fixed_slots
+            || class.forwarder.is_some()
+            || !class.callback_fields.is_empty()
+            || info.types.is_value_struct(member)
+        {
+            return None;
+        }
+        for (slot, &ty) in info.fields[id].iter().enumerate() {
+            if !component.contains(&ty) {
+                continue;
+            }
+            if !traceable(info.types, ty) {
+                return None;
+            }
+            if let Some(field) = class.fields.get(slot) {
+                if field.weak_proxy
+                    || !matches!(field.ty, crate::classes::FieldType::InitialStore(_))
+                {
+                    return None;
+                }
+            } else if info.setup_fields[id].iter().any(|(name, field)| {
+                class.pending_slots.contains(name) && field.value == slot && field.shared.is_none()
+            }) {
+                has_method_edge = true;
+            } else {
+                return None;
+            }
+            edges.push((id, slot));
+        }
+    }
+    has_method_edge.then_some(edges)
 }
 
 /// A closed record can own a mutable adjacency list or a table. Each

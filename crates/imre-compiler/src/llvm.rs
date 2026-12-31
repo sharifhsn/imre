@@ -2967,7 +2967,7 @@ impl Emitter<'_, '_> {
                 .module
                 .class_metadata
                 .iter()
-                .any(|c| c.fields.iter().any(|f| f.traced))
+                .any(|c| !c.traced_slots.is_empty())
                 || self.module.types.has_function_lists()
             {
                 self.line("call void @imre_record_collect_cycles(i1 true)");
@@ -11325,7 +11325,7 @@ impl Emitter<'_, '_> {
                     .module
                     .class_metadata
                     .get(class)
-                    .is_some_and(|c| c.fields.iter().any(|f| f.traced))
+                    .is_some_and(|c| !c.traced_slots.is_empty())
                 {
                     // A compiler boundary with all live values still rooted.
                     self.line("call void @imre_record_collect_cycles(i1 false)");

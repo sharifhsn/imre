@@ -19063,57 +19063,47 @@ impl<'a> Checker<'a> {
         if name == "frozenset"
             && let [value] = args.as_slice()
         {
-            // Exact integers have no observable hash or comparison hooks.
-            let source = match &value.kind {
-                ExprKind::Set {
-                    element: Type::Int,
-                    values,
-                } if values.iter().all(|v| v.ty == Type::Int) => Some(Expr {
-                    ty: Type::ListInt,
-                    kind: ExprKind::List(values.clone()),
-                }),
-                _ if value.ty == Type::ListInt => Some(value.clone()),
+            // Tuple and set displays already carry their operands in source
+            // order. Send them directly to the typed freezer. A tuple read
+            // through a variable or call must still be evaluated only once.
+            let display = match &value.kind {
+                ExprKind::Set { element, values } => Some((*element, values)),
+                ExprKind::Tuple(values) if self.types.is_plain_tuple(value.ty) => self
+                    .types
+                    .homogeneous_tuple_element(value.ty)
+                    .map(|item| (item, values)),
                 _ => None,
             };
+            let source = if let Some((item @ (Type::Int | Type::Str), values)) = display
+                && values.iter().all(|v| v.ty == item)
+            {
+                Some(Expr {
+                    ty: self.types.list(item),
+                    kind: ExprKind::List(values.clone()),
+                })
+            } else if let Some(item @ (Type::Int | Type::Str)) = self
+                .types
+                .var_tuple_element(value.ty)
+                .or_else(|| self.types.homogeneous_tuple_element(value.ty))
+            {
+                let input = self.iteration_value(value.clone(), false, call)?;
+                Some(self.collect_list(input, false, Some(item), call)?)
+            } else if matches!(self.types.element(value.ty), Some(Type::Int | Type::Str)) {
+                Some(value.clone())
+            } else {
+                None
+            };
             if let Some(source) = source {
+                let (ty, op) = if source.ty == Type::ListInt {
+                    (Type::FrozenInts, Builtin::FreezeInts)
+                } else {
+                    (Type::FrozenStrings, Builtin::FreezeStrings)
+                };
                 return Ok(Expr {
-                    ty: Type::FrozenInts,
-                    kind: ExprKind::Builtin(Builtin::FreezeInts, vec![source]),
+                    ty,
+                    kind: ExprKind::Builtin(op, vec![source]),
                 });
             }
-        }
-        // Exact string hashing and equality cannot execute user code.
-        // Freeze a set display in one pass without building a mutable set.
-        if name == "frozenset"
-            && let [
-                Expr {
-                    kind:
-                        ExprKind::Set {
-                            element: Type::Str,
-                            values,
-                        },
-                    ..
-                },
-            ] = args.as_slice()
-            && values.iter().all(|value| value.ty == Type::Str)
-        {
-            let strings = Expr {
-                ty: self.types.list(Type::Str),
-                kind: ExprKind::List(values.clone()),
-            };
-            return Ok(Expr {
-                ty: Type::FrozenStrings,
-                kind: ExprKind::Builtin(Builtin::FreezeStrings, vec![strings]),
-            });
-        }
-        if name == "frozenset"
-            && args.len() == 1
-            && self.types.element(args[0].ty) == Some(Type::Str)
-        {
-            return Ok(Expr {
-                ty: Type::FrozenStrings,
-                kind: ExprKind::Builtin(Builtin::FreezeStrings, args),
-            });
         }
         if name == "divmod" && args.len() == 2 {
             if args.iter().any(|arg| arg.ty == Type::Float) {

@@ -4,7 +4,6 @@ use crate::ir::InstanceType;
 use imre_ast::python_ast::{AstOp as Op, AstType as Shape, Kind, Layout};
 
 pub(super) const FIELD: Type = Type::PythonAst(Shape::Field);
-pub(super) const NODE: Type = tree(Kind::Ast);
 
 pub(super) const fn tree(kind: Kind) -> Type {
     Type::PythonAst(Shape::Node(kind))

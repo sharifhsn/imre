@@ -286,7 +286,19 @@ pub extern "C" fn imre_random_float() -> f64 {
 }
 
 fn integer_result(result: Result<BigInt>) -> Word {
-    finish(result.map(|v| Int::new(v).into_raw()), 1)
+    // Random ranges often produce full-word integers. Publish those
+    // alongside other scalar results so downstream arithmetic and mapping
+    // probes can read them without decoding arbitrary-precision digits.
+    finish(
+        result.map(|v| {
+            let value = match v.to_i128() {
+                Some(n) if matches!(n >> 64, 0 | -1) => crate::prefix_words::scalar(n),
+                _ => Int::new(v),
+            };
+            value.into_raw()
+        }),
+        1,
+    )
 }
 
 /// # Safety

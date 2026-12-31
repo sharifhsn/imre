@@ -200,6 +200,7 @@ impl Int {
         self.0 & (prefix_words::TAG | 1) == prefix_words::TAG
     }
 
+    #[inline]
     fn as_i128(&self) -> Option<i128> {
         if let Some(n) = self.as_small() {
             Some(i128::from(n))
@@ -1215,7 +1216,29 @@ pub unsafe extern "C" fn imre_int_offset(word: usize, delta: i64) -> usize {
 }
 
 /// Arithmetic shared by fixed-layout and runtime-discovered Python modules.
+// Unlike add and multiply, a bitwise operation on two signed machine
+// values cannot overflow. Handle the entire closed range together.
+#[inline]
+fn integer_bits(a: &Int, b: &Int, op: u32) -> Int {
+    if let (Some(x), Some(y)) = (a.as_i128(), b.as_i128()) {
+        return prefix_words::scalar(match op {
+            5 => x & y,
+            6 => x | y,
+            _ => x ^ y,
+        });
+    }
+    let (a, b) = (a.big(), b.big());
+    Int::new(match op {
+        5 => a.as_ref() & b.as_ref(),
+        6 => a.as_ref() | b.as_ref(),
+        _ => a.as_ref() ^ b.as_ref(),
+    })
+}
+
 fn integer_binary(a: &Int, b: &Int, op: u32) -> Result<Int> {
+    if matches!(op, 5..=7) {
+        return Ok(integer_bits(a, b, op));
+    }
     if op == 0 {
         return Ok(a.add(b));
     }
@@ -1226,9 +1249,6 @@ fn integer_binary(a: &Int, b: &Int, op: u32) -> Result<Int> {
         let result = match op {
             1 => x.checked_sub(y),
             2 => x.checked_mul(y),
-            5 => Some(x & y),
-            6 => Some(x | y),
-            7 => Some(x ^ y),
             3 | 4 => return floor_division_result(&x, &y, op).map(Int::from),
             _ => fail("SystemError", "invalid integer operation"),
         };
@@ -1244,9 +1264,6 @@ fn integer_binary(a: &Int, b: &Int, op: u32) -> Result<Int> {
             1 => x.checked_sub(y),
             2 => x.checked_mul(y),
             3 | 4 if (x, y) != (i128::MIN, -1) => Some(floor_division_result(&x, &y, op)?),
-            5 => Some(x & y),
-            6 => Some(x | y),
-            7 => Some(x ^ y),
             _ => None,
         };
         if let Some(value) = value {
@@ -1257,9 +1274,6 @@ fn integer_binary(a: &Int, b: &Int, op: u32) -> Result<Int> {
     let result = match op {
         1 => a.as_ref() - b.as_ref(),
         2 => a.as_ref() * b.as_ref(),
-        5 => a.as_ref() & b.as_ref(),
-        6 => a.as_ref() | b.as_ref(),
-        7 => a.as_ref() ^ b.as_ref(),
         3 | 4 => floor_division_result(a.as_ref(), b.as_ref(), op)?,
         _ => fail("SystemError", "invalid integer operation"),
     };

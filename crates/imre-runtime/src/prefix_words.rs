@@ -95,8 +95,28 @@ pub(super) fn scalar(value: impl Into<i128>) -> Int {
     })
 }
 
+/// A scalar cell carries its own extension bit. Only packed scans without
+/// one need to load the block header and check the rest of the row.
+#[inline]
 pub(super) fn short(n: &Int) -> Option<i128> {
-    match *row(n, &mut MaybeUninit::uninit()) {
+    let cell = slot(n);
+    if let Some(high) = cell.high.get() {
+        let low = i128::from(cell.low.get());
+        return Some(if high == Sign::Minus {
+            low - (1_i128 << 64)
+        } else {
+            low
+        });
+    }
+    packed_short(n)
+}
+
+#[inline(never)]
+fn packed_short(n: &Int) -> Option<i128> {
+    let (block, index) = unsafe { locate(n.0) };
+    // The caller owns n, which keeps every row in the block live.
+    let words = unsafe { &*block }.row(index);
+    match *words {
         [low] => Some(i128::from(low as i64)),
         // All rows share a stride. A much larger neighbour can leave
         // redundant sign words above a perfectly representable value.
@@ -398,7 +418,7 @@ pub(super) fn write_short_decimal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use num_traits::One;
+    use num_traits::{One, ToPrimitive};
 
     #[test]
     fn wide_prefixes_outlive_their_list() {
@@ -436,6 +456,45 @@ mod tests {
             // SAFETY: n still owns the possibly packed digits.
             let low = unsafe { imre_int_low_word(n.0) };
             assert_eq!(BigInt::from(low), &expected[i] & BigInt::from(u64::MAX));
+        }
+    }
+
+    #[test]
+    fn bitwise_paths_agree_for_immediate_cell_scan_and_heap() {
+        let mut numbers: Vec<_> = [
+            i128::MIN,
+            -(1 << 64),
+            -(1 << 63) - 1,
+            -(1 << 62),
+            -1,
+            0,
+            1,
+            (1 << 62) - 1,
+            1 << 62,
+            1 << 63,
+            i128::from(u64::MAX),
+            1 << 64,
+            i128::MAX,
+        ]
+        .into_iter()
+        .map(scalar)
+        .collect();
+        let huge: BigInt = BigInt::one() << 211;
+        numbers.extend([Int::new(huge.clone()), Int::new(-huge)]);
+        let seed = scalar(1_i128 << 120);
+        let mut rows = vec![seed];
+        extend(&mut rows, &[scalar(3), scalar(-7)]).ok().unwrap();
+        assert!(rows[1].is_prefix());
+        numbers.extend(rows);
+        for a in &numbers {
+            for b in &numbers {
+                let (x, y) = (a.big(), b.big());
+                for (op, expected) in [(5, &*x & &*y), (6, &*x | &*y), (7, &*x ^ &*y)] {
+                    let actual = crate::integer_binary(a, b, op).ok().unwrap();
+                    assert_eq!(*actual.big(), expected);
+                    assert_eq!(actual.as_i128(), expected.to_i128());
+                }
+            }
         }
     }
 

@@ -2631,6 +2631,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn apply_instance_facts(&mut self, test: &ast::Expr, truth: bool) {
+        self.syntax_edge(test, truth);
         // The other boolean exits already accumulate all the guaranteed
         // positive facts below, including richer concrete subclass proofs.
         let mut expression = test;

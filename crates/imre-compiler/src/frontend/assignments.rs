@@ -344,7 +344,76 @@ impl Assigned {
     }
 }
 
-pub(super) type Narrowed = rpds::HashTrieMap<usize, Type>;
+/// Flow facts for local values and immutable paths through syntax nodes.
+/// The side table is shared at control-flow splits and absent in functions
+/// which never refine a syntax field.
+#[derive(Clone, Default)]
+pub(super) struct Narrowed {
+    slots: rpds::HashTrieMap<usize, Type>,
+    paths: Option<std::rc::Rc<SyntaxPaths>>,
+}
+
+type SyntaxPaths = HashMap<(usize, Vec<String>), Type>;
+
+impl std::ops::Deref for Narrowed {
+    type Target = rpds::HashTrieMap<usize, Type>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.slots
+    }
+}
+
+impl Narrowed {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.slots.is_empty() && self.paths.is_none()
+    }
+
+    pub(super) fn insert_mut(&mut self, slot: usize, ty: Type) {
+        self.slots.insert_mut(slot, ty);
+    }
+
+    pub(super) fn remove_mut(&mut self, slot: &usize) -> bool {
+        if let Some(paths) = &mut self.paths
+            && paths.keys().any(|(owner, _)| owner == slot)
+        {
+            std::rc::Rc::make_mut(paths).retain(|(owner, _), _| owner != slot);
+            if paths.is_empty() {
+                self.paths = None;
+            }
+        }
+        self.slots.remove_mut(slot)
+    }
+
+    pub(super) fn remember_path(&mut self, path: (usize, Vec<String>), ty: Type) {
+        std::rc::Rc::make_mut(self.paths.get_or_insert_default()).insert(path, ty);
+    }
+
+    pub(super) fn paths(&self) -> Option<&SyntaxPaths> {
+        self.paths.as_deref()
+    }
+
+    pub(super) fn forget_paths(&mut self) {
+        self.paths = None;
+    }
+
+    fn intersect_paths(&mut self, other: &Self) {
+        let Some(paths) = &mut self.paths else { return };
+        let Some(other) = &other.paths else {
+            self.paths = None;
+            return;
+        };
+        if !std::rc::Rc::ptr_eq(paths, other) {
+            std::rc::Rc::make_mut(paths).retain(|p, ty| other.get(p) == Some(ty));
+            if paths.is_empty() {
+                self.paths = None;
+            }
+        }
+    }
+}
 
 /// A successful pull can replace any local written while binding its target.
 pub(super) fn forget_binding_writes(facts: &mut Narrowed, binding: &[Statement]) {
@@ -362,8 +431,9 @@ pub(super) fn intersect(
     other_narrowed: &Narrowed,
 ) {
     assigned.intersect(other_assigned);
+    narrowed.intersect_paths(other_narrowed);
     if !narrowed.ptr_eq(other_narrowed) {
-        for (slot, ty) in &narrowed.clone() {
+        for (slot, ty) in &narrowed.clone().slots {
             if other_narrowed.get(slot) != Some(ty) {
                 narrowed.remove_mut(slot);
             }
@@ -415,7 +485,7 @@ impl Checker<'_> {
             // excludes some tags. The only added possibility is None.
             // A missing fact on either path still drops the refinement.
             if !previous.ptr_eq(&self.narrowed) {
-                for (&slot, &left) in &previous {
+                for (&slot, &left) in &previous.slots {
                     let Some(&right) = self.narrowed.get(&slot) else {
                         continue;
                     };

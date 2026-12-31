@@ -221,7 +221,8 @@ impl ClauseLowering for GeneratorClauses<'_, '_> {
             .iter()
             .filter_map(|name| checker.names.get(name).copied())
             .collect::<HashSet<_>>();
-        for (slot, _) in &checker.narrowed.clone() {
+        checker.narrowed.forget_paths();
+        for (slot, _) in checker.narrowed.clone().iter() {
             if !stable.contains(slot) {
                 checker.narrowed.remove_mut(slot);
             }

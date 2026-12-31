@@ -118,6 +118,7 @@ pub(crate) mod statistics;
 mod tensor;
 mod threads;
 
+mod ast_guards;
 mod ast_visitors;
 mod module_specs;
 mod module_values;
@@ -10350,7 +10351,7 @@ impl<'a> Checker<'a> {
                     .set_type_source(*slot, self.declared_slots.get(slot).copied());
             }
             pending.assigned.extend(&final_state.assigned);
-            for (&slot, &ty) in &final_state.narrowed {
+            for (&slot, &ty) in final_state.narrowed.iter() {
                 pending.narrowed.insert_mut(slot, ty);
             }
             self.include_breaks(Some(pending));
@@ -14329,7 +14330,8 @@ impl<'a> Checker<'a> {
                     return self.log_record_field(receiver, attribute);
                 }
                 if let Type::PythonAst(shape) = receiver.ty {
-                    return self.python_ast_attribute(shape, receiver, attribute);
+                    let read = self.python_ast_attribute(shape, receiver, attribute)?;
+                    return Ok(self.syntax_projection(attribute, read));
                 }
                 if let Type::Patch(kind) = receiver.ty {
                     return self.patch_attribute(kind, receiver, attribute);

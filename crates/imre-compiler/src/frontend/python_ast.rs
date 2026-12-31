@@ -84,7 +84,7 @@ impl Checker<'_> {
                 return Err(error(self.source, keyword, "duplicate ast.parse argument"));
             }
             let value = match i {
-                0 | 1 | 2 => self.expr_expected(input, Type::Str)?,
+                0..=2 => self.expr_expected(input, Type::Str)?,
                 3 => {
                     let version = self.expr(input)?;
                     match version.ty {

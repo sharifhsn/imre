@@ -16367,6 +16367,12 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::Named("dataclasses.replace"))) => {
                 return self.replace_dataclass(call);
             }
+            Some(Binding::Intrinsic(Intrinsic::Named("ast.parse"))) => {
+                return self.python_ast_parse(call);
+            }
+            Some(Binding::Intrinsic(Intrinsic::Named(
+                name @ ("ast.walk" | "ast.iter_child_nodes"),
+            ))) => return self.python_ast_iterator(call, name == "ast.walk"),
             Some(Binding::Intrinsic(Intrinsic::Named(name))) => {
                 if let Some(member) = name.strip_prefix("math.")
                     && self.graph.session.is_stdlib_function(
@@ -16556,12 +16562,6 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::MakeLogRecord)) => {
                 return self.make_log_record(call);
             }
-            Some(Binding::Intrinsic(Intrinsic::Named("ast.parse"))) => {
-                return self.python_ast_parse(call);
-            }
-            Some(Binding::Intrinsic(Intrinsic::Named(
-                name @ ("ast.walk" | "ast.iter_child_nodes"),
-            ))) => return self.python_ast_iterator(call, name == "ast.walk"),
             Some(Binding::Intrinsic(Intrinsic::LogRecord)) => return self.log_record(call),
             Some(Binding::Intrinsic(Intrinsic::GetLogger)) => return self.get_logger(call),
             Some(Binding::Intrinsic(Intrinsic::Logger)) => return self.new_logger(call),

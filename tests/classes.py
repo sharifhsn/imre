@@ -1796,6 +1796,12 @@ print(a.__doc__, Archive.__doc__)
 del a.__doc__
 print(a.__doc__)
 ''',
+    "finalclass_table_value": (FIXTURES / "finalclass_table.py").read_text().replace(
+        "(START, 42): END,", "(START, 42): 'end',"
+    ),
+    "finalclass_table_key": (FIXTURES / "finalclass_table.py").read_text().replace(
+        "(START, 42): END,", "(START, '42'): END,"
+    ),
     "finalclass_intkey": FINAL_MAPPING.replace(": Final =", ": Final[dict[int, str]] ="),
     "finalclass_mismatch": FINAL_MAPPING.replace(": Final =", ": Final[dict[str, int]] ="),
     "finalclass_shadow": FINAL_MAPPING.replace("from typing import Final", "Final = 1"),

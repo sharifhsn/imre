@@ -3229,6 +3229,11 @@ fn annotation_with_aliases(
         ));
     }
     let binding = graph.resolve_type(module, expression);
+    if let Some(Binding::Value(id)) = binding
+        && let Some(ty) = graph.scalar_annotation(id).and_then(builtin_annotation)
+    {
+        return Ok(ty);
+    }
     if let Some(Binding::TypeAlias(origin, index)) = binding {
         let module = &graph.modules[origin];
         if let Some(value) = module.aliases[index].annotation_value(module) {

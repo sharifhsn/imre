@@ -612,20 +612,23 @@ impl Checker<'_> {
                             "nested scopes in a class initializer are unsupported",
                         ));
                     }
-                    // ClassVar normalization preserves the source ordinal. Read
-                    // its payload type when an empty constructor needs context.
-                    let value = if let ast::Expr::Call(call) = expression
-                        && self.is_defaultdict_constructor(&call.func)
-                        && let Some(ast::Stmt::ClassDef(source_class)) = self.graph.modules
-                            [definition.module]
-                            .parsed
-                            .suite()
-                            .get(definition.statement)
+                    // ClassVar normalization preserves the source ordinal. A
+                    // computed Final dictionary also needs its payload type
+                    // after earlier bindings have entered the class namespace.
+                    let value = if let Some(ast::Stmt::ClassDef(source_class)) = self.graph.modules
+                        [definition.module]
+                        .parsed
+                        .suite()
+                        .get(definition.statement)
                         && let Some(ast::Stmt::AnnAssign(field)) = source_class.body.get(ordinal)
                         && let ast::Expr::Subscript(outer) = &*field.annotation
-                        && self.graph.resolve_type(definition.module, &outer.value)
-                            == Some(Binding::Intrinsic(Intrinsic::ClassVar))
-                    {
+                        && match self.graph.resolve_type(definition.module, &outer.value) {
+                            Some(Binding::Intrinsic(Intrinsic::ClassVar)) => matches!(
+                                expression, ast::Expr::Call(call) if self.is_defaultdict_constructor(&call.func)
+                            ),
+                            Some(Binding::Intrinsic(Intrinsic::Final)) => expression.is_dict_expr(),
+                            _ => false,
+                        } {
                         let expected = annotation(
                             &outer.slice,
                             self.graph,

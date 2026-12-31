@@ -1225,6 +1225,38 @@ pub(super) fn type_statement(stmt: &ast::Stmt) -> bool {
         || matches!(stmt, ast::Stmt::Assign(assign) if matches!(assign.targets.as_slice(), [ast::Expr::Name(_)]))
 }
 
+/// A scalar constructor stored in a module cell remains a runtime value.
+/// Recover its type separately for annotations, including imported aliases.
+/// Keep later rebindings and names that shadow a builtin out of this path.
+fn scalar_assignment(modules: &[SourceModule], id: DefinitionId) -> Option<(&str, &ast::Expr)> {
+    let source = &modules[id.module];
+    let ast::Stmt::Assign(stmt) = source.parsed.suite().get(id.statement)? else {
+        return None;
+    };
+    let [ast::Expr::Name(name)] = stmt.targets.as_slice() else {
+        return None;
+    };
+    let builtin = stmt.value.as_name_expr()?.id.as_str();
+    if !matches!(builtin, "int" | "str" | "bytes" | "float" | "bool")
+        || source.bindings.contains_key(builtin)
+        || source.bindings.get(name.id.as_str()) != Some(&Binding::Value(id))
+        || source.rebound_values.contains(&id.statement)
+    {
+        return None;
+    }
+    Some((name.id.as_str(), &stmt.value))
+}
+
+impl SourceGraph {
+    pub(crate) fn scalar_annotation(&self, id: DefinitionId) -> Option<&str> {
+        let (alias, rhs) = scalar_assignment(&self.modules, id)?;
+        let name = rhs.as_name_expr()?.id.as_str();
+        (!self.session.needs_mutable_slot(id.module, alias)
+            && self.reads_builtin(id.module, rhs, name))
+        .then_some(name)
+    }
+}
+
 /// Refuse dynamic subscriptions and unbound names: module-level aliases
 /// really evaluate in Python and may raise before the next statement.
 pub(super) fn static_type(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) -> bool {
@@ -1268,6 +1300,16 @@ fn static_argument(
     let nested = |expr: &ast::Expr| static_argument(modules, module, expr, alias);
     match value {
         ast::Expr::BinOp(_) if alias => builtin_union(modules, module, value),
+        // Alias expressions such as tuple[Id, str] can include a prior
+        // scalar binding. Annotation lowering rechecks the final binding
+        // and rejects writes from nested scopes before choosing a layout.
+        ast::Expr::Name(_) | ast::Expr::Attribute(_)
+            if alias
+                && matches!(resolve_binding(modules, module, value),
+                Some(Binding::Value(id)) if scalar_assignment(modules, id).is_some()) =>
+        {
+            true
+        }
         ast::Expr::Name(n) if !modules[module].bindings.contains_key(n.id.as_str()) => {
             matches!(
                 n.id.as_str(),

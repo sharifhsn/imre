@@ -259,9 +259,25 @@ pub(super) fn fixed_constructor(
     .then_some(id)
 }
 
+/// A computed dictionary can read earlier class attributes and imported
+/// constants. Its annotation must survive collection so the checker can
+/// validate every key and value in the executing class namespace.
+fn checked_mapping(
+    graph: &SourceGraph,
+    module: usize,
+    value: &ast::Expr,
+    hint: &ast::Expr,
+) -> bool {
+    matches!(value, ast::Expr::Dict(items)
+        if !items.items.is_empty() && items.items.iter().all(|item| item.key.is_some()))
+        && matches!(hint, ast::Expr::Subscript(mapping)
+            if graph.reads_builtin(module, &mapping.value, "dict")
+                && matches!(&*mapping.slice, ast::Expr::Tuple(args) if args.elts.len() == 2))
+}
+
 /// A Final initializer in a plain class executes in its namespace.
 /// The qualifier does not freeze the value or create instance storage.
-/// Keep an explicit element contract only for matching complete literals.
+/// Check complete literals here and defer typed dictionaries to lowering.
 pub(super) fn final_data(
     graph: &SourceGraph,
     module: usize,
@@ -282,7 +298,10 @@ pub(super) fn final_data(
     matches!(root, ast::Expr::Name(name) if !locals.contains(name.id.as_str()))
         && graph.resolve_type(module, qualifier) == Some(Binding::Intrinsic(Intrinsic::Final))
         && (runtime_expression(value) || value.is_string_literal_expr())
-        && hint.is_none_or(|hint| literal_matches(graph, module, value, hint))
+        && hint.is_none_or(|hint| {
+            literal_matches(graph, module, value, hint)
+                || checked_mapping(graph, module, value, hint)
+        })
 }
 
 /// A None default on an optional class factory is ordinary class data.
